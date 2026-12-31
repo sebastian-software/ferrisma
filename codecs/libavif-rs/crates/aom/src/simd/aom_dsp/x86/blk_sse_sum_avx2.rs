@@ -43,11 +43,11 @@ use core::arch::x86_64::*;
 
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn accumulate_sse_sum(
+fn accumulate_sse_sum_core(
     mut regx_sum: __m256i,
     mut regx2_sum: __m256i,
-    x_sum: *mut i32,
-    x2_sum: *mut i64,
+    x_sum: &mut i32,
+    x2_sum: &mut i64,
 ) {
     let mut sum_buffer: __m256i;
     let mut sse_buffer: __m256i;
@@ -68,6 +68,54 @@ unsafe fn accumulate_sse_sum(
 
 #[inline]
 #[target_feature(enable = "avx2")]
+unsafe fn accumulate_sse_sum(
+    mut regx_sum: __m256i,
+    mut regx2_sum: __m256i,
+    x_sum: *mut i32,
+    x2_sum: *mut i64,
+) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments point to valid, aligned buffers: `x_sum` (valid `i32`), `x2_sum` (valid `i64`).
+    let mut x_sum_v = 0;
+    let mut x2_sum_v = 0;
+    accumulate_sse_sum_core(regx_sum, regx2_sum, &mut x_sum_v, &mut x2_sum_v);
+    *x_sum = x_sum_v;
+    *x2_sum = x2_sum_v;
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn sse_sum_wd4_avx2_simd_1(one: __m256i, row1: __m128i, row2: __m128i, _rw256: &mut [__m256i; 5]) {
+    let [mut load_pixels, mut row_sse_buffer, mut row_sum_buffer, mut sse_buffer, mut sum_buffer] =
+        *_rw256;
+    load_pixels = _mm256_insertf128_si256::<1>(_mm256_castsi128_si256(row1), row2);
+    row_sum_buffer = _mm256_madd_epi16(load_pixels, one);
+    row_sse_buffer = _mm256_madd_epi16(load_pixels, load_pixels);
+    sum_buffer = _mm256_add_epi32(row_sum_buffer, sum_buffer);
+    sse_buffer = _mm256_add_epi32(row_sse_buffer, sse_buffer);
+    *_rw256 = [
+        load_pixels,
+        row_sse_buffer,
+        row_sum_buffer,
+        sse_buffer,
+        sum_buffer,
+    ];
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn sse_sum_wd4_avx2_simd_2(sum_buffer: __m256i, _rw256: &mut [__m256i; 5]) {
+    let [mut regx2_sum, mut regx_sum, mut sse_buffer, mut temp_buffer1, mut temp_buffer2] = *_rw256;
+    // To prevent 32-bit variable overflow, unpack the elements to 64-bit.
+    temp_buffer1 = _mm256_unpacklo_epi32(sse_buffer, _mm256_setzero_si256());
+    temp_buffer2 = _mm256_unpackhi_epi32(sse_buffer, _mm256_setzero_si256());
+    sse_buffer = _mm256_add_epi64(temp_buffer1, temp_buffer2);
+    regx_sum = _mm256_add_epi32(sum_buffer, regx_sum);
+    regx2_sum = _mm256_add_epi64(sse_buffer, regx2_sum);
+    *_rw256 = [regx2_sum, regx_sum, sse_buffer, temp_buffer1, temp_buffer2];
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
 unsafe fn sse_sum_wd4_avx2(
     data: *const i16,
     stride: i32,
@@ -75,18 +123,19 @@ unsafe fn sse_sum_wd4_avx2(
     x_sum: *mut i32,
     x2_sum: *mut i64,
 ) {
-    let mut row1: __m128i;
-    let mut row2: __m128i;
-    let mut row3: __m128i;
-    let mut regx_sum: __m256i;
-    let mut regx2_sum: __m256i;
-    let mut load_pixels: __m256i;
-    let mut sum_buffer: __m256i;
-    let mut sse_buffer: __m256i;
-    let mut temp_buffer1: __m256i;
-    let mut temp_buffer2: __m256i;
-    let mut row_sum_buffer: __m256i;
-    let mut row_sse_buffer: __m256i;
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`data`, `x_sum`, `x2_sum`) are valid for the region and alignment accessed by `sse_sum_wd4_avx2`.
+    let mut row1: __m128i = _mm_setzero_si128();
+    let mut row2: __m128i = _mm_setzero_si128();
+    let mut row3: __m128i = _mm_setzero_si128();
+    let mut regx_sum: __m256i = _mm256_setzero_si256();
+    let mut regx2_sum: __m256i = _mm256_setzero_si256();
+    let mut load_pixels: __m256i = _mm256_setzero_si256();
+    let mut sum_buffer: __m256i = _mm256_setzero_si256();
+    let mut sse_buffer: __m256i = _mm256_setzero_si256();
+    let mut temp_buffer1: __m256i = _mm256_setzero_si256();
+    let mut temp_buffer2: __m256i = _mm256_setzero_si256();
+    let mut row_sum_buffer: __m256i = _mm256_setzero_si256();
+    let mut row_sse_buffer: __m256i = _mm256_setzero_si256();
     let mut data_tmp: *const i16 = data;
     let mut one: __m256i = _mm256_set1_epi16(1);
     regx_sum = _mm256_setzero_si256();
@@ -101,20 +150,52 @@ unsafe fn sse_sum_wd4_avx2(
         row2 = _mm_loadl_epi64(data_tmp.offset((2 * stride) as isize) as *const __m128i);
         row3 = _mm_loadl_epi64(data_tmp.offset((3 * stride) as isize) as *const __m128i);
         row2 = _mm_unpacklo_epi64(row2, row3);
-        load_pixels = _mm256_insertf128_si256::<1>(_mm256_castsi128_si256(row1), row2);
-        row_sum_buffer = _mm256_madd_epi16(load_pixels, one);
-        row_sse_buffer = _mm256_madd_epi16(load_pixels, load_pixels);
-        sum_buffer = _mm256_add_epi32(row_sum_buffer, sum_buffer);
-        sse_buffer = _mm256_add_epi32(row_sse_buffer, sse_buffer);
+        let mut _rw256 = [
+            load_pixels,
+            row_sse_buffer,
+            row_sum_buffer,
+            sse_buffer,
+            sum_buffer,
+        ];
+        sse_sum_wd4_avx2_simd_1(one, row1, row2, &mut _rw256);
+        [
+            load_pixels,
+            row_sse_buffer,
+            row_sum_buffer,
+            sse_buffer,
+            sum_buffer,
+        ] = _rw256;
         data_tmp = data_tmp.offset((4 * stride) as isize);
     }
-    // To prevent 32-bit variable overflow, unpack the elements to 64-bit.
-    temp_buffer1 = _mm256_unpacklo_epi32(sse_buffer, _mm256_setzero_si256());
-    temp_buffer2 = _mm256_unpackhi_epi32(sse_buffer, _mm256_setzero_si256());
-    sse_buffer = _mm256_add_epi64(temp_buffer1, temp_buffer2);
-    regx_sum = _mm256_add_epi32(sum_buffer, regx_sum);
-    regx2_sum = _mm256_add_epi64(sse_buffer, regx2_sum);
+    let mut _rw256 = [regx2_sum, regx_sum, sse_buffer, temp_buffer1, temp_buffer2];
+    sse_sum_wd4_avx2_simd_2(sum_buffer, &mut _rw256);
+    [regx2_sum, regx_sum, sse_buffer, temp_buffer1, temp_buffer2] = _rw256;
     accumulate_sse_sum(regx_sum, regx2_sum, x_sum, x2_sum);
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn sse_sum_wd8_avx2_simd_1(
+    load_128bit: __m128i,
+    load_next_128bit: __m128i,
+    one: __m256i,
+    _rw256: &mut [__m256i; 5],
+) {
+    let [mut load_pixels, mut row_sse_buffer, mut row_sum_buffer, mut sse_buffer, mut sum_buffer] =
+        *_rw256;
+    load_pixels =
+        _mm256_insertf128_si256::<1>(_mm256_castsi128_si256(load_128bit), load_next_128bit);
+    row_sum_buffer = _mm256_madd_epi16(load_pixels, one);
+    row_sse_buffer = _mm256_madd_epi16(load_pixels, load_pixels);
+    sum_buffer = _mm256_add_epi32(row_sum_buffer, sum_buffer);
+    sse_buffer = _mm256_add_epi32(row_sse_buffer, sse_buffer);
+    *_rw256 = [
+        load_pixels,
+        row_sse_buffer,
+        row_sum_buffer,
+        sse_buffer,
+        sum_buffer,
+    ];
 }
 
 #[inline]
@@ -126,17 +207,18 @@ unsafe fn sse_sum_wd8_avx2(
     x_sum: *mut i32,
     x2_sum: *mut i64,
 ) {
-    let mut load_128bit: __m128i;
-    let mut load_next_128bit: __m128i;
-    let mut regx_sum: __m256i;
-    let mut regx2_sum: __m256i;
-    let mut load_pixels: __m256i;
-    let mut sum_buffer: __m256i;
-    let mut sse_buffer: __m256i;
-    let mut temp_buffer1: __m256i;
-    let mut temp_buffer2: __m256i;
-    let mut row_sum_buffer: __m256i;
-    let mut row_sse_buffer: __m256i;
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`data`, `x_sum`, `x2_sum`) are valid for the region and alignment accessed by `sse_sum_wd8_avx2`.
+    let mut load_128bit: __m128i = _mm_setzero_si128();
+    let mut load_next_128bit: __m128i = _mm_setzero_si128();
+    let mut regx_sum: __m256i = _mm256_setzero_si256();
+    let mut regx2_sum: __m256i = _mm256_setzero_si256();
+    let mut load_pixels: __m256i = _mm256_setzero_si256();
+    let mut sum_buffer: __m256i = _mm256_setzero_si256();
+    let mut sse_buffer: __m256i = _mm256_setzero_si256();
+    let mut temp_buffer1: __m256i = _mm256_setzero_si256();
+    let mut temp_buffer2: __m256i = _mm256_setzero_si256();
+    let mut row_sum_buffer: __m256i = _mm256_setzero_si256();
+    let mut row_sse_buffer: __m256i = _mm256_setzero_si256();
     let mut data_tmp: *const i16 = data;
     let mut one: __m256i = _mm256_set1_epi16(1);
     regx_sum = _mm256_setzero_si256();
@@ -147,19 +229,26 @@ unsafe fn sse_sum_wd8_avx2(
         // Load 2 rows at a time.
         load_128bit = _mm_loadu_si128(data_tmp as *const __m128i);
         load_next_128bit = _mm_loadu_si128(data_tmp.offset(stride as isize) as *const __m128i);
-        load_pixels =
-            _mm256_insertf128_si256::<1>(_mm256_castsi128_si256(load_128bit), load_next_128bit);
-        row_sum_buffer = _mm256_madd_epi16(load_pixels, one);
-        row_sse_buffer = _mm256_madd_epi16(load_pixels, load_pixels);
-        sum_buffer = _mm256_add_epi32(row_sum_buffer, sum_buffer);
-        sse_buffer = _mm256_add_epi32(row_sse_buffer, sse_buffer);
+        let mut _rw256 = [
+            load_pixels,
+            row_sse_buffer,
+            row_sum_buffer,
+            sse_buffer,
+            sum_buffer,
+        ];
+        sse_sum_wd8_avx2_simd_1(load_128bit, load_next_128bit, one, &mut _rw256);
+        [
+            load_pixels,
+            row_sse_buffer,
+            row_sum_buffer,
+            sse_buffer,
+            sum_buffer,
+        ] = _rw256;
         data_tmp = data_tmp.offset((2 * stride) as isize);
     }
-    temp_buffer1 = _mm256_unpacklo_epi32(sse_buffer, _mm256_setzero_si256());
-    temp_buffer2 = _mm256_unpackhi_epi32(sse_buffer, _mm256_setzero_si256());
-    sse_buffer = _mm256_add_epi64(temp_buffer1, temp_buffer2);
-    regx_sum = _mm256_add_epi32(sum_buffer, regx_sum);
-    regx2_sum = _mm256_add_epi64(sse_buffer, regx2_sum);
+    let mut _rw256 = [regx2_sum, regx_sum, sse_buffer, temp_buffer1, temp_buffer2];
+    sse_sum_wd4_avx2_simd_2(sum_buffer, &mut _rw256);
+    [regx2_sum, regx_sum, sse_buffer, temp_buffer1, temp_buffer2] = _rw256;
     accumulate_sse_sum(regx_sum, regx2_sum, x_sum, x2_sum);
 }
 
@@ -173,15 +262,16 @@ unsafe fn sse_sum_wd16_avx2(
     x2_sum: *mut i64,
     loop_count: i32,
 ) {
-    let mut regx_sum: __m256i;
-    let mut regx2_sum: __m256i;
-    let mut load_pixels: __m256i;
-    let mut sum_buffer: __m256i;
-    let mut sse_buffer: __m256i;
-    let mut temp_buffer1: __m256i;
-    let mut temp_buffer2: __m256i;
-    let mut row_sum_buffer: __m256i;
-    let mut row_sse_buffer: __m256i;
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`data`, `x_sum`, `x2_sum`) are valid for the region and alignment accessed by `sse_sum_wd16_avx2`.
+    let mut regx_sum: __m256i = _mm256_setzero_si256();
+    let mut regx2_sum: __m256i = _mm256_setzero_si256();
+    let mut load_pixels: __m256i = _mm256_setzero_si256();
+    let mut sum_buffer: __m256i = _mm256_setzero_si256();
+    let mut sse_buffer: __m256i = _mm256_setzero_si256();
+    let mut temp_buffer1: __m256i = _mm256_setzero_si256();
+    let mut temp_buffer2: __m256i = _mm256_setzero_si256();
+    let mut row_sum_buffer: __m256i = _mm256_setzero_si256();
+    let mut row_sse_buffer: __m256i = _mm256_setzero_si256();
     let mut data_tmp: *const i16 = data;
     let mut one: __m256i = _mm256_set1_epi16(1);
     regx_sum = _mm256_setzero_si256();
@@ -199,11 +289,9 @@ unsafe fn sse_sum_wd16_avx2(
             data_tmp = data_tmp.offset(stride as isize);
         }
     }
-    temp_buffer1 = _mm256_unpacklo_epi32(sse_buffer, _mm256_setzero_si256());
-    temp_buffer2 = _mm256_unpackhi_epi32(sse_buffer, _mm256_setzero_si256());
-    sse_buffer = _mm256_add_epi64(temp_buffer1, temp_buffer2);
-    regx_sum = _mm256_add_epi32(sum_buffer, regx_sum);
-    regx2_sum = _mm256_add_epi64(sse_buffer, regx2_sum);
+    let mut _rw256 = [regx2_sum, regx_sum, sse_buffer, temp_buffer1, temp_buffer2];
+    sse_sum_wd4_avx2_simd_2(sum_buffer, &mut _rw256);
+    [regx2_sum, regx_sum, sse_buffer, temp_buffer1, temp_buffer2] = _rw256;
     accumulate_sse_sum(regx_sum, regx2_sum, x_sum, x2_sum);
 }
 
@@ -216,6 +304,7 @@ pub unsafe extern "C-unwind" fn aom_get_blk_sse_sum_avx2(
     x_sum: *mut i32,
     x2_sum: *mut i64,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`data`, `x_sum`, `x2_sum`) are valid for the region and alignment accessed by `aom_get_blk_sse_sum_avx2`.
     *x_sum = 0;
     *x2_sum = 0;
     if bh & 3 == 0 {

@@ -78,6 +78,7 @@ unsafe fn cfl_luma_subsampling_420_lbd_avx2(
     width: i32,
     height: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`input`, `pred_buf_q3`) are valid for the region and alignment accessed by `cfl_luma_subsampling_420_lbd_avx2`.
     let _ = width; // Forever 32
     let twos: __m256i = _mm256_set1_epi8(2); // Thirty two twos
     let luma_stride: i32 = input_stride << 1;
@@ -107,6 +108,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_420_32x32_avx2(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_lbd_420_32x32_avx2`.
     cfl_luma_subsampling_420_lbd_avx2(cfl_type, input_stride, output_q3, 32, 32);
 }
 
@@ -116,6 +118,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_420_32x16_avx2(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_lbd_420_32x16_avx2`.
     cfl_luma_subsampling_420_lbd_avx2(cfl_type, input_stride, output_q3, 32, 16);
 }
 
@@ -125,6 +128,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_420_32x8_avx2(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_lbd_420_32x8_avx2`.
     cfl_luma_subsampling_420_lbd_avx2(cfl_type, input_stride, output_q3, 32, 8);
 }
 
@@ -132,6 +136,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_420_32x8_avx2(
 pub unsafe extern "C-unwind" fn cfl_get_luma_subsampling_420_lbd_avx2(
     tx_size: u8,
 ) -> cfl_subsample_lbd_fn {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and all invariants of `cfl_get_luma_subsampling_420_lbd_avx2` hold.
     let mut subfn_420: [cfl_subsample_lbd_fn; (TX_SIZES_ALL) as usize] = [
         Some(cfl_subsample_lbd_420_4x4_ssse3),
         Some(cfl_subsample_lbd_420_8x8_ssse3),
@@ -173,6 +178,7 @@ unsafe fn cfl_luma_subsampling_422_lbd_avx2(
     width: i32,
     height: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`input`, `pred_buf_q3`) are valid for the region and alignment accessed by `cfl_luma_subsampling_422_lbd_avx2`.
     let _ = width; // Forever 32
     let fours: __m256i = _mm256_set1_epi8(4); // Thirty two fours
     let mut row: *mut __m256i = pred_buf_q3 as *mut __m256i;
@@ -196,6 +202,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_422_32x32_avx2(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_lbd_422_32x32_avx2`.
     cfl_luma_subsampling_422_lbd_avx2(cfl_type, input_stride, output_q3, 32, 32);
 }
 
@@ -205,6 +212,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_422_32x16_avx2(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_lbd_422_32x16_avx2`.
     cfl_luma_subsampling_422_lbd_avx2(cfl_type, input_stride, output_q3, 32, 16);
 }
 
@@ -214,6 +222,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_422_32x8_avx2(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_lbd_422_32x8_avx2`.
     cfl_luma_subsampling_422_lbd_avx2(cfl_type, input_stride, output_q3, 32, 8);
 }
 
@@ -221,6 +230,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_422_32x8_avx2(
 pub unsafe extern "C-unwind" fn cfl_get_luma_subsampling_422_lbd_avx2(
     tx_size: u8,
 ) -> cfl_subsample_lbd_fn {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and all invariants of `cfl_get_luma_subsampling_422_lbd_avx2` hold.
     let mut subfn_422: [cfl_subsample_lbd_fn; (TX_SIZES_ALL) as usize] = [
         Some(cfl_subsample_lbd_422_4x4_ssse3),
         Some(cfl_subsample_lbd_422_8x8_ssse3),
@@ -255,6 +265,21 @@ pub unsafe extern "C-unwind" fn cfl_get_luma_subsampling_422_lbd_avx2(
 // stay inside the CfL prediction buffer.
 #[inline]
 #[target_feature(enable = "avx2")]
+fn cfl_luma_subsampling_444_lbd_avx2_simd_1(
+    top_out: &mut __m256i,
+    zeros: __m256i,
+    row_lo_out: &mut __m256i,
+) {
+    let mut top: __m256i = *top_out;
+    top = _mm256_permute4x64_epi64::<{ ((3) << 6) | ((1) << 4) | ((2) << 2) | (0) }>(top);
+    let mut row_lo: __m256i = _mm256_unpacklo_epi8(top, zeros);
+    row_lo = _mm256_slli_epi16::<{ 3 }>(row_lo);
+    *top_out = top;
+    *row_lo_out = row_lo;
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
 unsafe fn cfl_luma_subsampling_444_lbd_avx2(
     mut input: *const u8,
     input_stride: i32,
@@ -262,6 +287,7 @@ unsafe fn cfl_luma_subsampling_444_lbd_avx2(
     width: i32,
     height: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`input`, `pred_buf_q3`) are valid for the region and alignment accessed by `cfl_luma_subsampling_444_lbd_avx2`.
     let _ = width; // Forever 32
     let mut row: *mut __m256i = pred_buf_q3 as *mut __m256i;
     let mut row_end: *const __m256i =
@@ -269,9 +295,8 @@ unsafe fn cfl_luma_subsampling_444_lbd_avx2(
     let zeros: __m256i = _mm256_setzero_si256();
     loop {
         let mut top: __m256i = _mm256_loadu_si256(input as *mut __m256i as *const __m256i);
-        top = _mm256_permute4x64_epi64::<{ ((3) << 6) | ((1) << 4) | ((2) << 2) | (0) }>(top);
-        let mut row_lo: __m256i = _mm256_unpacklo_epi8(top, zeros);
-        row_lo = _mm256_slli_epi16::<{ 3 }>(row_lo);
+        let mut row_lo: __m256i = _mm256_setzero_si256();
+        cfl_luma_subsampling_444_lbd_avx2_simd_1(&mut top, zeros, &mut row_lo);
         let mut row_hi: __m256i = _mm256_unpackhi_epi8(top, zeros);
         row_hi = _mm256_slli_epi16::<{ 3 }>(row_hi);
         _mm256_storeu_si256(row, row_lo);
@@ -290,6 +315,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_444_32x32_avx2(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_lbd_444_32x32_avx2`.
     cfl_luma_subsampling_444_lbd_avx2(cfl_type, input_stride, output_q3, 32, 32);
 }
 
@@ -299,6 +325,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_444_32x16_avx2(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_lbd_444_32x16_avx2`.
     cfl_luma_subsampling_444_lbd_avx2(cfl_type, input_stride, output_q3, 32, 16);
 }
 
@@ -308,6 +335,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_444_32x8_avx2(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_lbd_444_32x8_avx2`.
     cfl_luma_subsampling_444_lbd_avx2(cfl_type, input_stride, output_q3, 32, 8);
 }
 
@@ -315,6 +343,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_444_32x8_avx2(
 pub unsafe extern "C-unwind" fn cfl_get_luma_subsampling_444_lbd_avx2(
     tx_size: u8,
 ) -> cfl_subsample_lbd_fn {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and all invariants of `cfl_get_luma_subsampling_444_lbd_avx2` hold.
     let mut subfn_444: [cfl_subsample_lbd_fn; (TX_SIZES_ALL) as usize] = [
         Some(cfl_subsample_lbd_444_4x4_ssse3),
         Some(cfl_subsample_lbd_444_8x8_ssse3),
@@ -351,6 +380,17 @@ pub unsafe extern "C-unwind" fn cfl_get_luma_subsampling_444_lbd_avx2(
 // Note: For 4:2:0 luma subsampling, the width will never be greater than 16.
 #[inline]
 #[target_feature(enable = "avx2")]
+fn cfl_luma_subsampling_420_hbd_avx2_simd_1(_in256: [__m256i; 3], hsum_out: &mut __m256i) {
+    let [bot_1, sum, top_1] = _in256;
+    let mut sum_1: __m256i = _mm256_add_epi16(top_1, bot_1);
+    let mut hsum: __m256i = _mm256_hadd_epi16(sum, sum_1);
+    hsum = _mm256_permute4x64_epi64::<{ ((3) << 6) | ((1) << 4) | ((2) << 2) | (0) }>(hsum);
+    hsum = _mm256_add_epi16(hsum, hsum);
+    *hsum_out = hsum;
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
 unsafe fn cfl_luma_subsampling_420_hbd_avx2(
     mut input: *const u16,
     input_stride: i32,
@@ -358,6 +398,7 @@ unsafe fn cfl_luma_subsampling_420_hbd_avx2(
     width: i32,
     height: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`input`, `pred_buf_q3`) are valid for the region and alignment accessed by `cfl_luma_subsampling_420_hbd_avx2`.
     let _ = width; // Forever 32
     let luma_stride: i32 = input_stride << 1;
     let mut row: *mut __m256i = pred_buf_q3 as *mut __m256i;
@@ -374,10 +415,8 @@ unsafe fn cfl_luma_subsampling_420_hbd_avx2(
         let mut bot_1: __m256i = _mm256_loadu_si256(
             input.offset(16).offset(input_stride as isize) as *mut __m256i as *const __m256i
         );
-        let mut sum_1: __m256i = _mm256_add_epi16(top_1, bot_1);
-        let mut hsum: __m256i = _mm256_hadd_epi16(sum, sum_1);
-        hsum = _mm256_permute4x64_epi64::<{ ((3) << 6) | ((1) << 4) | ((2) << 2) | (0) }>(hsum);
-        hsum = _mm256_add_epi16(hsum, hsum);
+        let mut hsum: __m256i = _mm256_setzero_si256();
+        cfl_luma_subsampling_420_hbd_avx2_simd_1([bot_1, sum, top_1], &mut hsum);
         _mm256_storeu_si256(row, hsum);
         input = input.offset(luma_stride as isize);
         row = row.offset(CFL_BUF_LINE_I256 as isize);
@@ -393,6 +432,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_420_32x32_avx2(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_hbd_420_32x32_avx2`.
     cfl_luma_subsampling_420_hbd_avx2(cfl_type, input_stride, output_q3, 32, 32);
 }
 
@@ -402,6 +442,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_420_32x16_avx2(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_hbd_420_32x16_avx2`.
     cfl_luma_subsampling_420_hbd_avx2(cfl_type, input_stride, output_q3, 32, 16);
 }
 
@@ -411,6 +452,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_420_32x8_avx2(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_hbd_420_32x8_avx2`.
     cfl_luma_subsampling_420_hbd_avx2(cfl_type, input_stride, output_q3, 32, 8);
 }
 
@@ -418,6 +460,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_420_32x8_avx2(
 pub unsafe extern "C-unwind" fn cfl_get_luma_subsampling_420_hbd_avx2(
     tx_size: u8,
 ) -> cfl_subsample_hbd_fn {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and all invariants of `cfl_get_luma_subsampling_420_hbd_avx2` hold.
     let mut subfn_420: [cfl_subsample_hbd_fn; (TX_SIZES_ALL) as usize] = [
         Some(cfl_subsample_hbd_420_4x4_ssse3),
         Some(cfl_subsample_hbd_420_8x8_ssse3),
@@ -453,6 +496,15 @@ pub unsafe extern "C-unwind" fn cfl_get_luma_subsampling_420_hbd_avx2(
 //
 #[inline]
 #[target_feature(enable = "avx2")]
+fn cfl_luma_subsampling_422_hbd_avx2_simd_1(top: __m256i, top_1: __m256i, hsum_out: &mut __m256i) {
+    let mut hsum: __m256i = _mm256_hadd_epi16(top, top_1);
+    hsum = _mm256_permute4x64_epi64::<{ ((3) << 6) | ((1) << 4) | ((2) << 2) | (0) }>(hsum);
+    hsum = _mm256_slli_epi16::<{ 2 }>(hsum);
+    *hsum_out = hsum;
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
 unsafe fn cfl_luma_subsampling_422_hbd_avx2(
     mut input: *const u16,
     input_stride: i32,
@@ -460,6 +512,7 @@ unsafe fn cfl_luma_subsampling_422_hbd_avx2(
     width: i32,
     height: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`input`, `pred_buf_q3`) are valid for the region and alignment accessed by `cfl_luma_subsampling_422_hbd_avx2`.
     let _ = width; // Forever 32
     let mut row: *mut __m256i = pred_buf_q3 as *mut __m256i;
     let mut row_end: *const __m256i =
@@ -468,9 +521,8 @@ unsafe fn cfl_luma_subsampling_422_hbd_avx2(
         let mut top: __m256i = _mm256_loadu_si256(input as *mut __m256i as *const __m256i);
         let mut top_1: __m256i =
             _mm256_loadu_si256(input.offset(16) as *mut __m256i as *const __m256i);
-        let mut hsum: __m256i = _mm256_hadd_epi16(top, top_1);
-        hsum = _mm256_permute4x64_epi64::<{ ((3) << 6) | ((1) << 4) | ((2) << 2) | (0) }>(hsum);
-        hsum = _mm256_slli_epi16::<{ 2 }>(hsum);
+        let mut hsum: __m256i = _mm256_setzero_si256();
+        cfl_luma_subsampling_422_hbd_avx2_simd_1(top, top_1, &mut hsum);
         _mm256_storeu_si256(row, hsum);
         input = input.offset(input_stride as isize);
         row = row.offset(CFL_BUF_LINE_I256 as isize);
@@ -486,6 +538,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_422_32x32_avx2(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_hbd_422_32x32_avx2`.
     cfl_luma_subsampling_422_hbd_avx2(cfl_type, input_stride, output_q3, 32, 32);
 }
 
@@ -495,6 +548,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_422_32x16_avx2(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_hbd_422_32x16_avx2`.
     cfl_luma_subsampling_422_hbd_avx2(cfl_type, input_stride, output_q3, 32, 16);
 }
 
@@ -504,6 +558,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_422_32x8_avx2(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_hbd_422_32x8_avx2`.
     cfl_luma_subsampling_422_hbd_avx2(cfl_type, input_stride, output_q3, 32, 8);
 }
 
@@ -511,6 +566,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_422_32x8_avx2(
 pub unsafe extern "C-unwind" fn cfl_get_luma_subsampling_422_hbd_avx2(
     tx_size: u8,
 ) -> cfl_subsample_hbd_fn {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and all invariants of `cfl_get_luma_subsampling_422_hbd_avx2` hold.
     let mut subfn_422: [cfl_subsample_hbd_fn; (TX_SIZES_ALL) as usize] = [
         Some(cfl_subsample_hbd_422_4x4_ssse3),
         Some(cfl_subsample_hbd_422_8x8_ssse3),
@@ -544,6 +600,7 @@ unsafe fn cfl_luma_subsampling_444_hbd_avx2(
     width: i32,
     height: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`input`, `pred_buf_q3`) are valid for the region and alignment accessed by `cfl_luma_subsampling_444_hbd_avx2`.
     let _ = width; // Forever 32
     let mut row: *mut __m256i = pred_buf_q3 as *mut __m256i;
     let mut row_end: *const __m256i =
@@ -568,6 +625,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_444_32x32_avx2(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_hbd_444_32x32_avx2`.
     cfl_luma_subsampling_444_hbd_avx2(cfl_type, input_stride, output_q3, 32, 32);
 }
 
@@ -577,6 +635,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_444_32x16_avx2(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_hbd_444_32x16_avx2`.
     cfl_luma_subsampling_444_hbd_avx2(cfl_type, input_stride, output_q3, 32, 16);
 }
 
@@ -586,6 +645,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_444_32x8_avx2(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_hbd_444_32x8_avx2`.
     cfl_luma_subsampling_444_hbd_avx2(cfl_type, input_stride, output_q3, 32, 8);
 }
 
@@ -593,6 +653,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_444_32x8_avx2(
 pub unsafe extern "C-unwind" fn cfl_get_luma_subsampling_444_hbd_avx2(
     tx_size: u8,
 ) -> cfl_subsample_hbd_fn {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and all invariants of `cfl_get_luma_subsampling_444_hbd_avx2` hold.
     let mut subfn_444: [cfl_subsample_hbd_fn; (TX_SIZES_ALL) as usize] = [
         Some(cfl_subsample_hbd_444_4x4_ssse3),
         Some(cfl_subsample_hbd_444_8x8_ssse3),
@@ -619,17 +680,36 @@ pub unsafe extern "C-unwind" fn cfl_get_luma_subsampling_444_hbd_avx2(
 
 #[inline]
 #[target_feature(enable = "avx2")]
+fn predict_unclipped_simd_1(_in256: [__m256i; 3], scaled_luma_q0_out: &mut __m256i) {
+    let [ac_q3, alpha_q12, alpha_sign] = _in256;
+    let mut ac_sign: __m256i = _mm256_sign_epi16(alpha_sign, ac_q3);
+    let mut scaled_luma_q0: __m256i = _mm256_mulhrs_epi16(_mm256_abs_epi16(ac_q3), alpha_q12);
+    scaled_luma_q0 = _mm256_sign_epi16(scaled_luma_q0, ac_sign);
+    *scaled_luma_q0_out = scaled_luma_q0;
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
 unsafe fn predict_unclipped(
     input: *const __m256i,
     alpha_q12: __m256i,
     alpha_sign: __m256i,
     dc_q0: __m256i,
 ) -> __m256i {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`input`) are valid for the region and alignment accessed by `predict_unclipped`.
     let mut ac_q3: __m256i = _mm256_loadu_si256(input);
-    let mut ac_sign: __m256i = _mm256_sign_epi16(alpha_sign, ac_q3);
-    let mut scaled_luma_q0: __m256i = _mm256_mulhrs_epi16(_mm256_abs_epi16(ac_q3), alpha_q12);
-    scaled_luma_q0 = _mm256_sign_epi16(scaled_luma_q0, ac_sign);
+    let mut scaled_luma_q0: __m256i = _mm256_setzero_si256();
+    predict_unclipped_simd_1([ac_q3, alpha_q12, alpha_sign], &mut scaled_luma_q0);
     return _mm256_add_epi16(scaled_luma_q0, dc_q0);
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn cfl_predict_lbd_avx2_simd_1(next: __m256i, res_out: &mut __m256i) {
+    let mut res: __m256i = *res_out;
+    res = _mm256_packus_epi16(res, next);
+    res = _mm256_permute4x64_epi64::<{ ((3) << 6) | ((1) << 4) | ((2) << 2) | (0) }>(res);
+    *res_out = res;
 }
 
 #[inline]
@@ -642,6 +722,7 @@ pub unsafe extern "C-unwind" fn cfl_predict_lbd_avx2(
     width: i32,
     height: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`pred_buf_q3`, `dst`) are valid for the region and alignment accessed by `cfl_predict_lbd_avx2`.
     let _ = width;
     let alpha_sign: __m256i = _mm256_set1_epi16(alpha_q3 as i16);
     let alpha_q12: __m256i = _mm256_slli_epi16::<{ 9 }>(_mm256_abs_epi16(alpha_sign));
@@ -658,8 +739,7 @@ pub unsafe extern "C-unwind" fn cfl_predict_lbd_avx2(
             alpha_sign,
             dc_q0,
         );
-        res = _mm256_packus_epi16(res, next);
-        res = _mm256_permute4x64_epi64::<{ ((3) << 6) | ((1) << 4) | ((2) << 2) | (0) }>(res);
+        cfl_predict_lbd_avx2_simd_1(next, &mut res);
         _mm256_storeu_si256(dst as *mut __m256i, res);
         dst = dst.offset(dst_stride as isize);
         row = row.offset(CFL_BUF_LINE_I256 as isize);
@@ -676,6 +756,7 @@ pub unsafe extern "C-unwind" fn cfl_predict_lbd_32x8_avx2(
     dst_stride: i32,
     alpha_q3: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`pred_buf_q3`, `dst`) are valid for the region and alignment accessed by `cfl_predict_lbd_32x8_avx2`.
     cfl_predict_lbd_avx2(pred_buf_q3, dst, dst_stride, alpha_q3, 32, 8);
 }
 
@@ -686,6 +767,7 @@ pub unsafe extern "C-unwind" fn cfl_predict_lbd_32x16_avx2(
     dst_stride: i32,
     alpha_q3: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`pred_buf_q3`, `dst`) are valid for the region and alignment accessed by `cfl_predict_lbd_32x16_avx2`.
     cfl_predict_lbd_avx2(pred_buf_q3, dst, dst_stride, alpha_q3, 32, 16);
 }
 
@@ -696,11 +778,13 @@ pub unsafe extern "C-unwind" fn cfl_predict_lbd_32x32_avx2(
     dst_stride: i32,
     alpha_q3: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`pred_buf_q3`, `dst`) are valid for the region and alignment accessed by `cfl_predict_lbd_32x32_avx2`.
     cfl_predict_lbd_avx2(pred_buf_q3, dst, dst_stride, alpha_q3, 32, 32);
 }
 
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn cfl_get_predict_lbd_fn_avx2(tx_size: u8) -> cfl_predict_lbd_fn {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and all invariants of `cfl_get_predict_lbd_fn_avx2` hold.
     let mut pred: [cfl_predict_lbd_fn; (TX_SIZES_ALL) as usize] = [
         Some(cfl_predict_lbd_4x4_ssse3),
         Some(cfl_predict_lbd_8x8_ssse3),
@@ -748,7 +832,7 @@ pub unsafe extern "C-unwind" fn cfl_get_predict_lbd_fn_avx2(tx_size: u8) -> cfl_
 
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn highbd_max_epi16(bd: i32) -> __m256i {
+fn highbd_max_epi16(bd: i32) -> __m256i {
     let neg_one: __m256i = _mm256_set1_epi16(-1);
     // (1 << bd) - 1 => -(-1 << bd) -1 => -1 - (-1 << bd) => -1 ^ (-1 << bd)
     return _mm256_xor_si256(_mm256_sll_epi16(neg_one, _mm_cvtsi32_si128(bd)), neg_one);
@@ -756,7 +840,7 @@ unsafe fn highbd_max_epi16(bd: i32) -> __m256i {
 
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn highbd_clamp_epi16(u: __m256i, zero: __m256i, max: __m256i) -> __m256i {
+fn highbd_clamp_epi16(u: __m256i, zero: __m256i, max: __m256i) -> __m256i {
     return _mm256_max_epi16(_mm256_min_epi16(u, max), zero);
 }
 
@@ -771,6 +855,7 @@ pub unsafe extern "C-unwind" fn cfl_predict_hbd_avx2(
     width: i32,
     height: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`pred_buf_q3`, `dst`) are valid for the region and alignment accessed by `cfl_predict_hbd_avx2`.
     // Use SSSE3 version for smaller widths
     debug_assert!(width == 16 || width == 32);
     let alpha_sign: __m256i = _mm256_set1_epi16(alpha_q3 as i16);
@@ -814,6 +899,7 @@ pub unsafe extern "C-unwind" fn cfl_predict_hbd_16x4_avx2(
     alpha_q3: i32,
     bd: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`pred_buf_q3`, `dst`) are valid for the region and alignment accessed by `cfl_predict_hbd_16x4_avx2`.
     cfl_predict_hbd_avx2(pred_buf_q3, dst, dst_stride, alpha_q3, bd, 16, 4);
 }
 
@@ -825,6 +911,7 @@ pub unsafe extern "C-unwind" fn cfl_predict_hbd_16x8_avx2(
     alpha_q3: i32,
     bd: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`pred_buf_q3`, `dst`) are valid for the region and alignment accessed by `cfl_predict_hbd_16x8_avx2`.
     cfl_predict_hbd_avx2(pred_buf_q3, dst, dst_stride, alpha_q3, bd, 16, 8);
 }
 
@@ -836,6 +923,7 @@ pub unsafe extern "C-unwind" fn cfl_predict_hbd_16x16_avx2(
     alpha_q3: i32,
     bd: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`pred_buf_q3`, `dst`) are valid for the region and alignment accessed by `cfl_predict_hbd_16x16_avx2`.
     cfl_predict_hbd_avx2(pred_buf_q3, dst, dst_stride, alpha_q3, bd, 16, 16);
 }
 
@@ -847,6 +935,7 @@ pub unsafe extern "C-unwind" fn cfl_predict_hbd_16x32_avx2(
     alpha_q3: i32,
     bd: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`pred_buf_q3`, `dst`) are valid for the region and alignment accessed by `cfl_predict_hbd_16x32_avx2`.
     cfl_predict_hbd_avx2(pred_buf_q3, dst, dst_stride, alpha_q3, bd, 16, 32);
 }
 
@@ -858,6 +947,7 @@ pub unsafe extern "C-unwind" fn cfl_predict_hbd_32x8_avx2(
     alpha_q3: i32,
     bd: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`pred_buf_q3`, `dst`) are valid for the region and alignment accessed by `cfl_predict_hbd_32x8_avx2`.
     cfl_predict_hbd_avx2(pred_buf_q3, dst, dst_stride, alpha_q3, bd, 32, 8);
 }
 
@@ -869,6 +959,7 @@ pub unsafe extern "C-unwind" fn cfl_predict_hbd_32x16_avx2(
     alpha_q3: i32,
     bd: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`pred_buf_q3`, `dst`) are valid for the region and alignment accessed by `cfl_predict_hbd_32x16_avx2`.
     cfl_predict_hbd_avx2(pred_buf_q3, dst, dst_stride, alpha_q3, bd, 32, 16);
 }
 
@@ -880,11 +971,13 @@ pub unsafe extern "C-unwind" fn cfl_predict_hbd_32x32_avx2(
     alpha_q3: i32,
     bd: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`pred_buf_q3`, `dst`) are valid for the region and alignment accessed by `cfl_predict_hbd_32x32_avx2`.
     cfl_predict_hbd_avx2(pred_buf_q3, dst, dst_stride, alpha_q3, bd, 32, 32);
 }
 
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn cfl_get_predict_hbd_fn_avx2(tx_size: u8) -> cfl_predict_hbd_fn {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and all invariants of `cfl_get_predict_hbd_fn_avx2` hold.
     let mut pred: [cfl_predict_hbd_fn; (TX_SIZES_ALL) as usize] = [
         Some(cfl_predict_hbd_4x4_ssse3),
         Some(cfl_predict_hbd_8x8_ssse3),
@@ -934,7 +1027,7 @@ pub unsafe extern "C-unwind" fn cfl_get_predict_hbd_fn_avx2(tx_size: u8) -> cfl_
 // lanes in a.
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn fill_sum_epi32(mut a: __m256i) -> __m256i {
+fn fill_sum_epi32(mut a: __m256i) -> __m256i {
     // Given that a == [A, B, C, D, E, F, G, H]
     a = _mm256_hadd_epi32(a, a);
     // Given that A' == A + B, C' == C + D, E' == E + F, G' == G + H
@@ -951,11 +1044,52 @@ unsafe fn fill_sum_epi32(mut a: __m256i) -> __m256i {
 // a == [A''', A''', A''', A''', A''', A''', A''', A''']
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn _mm256_addl_epi16(a: __m256i) -> __m256i {
+fn _mm256_addl_epi16(a: __m256i) -> __m256i {
     return _mm256_add_epi32(
         _mm256_unpacklo_epi16(a, _mm256_setzero_si256()),
         _mm256_unpackhi_epi16(a, _mm256_setzero_si256()),
     );
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn subtract_average_avx2_simd_1(
+    width: i32,
+    step_out: &mut i32,
+    sum_out: &mut __m256i,
+    sum2_out: &mut __m256i,
+) {
+    // To maximize usage of the AVX2 registers, we sum two rows per loop
+    // iteration
+    let step: i32 = 2 * CFL_BUF_LINE_I256;
+    let mut sum: __m256i = _mm256_setzero_si256();
+    // For width 32, we use a second sum accumulator to reduce accumulator
+    // dependencies in the loop.
+    let mut sum2: __m256i = _mm256_setzero_si256();
+    if width == 32 {
+        sum2 = _mm256_setzero_si256();
+    }
+    *step_out = step;
+    *sum_out = sum;
+    *sum2_out = sum2;
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn subtract_average_avx2_simd_2(
+    sum_out: &mut __m256i,
+    sum2: __m256i,
+    width: i32,
+    fill_out: &mut __m256i,
+) {
+    let mut sum: __m256i = *sum_out;
+    // Combine both sum accumulators
+    if width == 32 {
+        sum = _mm256_add_epi32(sum, sum2);
+    }
+    let mut fill: __m256i = fill_sum_epi32(sum);
+    *sum_out = sum;
+    *fill_out = fill;
 }
 
 #[inline]
@@ -968,20 +1102,15 @@ unsafe fn subtract_average_avx2(
     round_offset: i32,
     num_pel_log2: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src_ptr`, `dst_ptr`) are valid for the region and alignment accessed by `subtract_average_avx2`.
     // Use SSE2 version for smaller widths
     debug_assert!(width == 16 || width == 32);
     let mut src: *const __m256i = src_ptr as *mut __m256i as *const __m256i;
     let mut end: *const __m256i = src.offset((height * CFL_BUF_LINE_I256) as isize);
-    // To maximize usage of the AVX2 registers, we sum two rows per loop
-    // iteration
-    let step: i32 = 2 * CFL_BUF_LINE_I256;
+    let mut step: i32 = 0;
     let mut sum: __m256i = _mm256_setzero_si256();
-    // For width 32, we use a second sum accumulator to reduce accumulator
-    // dependencies in the loop.
-    let mut sum2: __m256i = core::mem::zeroed();
-    if width == 32 {
-        sum2 = _mm256_setzero_si256();
-    }
+    let mut sum2: __m256i = _mm256_setzero_si256();
+    subtract_average_avx2_simd_1(width, &mut step, &mut sum, &mut sum2);
     loop {
         // Add top row to the bottom row
         let mut l0: __m256i = _mm256_add_epi16(
@@ -1003,11 +1132,8 @@ unsafe fn subtract_average_avx2(
             break;
         }
     }
-    // Combine both sum accumulators
-    if width == 32 {
-        sum = _mm256_add_epi32(sum, sum2);
-    }
-    let mut fill: __m256i = fill_sum_epi32(sum);
+    let mut fill: __m256i = _mm256_setzero_si256();
+    subtract_average_avx2_simd_2(&mut sum, sum2, width, &mut fill);
     let mut avg_epi16: __m256i = _mm256_srl_epi32(
         _mm256_add_epi32(fill, _mm256_set1_epi32(round_offset)),
         _mm_cvtsi32_si128(num_pel_log2),
@@ -1035,36 +1161,43 @@ unsafe fn subtract_average_avx2(
 // Declare wrappers for AVX2 sizes
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn cfl_subtract_average_16x4_avx2(src: *const u16, dst: *mut i16) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`, `dst`) are valid for the region and alignment accessed by `cfl_subtract_average_16x4_avx2`.
     subtract_average_avx2(src, dst, 16, 4, 32, 6);
 }
 
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn cfl_subtract_average_16x8_avx2(src: *const u16, dst: *mut i16) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`, `dst`) are valid for the region and alignment accessed by `cfl_subtract_average_16x8_avx2`.
     subtract_average_avx2(src, dst, 16, 8, 64, 7);
 }
 
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn cfl_subtract_average_16x16_avx2(src: *const u16, dst: *mut i16) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`, `dst`) are valid for the region and alignment accessed by `cfl_subtract_average_16x16_avx2`.
     subtract_average_avx2(src, dst, 16, 16, 128, 8);
 }
 
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn cfl_subtract_average_16x32_avx2(src: *const u16, dst: *mut i16) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`, `dst`) are valid for the region and alignment accessed by `cfl_subtract_average_16x32_avx2`.
     subtract_average_avx2(src, dst, 16, 32, 256, 9);
 }
 
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn cfl_subtract_average_32x8_avx2(src: *const u16, dst: *mut i16) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`, `dst`) are valid for the region and alignment accessed by `cfl_subtract_average_32x8_avx2`.
     subtract_average_avx2(src, dst, 32, 8, 128, 8);
 }
 
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn cfl_subtract_average_32x16_avx2(src: *const u16, dst: *mut i16) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`, `dst`) are valid for the region and alignment accessed by `cfl_subtract_average_32x16_avx2`.
     subtract_average_avx2(src, dst, 32, 16, 256, 9);
 }
 
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn cfl_subtract_average_32x32_avx2(src: *const u16, dst: *mut i16) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`, `dst`) are valid for the region and alignment accessed by `cfl_subtract_average_32x32_avx2`.
     subtract_average_avx2(src, dst, 32, 32, 512, 10);
 }
 
@@ -1074,6 +1207,7 @@ pub unsafe extern "C-unwind" fn cfl_subtract_average_32x32_avx2(src: *const u16,
 pub unsafe extern "C-unwind" fn cfl_get_subtract_average_fn_avx2(
     tx_size: u8,
 ) -> cfl_subtract_average_fn {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and all invariants of `cfl_get_subtract_average_fn_avx2` hold.
     let mut sub_avg: [cfl_subtract_average_fn; (TX_SIZES_ALL) as usize] = [
         Some(cfl_subtract_average_4x4_sse2),
         Some(cfl_subtract_average_8x8_sse2),

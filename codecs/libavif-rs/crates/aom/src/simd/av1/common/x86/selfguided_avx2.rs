@@ -56,6 +56,7 @@ use core::arch::x86_64::*;
 #[inline]
 #[target_feature(enable = "avx2")]
 unsafe fn yy256_load_extend_8_32(p: *const core::ffi::c_void) -> __m256i {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`p`) are valid for the region and alignment accessed by `yy256_load_extend_8_32`.
     return _mm256_cvtepu8_epi32(xx_loadl_64(p));
 }
 
@@ -64,6 +65,7 @@ unsafe fn yy256_load_extend_8_32(p: *const core::ffi::c_void) -> __m256i {
 #[inline]
 #[target_feature(enable = "avx2")]
 unsafe fn yy256_load_extend_16_32(p: *const core::ffi::c_void) -> __m256i {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`p`) are valid for the region and alignment accessed by `yy256_load_extend_16_32`.
     return _mm256_cvtepu16_epi32(xx_loadu_128(p));
 }
 
@@ -87,7 +89,7 @@ unsafe fn yy256_load_extend_16_32(p: *const core::ffi::c_void) -> __m256i {
 // ret = [a->h a->g a->f a->e][a->d a->c a->b a]
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn scan_32(x: __m256i) -> __m256i {
+fn scan_32(x: __m256i) -> __m256i {
     let x01: __m256i = _mm256_slli_si256::<4>(x);
     let x02: __m256i = _mm256_add_epi32(x, x01);
     let x03: __m256i = _mm256_slli_si256::<8>(x02);
@@ -111,6 +113,7 @@ unsafe fn memset_zero_avx(
     zero: *const __m256i,
     count: usize,
 ) -> *mut core::ffi::c_void {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dest`, `zero`) are valid for the region and alignment accessed by `memset_zero_avx`.
     let mut i: u32 = 0;
     {
         i = 0;
@@ -139,6 +142,36 @@ unsafe fn memset_zero_avx(
 
 #[inline]
 #[target_feature(enable = "avx2")]
+fn integral_images_simd_1(_in256: [__m256i; 5], row1_out: &mut __m256i, row2_out: &mut __m256i) {
+    let [above1, above2, ldiff1, ldiff2, x1] = _in256;
+    let x2: __m256i = _mm256_madd_epi16(x1, x1);
+    let sc1: __m256i = scan_32(x1);
+    let sc2: __m256i = scan_32(x2);
+    let row1: __m256i = _mm256_add_epi32(_mm256_add_epi32(sc1, above1), ldiff1);
+    let row2: __m256i = _mm256_add_epi32(_mm256_add_epi32(sc2, above2), ldiff2);
+    *row1_out = row1;
+    *row2_out = row2;
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn integral_images_simd_2(
+    ldiff1_out: &mut __m256i,
+    ldiff2_out: &mut __m256i,
+    _in256: [__m256i; 4],
+) {
+    let mut ldiff1: __m256i = *ldiff1_out;
+    let mut ldiff2: __m256i = *ldiff2_out;
+    let [above1, above2, row1, row2] = _in256;
+    // Calculate the new H - D.
+    ldiff1 = _mm256_set1_epi32(_mm256_extract_epi32::<7>(_mm256_sub_epi32(row1, above1)));
+    ldiff2 = _mm256_set1_epi32(_mm256_extract_epi32::<7>(_mm256_sub_epi32(row2, above2)));
+    *ldiff1_out = ldiff1;
+    *ldiff2_out = ldiff2;
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
 unsafe fn integral_images(
     src: *const u8,
     src_stride: i32,
@@ -148,6 +181,7 @@ unsafe fn integral_images(
     B: *mut i32,
     buf_stride: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`, `A`, `B`) are valid for the region and alignment accessed by `integral_images`.
     let zero: __m256i = _mm256_setzero_si256();
     // Write out the zero top row
     memset_zero_avx(A, &raw const zero, (width + 8) as usize);
@@ -172,11 +206,9 @@ unsafe fn integral_images(
             let x1: __m256i =
                 yy256_load_extend_8_32(src.offset(j as isize).offset((i * src_stride) as isize)
                     as *const core::ffi::c_void);
-            let x2: __m256i = _mm256_madd_epi16(x1, x1);
-            let sc1: __m256i = scan_32(x1);
-            let sc2: __m256i = scan_32(x2);
-            let row1: __m256i = _mm256_add_epi32(_mm256_add_epi32(sc1, above1), ldiff1);
-            let row2: __m256i = _mm256_add_epi32(_mm256_add_epi32(sc2, above2), ldiff2);
+            let mut row1: __m256i = _mm256_setzero_si256();
+            let mut row2: __m256i = _mm256_setzero_si256();
+            integral_images_simd_1([above1, above2, ldiff1, ldiff2, x1], &mut row1, &mut row2);
             yy_store_256(
                 B.offset(ABj as isize)
                     .offset(((i + 1) * buf_stride) as isize)
@@ -189,9 +221,7 @@ unsafe fn integral_images(
                     as *mut core::ffi::c_void,
                 row2,
             );
-            // Calculate the new H - D.
-            ldiff1 = _mm256_set1_epi32(_mm256_extract_epi32::<7>(_mm256_sub_epi32(row1, above1)));
-            ldiff2 = _mm256_set1_epi32(_mm256_extract_epi32::<7>(_mm256_sub_epi32(row2, above2)));
+            integral_images_simd_2(&mut ldiff1, &mut ldiff2, [above1, above2, row1, row2]);
         }
     }
 }
@@ -210,6 +240,7 @@ unsafe fn integral_images_highbd(
     B: *mut i32,
     buf_stride: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`, `A`, `B`) are valid for the region and alignment accessed by `integral_images_highbd`.
     let zero: __m256i = _mm256_setzero_si256();
     // Write out the zero top row
     memset_zero_avx(A, &raw const zero, (width + 8) as usize);
@@ -234,11 +265,9 @@ unsafe fn integral_images_highbd(
             let x1: __m256i =
                 yy256_load_extend_16_32(src.offset(j as isize).offset((i * src_stride) as isize)
                     as *const core::ffi::c_void);
-            let x2: __m256i = _mm256_madd_epi16(x1, x1);
-            let sc1: __m256i = scan_32(x1);
-            let sc2: __m256i = scan_32(x2);
-            let row1: __m256i = _mm256_add_epi32(_mm256_add_epi32(sc1, above1), ldiff1);
-            let row2: __m256i = _mm256_add_epi32(_mm256_add_epi32(sc2, above2), ldiff2);
+            let mut row1: __m256i = _mm256_setzero_si256();
+            let mut row2: __m256i = _mm256_setzero_si256();
+            integral_images_simd_1([above1, above2, ldiff1, ldiff2, x1], &mut row1, &mut row2);
             yy_store_256(
                 B.offset(ABj as isize)
                     .offset(((i + 1) * buf_stride) as isize)
@@ -251,9 +280,7 @@ unsafe fn integral_images_highbd(
                     as *mut core::ffi::c_void,
                 row2,
             );
-            // Calculate the new H - D.
-            ldiff1 = _mm256_set1_epi32(_mm256_extract_epi32::<7>(_mm256_sub_epi32(row1, above1)));
-            ldiff2 = _mm256_set1_epi32(_mm256_extract_epi32::<7>(_mm256_sub_epi32(row2, above2)));
+            integral_images_simd_2(&mut ldiff1, &mut ldiff2, [above1, above2, row1, row2]);
         }
     }
 }
@@ -263,6 +290,7 @@ unsafe fn integral_images_highbd(
 #[inline]
 #[target_feature(enable = "avx2")]
 unsafe fn boxsum_from_ii(ii: *const i32, stride: i32, r: i32) -> __m256i {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`ii`) are valid for the region and alignment accessed by `boxsum_from_ii`.
     let tl: __m256i = yy_loadu_256(
         ii.offset(-((r + 1) as isize))
             .offset(-(((r + 1) * stride) as isize)) as *const core::ffi::c_void,
@@ -284,13 +312,13 @@ unsafe fn boxsum_from_ii(ii: *const i32, stride: i32, r: i32) -> __m256i {
 
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn round_for_shift(shift: u32) -> __m256i {
+fn round_for_shift(shift: u32) -> __m256i {
     return _mm256_set1_epi32((1 << shift) >> 1);
 }
 
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn compute_p(sum1: __m256i, sum2: __m256i, bit_depth: i32, n: i32) -> __m256i {
+fn compute_p(sum1: __m256i, sum2: __m256i, bit_depth: i32, n: i32) -> __m256i {
     let mut an: __m256i;
     let mut bb: __m256i;
     if bit_depth > 8 {
@@ -316,6 +344,53 @@ unsafe fn compute_p(sum1: __m256i, sum2: __m256i, bit_depth: i32, n: i32) -> __m
 // on the sides. A, B, C, D point at logical position (0, 0).
 #[inline]
 #[target_feature(enable = "avx2")]
+fn calc_ab_simd_1(mask: &mut [__m256i; 8], ones32: __m128i) {
+    for idx in 0..8 {
+        let shift: __m128i = _mm_cvtsi32_si128(8 * (8 - idx));
+        mask[idx as usize] = _mm256_cvtepi8_epi32(_mm_srl_epi64(ones32, shift));
+    }
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn calc_ab_simd_2(
+    j: i32,
+    mask: &[__m256i; 8],
+    sum1_out: &mut __m256i,
+    sum2_out: &mut __m256i,
+    width: i32,
+) {
+    let mut sum1: __m256i = *sum1_out;
+    let mut sum2: __m256i = *sum2_out;
+    // When width + 2 isn't a multiple of 8, sum1 and sum2 will contain
+    // some uninitialised data in their upper words. We use a mask to
+    // ensure that these bits are set to 0.
+    let mut idx: i32 = if 8 < width + 1 - j { 8 } else { width + 1 - j };
+    debug_assert!(idx >= 1);
+    if idx < 8 {
+        sum1 = _mm256_and_si256(mask[idx as usize], sum1);
+        sum2 = _mm256_and_si256(mask[idx as usize], sum2);
+    }
+    *sum1_out = sum1;
+    *sum2_out = sum2;
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn calc_ab_simd_3(_in256: [__m256i; 4], b_res_out: &mut __m256i) {
+    let [a_res, one_over_n, rnd_res, sum1] = _in256;
+    let a_complement: __m256i = _mm256_sub_epi32(_mm256_set1_epi32(1 << 8), a_res);
+    // sum1 might have lanes greater than 2^15, so we can't use madd to do
+    // multiplication involving sum1. However, a_complement and one_over_n
+    // are both less than 256, so we can multiply them first.
+    let a_comp_over_n: __m256i = _mm256_madd_epi16(a_complement, one_over_n);
+    let b_int: __m256i = _mm256_mullo_epi32(a_comp_over_n, sum1);
+    let b_res: __m256i = _mm256_srli_epi32::<{ 12 }>(_mm256_add_epi32(b_int, rnd_res));
+    *b_res_out = b_res;
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
 unsafe fn calc_ab(
     A: *mut i32,
     B: *mut i32,
@@ -328,6 +403,7 @@ unsafe fn calc_ab(
     sgr_params_idx: i32,
     radius_idx: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`A`, `B`, `C`, `D`) are valid for the region and alignment accessed by `calc_ab`.
     let mut params: *const sgr_params_type =
         av1_sgr_params.as_ptr().offset(sgr_params_idx as isize);
     let r: i32 = (*params).r[radius_idx as usize];
@@ -339,26 +415,15 @@ unsafe fn calc_ab(
     let rnd_res: __m256i = round_for_shift(12);
     // Set up masks
     let ones32: __m128i = _mm_set_epi32(0, 0, !0, !0);
-    let mut mask: [__m256i; 8] = core::mem::zeroed();
-    for idx in 0..8 {
-        let shift: __m128i = _mm_cvtsi32_si128(8 * (8 - idx));
-        mask[idx as usize] = _mm256_cvtepi8_epi32(_mm_srl_epi64(ones32, shift));
-    }
+    let mut mask: [__m256i; 8] = [_mm256_setzero_si256(); 8];
+    calc_ab_simd_1(&mut mask, ones32);
     for i in -1..height + 1 {
         for j in (-1..width + 1).step_by(8) {
             let mut Cij: *const i32 = C.offset((i * buf_stride) as isize).offset(j as isize);
             let mut Dij: *const i32 = D.offset((i * buf_stride) as isize).offset(j as isize);
             let mut sum1: __m256i = boxsum_from_ii(Dij, buf_stride, r);
             let mut sum2: __m256i = boxsum_from_ii(Cij, buf_stride, r);
-            // When width + 2 isn't a multiple of 8, sum1 and sum2 will contain
-            // some uninitialised data in their upper words. We use a mask to
-            // ensure that these bits are set to 0.
-            let mut idx: i32 = if 8 < width + 1 - j { 8 } else { width + 1 - j };
-            debug_assert!(idx >= 1);
-            if idx < 8 {
-                sum1 = _mm256_and_si256(mask[idx as usize], sum1);
-                sum2 = _mm256_and_si256(mask[idx as usize], sum2);
-            }
+            calc_ab_simd_2(j, &mask, &mut sum1, &mut sum2, width);
             let p: __m256i = compute_p(sum1, sum2, bit_depth, n);
             let z: __m256i = _mm256_min_epi32(
                 _mm256_srli_epi32::<{ 20 }>(_mm256_add_epi32(_mm256_mullo_epi32(p, s), rnd_z)),
@@ -369,13 +434,8 @@ unsafe fn calc_ab(
                 A.offset((i * buf_stride) as isize).offset(j as isize) as *mut core::ffi::c_void,
                 a_res,
             );
-            let a_complement: __m256i = _mm256_sub_epi32(_mm256_set1_epi32(1 << 8), a_res);
-            // sum1 might have lanes greater than 2^15, so we can't use madd to do
-            // multiplication involving sum1. However, a_complement and one_over_n
-            // are both less than 256, so we can multiply them first.
-            let a_comp_over_n: __m256i = _mm256_madd_epi16(a_complement, one_over_n);
-            let b_int: __m256i = _mm256_mullo_epi32(a_comp_over_n, sum1);
-            let b_res: __m256i = _mm256_srli_epi32::<{ 12 }>(_mm256_add_epi32(b_int, rnd_res));
+            let mut b_res: __m256i = _mm256_setzero_si256();
+            calc_ab_simd_3([a_res, one_over_n, rnd_res, sum1], &mut b_res);
             yy_storeu_256(
                 B.offset((i * buf_stride) as isize).offset(j as isize) as *mut core::ffi::c_void,
                 b_res,
@@ -403,6 +463,7 @@ unsafe fn calc_ab(
 #[inline]
 #[target_feature(enable = "avx2")]
 unsafe fn cross_sum(buf: *const i32, stride: i32) -> __m256i {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`buf`) are valid for the region and alignment accessed by `cross_sum`.
     let xtl: __m256i =
         yy_loadu_256(buf.offset(-1).offset(-(stride as isize)) as *const core::ffi::c_void);
     let xt: __m256i = yy_loadu_256(buf.offset(-(stride as isize)) as *const core::ffi::c_void);
@@ -443,6 +504,7 @@ unsafe fn final_filter(
     height: i32,
     highbd: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `A`, `B`, `dgd8`) are valid for the region and alignment accessed by `final_filter`.
     let nb: i32 = 5;
     let rounding: __m256i = round_for_shift((8 + nb - 4) as u32);
     let mut dgd_real: *const u8 = if highbd != 0 {
@@ -484,6 +546,25 @@ unsafe fn final_filter(
 // on the sides. A, B, C, D point at logical position (0, 0).
 #[inline]
 #[target_feature(enable = "avx2")]
+fn calc_ab_fast_simd_1(
+    idx: i32,
+    mask: &[__m256i; 8],
+    sum1_out: &mut __m256i,
+    sum2_out: &mut __m256i,
+) {
+    let mut sum1: __m256i = *sum1_out;
+    let mut sum2: __m256i = *sum2_out;
+    debug_assert!(idx >= 1);
+    if idx < 8 {
+        sum1 = _mm256_and_si256(mask[idx as usize], sum1);
+        sum2 = _mm256_and_si256(mask[idx as usize], sum2);
+    }
+    *sum1_out = sum1;
+    *sum2_out = sum2;
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
 unsafe fn calc_ab_fast(
     A: *mut i32,
     B: *mut i32,
@@ -496,6 +577,7 @@ unsafe fn calc_ab_fast(
     sgr_params_idx: i32,
     radius_idx: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`A`, `B`, `C`, `D`) are valid for the region and alignment accessed by `calc_ab_fast`.
     let mut params: *const sgr_params_type =
         av1_sgr_params.as_ptr().offset(sgr_params_idx as isize);
     let r: i32 = (*params).r[radius_idx as usize];
@@ -507,11 +589,8 @@ unsafe fn calc_ab_fast(
     let rnd_res: __m256i = round_for_shift(12);
     // Set up masks
     let ones32: __m128i = _mm_set_epi32(0, 0, !0, !0);
-    let mut mask: [__m256i; 8] = core::mem::zeroed();
-    for idx in 0..8 {
-        let shift: __m128i = _mm_cvtsi32_si128(8 * (8 - idx));
-        mask[idx as usize] = _mm256_cvtepi8_epi32(_mm_srl_epi64(ones32, shift));
-    }
+    let mut mask: [__m256i; 8] = [_mm256_setzero_si256(); 8];
+    calc_ab_simd_1(&mut mask, ones32);
     for i in (-1..height + 1).step_by(2) {
         for j in (-1..width + 1).step_by(8) {
             let mut Cij: *const i32 = C.offset((i * buf_stride) as isize).offset(j as isize);
@@ -522,11 +601,7 @@ unsafe fn calc_ab_fast(
             // some uninitialised data in their upper words. We use a mask to
             // ensure that these bits are set to 0.
             let mut idx: i32 = if 8 < width + 1 - j { 8 } else { width + 1 - j };
-            debug_assert!(idx >= 1);
-            if idx < 8 {
-                sum1 = _mm256_and_si256(mask[idx as usize], sum1);
-                sum2 = _mm256_and_si256(mask[idx as usize], sum2);
-            }
+            calc_ab_fast_simd_1(idx, &mask, &mut sum1, &mut sum2);
             let p: __m256i = compute_p(sum1, sum2, bit_depth, n);
             let z: __m256i = _mm256_min_epi32(
                 _mm256_srli_epi32::<{ 20 }>(_mm256_add_epi32(_mm256_mullo_epi32(p, s), rnd_z)),
@@ -537,13 +612,8 @@ unsafe fn calc_ab_fast(
                 A.offset((i * buf_stride) as isize).offset(j as isize) as *mut core::ffi::c_void,
                 a_res,
             );
-            let a_complement: __m256i = _mm256_sub_epi32(_mm256_set1_epi32(1 << 8), a_res);
-            // sum1 might have lanes greater than 2^15, so we can't use madd to do
-            // multiplication involving sum1. However, a_complement and one_over_n
-            // are both less than 256, so we can multiply them first.
-            let a_comp_over_n: __m256i = _mm256_madd_epi16(a_complement, one_over_n);
-            let b_int: __m256i = _mm256_mullo_epi32(a_comp_over_n, sum1);
-            let b_res: __m256i = _mm256_srli_epi32::<{ 12 }>(_mm256_add_epi32(b_int, rnd_res));
+            let mut b_res: __m256i = _mm256_setzero_si256();
+            calc_ab_simd_3([a_res, one_over_n, rnd_res, sum1], &mut b_res);
             yy_storeu_256(
                 B.offset((i * buf_stride) as isize).offset(j as isize) as *mut core::ffi::c_void,
                 b_res,
@@ -572,6 +642,7 @@ unsafe fn calc_ab_fast(
 #[inline]
 #[target_feature(enable = "avx2")]
 unsafe fn cross_sum_fast_even_row(buf: *const i32, stride: i32) -> __m256i {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`buf`) are valid for the region and alignment accessed by `cross_sum_fast_even_row`.
     let xtl: __m256i =
         yy_loadu_256(buf.offset(-1).offset(-(stride as isize)) as *const core::ffi::c_void);
     let xt: __m256i = yy_loadu_256(buf.offset(-(stride as isize)) as *const core::ffi::c_void);
@@ -612,6 +683,7 @@ unsafe fn cross_sum_fast_even_row(buf: *const i32, stride: i32) -> __m256i {
 #[inline]
 #[target_feature(enable = "avx2")]
 unsafe fn cross_sum_fast_odd_row(buf: *const i32) -> __m256i {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`buf`) are valid for the region and alignment accessed by `cross_sum_fast_odd_row`.
     let xl: __m256i = yy_loadu_256(buf.offset(-1) as *const core::ffi::c_void);
     let x: __m256i = yy_loadu_256(buf as *const core::ffi::c_void);
     let xr: __m256i = yy_loadu_256(buf.offset(1) as *const core::ffi::c_void);
@@ -644,6 +716,7 @@ unsafe fn final_filter_fast(
     height: i32,
     highbd: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `A`, `B`, `dgd8`) are valid for the region and alignment accessed by `final_filter_fast`.
     let nb0: i32 = 5;
     let nb1: i32 = 4;
     let rounding0: __m256i = round_for_shift((8 + nb0 - 4) as u32);
@@ -727,6 +800,7 @@ pub unsafe extern "C-unwind" fn av1_selfguided_restoration_avx2(
     bit_depth: i32,
     highbd: i32,
 ) -> i32 {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dgd8`, `flt0`, `flt1`) are valid for the region and alignment accessed by `av1_selfguided_restoration_avx2`.
     // The ALIGN_POWER_OF_TWO macro here ensures that column 1 of Atl, Btl,
     // Ctl and Dtl is 32-byte aligned.
     let buf_elts: i32 = ((64 + 3 * 2 + 20) * (64 + 3 * 2 + 20) + ((1 << 3) - 1)) & !((1 << 3) - 1);
@@ -861,6 +935,7 @@ pub unsafe extern "C-unwind" fn av1_apply_selfguided_restoration_avx2(
     bit_depth: i32,
     highbd: i32,
 ) -> i32 {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dat8`, `xqd`, `dst8`, `tmpbuf`) are valid for the region and alignment accessed by `av1_apply_selfguided_restoration_avx2`.
     let mut flt0: *mut i32 = tmpbuf;
     let mut flt1: *mut i32 =
         flt0.offset(((256 * 3 / 2 + 2 * 3 + 16) * (256 * 3 / 2 + 2 * 3 + 8)) as isize);
@@ -872,7 +947,7 @@ pub unsafe extern "C-unwind" fn av1_apply_selfguided_restoration_avx2(
         return ret;
     }
     let mut params: *const sgr_params_type = av1_sgr_params.as_ptr().offset(eps as isize);
-    let mut xq: [i32; 2] = core::mem::zeroed();
+    let mut xq: [i32; 2] = [0; 2];
     av1_decode_xq(xqd, xq.as_mut_ptr(), params);
     let mut xq0: __m256i = _mm256_set1_epi32(xq[0]);
     let mut xq1: __m256i = _mm256_set1_epi32(xq[1]);
@@ -882,10 +957,10 @@ pub unsafe extern "C-unwind" fn av1_apply_selfguided_restoration_avx2(
             let k: i32 = i * width + j;
             let m: i32 = i * dst_stride + j;
             let mut dat8ij: *const u8 = dat8.offset((i * stride) as isize).offset(j as isize);
-            let mut ep_0: __m256i;
-            let mut ep_1: __m256i;
-            let mut src_0: __m128i;
-            let mut src_1: __m128i;
+            let mut ep_0: __m256i = _mm256_setzero_si256();
+            let mut ep_1: __m256i = _mm256_setzero_si256();
+            let mut src_0: __m128i = _mm_setzero_si128();
+            let mut src_1: __m128i = _mm_setzero_si128();
             if highbd != 0 {
                 src_0 =
                     xx_loadu_128(((dat8ij as usize) << 1) as *mut u16 as *const core::ffi::c_void);

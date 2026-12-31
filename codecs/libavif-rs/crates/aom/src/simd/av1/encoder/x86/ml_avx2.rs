@@ -53,6 +53,26 @@ const NN_MAX_NODES_PER_LAYER: i32 = 128;
 
 #[inline]
 #[target_feature(enable = "avx2")]
+fn nn_propagate_8to1_simd_1(bias_val_out: &mut f32, in_result: __m256, is_clip_required: i32) {
+    let mut bias_val: f32 = *bias_val_out;
+    let low_128: __m128 = _mm256_castps256_ps128(in_result);
+    let high_128: __m128 = _mm256_extractf128_ps::<1>(in_result);
+    let sum_par_0: __m128 = _mm_add_ps(low_128, high_128);
+    let sum_par_1: __m128 = _mm_hadd_ps(sum_par_0, sum_par_0);
+    let sum_tot: __m128 = _mm_add_ps(_mm_shuffle_ps::<0x99>(sum_par_1, sum_par_1), sum_par_1);
+    bias_val += _mm_cvtss_f32(sum_tot);
+    if is_clip_required != 0 {
+        bias_val = if bias_val > 0 as f32 {
+            bias_val
+        } else {
+            0 as f32
+        };
+    }
+    *bias_val_out = bias_val;
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
 unsafe fn nn_propagate_8to1(
     inputs: *const f32,
     weights: *const f32,
@@ -63,6 +83,7 @@ unsafe fn nn_propagate_8to1(
     output_nodes: *mut f32,
     is_clip_required: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`inputs`, `weights`, `bias`, `output_nodes`) are valid for the region and alignment accessed by `nn_propagate_8to1`.
     // Process one output row at a time.
     for out in 0..num_outputs {
         let mut in_result: __m256 = _mm256_setzero_ps();
@@ -74,21 +95,32 @@ unsafe fn nn_propagate_8to1(
             let mul0: __m256 = _mm256_mul_ps(inputs256, weight0);
             in_result = _mm256_add_ps(in_result, mul0);
         }
-        let low_128: __m128 = _mm256_castps256_ps128(in_result);
-        let high_128: __m128 = _mm256_extractf128_ps::<1>(in_result);
-        let sum_par_0: __m128 = _mm_add_ps(low_128, high_128);
-        let sum_par_1: __m128 = _mm_hadd_ps(sum_par_0, sum_par_0);
-        let sum_tot: __m128 = _mm_add_ps(_mm_shuffle_ps::<0x99>(sum_par_1, sum_par_1), sum_par_1);
-        bias_val += _mm_cvtss_f32(sum_tot);
-        if is_clip_required != 0 {
-            bias_val = if bias_val > 0 as f32 {
-                bias_val
-            } else {
-                0 as f32
-            };
-        }
+        nn_propagate_8to1_simd_1(&mut bias_val, in_result, is_clip_required);
         *output_nodes.offset(out as isize) = bias_val;
     }
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn nn_propagate_8to4_simd_1(hadd: &[__m256; 2], in_result_out: &mut __m128) {
+    let mut in_result: __m128 = *in_result_out;
+    let sum_par: __m256 = _mm256_hadd_ps(hadd[0], hadd[1]);
+    let low_128: __m128 = _mm256_castps256_ps128(sum_par);
+    let high_128: __m128 = _mm256_extractf128_ps::<1>(sum_par);
+    let result: __m128 = _mm_add_ps(low_128, high_128);
+    in_result = _mm_add_ps(in_result, result);
+    *in_result_out = in_result;
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn nn_propagate_8to4_simd_2(bias_reg: __m128, in_result_out: &mut __m128, is_clip_required: i32) {
+    let mut in_result: __m128 = *in_result_out;
+    in_result = _mm_add_ps(in_result, bias_reg);
+    if is_clip_required != 0 {
+        in_result = _mm_max_ps(in_result, _mm_setzero_ps());
+    }
+    *in_result_out = in_result;
 }
 
 #[inline]
@@ -103,7 +135,8 @@ unsafe fn nn_propagate_8to4(
     output_nodes: *mut f32,
     is_clip_required: i32,
 ) {
-    let mut hadd: [__m256; 2] = core::mem::zeroed();
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`inputs`, `weights`, `bias`, `output_nodes`) are valid for the region and alignment accessed by `nn_propagate_8to4`.
+    let mut hadd: [__m256; 2] = [_mm256_setzero_ps(); 2];
     for out in (0..num_outputs).step_by(4) {
         let mut bias_reg: __m128 = _mm_loadu_ps(bias.offset(out as isize));
         let mut in_result: __m128 = _mm_setzero_ps();
@@ -120,18 +153,35 @@ unsafe fn nn_propagate_8to4(
                 let mul1: __m256 = _mm256_mul_ps(inputs256, weight1);
                 hadd[i as usize] = _mm256_hadd_ps(mul0, mul1);
             }
-            let sum_par: __m256 = _mm256_hadd_ps(hadd[0], hadd[1]);
-            let low_128: __m128 = _mm256_castps256_ps128(sum_par);
-            let high_128: __m128 = _mm256_extractf128_ps::<1>(sum_par);
-            let result: __m128 = _mm_add_ps(low_128, high_128);
-            in_result = _mm_add_ps(in_result, result);
+            nn_propagate_8to4_simd_1(&hadd, &mut in_result);
         }
-        in_result = _mm_add_ps(in_result, bias_reg);
-        if is_clip_required != 0 {
-            in_result = _mm_max_ps(in_result, _mm_setzero_ps());
-        }
+        nn_propagate_8to4_simd_2(bias_reg, &mut in_result, is_clip_required);
         _mm_storeu_ps(output_nodes.offset(out as isize), in_result);
     }
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn nn_propagate_8to8_simd_1(hadd: &[__m256; 4], in_result_out: &mut __m256) {
+    let mut in_result: __m256 = *in_result_out;
+    let hh0: __m256 = _mm256_hadd_ps(hadd[0], hadd[1]);
+    let hh1: __m256 = _mm256_hadd_ps(hadd[2], hadd[3]);
+    let mut ht_0: __m256 = _mm256_permute2f128_ps::<0x20>(hh0, hh1);
+    let mut ht_1: __m256 = _mm256_permute2f128_ps::<0x31>(hh0, hh1);
+    let mut result: __m256 = _mm256_add_ps(ht_0, ht_1);
+    in_result = _mm256_add_ps(in_result, result);
+    *in_result_out = in_result;
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn nn_propagate_8to8_simd_2(bias_reg: __m256, in_result_out: &mut __m256, is_clip_required: i32) {
+    let mut in_result: __m256 = *in_result_out;
+    in_result = _mm256_add_ps(in_result, bias_reg);
+    if is_clip_required != 0 {
+        in_result = _mm256_max_ps(in_result, _mm256_setzero_ps());
+    }
+    *in_result_out = in_result;
 }
 
 #[inline]
@@ -146,7 +196,8 @@ unsafe fn nn_propagate_8to8(
     output_nodes: *mut f32,
     is_clip_required: i32,
 ) {
-    let mut hadd: [__m256; 4] = core::mem::zeroed();
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`inputs`, `weights`, `bias`, `output_nodes`) are valid for the region and alignment accessed by `nn_propagate_8to8`.
+    let mut hadd: [__m256; 4] = [_mm256_setzero_ps(); 4];
     for out in (0..num_outputs).step_by(8) {
         let mut bias_reg: __m256 = _mm256_loadu_ps(bias.offset(out as isize));
         let mut in_result: __m256 = _mm256_setzero_ps();
@@ -163,17 +214,9 @@ unsafe fn nn_propagate_8to8(
                 let mul1: __m256 = _mm256_mul_ps(inputs256, weight1);
                 hadd[i as usize] = _mm256_hadd_ps(mul0, mul1);
             }
-            let hh0: __m256 = _mm256_hadd_ps(hadd[0], hadd[1]);
-            let hh1: __m256 = _mm256_hadd_ps(hadd[2], hadd[3]);
-            let mut ht_0: __m256 = _mm256_permute2f128_ps::<0x20>(hh0, hh1);
-            let mut ht_1: __m256 = _mm256_permute2f128_ps::<0x31>(hh0, hh1);
-            let mut result: __m256 = _mm256_add_ps(ht_0, ht_1);
-            in_result = _mm256_add_ps(in_result, result);
+            nn_propagate_8to8_simd_1(&hadd, &mut in_result);
         }
-        in_result = _mm256_add_ps(in_result, bias_reg);
-        if is_clip_required != 0 {
-            in_result = _mm256_max_ps(in_result, _mm256_setzero_ps());
-        }
+        nn_propagate_8to8_simd_2(bias_reg, &mut in_result, is_clip_required);
         _mm256_storeu_ps(output_nodes.offset(out as isize), in_result);
     }
 }
@@ -190,6 +233,7 @@ unsafe fn nn_propagate_input_multiple_of_8(
     num_outputs: i32,
     output_nodes: *mut f32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`inputs`, `weights`, `bias`, `output_nodes`) are valid for the region and alignment accessed by `nn_propagate_input_multiple_of_8`.
     // The saturation of output is considered for hidden layer which is not equal
     // to final hidden layer.
     let is_clip_required: i32 =
@@ -230,6 +274,34 @@ unsafe fn nn_propagate_input_multiple_of_8(
     }
 }
 
+#[inline]
+#[target_feature(enable = "avx2")]
+fn av1_nn_predict_avx2_simd_1(
+    is_output_layer: bool,
+    out_h_out: &mut __m128,
+    out_l_out: &mut __m128,
+) {
+    let mut out_h: __m128 = *out_h_out;
+    let mut out_l: __m128 = *out_l_out;
+    if !is_output_layer {
+        let zero: __m128 = _mm_setzero_ps();
+        out_h = _mm_max_ps(out_h, zero);
+        out_l = _mm_max_ps(out_l, zero);
+    }
+    *out_h_out = out_h;
+    *out_l_out = out_l;
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn av1_nn_predict_avx2_simd_2(is_output_layer: bool, outputs_out: &mut __m128) {
+    let mut outputs: __m128 = *outputs_out;
+    if !is_output_layer {
+        outputs = _mm_max_ps(outputs, _mm_setzero_ps());
+    }
+    *outputs_out = outputs;
+}
+
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn av1_nn_predict_avx2(
     mut input_nodes: *const f32,
@@ -237,7 +309,9 @@ pub unsafe extern "C-unwind" fn av1_nn_predict_avx2(
     reduce_prec: i32,
     output: *mut f32,
 ) {
-    let mut buf: [[f32; (NN_MAX_NODES_PER_LAYER) as usize]; 2] = core::mem::zeroed();
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`input_nodes`, `nn_config`, `output`) are valid for the region and alignment accessed by `av1_nn_predict_avx2`.
+    let mut buf: [[f32; (NN_MAX_NODES_PER_LAYER) as usize]; 2] =
+        [[0.0; (NN_MAX_NODES_PER_LAYER) as usize]; 2];
     let mut buf_index: i32 = 0;
     let mut num_inputs: i32 = (*nn_config).num_inputs;
     debug_assert!(num_inputs > 0 && num_inputs <= NN_MAX_NODES_PER_LAYER);
@@ -306,11 +380,7 @@ pub unsafe extern "C-unwind" fn av1_nn_predict_avx2(
                             num_inputs,
                         );
                     }
-                    if !is_output_layer {
-                        let zero: __m128 = _mm_setzero_ps();
-                        out_h = _mm_max_ps(out_h, zero);
-                        out_l = _mm_max_ps(out_l, zero);
-                    }
+                    av1_nn_predict_avx2_simd_1(is_output_layer, &mut out_h, &mut out_l);
                     _mm_storeu_ps(output_nodes.offset((out + 4) as isize), out_h);
                     _mm_storeu_ps(output_nodes.offset(out as isize), out_l);
                 }
@@ -325,9 +395,7 @@ pub unsafe extern "C-unwind" fn av1_nn_predict_avx2(
                             num_inputs,
                         );
                     }
-                    if !is_output_layer {
-                        outputs = _mm_max_ps(outputs, _mm_setzero_ps());
-                    }
+                    av1_nn_predict_avx2_simd_2(is_output_layer, &mut outputs);
                     _mm_storeu_ps(output_nodes.offset(out as isize), outputs);
                 }
             } else if input_remaining % 4 == 0 {
@@ -340,9 +408,7 @@ pub unsafe extern "C-unwind" fn av1_nn_predict_avx2(
                             &raw mut outputs,
                         );
                     }
-                    if !is_output_layer {
-                        outputs = _mm_max_ps(outputs, _mm_setzero_ps());
-                    }
+                    av1_nn_predict_avx2_simd_2(is_output_layer, &mut outputs);
                     *output_nodes.offset(out as isize) = _mm_cvtss_f32(outputs);
                 }
             } else {
@@ -357,9 +423,7 @@ pub unsafe extern "C-unwind" fn av1_nn_predict_avx2(
                         );
                         outputs = _mm_add_ps(outputs, _mm_mul_ps(input, weight));
                     }
-                    if !is_output_layer {
-                        outputs = _mm_max_ps(outputs, _mm_setzero_ps());
-                    }
+                    av1_nn_predict_avx2_simd_2(is_output_layer, &mut outputs);
                     *output_nodes.offset(out as isize) = _mm_cvtss_f32(outputs);
                 }
             }

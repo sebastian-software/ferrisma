@@ -41,7 +41,8 @@
 
 use crate::aom_dsp::aom_dsp_common::AOMMIN;
 use crate::av1::common::av1_txfm::{
-    cospi_arr, get_flip_cfg, get_rect_tx_log_ratio, get_txh_idx, get_txw_idx, sinpi_arr,
+    cospi_arr, cospi_slice, get_flip_cfg, get_rect_tx_log_ratio, get_txh_idx, get_txw_idx,
+    sinpi_arr, sinpi_slice,
 };
 use crate::av1::common::common_data::{tx_size_high, tx_size_wide};
 use crate::av1::encoder::av1_fwd_txfm2d::*;
@@ -70,70 +71,94 @@ pub type transform_1d_sse2 = Option<unsafe fn(*const __m128i, *mut __m128i, i8)>
 
 #[inline]
 #[target_feature(enable = "sse2")]
-pub unsafe fn fidentity4x4_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bit: i8) {
+fn fidentity4x4_new_sse2_core(input: &[__m128i; 4], output: &mut [__m128i; 4], cos_bit: i8) {
     let _ = cos_bit;
     let one: __m128i = _mm_set1_epi16(1);
     for i in 0..4 {
-        let a: __m128i = _mm_unpacklo_epi16(*input.offset(i as isize), one);
+        let a: __m128i = _mm_unpacklo_epi16(input[i as usize], one);
         let b: __m128i = scale_round_sse2(a, NewSqrt2);
-        *output.offset(i as isize) = _mm_packs_epi32(b, b);
+        output[i as usize] = _mm_packs_epi32(b, b);
+    }
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+pub unsafe fn fidentity4x4_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bit: i8) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 4 `__m128i`), `output` (>= 4 `__m128i`).
+    let input_v: [__m128i; 4] = core::ptr::read(input as *const [__m128i; 4]);
+    fidentity4x4_new_sse2_core(&input_v, &mut *(output as *mut [__m128i; 4]), cos_bit);
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+fn fidentity8x4_new_sse2_core(input: &[__m128i; 4], output: &mut [__m128i; 4], cos_bit: i8) {
+    let _ = cos_bit;
+    let one: __m128i = _mm_set1_epi16(1);
+    for i in 0..4 {
+        let a_lo: __m128i = _mm_unpacklo_epi16(input[i as usize], one);
+        let a_hi: __m128i = _mm_unpackhi_epi16(input[i as usize], one);
+        let b_lo: __m128i = scale_round_sse2(a_lo, NewSqrt2);
+        let b_hi: __m128i = scale_round_sse2(a_hi, NewSqrt2);
+        output[i as usize] = _mm_packs_epi32(b_lo, b_hi);
     }
 }
 
 #[inline]
 #[target_feature(enable = "sse2")]
 pub unsafe fn fidentity8x4_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bit: i8) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 4 `__m128i`), `output` (>= 4 `__m128i`).
+    let input_v: [__m128i; 4] = core::ptr::read(input as *const [__m128i; 4]);
+    fidentity8x4_new_sse2_core(&input_v, &mut *(output as *mut [__m128i; 4]), cos_bit);
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+fn fidentity8x8_new_sse2_core(input: &[__m128i; 8], output: &mut [__m128i; 8], cos_bit: i8) {
     let _ = cos_bit;
-    let one: __m128i = _mm_set1_epi16(1);
-    for i in 0..4 {
-        let a_lo: __m128i = _mm_unpacklo_epi16(*input.offset(i as isize), one);
-        let a_hi: __m128i = _mm_unpackhi_epi16(*input.offset(i as isize), one);
-        let b_lo: __m128i = scale_round_sse2(a_lo, NewSqrt2);
-        let b_hi: __m128i = scale_round_sse2(a_hi, NewSqrt2);
-        *output.offset(i as isize) = _mm_packs_epi32(b_lo, b_hi);
-    }
+    output[0] = _mm_adds_epi16(input[0], input[0]);
+    output[1] = _mm_adds_epi16(input[1], input[1]);
+    output[2] = _mm_adds_epi16(input[2], input[2]);
+    output[3] = _mm_adds_epi16(input[3], input[3]);
+    output[4] = _mm_adds_epi16(input[4], input[4]);
+    output[5] = _mm_adds_epi16(input[5], input[5]);
+    output[6] = _mm_adds_epi16(input[6], input[6]);
+    output[7] = _mm_adds_epi16(input[7], input[7]);
 }
 
 #[inline]
 #[target_feature(enable = "sse2")]
 pub unsafe fn fidentity8x8_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bit: i8) {
-    let _ = cos_bit;
-    *output = _mm_adds_epi16(*input, *input);
-    *output.offset(1) = _mm_adds_epi16(*input.offset(1), *input.offset(1));
-    *output.offset(2) = _mm_adds_epi16(*input.offset(2), *input.offset(2));
-    *output.offset(3) = _mm_adds_epi16(*input.offset(3), *input.offset(3));
-    *output.offset(4) = _mm_adds_epi16(*input.offset(4), *input.offset(4));
-    *output.offset(5) = _mm_adds_epi16(*input.offset(5), *input.offset(5));
-    *output.offset(6) = _mm_adds_epi16(*input.offset(6), *input.offset(6));
-    *output.offset(7) = _mm_adds_epi16(*input.offset(7), *input.offset(7));
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 8 `__m128i`), `output` (>= 8 `__m128i`).
+    let input_v: [__m128i; 8] = core::ptr::read(input as *const [__m128i; 8]);
+    fidentity8x8_new_sse2_core(&input_v, &mut *(output as *mut [__m128i; 8]), cos_bit);
 }
 
 #[inline]
 #[target_feature(enable = "sse2")]
-pub unsafe fn fdct8x8_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bit: i8) {
-    let mut cospi: *const i32 = cospi_arr(cos_bit as i32);
+fn fdct8x8_new_sse2_core(input: &[__m128i; 8], output: &mut [__m128i; 8], cos_bit: i8) {
+    let cospi: &[i32; 64] = cospi_slice(cos_bit as i32);
     let __rounding: __m128i = _mm_set1_epi32(1 << (cos_bit as i32 - 1));
-    let cospi_m32_p32: __m128i = pair_set_epi16(-*cospi.offset(32), *cospi.offset(32));
-    let cospi_p32_p32: __m128i = pair_set_epi16(*cospi.offset(32), *cospi.offset(32));
-    let cospi_p32_m32: __m128i = pair_set_epi16(*cospi.offset(32), -*cospi.offset(32));
-    let cospi_p48_p16: __m128i = pair_set_epi16(*cospi.offset(48), *cospi.offset(16));
-    let cospi_m16_p48: __m128i = pair_set_epi16(-*cospi.offset(16), *cospi.offset(48));
-    let cospi_p56_p08: __m128i = pair_set_epi16(*cospi.offset(56), *cospi.offset(8));
-    let cospi_m08_p56: __m128i = pair_set_epi16(-*cospi.offset(8), *cospi.offset(56));
-    let cospi_p24_p40: __m128i = pair_set_epi16(*cospi.offset(24), *cospi.offset(40));
-    let cospi_m40_p24: __m128i = pair_set_epi16(-*cospi.offset(40), *cospi.offset(24));
+    let cospi_m32_p32: __m128i = pair_set_epi16(-cospi[32], cospi[32]);
+    let cospi_p32_p32: __m128i = pair_set_epi16(cospi[32], cospi[32]);
+    let cospi_p32_m32: __m128i = pair_set_epi16(cospi[32], -cospi[32]);
+    let cospi_p48_p16: __m128i = pair_set_epi16(cospi[48], cospi[16]);
+    let cospi_m16_p48: __m128i = pair_set_epi16(-cospi[16], cospi[48]);
+    let cospi_p56_p08: __m128i = pair_set_epi16(cospi[56], cospi[8]);
+    let cospi_m08_p56: __m128i = pair_set_epi16(-cospi[8], cospi[56]);
+    let cospi_p24_p40: __m128i = pair_set_epi16(cospi[24], cospi[40]);
+    let cospi_m40_p24: __m128i = pair_set_epi16(-cospi[40], cospi[24]);
     // stage 1
-    let mut x1: [__m128i; 8] = core::mem::zeroed();
-    x1[0] = _mm_adds_epi16(*input, *input.offset(7));
-    x1[7] = _mm_subs_epi16(*input, *input.offset(7));
-    x1[1] = _mm_adds_epi16(*input.offset(1), *input.offset(6));
-    x1[6] = _mm_subs_epi16(*input.offset(1), *input.offset(6));
-    x1[2] = _mm_adds_epi16(*input.offset(2), *input.offset(5));
-    x1[5] = _mm_subs_epi16(*input.offset(2), *input.offset(5));
-    x1[3] = _mm_adds_epi16(*input.offset(3), *input.offset(4));
-    x1[4] = _mm_subs_epi16(*input.offset(3), *input.offset(4));
+    let mut x1: [__m128i; 8] = [_mm_setzero_si128(); 8];
+    x1[0] = _mm_adds_epi16(input[0], input[7]);
+    x1[7] = _mm_subs_epi16(input[0], input[7]);
+    x1[1] = _mm_adds_epi16(input[1], input[6]);
+    x1[6] = _mm_subs_epi16(input[1], input[6]);
+    x1[2] = _mm_adds_epi16(input[2], input[5]);
+    x1[5] = _mm_subs_epi16(input[2], input[5]);
+    x1[3] = _mm_adds_epi16(input[3], input[4]);
+    x1[4] = _mm_subs_epi16(input[3], input[4]);
     // stage 2
-    let mut x2: [__m128i; 8] = core::mem::zeroed();
+    let mut x2: [__m128i; 8] = [_mm_setzero_si128(); 8];
     x2[0] = _mm_adds_epi16(x1[0], x1[3]);
     x2[3] = _mm_subs_epi16(x1[0], x1[3]);
     x2[1] = _mm_adds_epi16(x1[1], x1[2]);
@@ -151,7 +176,7 @@ pub unsafe fn fdct8x8_new_sse2(input: *const __m128i, output: *mut __m128i, cos_
     );
     x2[7] = x1[7];
     // stage 3
-    let mut x3: [__m128i; 8] = core::mem::zeroed();
+    let mut x3: [__m128i; 8] = [_mm_setzero_si128(); 8];
     btf_16_sse2!(
         cospi_p32_p32,
         cospi_p32_m32,
@@ -177,17 +202,17 @@ pub unsafe fn fdct8x8_new_sse2(input: *const __m128i, output: *mut __m128i, cos_
     x3[6] = _mm_subs_epi16(x2[7], x2[6]);
     x3[7] = _mm_adds_epi16(x2[7], x2[6]);
     // stage 4 and 5
-    *output = x3[0];
-    *output.offset(4) = x3[1];
-    *output.offset(2) = x3[2];
-    *output.offset(6) = x3[3];
+    output[0] = x3[0];
+    output[4] = x3[1];
+    output[2] = x3[2];
+    output[6] = x3[3];
     btf_16_sse2!(
         cospi_p56_p08,
         cospi_m08_p56,
         x3[4],
         x3[7],
-        *output.offset(1),
-        *output.offset(7),
+        output[1],
+        output[7],
         __rounding,
         cos_bit
     );
@@ -196,8 +221,8 @@ pub unsafe fn fdct8x8_new_sse2(input: *const __m128i, output: *mut __m128i, cos_
         cospi_m40_p24,
         x3[5],
         x3[6],
-        *output.offset(5),
-        *output.offset(3),
+        output[5],
+        output[3],
         __rounding,
         cos_bit
     );
@@ -205,35 +230,43 @@ pub unsafe fn fdct8x8_new_sse2(input: *const __m128i, output: *mut __m128i, cos_
 
 #[inline]
 #[target_feature(enable = "sse2")]
-pub unsafe fn fadst8x8_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bit: i8) {
-    let mut cospi: *const i32 = cospi_arr(cos_bit as i32);
+pub unsafe fn fdct8x8_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bit: i8) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 8 `__m128i`), `output` (>= 8 `__m128i`).
+    let input_v: [__m128i; 8] = core::ptr::read(input as *const [__m128i; 8]);
+    fdct8x8_new_sse2_core(&input_v, &mut *(output as *mut [__m128i; 8]), cos_bit);
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+fn fadst8x8_new_sse2_core(input: &[__m128i; 8], output: &mut [__m128i; 8], cos_bit: i8) {
+    let cospi: &[i32; 64] = cospi_slice(cos_bit as i32);
     let __zero: __m128i = _mm_setzero_si128();
     let __rounding: __m128i = _mm_set1_epi32(1 << (cos_bit as i32 - 1));
-    let cospi_p32_p32: __m128i = pair_set_epi16(*cospi.offset(32), *cospi.offset(32));
-    let cospi_p32_m32: __m128i = pair_set_epi16(*cospi.offset(32), -*cospi.offset(32));
-    let cospi_p16_p48: __m128i = pair_set_epi16(*cospi.offset(16), *cospi.offset(48));
-    let cospi_p48_m16: __m128i = pair_set_epi16(*cospi.offset(48), -*cospi.offset(16));
-    let cospi_m48_p16: __m128i = pair_set_epi16(-*cospi.offset(48), *cospi.offset(16));
-    let cospi_p04_p60: __m128i = pair_set_epi16(*cospi.offset(4), *cospi.offset(60));
-    let cospi_p60_m04: __m128i = pair_set_epi16(*cospi.offset(60), -*cospi.offset(4));
-    let cospi_p20_p44: __m128i = pair_set_epi16(*cospi.offset(20), *cospi.offset(44));
-    let cospi_p44_m20: __m128i = pair_set_epi16(*cospi.offset(44), -*cospi.offset(20));
-    let cospi_p36_p28: __m128i = pair_set_epi16(*cospi.offset(36), *cospi.offset(28));
-    let cospi_p28_m36: __m128i = pair_set_epi16(*cospi.offset(28), -*cospi.offset(36));
-    let cospi_p52_p12: __m128i = pair_set_epi16(*cospi.offset(52), *cospi.offset(12));
-    let cospi_p12_m52: __m128i = pair_set_epi16(*cospi.offset(12), -*cospi.offset(52));
+    let cospi_p32_p32: __m128i = pair_set_epi16(cospi[32], cospi[32]);
+    let cospi_p32_m32: __m128i = pair_set_epi16(cospi[32], -cospi[32]);
+    let cospi_p16_p48: __m128i = pair_set_epi16(cospi[16], cospi[48]);
+    let cospi_p48_m16: __m128i = pair_set_epi16(cospi[48], -cospi[16]);
+    let cospi_m48_p16: __m128i = pair_set_epi16(-cospi[48], cospi[16]);
+    let cospi_p04_p60: __m128i = pair_set_epi16(cospi[4], cospi[60]);
+    let cospi_p60_m04: __m128i = pair_set_epi16(cospi[60], -cospi[4]);
+    let cospi_p20_p44: __m128i = pair_set_epi16(cospi[20], cospi[44]);
+    let cospi_p44_m20: __m128i = pair_set_epi16(cospi[44], -cospi[20]);
+    let cospi_p36_p28: __m128i = pair_set_epi16(cospi[36], cospi[28]);
+    let cospi_p28_m36: __m128i = pair_set_epi16(cospi[28], -cospi[36]);
+    let cospi_p52_p12: __m128i = pair_set_epi16(cospi[52], cospi[12]);
+    let cospi_p12_m52: __m128i = pair_set_epi16(cospi[12], -cospi[52]);
     // stage 1
-    let mut x1: [__m128i; 8] = core::mem::zeroed();
-    x1[0] = *input;
-    x1[1] = _mm_subs_epi16(__zero, *input.offset(7));
-    x1[2] = _mm_subs_epi16(__zero, *input.offset(3));
-    x1[3] = *input.offset(4);
-    x1[4] = _mm_subs_epi16(__zero, *input.offset(1));
-    x1[5] = *input.offset(6);
-    x1[6] = *input.offset(2);
-    x1[7] = _mm_subs_epi16(__zero, *input.offset(5));
+    let mut x1: [__m128i; 8] = [_mm_setzero_si128(); 8];
+    x1[0] = input[0];
+    x1[1] = _mm_subs_epi16(__zero, input[7]);
+    x1[2] = _mm_subs_epi16(__zero, input[3]);
+    x1[3] = input[4];
+    x1[4] = _mm_subs_epi16(__zero, input[1]);
+    x1[5] = input[6];
+    x1[6] = input[2];
+    x1[7] = _mm_subs_epi16(__zero, input[5]);
     // stage 2
-    let mut x2: [__m128i; 8] = core::mem::zeroed();
+    let mut x2: [__m128i; 8] = [_mm_setzero_si128(); 8];
     x2[0] = x1[0];
     x2[1] = x1[1];
     btf_16_sse2!(
@@ -259,7 +292,7 @@ pub unsafe fn fadst8x8_new_sse2(input: *const __m128i, output: *mut __m128i, cos
         cos_bit
     );
     // stage 3
-    let mut x3: [__m128i; 8] = core::mem::zeroed();
+    let mut x3: [__m128i; 8] = [_mm_setzero_si128(); 8];
     x3[0] = _mm_adds_epi16(x2[0], x2[2]);
     x3[2] = _mm_subs_epi16(x2[0], x2[2]);
     x3[1] = _mm_adds_epi16(x2[1], x2[3]);
@@ -269,7 +302,7 @@ pub unsafe fn fadst8x8_new_sse2(input: *const __m128i, output: *mut __m128i, cos
     x3[5] = _mm_adds_epi16(x2[5], x2[7]);
     x3[7] = _mm_subs_epi16(x2[5], x2[7]);
     // stage 4
-    let mut x4: [__m128i; 8] = core::mem::zeroed();
+    let mut x4: [__m128i; 8] = [_mm_setzero_si128(); 8];
     x4[0] = x3[0];
     x4[1] = x3[1];
     x4[2] = x3[2];
@@ -295,51 +328,51 @@ pub unsafe fn fadst8x8_new_sse2(input: *const __m128i, output: *mut __m128i, cos
         cos_bit
     );
     // stage 5, 6 and 7
-    *output.offset(7) = _mm_adds_epi16(x4[0], x4[4]);
-    *output.offset(3) = _mm_subs_epi16(x4[0], x4[4]);
-    *output = _mm_adds_epi16(x4[1], x4[5]);
-    *output.offset(4) = _mm_subs_epi16(x4[1], x4[5]);
-    *output.offset(5) = _mm_adds_epi16(x4[2], x4[6]);
-    *output.offset(1) = _mm_subs_epi16(x4[2], x4[6]);
-    *output.offset(2) = _mm_adds_epi16(x4[3], x4[7]);
-    *output.offset(6) = _mm_subs_epi16(x4[3], x4[7]);
+    output[7] = _mm_adds_epi16(x4[0], x4[4]);
+    output[3] = _mm_subs_epi16(x4[0], x4[4]);
+    output[0] = _mm_adds_epi16(x4[1], x4[5]);
+    output[4] = _mm_subs_epi16(x4[1], x4[5]);
+    output[5] = _mm_adds_epi16(x4[2], x4[6]);
+    output[1] = _mm_subs_epi16(x4[2], x4[6]);
+    output[2] = _mm_adds_epi16(x4[3], x4[7]);
+    output[6] = _mm_subs_epi16(x4[3], x4[7]);
     btf_16_sse2!(
         cospi_p04_p60,
         cospi_p60_m04,
-        *output.offset(7),
-        *output,
-        *output.offset(7),
-        *output,
+        output[7],
+        output[0],
+        output[7],
+        output[0],
         __rounding,
         cos_bit
     );
     btf_16_sse2!(
         cospi_p20_p44,
         cospi_p44_m20,
-        *output.offset(5),
-        *output.offset(2),
-        *output.offset(5),
-        *output.offset(2),
+        output[5],
+        output[2],
+        output[5],
+        output[2],
         __rounding,
         cos_bit
     );
     btf_16_sse2!(
         cospi_p36_p28,
         cospi_p28_m36,
-        *output.offset(3),
-        *output.offset(4),
-        *output.offset(3),
-        *output.offset(4),
+        output[3],
+        output[4],
+        output[3],
+        output[4],
         __rounding,
         cos_bit
     );
     btf_16_sse2!(
         cospi_p52_p12,
         cospi_p12_m52,
-        *output.offset(1),
-        *output.offset(6),
-        *output.offset(1),
-        *output.offset(6),
+        output[1],
+        output[6],
+        output[1],
+        output[6],
         __rounding,
         cos_bit
     );
@@ -347,25 +380,49 @@ pub unsafe fn fadst8x8_new_sse2(input: *const __m128i, output: *mut __m128i, cos
 
 #[inline]
 #[target_feature(enable = "sse2")]
-pub unsafe fn fidentity8x16_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bit: i8) {
+pub unsafe fn fadst8x8_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bit: i8) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 8 `__m128i`), `output` (>= 8 `__m128i`).
+    let input_v: [__m128i; 8] = core::ptr::read(input as *const [__m128i; 8]);
+    fadst8x8_new_sse2_core(&input_v, &mut *(output as *mut [__m128i; 8]), cos_bit);
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+fn fidentity8x16_new_sse2_core(input: &[__m128i; 16], output: &mut [__m128i; 16], cos_bit: i8) {
     let _ = cos_bit;
     let one: __m128i = _mm_set1_epi16(1);
     for i in 0..16 {
-        let a_lo: __m128i = _mm_unpacklo_epi16(*input.offset(i as isize), one);
-        let a_hi: __m128i = _mm_unpackhi_epi16(*input.offset(i as isize), one);
+        let a_lo: __m128i = _mm_unpacklo_epi16(input[i as usize], one);
+        let a_hi: __m128i = _mm_unpackhi_epi16(input[i as usize], one);
         let b_lo: __m128i = scale_round_sse2(a_lo, 2 * NewSqrt2);
         let b_hi: __m128i = scale_round_sse2(a_hi, 2 * NewSqrt2);
-        *output.offset(i as isize) = _mm_packs_epi32(b_lo, b_hi);
+        output[i as usize] = _mm_packs_epi32(b_lo, b_hi);
+    }
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+pub unsafe fn fidentity8x16_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bit: i8) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 16 `__m128i`), `output` (>= 16 `__m128i`).
+    let input_v: [__m128i; 16] = core::ptr::read(input as *const [__m128i; 16]);
+    fidentity8x16_new_sse2_core(&input_v, &mut *(output as *mut [__m128i; 16]), cos_bit);
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+fn fidentity8x32_new_sse2_core(input: &[__m128i; 32], output: &mut [__m128i; 32], cos_bit: i8) {
+    let _ = cos_bit;
+    for i in 0..32 {
+        output[i as usize] = _mm_slli_epi16::<{ 2 }>(input[i as usize]);
     }
 }
 
 #[inline]
 #[target_feature(enable = "sse2")]
 pub unsafe fn fidentity8x32_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bit: i8) {
-    let _ = cos_bit;
-    for i in 0..32 {
-        *output.offset(i as isize) = _mm_slli_epi16::<{ 2 }>(*input.offset(i as isize));
-    }
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 32 `__m128i`), `output` (>= 32 `__m128i`).
+    let input_v: [__m128i; 32] = core::ptr::read(input as *const [__m128i; 32]);
+    fidentity8x32_new_sse2_core(&input_v, &mut *(output as *mut [__m128i; 32]), cos_bit);
 }
 
 pub static col_txfm8x32_arr: [transform_1d_sse2; (TX_TYPES) as usize] = [
@@ -411,17 +468,17 @@ pub static col_txfm8x32_arr: [transform_1d_sse2; (TX_TYPES) as usize] = [
 // TODO(linfengz): refine fdct4x8 and fadst4x8 optimization (if possible).
 #[inline]
 #[target_feature(enable = "sse2")]
-unsafe fn fdct4x4_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bit: i8) {
-    let mut cospi: *const i32 = cospi_arr(cos_bit as i32);
-    let cospi_p32_p32: __m128i = pair_set_epi16(*cospi.offset(32), *cospi.offset(32));
-    let cospi_p32_m32: __m128i = pair_set_epi16(*cospi.offset(32), -*cospi.offset(32));
-    let cospi_p16_p48: __m128i = pair_set_epi16(*cospi.offset(16), *cospi.offset(48));
-    let cospi_p48_m16: __m128i = pair_set_epi16(*cospi.offset(48), -*cospi.offset(16));
+fn fdct4x4_new_sse2_core(input: &[__m128i; 4], output: &mut [__m128i; 4], cos_bit: i8) {
+    let cospi: &[i32; 64] = cospi_slice(cos_bit as i32);
+    let cospi_p32_p32: __m128i = pair_set_epi16(cospi[32], cospi[32]);
+    let cospi_p32_m32: __m128i = pair_set_epi16(cospi[32], -cospi[32]);
+    let cospi_p16_p48: __m128i = pair_set_epi16(cospi[16], cospi[48]);
+    let cospi_p48_m16: __m128i = pair_set_epi16(cospi[48], -cospi[16]);
     let __rounding: __m128i = _mm_set1_epi32(1 << (cos_bit as i32 - 1));
-    let mut u: [__m128i; 4] = core::mem::zeroed();
-    let mut v: [__m128i; 4] = core::mem::zeroed();
-    u[0] = _mm_unpacklo_epi16(*input, *input.offset(1));
-    u[1] = _mm_unpacklo_epi16(*input.offset(3), *input.offset(2));
+    let mut u: [__m128i; 4] = [_mm_setzero_si128(); 4];
+    let mut v: [__m128i; 4] = [_mm_setzero_si128(); 4];
+    u[0] = _mm_unpacklo_epi16(input[0], input[1]);
+    u[1] = _mm_unpacklo_epi16(input[3], input[2]);
     v[0] = _mm_add_epi16(u[0], u[1]);
     v[1] = _mm_sub_epi16(u[0], u[1]);
     u[0] = _mm_madd_epi16(v[0], cospi_p32_p32); // 0
@@ -436,29 +493,37 @@ unsafe fn fdct4x4_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bit:
     u[1] = _mm_sra_epi32(v[1], _mm_cvtsi32_si128(cos_bit as i32));
     u[2] = _mm_sra_epi32(v[2], _mm_cvtsi32_si128(cos_bit as i32));
     u[3] = _mm_sra_epi32(v[3], _mm_cvtsi32_si128(cos_bit as i32));
-    *output = _mm_packs_epi32(u[0], u[1]);
-    *output.offset(1) = _mm_packs_epi32(u[2], u[3]);
-    *output.offset(2) = _mm_srli_si128::<8>(*output);
-    *output.offset(3) = _mm_srli_si128::<8>(*output.offset(1));
+    output[0] = _mm_packs_epi32(u[0], u[1]);
+    output[1] = _mm_packs_epi32(u[2], u[3]);
+    output[2] = _mm_srli_si128::<8>(output[0]);
+    output[3] = _mm_srli_si128::<8>(output[1]);
 }
 
 #[inline]
 #[target_feature(enable = "sse2")]
-unsafe fn fdct8x4_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bit: i8) {
-    let mut cospi: *const i32 = cospi_arr(cos_bit as i32);
+unsafe fn fdct4x4_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bit: i8) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 4 `__m128i`), `output` (>= 4 `__m128i`).
+    let input_v: [__m128i; 4] = core::ptr::read(input as *const [__m128i; 4]);
+    fdct4x4_new_sse2_core(&input_v, &mut *(output as *mut [__m128i; 4]), cos_bit);
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+fn fdct8x4_new_sse2_core(input: &[__m128i; 4], output: &mut [__m128i; 4], cos_bit: i8) {
+    let cospi: &[i32; 64] = cospi_slice(cos_bit as i32);
     let __rounding: __m128i = _mm_set1_epi32(1 << (cos_bit as i32 - 1));
-    let mut cospi_p32_p32: __m128i = pair_set_epi16(*cospi.offset(32), *cospi.offset(32));
-    let mut cospi_p32_m32: __m128i = pair_set_epi16(*cospi.offset(32), -*cospi.offset(32));
-    let mut cospi_p48_p16: __m128i = pair_set_epi16(*cospi.offset(48), *cospi.offset(16));
-    let mut cospi_m16_p48: __m128i = pair_set_epi16(-*cospi.offset(16), *cospi.offset(48));
+    let mut cospi_p32_p32: __m128i = pair_set_epi16(cospi[32], cospi[32]);
+    let mut cospi_p32_m32: __m128i = pair_set_epi16(cospi[32], -cospi[32]);
+    let mut cospi_p48_p16: __m128i = pair_set_epi16(cospi[48], cospi[16]);
+    let mut cospi_m16_p48: __m128i = pair_set_epi16(-cospi[16], cospi[48]);
     // stage 1
-    let mut x1: [__m128i; 4] = core::mem::zeroed();
-    x1[0] = _mm_adds_epi16(*input, *input.offset(3));
-    x1[3] = _mm_subs_epi16(*input, *input.offset(3));
-    x1[1] = _mm_adds_epi16(*input.offset(1), *input.offset(2));
-    x1[2] = _mm_subs_epi16(*input.offset(1), *input.offset(2));
+    let mut x1: [__m128i; 4] = [_mm_setzero_si128(); 4];
+    x1[0] = _mm_adds_epi16(input[0], input[3]);
+    x1[3] = _mm_subs_epi16(input[0], input[3]);
+    x1[1] = _mm_adds_epi16(input[1], input[2]);
+    x1[2] = _mm_subs_epi16(input[1], input[2]);
     // stage 2
-    let mut x2: [__m128i; 4] = core::mem::zeroed();
+    let mut x2: [__m128i; 4] = [_mm_setzero_si128(); 4];
     btf_16_sse2!(
         cospi_p32_p32,
         cospi_p32_m32,
@@ -480,160 +545,166 @@ unsafe fn fdct8x4_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bit:
         cos_bit
     );
     // stage 3
-    *output = x2[0];
-    *output.offset(1) = x2[2];
-    *output.offset(2) = x2[1];
-    *output.offset(3) = x2[3];
+    output[0] = x2[0];
+    output[1] = x2[2];
+    output[2] = x2[1];
+    output[3] = x2[3];
 }
 
 #[inline]
 #[target_feature(enable = "sse2")]
-unsafe fn fdct4x8_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bit: i8) {
-    let mut cospi: *const i32 = cospi_arr(cos_bit as i32);
+unsafe fn fdct8x4_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bit: i8) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 4 `__m128i`), `output` (>= 4 `__m128i`).
+    let input_v: [__m128i; 4] = core::ptr::read(input as *const [__m128i; 4]);
+    fdct8x4_new_sse2_core(&input_v, &mut *(output as *mut [__m128i; 4]), cos_bit);
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+fn fdct4x8_new_sse2_core(input: &[__m128i; 8], output: &mut [__m128i; 8], cos_bit: i8) {
+    let cospi: &[i32; 64] = cospi_slice(cos_bit as i32);
     let __rounding: __m128i = _mm_set1_epi32(1 << (cos_bit as i32 - 1));
-    let mut cospi_m32_p32: __m128i = pair_set_epi16(-*cospi.offset(32), *cospi.offset(32));
-    let mut cospi_p32_p32: __m128i = pair_set_epi16(*cospi.offset(32), *cospi.offset(32));
-    let mut cospi_p32_m32: __m128i = pair_set_epi16(*cospi.offset(32), -*cospi.offset(32));
-    let mut cospi_p48_p16: __m128i = pair_set_epi16(*cospi.offset(48), *cospi.offset(16));
-    let mut cospi_m16_p48: __m128i = pair_set_epi16(-*cospi.offset(16), *cospi.offset(48));
-    let mut cospi_p56_p08: __m128i = pair_set_epi16(*cospi.offset(56), *cospi.offset(8));
-    let mut cospi_m08_p56: __m128i = pair_set_epi16(-*cospi.offset(8), *cospi.offset(56));
-    let mut cospi_p24_p40: __m128i = pair_set_epi16(*cospi.offset(24), *cospi.offset(40));
-    let mut cospi_m40_p24: __m128i = pair_set_epi16(-*cospi.offset(40), *cospi.offset(24));
+    let mut cospi_m32_p32: __m128i = pair_set_epi16(-cospi[32], cospi[32]);
+    let mut cospi_p32_p32: __m128i = pair_set_epi16(cospi[32], cospi[32]);
+    let mut cospi_p32_m32: __m128i = pair_set_epi16(cospi[32], -cospi[32]);
+    let mut cospi_p48_p16: __m128i = pair_set_epi16(cospi[48], cospi[16]);
+    let mut cospi_m16_p48: __m128i = pair_set_epi16(-cospi[16], cospi[48]);
+    let mut cospi_p56_p08: __m128i = pair_set_epi16(cospi[56], cospi[8]);
+    let mut cospi_m08_p56: __m128i = pair_set_epi16(-cospi[8], cospi[56]);
+    let mut cospi_p24_p40: __m128i = pair_set_epi16(cospi[24], cospi[40]);
+    let mut cospi_m40_p24: __m128i = pair_set_epi16(-cospi[40], cospi[24]);
     // stage 1
-    let mut x1: [__m128i; 8] = core::mem::zeroed();
-    x1[0] = _mm_adds_epi16(*input, *input.offset(7));
-    x1[7] = _mm_subs_epi16(*input, *input.offset(7));
-    x1[1] = _mm_adds_epi16(*input.offset(1), *input.offset(6));
-    x1[6] = _mm_subs_epi16(*input.offset(1), *input.offset(6));
-    x1[2] = _mm_adds_epi16(*input.offset(2), *input.offset(5));
-    x1[5] = _mm_subs_epi16(*input.offset(2), *input.offset(5));
-    x1[3] = _mm_adds_epi16(*input.offset(3), *input.offset(4));
-    x1[4] = _mm_subs_epi16(*input.offset(3), *input.offset(4));
+    let mut x1: [__m128i; 8] = [_mm_setzero_si128(); 8];
+    x1[0] = _mm_adds_epi16(input[0], input[7]);
+    x1[7] = _mm_subs_epi16(input[0], input[7]);
+    x1[1] = _mm_adds_epi16(input[1], input[6]);
+    x1[6] = _mm_subs_epi16(input[1], input[6]);
+    x1[2] = _mm_adds_epi16(input[2], input[5]);
+    x1[5] = _mm_subs_epi16(input[2], input[5]);
+    x1[3] = _mm_adds_epi16(input[3], input[4]);
+    x1[4] = _mm_subs_epi16(input[3], input[4]);
     // stage 2
-    let mut x2: [__m128i; 8] = core::mem::zeroed();
+    let mut x2: [__m128i; 8] = [_mm_setzero_si128(); 8];
     x2[0] = _mm_adds_epi16(x1[0], x1[3]);
     x2[3] = _mm_subs_epi16(x1[0], x1[3]);
     x2[1] = _mm_adds_epi16(x1[1], x1[2]);
     x2[2] = _mm_subs_epi16(x1[1], x1[2]);
     x2[4] = x1[4];
-    btf_16_w4_sse2(
-        &raw mut cospi_m32_p32 as *const __m128i,
-        &raw mut cospi_p32_p32 as *const __m128i,
+    (x2[5], x2[6]) = btf_16_w4_sse2_val(
+        cospi_m32_p32,
+        cospi_p32_p32,
         __rounding,
         cos_bit,
-        x1.as_mut_ptr().offset(5) as *const __m128i,
-        x1.as_mut_ptr().offset(6) as *const __m128i,
-        x2.as_mut_ptr().offset(5),
-        x2.as_mut_ptr().offset(6),
+        x1[5],
+        x1[6],
     );
     x2[7] = x1[7];
     // stage 3
-    let mut x3: [__m128i; 8] = core::mem::zeroed();
-    btf_16_w4_sse2(
-        &raw mut cospi_p32_p32 as *const __m128i,
-        &raw mut cospi_p32_m32 as *const __m128i,
+    let mut x3: [__m128i; 8] = [_mm_setzero_si128(); 8];
+    (x3[0], x3[1]) = btf_16_w4_sse2_val(
+        cospi_p32_p32,
+        cospi_p32_m32,
         __rounding,
         cos_bit,
-        x2.as_mut_ptr() as *const __m128i,
-        x2.as_mut_ptr().offset(1) as *const __m128i,
-        x3.as_mut_ptr(),
-        x3.as_mut_ptr().offset(1),
+        x2[0],
+        x2[1],
     );
-    btf_16_w4_sse2(
-        &raw mut cospi_p48_p16 as *const __m128i,
-        &raw mut cospi_m16_p48 as *const __m128i,
+    (x3[2], x3[3]) = btf_16_w4_sse2_val(
+        cospi_p48_p16,
+        cospi_m16_p48,
         __rounding,
         cos_bit,
-        x2.as_mut_ptr().offset(2) as *const __m128i,
-        x2.as_mut_ptr().offset(3) as *const __m128i,
-        x3.as_mut_ptr().offset(2),
-        x3.as_mut_ptr().offset(3),
+        x2[2],
+        x2[3],
     );
     x3[4] = _mm_adds_epi16(x2[4], x2[5]);
     x3[5] = _mm_subs_epi16(x2[4], x2[5]);
     x3[6] = _mm_subs_epi16(x2[7], x2[6]);
     x3[7] = _mm_adds_epi16(x2[7], x2[6]);
     // stage 4
-    let mut x4: [__m128i; 8] = core::mem::zeroed();
+    let mut x4: [__m128i; 8] = [_mm_setzero_si128(); 8];
     x4[0] = x3[0];
     x4[1] = x3[1];
     x4[2] = x3[2];
     x4[3] = x3[3];
-    btf_16_w4_sse2(
-        &raw mut cospi_p56_p08 as *const __m128i,
-        &raw mut cospi_m08_p56 as *const __m128i,
+    (x4[4], x4[7]) = btf_16_w4_sse2_val(
+        cospi_p56_p08,
+        cospi_m08_p56,
         __rounding,
         cos_bit,
-        x3.as_mut_ptr().offset(4) as *const __m128i,
-        x3.as_mut_ptr().offset(7) as *const __m128i,
-        x4.as_mut_ptr().offset(4),
-        x4.as_mut_ptr().offset(7),
+        x3[4],
+        x3[7],
     );
-    btf_16_w4_sse2(
-        &raw mut cospi_p24_p40 as *const __m128i,
-        &raw mut cospi_m40_p24 as *const __m128i,
+    (x4[5], x4[6]) = btf_16_w4_sse2_val(
+        cospi_p24_p40,
+        cospi_m40_p24,
         __rounding,
         cos_bit,
-        x3.as_mut_ptr().offset(5) as *const __m128i,
-        x3.as_mut_ptr().offset(6) as *const __m128i,
-        x4.as_mut_ptr().offset(5),
-        x4.as_mut_ptr().offset(6),
+        x3[5],
+        x3[6],
     );
     // stage 5
-    *output = x4[0];
-    *output.offset(1) = x4[4];
-    *output.offset(2) = x4[2];
-    *output.offset(3) = x4[6];
-    *output.offset(4) = x4[1];
-    *output.offset(5) = x4[5];
-    *output.offset(6) = x4[3];
-    *output.offset(7) = x4[7];
+    output[0] = x4[0];
+    output[1] = x4[4];
+    output[2] = x4[2];
+    output[3] = x4[6];
+    output[4] = x4[1];
+    output[5] = x4[5];
+    output[6] = x4[3];
+    output[7] = x4[7];
 }
 
 #[inline]
 #[target_feature(enable = "sse2")]
-unsafe fn fdct8x16_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bit: i8) {
-    let mut cospi: *const i32 = cospi_arr(cos_bit as i32);
+unsafe fn fdct4x8_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bit: i8) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 8 `__m128i`), `output` (>= 8 `__m128i`).
+    let input_v: [__m128i; 8] = core::ptr::read(input as *const [__m128i; 8]);
+    fdct4x8_new_sse2_core(&input_v, &mut *(output as *mut [__m128i; 8]), cos_bit);
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+fn fdct8x16_new_sse2_core(input: &[__m128i; 16], output: &mut [__m128i; 16], cos_bit: i8) {
+    let cospi: &[i32; 64] = cospi_slice(cos_bit as i32);
     let __rounding: __m128i = _mm_set1_epi32(1 << (cos_bit as i32 - 1));
-    let mut cospi_m32_p32: __m128i = pair_set_epi16(-*cospi.offset(32), *cospi.offset(32));
-    let mut cospi_p32_p32: __m128i = pair_set_epi16(*cospi.offset(32), *cospi.offset(32));
-    let mut cospi_p32_m32: __m128i = pair_set_epi16(*cospi.offset(32), -*cospi.offset(32));
-    let mut cospi_p48_p16: __m128i = pair_set_epi16(*cospi.offset(48), *cospi.offset(16));
-    let mut cospi_m16_p48: __m128i = pair_set_epi16(-*cospi.offset(16), *cospi.offset(48));
-    let mut cospi_m48_m16: __m128i = pair_set_epi16(-*cospi.offset(48), -*cospi.offset(16));
-    let mut cospi_p56_p08: __m128i = pair_set_epi16(*cospi.offset(56), *cospi.offset(8));
-    let mut cospi_m08_p56: __m128i = pair_set_epi16(-*cospi.offset(8), *cospi.offset(56));
-    let mut cospi_p24_p40: __m128i = pair_set_epi16(*cospi.offset(24), *cospi.offset(40));
-    let mut cospi_m40_p24: __m128i = pair_set_epi16(-*cospi.offset(40), *cospi.offset(24));
-    let mut cospi_p60_p04: __m128i = pair_set_epi16(*cospi.offset(60), *cospi.offset(4));
-    let mut cospi_m04_p60: __m128i = pair_set_epi16(-*cospi.offset(4), *cospi.offset(60));
-    let mut cospi_p28_p36: __m128i = pair_set_epi16(*cospi.offset(28), *cospi.offset(36));
-    let mut cospi_m36_p28: __m128i = pair_set_epi16(-*cospi.offset(36), *cospi.offset(28));
-    let mut cospi_p44_p20: __m128i = pair_set_epi16(*cospi.offset(44), *cospi.offset(20));
-    let mut cospi_m20_p44: __m128i = pair_set_epi16(-*cospi.offset(20), *cospi.offset(44));
-    let mut cospi_p12_p52: __m128i = pair_set_epi16(*cospi.offset(12), *cospi.offset(52));
-    let mut cospi_m52_p12: __m128i = pair_set_epi16(-*cospi.offset(52), *cospi.offset(12));
+    let mut cospi_m32_p32: __m128i = pair_set_epi16(-cospi[32], cospi[32]);
+    let mut cospi_p32_p32: __m128i = pair_set_epi16(cospi[32], cospi[32]);
+    let mut cospi_p32_m32: __m128i = pair_set_epi16(cospi[32], -cospi[32]);
+    let mut cospi_p48_p16: __m128i = pair_set_epi16(cospi[48], cospi[16]);
+    let mut cospi_m16_p48: __m128i = pair_set_epi16(-cospi[16], cospi[48]);
+    let mut cospi_m48_m16: __m128i = pair_set_epi16(-cospi[48], -cospi[16]);
+    let mut cospi_p56_p08: __m128i = pair_set_epi16(cospi[56], cospi[8]);
+    let mut cospi_m08_p56: __m128i = pair_set_epi16(-cospi[8], cospi[56]);
+    let mut cospi_p24_p40: __m128i = pair_set_epi16(cospi[24], cospi[40]);
+    let mut cospi_m40_p24: __m128i = pair_set_epi16(-cospi[40], cospi[24]);
+    let mut cospi_p60_p04: __m128i = pair_set_epi16(cospi[60], cospi[4]);
+    let mut cospi_m04_p60: __m128i = pair_set_epi16(-cospi[4], cospi[60]);
+    let mut cospi_p28_p36: __m128i = pair_set_epi16(cospi[28], cospi[36]);
+    let mut cospi_m36_p28: __m128i = pair_set_epi16(-cospi[36], cospi[28]);
+    let mut cospi_p44_p20: __m128i = pair_set_epi16(cospi[44], cospi[20]);
+    let mut cospi_m20_p44: __m128i = pair_set_epi16(-cospi[20], cospi[44]);
+    let mut cospi_p12_p52: __m128i = pair_set_epi16(cospi[12], cospi[52]);
+    let mut cospi_m52_p12: __m128i = pair_set_epi16(-cospi[52], cospi[12]);
     // stage 1
-    let mut x1: [__m128i; 16] = core::mem::zeroed();
-    x1[0] = _mm_adds_epi16(*input, *input.offset(15));
-    x1[15] = _mm_subs_epi16(*input, *input.offset(15));
-    x1[1] = _mm_adds_epi16(*input.offset(1), *input.offset(14));
-    x1[14] = _mm_subs_epi16(*input.offset(1), *input.offset(14));
-    x1[2] = _mm_adds_epi16(*input.offset(2), *input.offset(13));
-    x1[13] = _mm_subs_epi16(*input.offset(2), *input.offset(13));
-    x1[3] = _mm_adds_epi16(*input.offset(3), *input.offset(12));
-    x1[12] = _mm_subs_epi16(*input.offset(3), *input.offset(12));
-    x1[4] = _mm_adds_epi16(*input.offset(4), *input.offset(11));
-    x1[11] = _mm_subs_epi16(*input.offset(4), *input.offset(11));
-    x1[5] = _mm_adds_epi16(*input.offset(5), *input.offset(10));
-    x1[10] = _mm_subs_epi16(*input.offset(5), *input.offset(10));
-    x1[6] = _mm_adds_epi16(*input.offset(6), *input.offset(9));
-    x1[9] = _mm_subs_epi16(*input.offset(6), *input.offset(9));
-    x1[7] = _mm_adds_epi16(*input.offset(7), *input.offset(8));
-    x1[8] = _mm_subs_epi16(*input.offset(7), *input.offset(8));
+    let mut x1: [__m128i; 16] = [_mm_setzero_si128(); 16];
+    x1[0] = _mm_adds_epi16(input[0], input[15]);
+    x1[15] = _mm_subs_epi16(input[0], input[15]);
+    x1[1] = _mm_adds_epi16(input[1], input[14]);
+    x1[14] = _mm_subs_epi16(input[1], input[14]);
+    x1[2] = _mm_adds_epi16(input[2], input[13]);
+    x1[13] = _mm_subs_epi16(input[2], input[13]);
+    x1[3] = _mm_adds_epi16(input[3], input[12]);
+    x1[12] = _mm_subs_epi16(input[3], input[12]);
+    x1[4] = _mm_adds_epi16(input[4], input[11]);
+    x1[11] = _mm_subs_epi16(input[4], input[11]);
+    x1[5] = _mm_adds_epi16(input[5], input[10]);
+    x1[10] = _mm_subs_epi16(input[5], input[10]);
+    x1[6] = _mm_adds_epi16(input[6], input[9]);
+    x1[9] = _mm_subs_epi16(input[6], input[9]);
+    x1[7] = _mm_adds_epi16(input[7], input[8]);
+    x1[8] = _mm_subs_epi16(input[7], input[8]);
     // stage 2
-    let mut x2: [__m128i; 16] = core::mem::zeroed();
+    let mut x2: [__m128i; 16] = [_mm_setzero_si128(); 16];
     x2[0] = _mm_adds_epi16(x1[0], x1[7]);
     x2[7] = _mm_subs_epi16(x1[0], x1[7]);
     x2[1] = _mm_adds_epi16(x1[1], x1[6]);
@@ -667,7 +738,7 @@ unsafe fn fdct8x16_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bit
     x2[14] = x1[14];
     x2[15] = x1[15];
     // stage 3
-    let mut x3: [__m128i; 16] = core::mem::zeroed();
+    let mut x3: [__m128i; 16] = [_mm_setzero_si128(); 16];
     x3[0] = _mm_adds_epi16(x2[0], x2[3]);
     x3[3] = _mm_subs_epi16(x2[0], x2[3]);
     x3[1] = _mm_adds_epi16(x2[1], x2[2]);
@@ -693,7 +764,7 @@ unsafe fn fdct8x16_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bit
     x3[13] = _mm_subs_epi16(x2[14], x2[13]);
     x3[14] = _mm_adds_epi16(x2[14], x2[13]);
     // stage 4
-    let mut x4: [__m128i; 16] = core::mem::zeroed();
+    let mut x4: [__m128i; 16] = [_mm_setzero_si128(); 16];
     btf_16_sse2!(
         cospi_p32_p32,
         cospi_p32_m32,
@@ -743,7 +814,7 @@ unsafe fn fdct8x16_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bit
     x4[12] = x3[12];
     x4[15] = x3[15];
     // stage 5
-    let mut x5: [__m128i; 16] = core::mem::zeroed();
+    let mut x5: [__m128i; 16] = [_mm_setzero_si128(); 16];
     x5[0] = x4[0];
     x5[1] = x4[1];
     x5[2] = x4[2];
@@ -777,7 +848,7 @@ unsafe fn fdct8x16_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bit
     x5[14] = _mm_subs_epi16(x4[15], x4[14]);
     x5[15] = _mm_adds_epi16(x4[15], x4[14]);
     // stage 6
-    let mut x6: [__m128i; 16] = core::mem::zeroed();
+    let mut x6: [__m128i; 16] = [_mm_setzero_si128(); 16];
     x6[0] = x5[0];
     x6[1] = x5[1];
     x6[2] = x5[2];
@@ -827,100 +898,109 @@ unsafe fn fdct8x16_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bit
         cos_bit
     );
     // stage 7
-    *output = x6[0];
-    *output.offset(1) = x6[8];
-    *output.offset(2) = x6[4];
-    *output.offset(3) = x6[12];
-    *output.offset(4) = x6[2];
-    *output.offset(5) = x6[10];
-    *output.offset(6) = x6[6];
-    *output.offset(7) = x6[14];
-    *output.offset(8) = x6[1];
-    *output.offset(9) = x6[9];
-    *output.offset(10) = x6[5];
-    *output.offset(11) = x6[13];
-    *output.offset(12) = x6[3];
-    *output.offset(13) = x6[11];
-    *output.offset(14) = x6[7];
-    *output.offset(15) = x6[15];
+    output[0] = x6[0];
+    output[1] = x6[8];
+    output[2] = x6[4];
+    output[3] = x6[12];
+    output[4] = x6[2];
+    output[5] = x6[10];
+    output[6] = x6[6];
+    output[7] = x6[14];
+    output[8] = x6[1];
+    output[9] = x6[9];
+    output[10] = x6[5];
+    output[11] = x6[13];
+    output[12] = x6[3];
+    output[13] = x6[11];
+    output[14] = x6[7];
+    output[15] = x6[15];
 }
 
+#[inline]
 #[target_feature(enable = "sse2")]
-pub unsafe fn av1_fdct8x32_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bit: i8) {
-    let mut cospi: *const i32 = cospi_arr(cos_bit as i32);
+unsafe fn fdct8x16_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bit: i8) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 16 `__m128i`), `output` (>= 16 `__m128i`).
+    let input_v: [__m128i; 16] = core::ptr::read(input as *const [__m128i; 16]);
+    fdct8x16_new_sse2_core(&input_v, &mut *(output as *mut [__m128i; 16]), cos_bit);
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+fn av1_fdct8x32_new_sse2_core(input: &[__m128i; 32], output: &mut [__m128i; 32], cos_bit: i8) {
+    let cospi: &[i32; 64] = cospi_slice(cos_bit as i32);
     let __rounding: __m128i = _mm_set1_epi32(1 << (cos_bit as i32 - 1));
-    let mut cospi_m32_p32: __m128i = pair_set_epi16(-*cospi.offset(32), *cospi.offset(32));
-    let mut cospi_p32_p32: __m128i = pair_set_epi16(*cospi.offset(32), *cospi.offset(32));
-    let mut cospi_m16_p48: __m128i = pair_set_epi16(-*cospi.offset(16), *cospi.offset(48));
-    let mut cospi_p48_p16: __m128i = pair_set_epi16(*cospi.offset(48), *cospi.offset(16));
-    let mut cospi_m48_m16: __m128i = pair_set_epi16(-*cospi.offset(48), -*cospi.offset(16));
-    let mut cospi_p32_m32: __m128i = pair_set_epi16(*cospi.offset(32), -*cospi.offset(32));
-    let mut cospi_p56_p08: __m128i = pair_set_epi16(*cospi.offset(56), *cospi.offset(8));
-    let mut cospi_m08_p56: __m128i = pair_set_epi16(-*cospi.offset(8), *cospi.offset(56));
-    let mut cospi_p24_p40: __m128i = pair_set_epi16(*cospi.offset(24), *cospi.offset(40));
-    let mut cospi_m40_p24: __m128i = pair_set_epi16(-*cospi.offset(40), *cospi.offset(24));
-    let mut cospi_m56_m08: __m128i = pair_set_epi16(-*cospi.offset(56), -*cospi.offset(8));
-    let mut cospi_m24_m40: __m128i = pair_set_epi16(-*cospi.offset(24), -*cospi.offset(40));
-    let mut cospi_p60_p04: __m128i = pair_set_epi16(*cospi.offset(60), *cospi.offset(4));
-    let mut cospi_m04_p60: __m128i = pair_set_epi16(-*cospi.offset(4), *cospi.offset(60));
-    let mut cospi_p28_p36: __m128i = pair_set_epi16(*cospi.offset(28), *cospi.offset(36));
-    let mut cospi_m36_p28: __m128i = pair_set_epi16(-*cospi.offset(36), *cospi.offset(28));
-    let mut cospi_p44_p20: __m128i = pair_set_epi16(*cospi.offset(44), *cospi.offset(20));
-    let mut cospi_m20_p44: __m128i = pair_set_epi16(-*cospi.offset(20), *cospi.offset(44));
-    let mut cospi_p12_p52: __m128i = pair_set_epi16(*cospi.offset(12), *cospi.offset(52));
-    let mut cospi_m52_p12: __m128i = pair_set_epi16(-*cospi.offset(52), *cospi.offset(12));
-    let mut cospi_p62_p02: __m128i = pair_set_epi16(*cospi.offset(62), *cospi.offset(2));
-    let mut cospi_m02_p62: __m128i = pair_set_epi16(-*cospi.offset(2), *cospi.offset(62));
-    let mut cospi_p30_p34: __m128i = pair_set_epi16(*cospi.offset(30), *cospi.offset(34));
-    let mut cospi_m34_p30: __m128i = pair_set_epi16(-*cospi.offset(34), *cospi.offset(30));
-    let mut cospi_p46_p18: __m128i = pair_set_epi16(*cospi.offset(46), *cospi.offset(18));
-    let mut cospi_m18_p46: __m128i = pair_set_epi16(-*cospi.offset(18), *cospi.offset(46));
-    let mut cospi_p14_p50: __m128i = pair_set_epi16(*cospi.offset(14), *cospi.offset(50));
-    let mut cospi_m50_p14: __m128i = pair_set_epi16(-*cospi.offset(50), *cospi.offset(14));
-    let mut cospi_p54_p10: __m128i = pair_set_epi16(*cospi.offset(54), *cospi.offset(10));
-    let mut cospi_m10_p54: __m128i = pair_set_epi16(-*cospi.offset(10), *cospi.offset(54));
-    let mut cospi_p22_p42: __m128i = pair_set_epi16(*cospi.offset(22), *cospi.offset(42));
-    let mut cospi_m42_p22: __m128i = pair_set_epi16(-*cospi.offset(42), *cospi.offset(22));
-    let mut cospi_p38_p26: __m128i = pair_set_epi16(*cospi.offset(38), *cospi.offset(26));
-    let mut cospi_m26_p38: __m128i = pair_set_epi16(-*cospi.offset(26), *cospi.offset(38));
-    let mut cospi_p06_p58: __m128i = pair_set_epi16(*cospi.offset(6), *cospi.offset(58));
-    let mut cospi_m58_p06: __m128i = pair_set_epi16(-*cospi.offset(58), *cospi.offset(6));
+    let mut cospi_m32_p32: __m128i = pair_set_epi16(-cospi[32], cospi[32]);
+    let mut cospi_p32_p32: __m128i = pair_set_epi16(cospi[32], cospi[32]);
+    let mut cospi_m16_p48: __m128i = pair_set_epi16(-cospi[16], cospi[48]);
+    let mut cospi_p48_p16: __m128i = pair_set_epi16(cospi[48], cospi[16]);
+    let mut cospi_m48_m16: __m128i = pair_set_epi16(-cospi[48], -cospi[16]);
+    let mut cospi_p32_m32: __m128i = pair_set_epi16(cospi[32], -cospi[32]);
+    let mut cospi_p56_p08: __m128i = pair_set_epi16(cospi[56], cospi[8]);
+    let mut cospi_m08_p56: __m128i = pair_set_epi16(-cospi[8], cospi[56]);
+    let mut cospi_p24_p40: __m128i = pair_set_epi16(cospi[24], cospi[40]);
+    let mut cospi_m40_p24: __m128i = pair_set_epi16(-cospi[40], cospi[24]);
+    let mut cospi_m56_m08: __m128i = pair_set_epi16(-cospi[56], -cospi[8]);
+    let mut cospi_m24_m40: __m128i = pair_set_epi16(-cospi[24], -cospi[40]);
+    let mut cospi_p60_p04: __m128i = pair_set_epi16(cospi[60], cospi[4]);
+    let mut cospi_m04_p60: __m128i = pair_set_epi16(-cospi[4], cospi[60]);
+    let mut cospi_p28_p36: __m128i = pair_set_epi16(cospi[28], cospi[36]);
+    let mut cospi_m36_p28: __m128i = pair_set_epi16(-cospi[36], cospi[28]);
+    let mut cospi_p44_p20: __m128i = pair_set_epi16(cospi[44], cospi[20]);
+    let mut cospi_m20_p44: __m128i = pair_set_epi16(-cospi[20], cospi[44]);
+    let mut cospi_p12_p52: __m128i = pair_set_epi16(cospi[12], cospi[52]);
+    let mut cospi_m52_p12: __m128i = pair_set_epi16(-cospi[52], cospi[12]);
+    let mut cospi_p62_p02: __m128i = pair_set_epi16(cospi[62], cospi[2]);
+    let mut cospi_m02_p62: __m128i = pair_set_epi16(-cospi[2], cospi[62]);
+    let mut cospi_p30_p34: __m128i = pair_set_epi16(cospi[30], cospi[34]);
+    let mut cospi_m34_p30: __m128i = pair_set_epi16(-cospi[34], cospi[30]);
+    let mut cospi_p46_p18: __m128i = pair_set_epi16(cospi[46], cospi[18]);
+    let mut cospi_m18_p46: __m128i = pair_set_epi16(-cospi[18], cospi[46]);
+    let mut cospi_p14_p50: __m128i = pair_set_epi16(cospi[14], cospi[50]);
+    let mut cospi_m50_p14: __m128i = pair_set_epi16(-cospi[50], cospi[14]);
+    let mut cospi_p54_p10: __m128i = pair_set_epi16(cospi[54], cospi[10]);
+    let mut cospi_m10_p54: __m128i = pair_set_epi16(-cospi[10], cospi[54]);
+    let mut cospi_p22_p42: __m128i = pair_set_epi16(cospi[22], cospi[42]);
+    let mut cospi_m42_p22: __m128i = pair_set_epi16(-cospi[42], cospi[22]);
+    let mut cospi_p38_p26: __m128i = pair_set_epi16(cospi[38], cospi[26]);
+    let mut cospi_m26_p38: __m128i = pair_set_epi16(-cospi[26], cospi[38]);
+    let mut cospi_p06_p58: __m128i = pair_set_epi16(cospi[6], cospi[58]);
+    let mut cospi_m58_p06: __m128i = pair_set_epi16(-cospi[58], cospi[6]);
     // stage 1
-    let mut x1: [__m128i; 32] = core::mem::zeroed();
-    x1[0] = _mm_adds_epi16(*input, *input.offset(31));
-    x1[31] = _mm_subs_epi16(*input, *input.offset(31));
-    x1[1] = _mm_adds_epi16(*input.offset(1), *input.offset(30));
-    x1[30] = _mm_subs_epi16(*input.offset(1), *input.offset(30));
-    x1[2] = _mm_adds_epi16(*input.offset(2), *input.offset(29));
-    x1[29] = _mm_subs_epi16(*input.offset(2), *input.offset(29));
-    x1[3] = _mm_adds_epi16(*input.offset(3), *input.offset(28));
-    x1[28] = _mm_subs_epi16(*input.offset(3), *input.offset(28));
-    x1[4] = _mm_adds_epi16(*input.offset(4), *input.offset(27));
-    x1[27] = _mm_subs_epi16(*input.offset(4), *input.offset(27));
-    x1[5] = _mm_adds_epi16(*input.offset(5), *input.offset(26));
-    x1[26] = _mm_subs_epi16(*input.offset(5), *input.offset(26));
-    x1[6] = _mm_adds_epi16(*input.offset(6), *input.offset(25));
-    x1[25] = _mm_subs_epi16(*input.offset(6), *input.offset(25));
-    x1[7] = _mm_adds_epi16(*input.offset(7), *input.offset(24));
-    x1[24] = _mm_subs_epi16(*input.offset(7), *input.offset(24));
-    x1[8] = _mm_adds_epi16(*input.offset(8), *input.offset(23));
-    x1[23] = _mm_subs_epi16(*input.offset(8), *input.offset(23));
-    x1[9] = _mm_adds_epi16(*input.offset(9), *input.offset(22));
-    x1[22] = _mm_subs_epi16(*input.offset(9), *input.offset(22));
-    x1[10] = _mm_adds_epi16(*input.offset(10), *input.offset(21));
-    x1[21] = _mm_subs_epi16(*input.offset(10), *input.offset(21));
-    x1[11] = _mm_adds_epi16(*input.offset(11), *input.offset(20));
-    x1[20] = _mm_subs_epi16(*input.offset(11), *input.offset(20));
-    x1[12] = _mm_adds_epi16(*input.offset(12), *input.offset(19));
-    x1[19] = _mm_subs_epi16(*input.offset(12), *input.offset(19));
-    x1[13] = _mm_adds_epi16(*input.offset(13), *input.offset(18));
-    x1[18] = _mm_subs_epi16(*input.offset(13), *input.offset(18));
-    x1[14] = _mm_adds_epi16(*input.offset(14), *input.offset(17));
-    x1[17] = _mm_subs_epi16(*input.offset(14), *input.offset(17));
-    x1[15] = _mm_adds_epi16(*input.offset(15), *input.offset(16));
-    x1[16] = _mm_subs_epi16(*input.offset(15), *input.offset(16));
+    let mut x1: [__m128i; 32] = [_mm_setzero_si128(); 32];
+    x1[0] = _mm_adds_epi16(input[0], input[31]);
+    x1[31] = _mm_subs_epi16(input[0], input[31]);
+    x1[1] = _mm_adds_epi16(input[1], input[30]);
+    x1[30] = _mm_subs_epi16(input[1], input[30]);
+    x1[2] = _mm_adds_epi16(input[2], input[29]);
+    x1[29] = _mm_subs_epi16(input[2], input[29]);
+    x1[3] = _mm_adds_epi16(input[3], input[28]);
+    x1[28] = _mm_subs_epi16(input[3], input[28]);
+    x1[4] = _mm_adds_epi16(input[4], input[27]);
+    x1[27] = _mm_subs_epi16(input[4], input[27]);
+    x1[5] = _mm_adds_epi16(input[5], input[26]);
+    x1[26] = _mm_subs_epi16(input[5], input[26]);
+    x1[6] = _mm_adds_epi16(input[6], input[25]);
+    x1[25] = _mm_subs_epi16(input[6], input[25]);
+    x1[7] = _mm_adds_epi16(input[7], input[24]);
+    x1[24] = _mm_subs_epi16(input[7], input[24]);
+    x1[8] = _mm_adds_epi16(input[8], input[23]);
+    x1[23] = _mm_subs_epi16(input[8], input[23]);
+    x1[9] = _mm_adds_epi16(input[9], input[22]);
+    x1[22] = _mm_subs_epi16(input[9], input[22]);
+    x1[10] = _mm_adds_epi16(input[10], input[21]);
+    x1[21] = _mm_subs_epi16(input[10], input[21]);
+    x1[11] = _mm_adds_epi16(input[11], input[20]);
+    x1[20] = _mm_subs_epi16(input[11], input[20]);
+    x1[12] = _mm_adds_epi16(input[12], input[19]);
+    x1[19] = _mm_subs_epi16(input[12], input[19]);
+    x1[13] = _mm_adds_epi16(input[13], input[18]);
+    x1[18] = _mm_subs_epi16(input[13], input[18]);
+    x1[14] = _mm_adds_epi16(input[14], input[17]);
+    x1[17] = _mm_subs_epi16(input[14], input[17]);
+    x1[15] = _mm_adds_epi16(input[15], input[16]);
+    x1[16] = _mm_subs_epi16(input[15], input[16]);
     // stage 2
-    let mut x2: [__m128i; 32] = core::mem::zeroed();
+    let mut x2: [__m128i; 32] = [_mm_setzero_si128(); 32];
     x2[0] = _mm_adds_epi16(x1[0], x1[15]);
     x2[15] = _mm_subs_epi16(x1[0], x1[15]);
     x2[1] = _mm_adds_epi16(x1[1], x1[14]);
@@ -986,7 +1066,7 @@ pub unsafe fn av1_fdct8x32_new_sse2(input: *const __m128i, output: *mut __m128i,
     x2[30] = x1[30];
     x2[31] = x1[31];
     // stage 3
-    let mut x3: [__m128i; 32] = core::mem::zeroed();
+    let mut x3: [__m128i; 32] = [_mm_setzero_si128(); 32];
     x3[0] = _mm_adds_epi16(x2[0], x2[7]);
     x3[7] = _mm_subs_epi16(x2[0], x2[7]);
     x3[1] = _mm_adds_epi16(x2[1], x2[6]);
@@ -1036,7 +1116,7 @@ pub unsafe fn av1_fdct8x32_new_sse2(input: *const __m128i, output: *mut __m128i,
     x3[27] = _mm_subs_epi16(x2[28], x2[27]);
     x3[28] = _mm_adds_epi16(x2[28], x2[27]);
     // stage 4
-    let mut x4: [__m128i; 32] = core::mem::zeroed();
+    let mut x4: [__m128i; 32] = [_mm_setzero_si128(); 32];
     x4[0] = _mm_adds_epi16(x3[0], x3[3]);
     x4[3] = _mm_subs_epi16(x3[0], x3[3]);
     x4[1] = _mm_adds_epi16(x3[1], x3[2]);
@@ -1110,7 +1190,7 @@ pub unsafe fn av1_fdct8x32_new_sse2(input: *const __m128i, output: *mut __m128i,
     x4[30] = x3[30];
     x4[31] = x3[31];
     // stage 5
-    let mut x5: [__m128i; 32] = core::mem::zeroed();
+    let mut x5: [__m128i; 32] = [_mm_setzero_si128(); 32];
     btf_16_sse2!(
         cospi_p32_p32,
         cospi_p32_m32,
@@ -1176,7 +1256,7 @@ pub unsafe fn av1_fdct8x32_new_sse2(input: *const __m128i, output: *mut __m128i,
     x5[29] = _mm_subs_epi16(x4[30], x4[29]);
     x5[30] = _mm_adds_epi16(x4[30], x4[29]);
     // stage 6
-    let mut x6: [__m128i; 32] = core::mem::zeroed();
+    let mut x6: [__m128i; 32] = [_mm_setzero_si128(); 32];
     x6[0] = x5[0];
     x6[1] = x5[1];
     x6[2] = x5[2];
@@ -1258,7 +1338,7 @@ pub unsafe fn av1_fdct8x32_new_sse2(input: *const __m128i, output: *mut __m128i,
     x6[28] = x5[28];
     x6[31] = x5[31];
     // stage 7
-    let mut x7: [__m128i; 32] = core::mem::zeroed();
+    let mut x7: [__m128i; 32] = [_mm_setzero_si128(); 32];
     x7[0] = x6[0];
     x7[1] = x6[1];
     x7[2] = x6[2];
@@ -1324,7 +1404,7 @@ pub unsafe fn av1_fdct8x32_new_sse2(input: *const __m128i, output: *mut __m128i,
     x7[30] = _mm_subs_epi16(x6[31], x6[30]);
     x7[31] = _mm_adds_epi16(x6[31], x6[30]);
     // stage 8
-    let mut x8: [__m128i; 32] = core::mem::zeroed();
+    let mut x8: [__m128i; 32] = [_mm_setzero_si128(); 32];
     x8[0] = x7[0];
     x8[1] = x7[1];
     x8[2] = x7[2];
@@ -1422,184 +1502,192 @@ pub unsafe fn av1_fdct8x32_new_sse2(input: *const __m128i, output: *mut __m128i,
         cos_bit
     );
     // stage 9
-    *output = x8[0];
-    *output.offset(1) = x8[16];
-    *output.offset(2) = x8[8];
-    *output.offset(3) = x8[24];
-    *output.offset(4) = x8[4];
-    *output.offset(5) = x8[20];
-    *output.offset(6) = x8[12];
-    *output.offset(7) = x8[28];
-    *output.offset(8) = x8[2];
-    *output.offset(9) = x8[18];
-    *output.offset(10) = x8[10];
-    *output.offset(11) = x8[26];
-    *output.offset(12) = x8[6];
-    *output.offset(13) = x8[22];
-    *output.offset(14) = x8[14];
-    *output.offset(15) = x8[30];
-    *output.offset(16) = x8[1];
-    *output.offset(17) = x8[17];
-    *output.offset(18) = x8[9];
-    *output.offset(19) = x8[25];
-    *output.offset(20) = x8[5];
-    *output.offset(21) = x8[21];
-    *output.offset(22) = x8[13];
-    *output.offset(23) = x8[29];
-    *output.offset(24) = x8[3];
-    *output.offset(25) = x8[19];
-    *output.offset(26) = x8[11];
-    *output.offset(27) = x8[27];
-    *output.offset(28) = x8[7];
-    *output.offset(29) = x8[23];
-    *output.offset(30) = x8[15];
-    *output.offset(31) = x8[31];
+    output[0] = x8[0];
+    output[1] = x8[16];
+    output[2] = x8[8];
+    output[3] = x8[24];
+    output[4] = x8[4];
+    output[5] = x8[20];
+    output[6] = x8[12];
+    output[7] = x8[28];
+    output[8] = x8[2];
+    output[9] = x8[18];
+    output[10] = x8[10];
+    output[11] = x8[26];
+    output[12] = x8[6];
+    output[13] = x8[22];
+    output[14] = x8[14];
+    output[15] = x8[30];
+    output[16] = x8[1];
+    output[17] = x8[17];
+    output[18] = x8[9];
+    output[19] = x8[25];
+    output[20] = x8[5];
+    output[21] = x8[21];
+    output[22] = x8[13];
+    output[23] = x8[29];
+    output[24] = x8[3];
+    output[25] = x8[19];
+    output[26] = x8[11];
+    output[27] = x8[27];
+    output[28] = x8[7];
+    output[29] = x8[23];
+    output[30] = x8[15];
+    output[31] = x8[31];
 }
 
 #[target_feature(enable = "sse2")]
-pub unsafe fn av1_fdct8x64_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bit: i8) {
-    let mut cospi: *const i32 = cospi_arr(cos_bit as i32);
+pub unsafe fn av1_fdct8x32_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bit: i8) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 32 `__m128i`), `output` (>= 32 `__m128i`).
+    let input_v: [__m128i; 32] = core::ptr::read(input as *const [__m128i; 32]);
+    av1_fdct8x32_new_sse2_core(&input_v, &mut *(output as *mut [__m128i; 32]), cos_bit);
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+fn av1_fdct8x64_new_sse2_core(input: &[__m128i; 64], output: &mut [__m128i; 64], cos_bit: i8) {
+    let cospi: &[i32; 64] = cospi_slice(cos_bit as i32);
     let __rounding: __m128i = _mm_set1_epi32(1 << (cos_bit as i32 - 1));
-    let mut cospi_m32_p32: __m128i = pair_set_epi16(-*cospi.offset(32), *cospi.offset(32));
-    let mut cospi_p32_p32: __m128i = pair_set_epi16(*cospi.offset(32), *cospi.offset(32));
-    let mut cospi_m16_p48: __m128i = pair_set_epi16(-*cospi.offset(16), *cospi.offset(48));
-    let mut cospi_p48_p16: __m128i = pair_set_epi16(*cospi.offset(48), *cospi.offset(16));
-    let mut cospi_m48_m16: __m128i = pair_set_epi16(-*cospi.offset(48), -*cospi.offset(16));
-    let mut cospi_p32_m32: __m128i = pair_set_epi16(*cospi.offset(32), -*cospi.offset(32));
-    let mut cospi_m08_p56: __m128i = pair_set_epi16(-*cospi.offset(8), *cospi.offset(56));
-    let mut cospi_p56_p08: __m128i = pair_set_epi16(*cospi.offset(56), *cospi.offset(8));
-    let mut cospi_m56_m08: __m128i = pair_set_epi16(-*cospi.offset(56), -*cospi.offset(8));
-    let mut cospi_m40_p24: __m128i = pair_set_epi16(-*cospi.offset(40), *cospi.offset(24));
-    let mut cospi_p24_p40: __m128i = pair_set_epi16(*cospi.offset(24), *cospi.offset(40));
-    let mut cospi_m24_m40: __m128i = pair_set_epi16(-*cospi.offset(24), -*cospi.offset(40));
-    let mut cospi_p60_p04: __m128i = pair_set_epi16(*cospi.offset(60), *cospi.offset(4));
-    let mut cospi_m04_p60: __m128i = pair_set_epi16(-*cospi.offset(4), *cospi.offset(60));
-    let mut cospi_p28_p36: __m128i = pair_set_epi16(*cospi.offset(28), *cospi.offset(36));
-    let mut cospi_m36_p28: __m128i = pair_set_epi16(-*cospi.offset(36), *cospi.offset(28));
-    let mut cospi_p44_p20: __m128i = pair_set_epi16(*cospi.offset(44), *cospi.offset(20));
-    let mut cospi_m20_p44: __m128i = pair_set_epi16(-*cospi.offset(20), *cospi.offset(44));
-    let mut cospi_p12_p52: __m128i = pair_set_epi16(*cospi.offset(12), *cospi.offset(52));
-    let mut cospi_m52_p12: __m128i = pair_set_epi16(-*cospi.offset(52), *cospi.offset(12));
-    let mut cospi_m60_m04: __m128i = pair_set_epi16(-*cospi.offset(60), -*cospi.offset(4));
-    let mut cospi_m28_m36: __m128i = pair_set_epi16(-*cospi.offset(28), -*cospi.offset(36));
-    let mut cospi_m44_m20: __m128i = pair_set_epi16(-*cospi.offset(44), -*cospi.offset(20));
-    let mut cospi_m12_m52: __m128i = pair_set_epi16(-*cospi.offset(12), -*cospi.offset(52));
-    let mut cospi_p62_p02: __m128i = pair_set_epi16(*cospi.offset(62), *cospi.offset(2));
-    let mut cospi_m02_p62: __m128i = pair_set_epi16(-*cospi.offset(2), *cospi.offset(62));
-    let mut cospi_p30_p34: __m128i = pair_set_epi16(*cospi.offset(30), *cospi.offset(34));
-    let mut cospi_m34_p30: __m128i = pair_set_epi16(-*cospi.offset(34), *cospi.offset(30));
-    let mut cospi_p46_p18: __m128i = pair_set_epi16(*cospi.offset(46), *cospi.offset(18));
-    let mut cospi_m18_p46: __m128i = pair_set_epi16(-*cospi.offset(18), *cospi.offset(46));
-    let mut cospi_p14_p50: __m128i = pair_set_epi16(*cospi.offset(14), *cospi.offset(50));
-    let mut cospi_m50_p14: __m128i = pair_set_epi16(-*cospi.offset(50), *cospi.offset(14));
-    let mut cospi_p54_p10: __m128i = pair_set_epi16(*cospi.offset(54), *cospi.offset(10));
-    let mut cospi_m10_p54: __m128i = pair_set_epi16(-*cospi.offset(10), *cospi.offset(54));
-    let mut cospi_p22_p42: __m128i = pair_set_epi16(*cospi.offset(22), *cospi.offset(42));
-    let mut cospi_m42_p22: __m128i = pair_set_epi16(-*cospi.offset(42), *cospi.offset(22));
-    let mut cospi_p38_p26: __m128i = pair_set_epi16(*cospi.offset(38), *cospi.offset(26));
-    let mut cospi_m26_p38: __m128i = pair_set_epi16(-*cospi.offset(26), *cospi.offset(38));
-    let mut cospi_p06_p58: __m128i = pair_set_epi16(*cospi.offset(6), *cospi.offset(58));
-    let mut cospi_m58_p06: __m128i = pair_set_epi16(-*cospi.offset(58), *cospi.offset(6));
-    let mut cospi_p63_p01: __m128i = pair_set_epi16(*cospi.offset(63), *cospi.offset(1));
-    let mut cospi_m01_p63: __m128i = pair_set_epi16(-*cospi.offset(1), *cospi.offset(63));
-    let mut cospi_p31_p33: __m128i = pair_set_epi16(*cospi.offset(31), *cospi.offset(33));
-    let mut cospi_m33_p31: __m128i = pair_set_epi16(-*cospi.offset(33), *cospi.offset(31));
-    let mut cospi_p47_p17: __m128i = pair_set_epi16(*cospi.offset(47), *cospi.offset(17));
-    let mut cospi_m17_p47: __m128i = pair_set_epi16(-*cospi.offset(17), *cospi.offset(47));
-    let mut cospi_p15_p49: __m128i = pair_set_epi16(*cospi.offset(15), *cospi.offset(49));
-    let mut cospi_m49_p15: __m128i = pair_set_epi16(-*cospi.offset(49), *cospi.offset(15));
-    let mut cospi_p55_p09: __m128i = pair_set_epi16(*cospi.offset(55), *cospi.offset(9));
-    let mut cospi_m09_p55: __m128i = pair_set_epi16(-*cospi.offset(9), *cospi.offset(55));
-    let mut cospi_p23_p41: __m128i = pair_set_epi16(*cospi.offset(23), *cospi.offset(41));
-    let mut cospi_m41_p23: __m128i = pair_set_epi16(-*cospi.offset(41), *cospi.offset(23));
-    let mut cospi_p39_p25: __m128i = pair_set_epi16(*cospi.offset(39), *cospi.offset(25));
-    let mut cospi_m25_p39: __m128i = pair_set_epi16(-*cospi.offset(25), *cospi.offset(39));
-    let mut cospi_p07_p57: __m128i = pair_set_epi16(*cospi.offset(7), *cospi.offset(57));
-    let mut cospi_m57_p07: __m128i = pair_set_epi16(-*cospi.offset(57), *cospi.offset(7));
-    let mut cospi_p59_p05: __m128i = pair_set_epi16(*cospi.offset(59), *cospi.offset(5));
-    let mut cospi_m05_p59: __m128i = pair_set_epi16(-*cospi.offset(5), *cospi.offset(59));
-    let mut cospi_p27_p37: __m128i = pair_set_epi16(*cospi.offset(27), *cospi.offset(37));
-    let mut cospi_m37_p27: __m128i = pair_set_epi16(-*cospi.offset(37), *cospi.offset(27));
-    let mut cospi_p43_p21: __m128i = pair_set_epi16(*cospi.offset(43), *cospi.offset(21));
-    let mut cospi_m21_p43: __m128i = pair_set_epi16(-*cospi.offset(21), *cospi.offset(43));
-    let mut cospi_p11_p53: __m128i = pair_set_epi16(*cospi.offset(11), *cospi.offset(53));
-    let mut cospi_m53_p11: __m128i = pair_set_epi16(-*cospi.offset(53), *cospi.offset(11));
-    let mut cospi_p51_p13: __m128i = pair_set_epi16(*cospi.offset(51), *cospi.offset(13));
-    let mut cospi_m13_p51: __m128i = pair_set_epi16(-*cospi.offset(13), *cospi.offset(51));
-    let mut cospi_p19_p45: __m128i = pair_set_epi16(*cospi.offset(19), *cospi.offset(45));
-    let mut cospi_m45_p19: __m128i = pair_set_epi16(-*cospi.offset(45), *cospi.offset(19));
-    let mut cospi_p35_p29: __m128i = pair_set_epi16(*cospi.offset(35), *cospi.offset(29));
-    let mut cospi_m29_p35: __m128i = pair_set_epi16(-*cospi.offset(29), *cospi.offset(35));
-    let mut cospi_p03_p61: __m128i = pair_set_epi16(*cospi.offset(3), *cospi.offset(61));
-    let mut cospi_m61_p03: __m128i = pair_set_epi16(-*cospi.offset(61), *cospi.offset(3));
+    let mut cospi_m32_p32: __m128i = pair_set_epi16(-cospi[32], cospi[32]);
+    let mut cospi_p32_p32: __m128i = pair_set_epi16(cospi[32], cospi[32]);
+    let mut cospi_m16_p48: __m128i = pair_set_epi16(-cospi[16], cospi[48]);
+    let mut cospi_p48_p16: __m128i = pair_set_epi16(cospi[48], cospi[16]);
+    let mut cospi_m48_m16: __m128i = pair_set_epi16(-cospi[48], -cospi[16]);
+    let mut cospi_p32_m32: __m128i = pair_set_epi16(cospi[32], -cospi[32]);
+    let mut cospi_m08_p56: __m128i = pair_set_epi16(-cospi[8], cospi[56]);
+    let mut cospi_p56_p08: __m128i = pair_set_epi16(cospi[56], cospi[8]);
+    let mut cospi_m56_m08: __m128i = pair_set_epi16(-cospi[56], -cospi[8]);
+    let mut cospi_m40_p24: __m128i = pair_set_epi16(-cospi[40], cospi[24]);
+    let mut cospi_p24_p40: __m128i = pair_set_epi16(cospi[24], cospi[40]);
+    let mut cospi_m24_m40: __m128i = pair_set_epi16(-cospi[24], -cospi[40]);
+    let mut cospi_p60_p04: __m128i = pair_set_epi16(cospi[60], cospi[4]);
+    let mut cospi_m04_p60: __m128i = pair_set_epi16(-cospi[4], cospi[60]);
+    let mut cospi_p28_p36: __m128i = pair_set_epi16(cospi[28], cospi[36]);
+    let mut cospi_m36_p28: __m128i = pair_set_epi16(-cospi[36], cospi[28]);
+    let mut cospi_p44_p20: __m128i = pair_set_epi16(cospi[44], cospi[20]);
+    let mut cospi_m20_p44: __m128i = pair_set_epi16(-cospi[20], cospi[44]);
+    let mut cospi_p12_p52: __m128i = pair_set_epi16(cospi[12], cospi[52]);
+    let mut cospi_m52_p12: __m128i = pair_set_epi16(-cospi[52], cospi[12]);
+    let mut cospi_m60_m04: __m128i = pair_set_epi16(-cospi[60], -cospi[4]);
+    let mut cospi_m28_m36: __m128i = pair_set_epi16(-cospi[28], -cospi[36]);
+    let mut cospi_m44_m20: __m128i = pair_set_epi16(-cospi[44], -cospi[20]);
+    let mut cospi_m12_m52: __m128i = pair_set_epi16(-cospi[12], -cospi[52]);
+    let mut cospi_p62_p02: __m128i = pair_set_epi16(cospi[62], cospi[2]);
+    let mut cospi_m02_p62: __m128i = pair_set_epi16(-cospi[2], cospi[62]);
+    let mut cospi_p30_p34: __m128i = pair_set_epi16(cospi[30], cospi[34]);
+    let mut cospi_m34_p30: __m128i = pair_set_epi16(-cospi[34], cospi[30]);
+    let mut cospi_p46_p18: __m128i = pair_set_epi16(cospi[46], cospi[18]);
+    let mut cospi_m18_p46: __m128i = pair_set_epi16(-cospi[18], cospi[46]);
+    let mut cospi_p14_p50: __m128i = pair_set_epi16(cospi[14], cospi[50]);
+    let mut cospi_m50_p14: __m128i = pair_set_epi16(-cospi[50], cospi[14]);
+    let mut cospi_p54_p10: __m128i = pair_set_epi16(cospi[54], cospi[10]);
+    let mut cospi_m10_p54: __m128i = pair_set_epi16(-cospi[10], cospi[54]);
+    let mut cospi_p22_p42: __m128i = pair_set_epi16(cospi[22], cospi[42]);
+    let mut cospi_m42_p22: __m128i = pair_set_epi16(-cospi[42], cospi[22]);
+    let mut cospi_p38_p26: __m128i = pair_set_epi16(cospi[38], cospi[26]);
+    let mut cospi_m26_p38: __m128i = pair_set_epi16(-cospi[26], cospi[38]);
+    let mut cospi_p06_p58: __m128i = pair_set_epi16(cospi[6], cospi[58]);
+    let mut cospi_m58_p06: __m128i = pair_set_epi16(-cospi[58], cospi[6]);
+    let mut cospi_p63_p01: __m128i = pair_set_epi16(cospi[63], cospi[1]);
+    let mut cospi_m01_p63: __m128i = pair_set_epi16(-cospi[1], cospi[63]);
+    let mut cospi_p31_p33: __m128i = pair_set_epi16(cospi[31], cospi[33]);
+    let mut cospi_m33_p31: __m128i = pair_set_epi16(-cospi[33], cospi[31]);
+    let mut cospi_p47_p17: __m128i = pair_set_epi16(cospi[47], cospi[17]);
+    let mut cospi_m17_p47: __m128i = pair_set_epi16(-cospi[17], cospi[47]);
+    let mut cospi_p15_p49: __m128i = pair_set_epi16(cospi[15], cospi[49]);
+    let mut cospi_m49_p15: __m128i = pair_set_epi16(-cospi[49], cospi[15]);
+    let mut cospi_p55_p09: __m128i = pair_set_epi16(cospi[55], cospi[9]);
+    let mut cospi_m09_p55: __m128i = pair_set_epi16(-cospi[9], cospi[55]);
+    let mut cospi_p23_p41: __m128i = pair_set_epi16(cospi[23], cospi[41]);
+    let mut cospi_m41_p23: __m128i = pair_set_epi16(-cospi[41], cospi[23]);
+    let mut cospi_p39_p25: __m128i = pair_set_epi16(cospi[39], cospi[25]);
+    let mut cospi_m25_p39: __m128i = pair_set_epi16(-cospi[25], cospi[39]);
+    let mut cospi_p07_p57: __m128i = pair_set_epi16(cospi[7], cospi[57]);
+    let mut cospi_m57_p07: __m128i = pair_set_epi16(-cospi[57], cospi[7]);
+    let mut cospi_p59_p05: __m128i = pair_set_epi16(cospi[59], cospi[5]);
+    let mut cospi_m05_p59: __m128i = pair_set_epi16(-cospi[5], cospi[59]);
+    let mut cospi_p27_p37: __m128i = pair_set_epi16(cospi[27], cospi[37]);
+    let mut cospi_m37_p27: __m128i = pair_set_epi16(-cospi[37], cospi[27]);
+    let mut cospi_p43_p21: __m128i = pair_set_epi16(cospi[43], cospi[21]);
+    let mut cospi_m21_p43: __m128i = pair_set_epi16(-cospi[21], cospi[43]);
+    let mut cospi_p11_p53: __m128i = pair_set_epi16(cospi[11], cospi[53]);
+    let mut cospi_m53_p11: __m128i = pair_set_epi16(-cospi[53], cospi[11]);
+    let mut cospi_p51_p13: __m128i = pair_set_epi16(cospi[51], cospi[13]);
+    let mut cospi_m13_p51: __m128i = pair_set_epi16(-cospi[13], cospi[51]);
+    let mut cospi_p19_p45: __m128i = pair_set_epi16(cospi[19], cospi[45]);
+    let mut cospi_m45_p19: __m128i = pair_set_epi16(-cospi[45], cospi[19]);
+    let mut cospi_p35_p29: __m128i = pair_set_epi16(cospi[35], cospi[29]);
+    let mut cospi_m29_p35: __m128i = pair_set_epi16(-cospi[29], cospi[35]);
+    let mut cospi_p03_p61: __m128i = pair_set_epi16(cospi[3], cospi[61]);
+    let mut cospi_m61_p03: __m128i = pair_set_epi16(-cospi[61], cospi[3]);
     // stage 1
-    let mut x1: [__m128i; 64] = core::mem::zeroed();
-    x1[0] = _mm_adds_epi16(*input, *input.offset(63));
-    x1[63] = _mm_subs_epi16(*input, *input.offset(63));
-    x1[1] = _mm_adds_epi16(*input.offset(1), *input.offset(62));
-    x1[62] = _mm_subs_epi16(*input.offset(1), *input.offset(62));
-    x1[2] = _mm_adds_epi16(*input.offset(2), *input.offset(61));
-    x1[61] = _mm_subs_epi16(*input.offset(2), *input.offset(61));
-    x1[3] = _mm_adds_epi16(*input.offset(3), *input.offset(60));
-    x1[60] = _mm_subs_epi16(*input.offset(3), *input.offset(60));
-    x1[4] = _mm_adds_epi16(*input.offset(4), *input.offset(59));
-    x1[59] = _mm_subs_epi16(*input.offset(4), *input.offset(59));
-    x1[5] = _mm_adds_epi16(*input.offset(5), *input.offset(58));
-    x1[58] = _mm_subs_epi16(*input.offset(5), *input.offset(58));
-    x1[6] = _mm_adds_epi16(*input.offset(6), *input.offset(57));
-    x1[57] = _mm_subs_epi16(*input.offset(6), *input.offset(57));
-    x1[7] = _mm_adds_epi16(*input.offset(7), *input.offset(56));
-    x1[56] = _mm_subs_epi16(*input.offset(7), *input.offset(56));
-    x1[8] = _mm_adds_epi16(*input.offset(8), *input.offset(55));
-    x1[55] = _mm_subs_epi16(*input.offset(8), *input.offset(55));
-    x1[9] = _mm_adds_epi16(*input.offset(9), *input.offset(54));
-    x1[54] = _mm_subs_epi16(*input.offset(9), *input.offset(54));
-    x1[10] = _mm_adds_epi16(*input.offset(10), *input.offset(53));
-    x1[53] = _mm_subs_epi16(*input.offset(10), *input.offset(53));
-    x1[11] = _mm_adds_epi16(*input.offset(11), *input.offset(52));
-    x1[52] = _mm_subs_epi16(*input.offset(11), *input.offset(52));
-    x1[12] = _mm_adds_epi16(*input.offset(12), *input.offset(51));
-    x1[51] = _mm_subs_epi16(*input.offset(12), *input.offset(51));
-    x1[13] = _mm_adds_epi16(*input.offset(13), *input.offset(50));
-    x1[50] = _mm_subs_epi16(*input.offset(13), *input.offset(50));
-    x1[14] = _mm_adds_epi16(*input.offset(14), *input.offset(49));
-    x1[49] = _mm_subs_epi16(*input.offset(14), *input.offset(49));
-    x1[15] = _mm_adds_epi16(*input.offset(15), *input.offset(48));
-    x1[48] = _mm_subs_epi16(*input.offset(15), *input.offset(48));
-    x1[16] = _mm_adds_epi16(*input.offset(16), *input.offset(47));
-    x1[47] = _mm_subs_epi16(*input.offset(16), *input.offset(47));
-    x1[17] = _mm_adds_epi16(*input.offset(17), *input.offset(46));
-    x1[46] = _mm_subs_epi16(*input.offset(17), *input.offset(46));
-    x1[18] = _mm_adds_epi16(*input.offset(18), *input.offset(45));
-    x1[45] = _mm_subs_epi16(*input.offset(18), *input.offset(45));
-    x1[19] = _mm_adds_epi16(*input.offset(19), *input.offset(44));
-    x1[44] = _mm_subs_epi16(*input.offset(19), *input.offset(44));
-    x1[20] = _mm_adds_epi16(*input.offset(20), *input.offset(43));
-    x1[43] = _mm_subs_epi16(*input.offset(20), *input.offset(43));
-    x1[21] = _mm_adds_epi16(*input.offset(21), *input.offset(42));
-    x1[42] = _mm_subs_epi16(*input.offset(21), *input.offset(42));
-    x1[22] = _mm_adds_epi16(*input.offset(22), *input.offset(41));
-    x1[41] = _mm_subs_epi16(*input.offset(22), *input.offset(41));
-    x1[23] = _mm_adds_epi16(*input.offset(23), *input.offset(40));
-    x1[40] = _mm_subs_epi16(*input.offset(23), *input.offset(40));
-    x1[24] = _mm_adds_epi16(*input.offset(24), *input.offset(39));
-    x1[39] = _mm_subs_epi16(*input.offset(24), *input.offset(39));
-    x1[25] = _mm_adds_epi16(*input.offset(25), *input.offset(38));
-    x1[38] = _mm_subs_epi16(*input.offset(25), *input.offset(38));
-    x1[26] = _mm_adds_epi16(*input.offset(26), *input.offset(37));
-    x1[37] = _mm_subs_epi16(*input.offset(26), *input.offset(37));
-    x1[27] = _mm_adds_epi16(*input.offset(27), *input.offset(36));
-    x1[36] = _mm_subs_epi16(*input.offset(27), *input.offset(36));
-    x1[28] = _mm_adds_epi16(*input.offset(28), *input.offset(35));
-    x1[35] = _mm_subs_epi16(*input.offset(28), *input.offset(35));
-    x1[29] = _mm_adds_epi16(*input.offset(29), *input.offset(34));
-    x1[34] = _mm_subs_epi16(*input.offset(29), *input.offset(34));
-    x1[30] = _mm_adds_epi16(*input.offset(30), *input.offset(33));
-    x1[33] = _mm_subs_epi16(*input.offset(30), *input.offset(33));
-    x1[31] = _mm_adds_epi16(*input.offset(31), *input.offset(32));
-    x1[32] = _mm_subs_epi16(*input.offset(31), *input.offset(32));
+    let mut x1: [__m128i; 64] = [_mm_setzero_si128(); 64];
+    x1[0] = _mm_adds_epi16(input[0], input[63]);
+    x1[63] = _mm_subs_epi16(input[0], input[63]);
+    x1[1] = _mm_adds_epi16(input[1], input[62]);
+    x1[62] = _mm_subs_epi16(input[1], input[62]);
+    x1[2] = _mm_adds_epi16(input[2], input[61]);
+    x1[61] = _mm_subs_epi16(input[2], input[61]);
+    x1[3] = _mm_adds_epi16(input[3], input[60]);
+    x1[60] = _mm_subs_epi16(input[3], input[60]);
+    x1[4] = _mm_adds_epi16(input[4], input[59]);
+    x1[59] = _mm_subs_epi16(input[4], input[59]);
+    x1[5] = _mm_adds_epi16(input[5], input[58]);
+    x1[58] = _mm_subs_epi16(input[5], input[58]);
+    x1[6] = _mm_adds_epi16(input[6], input[57]);
+    x1[57] = _mm_subs_epi16(input[6], input[57]);
+    x1[7] = _mm_adds_epi16(input[7], input[56]);
+    x1[56] = _mm_subs_epi16(input[7], input[56]);
+    x1[8] = _mm_adds_epi16(input[8], input[55]);
+    x1[55] = _mm_subs_epi16(input[8], input[55]);
+    x1[9] = _mm_adds_epi16(input[9], input[54]);
+    x1[54] = _mm_subs_epi16(input[9], input[54]);
+    x1[10] = _mm_adds_epi16(input[10], input[53]);
+    x1[53] = _mm_subs_epi16(input[10], input[53]);
+    x1[11] = _mm_adds_epi16(input[11], input[52]);
+    x1[52] = _mm_subs_epi16(input[11], input[52]);
+    x1[12] = _mm_adds_epi16(input[12], input[51]);
+    x1[51] = _mm_subs_epi16(input[12], input[51]);
+    x1[13] = _mm_adds_epi16(input[13], input[50]);
+    x1[50] = _mm_subs_epi16(input[13], input[50]);
+    x1[14] = _mm_adds_epi16(input[14], input[49]);
+    x1[49] = _mm_subs_epi16(input[14], input[49]);
+    x1[15] = _mm_adds_epi16(input[15], input[48]);
+    x1[48] = _mm_subs_epi16(input[15], input[48]);
+    x1[16] = _mm_adds_epi16(input[16], input[47]);
+    x1[47] = _mm_subs_epi16(input[16], input[47]);
+    x1[17] = _mm_adds_epi16(input[17], input[46]);
+    x1[46] = _mm_subs_epi16(input[17], input[46]);
+    x1[18] = _mm_adds_epi16(input[18], input[45]);
+    x1[45] = _mm_subs_epi16(input[18], input[45]);
+    x1[19] = _mm_adds_epi16(input[19], input[44]);
+    x1[44] = _mm_subs_epi16(input[19], input[44]);
+    x1[20] = _mm_adds_epi16(input[20], input[43]);
+    x1[43] = _mm_subs_epi16(input[20], input[43]);
+    x1[21] = _mm_adds_epi16(input[21], input[42]);
+    x1[42] = _mm_subs_epi16(input[21], input[42]);
+    x1[22] = _mm_adds_epi16(input[22], input[41]);
+    x1[41] = _mm_subs_epi16(input[22], input[41]);
+    x1[23] = _mm_adds_epi16(input[23], input[40]);
+    x1[40] = _mm_subs_epi16(input[23], input[40]);
+    x1[24] = _mm_adds_epi16(input[24], input[39]);
+    x1[39] = _mm_subs_epi16(input[24], input[39]);
+    x1[25] = _mm_adds_epi16(input[25], input[38]);
+    x1[38] = _mm_subs_epi16(input[25], input[38]);
+    x1[26] = _mm_adds_epi16(input[26], input[37]);
+    x1[37] = _mm_subs_epi16(input[26], input[37]);
+    x1[27] = _mm_adds_epi16(input[27], input[36]);
+    x1[36] = _mm_subs_epi16(input[27], input[36]);
+    x1[28] = _mm_adds_epi16(input[28], input[35]);
+    x1[35] = _mm_subs_epi16(input[28], input[35]);
+    x1[29] = _mm_adds_epi16(input[29], input[34]);
+    x1[34] = _mm_subs_epi16(input[29], input[34]);
+    x1[30] = _mm_adds_epi16(input[30], input[33]);
+    x1[33] = _mm_subs_epi16(input[30], input[33]);
+    x1[31] = _mm_adds_epi16(input[31], input[32]);
+    x1[32] = _mm_subs_epi16(input[31], input[32]);
     // stage 2
-    let mut x2: [__m128i; 64] = core::mem::zeroed();
+    let mut x2: [__m128i; 64] = [_mm_setzero_si128(); 64];
     x2[0] = _mm_adds_epi16(x1[0], x1[31]);
     x2[31] = _mm_subs_epi16(x1[0], x1[31]);
     x2[1] = _mm_adds_epi16(x1[1], x1[30]);
@@ -1729,7 +1817,7 @@ pub unsafe fn av1_fdct8x64_new_sse2(input: *const __m128i, output: *mut __m128i,
     x2[62] = x1[62];
     x2[63] = x1[63];
     // stage 3
-    let mut x3: [__m128i; 64] = core::mem::zeroed();
+    let mut x3: [__m128i; 64] = [_mm_setzero_si128(); 64];
     x3[0] = _mm_adds_epi16(x2[0], x2[15]);
     x3[15] = _mm_subs_epi16(x2[0], x2[15]);
     x3[1] = _mm_adds_epi16(x2[1], x2[14]);
@@ -1827,7 +1915,7 @@ pub unsafe fn av1_fdct8x64_new_sse2(input: *const __m128i, output: *mut __m128i,
     x3[55] = _mm_subs_epi16(x2[56], x2[55]);
     x3[56] = _mm_adds_epi16(x2[56], x2[55]);
     // stage 4
-    let mut x4: [__m128i; 64] = core::mem::zeroed();
+    let mut x4: [__m128i; 64] = [_mm_setzero_si128(); 64];
     x4[0] = _mm_adds_epi16(x3[0], x3[7]);
     x4[7] = _mm_subs_epi16(x3[0], x3[7]);
     x4[1] = _mm_adds_epi16(x3[1], x3[6]);
@@ -1973,7 +2061,7 @@ pub unsafe fn av1_fdct8x64_new_sse2(input: *const __m128i, output: *mut __m128i,
     x4[62] = x3[62];
     x4[63] = x3[63];
     // stage 5
-    let mut x5: [__m128i; 64] = core::mem::zeroed();
+    let mut x5: [__m128i; 64] = [_mm_setzero_si128(); 64];
     x5[0] = _mm_adds_epi16(x4[0], x4[3]);
     x5[3] = _mm_subs_epi16(x4[0], x4[3]);
     x5[1] = _mm_adds_epi16(x4[1], x4[2]);
@@ -2079,7 +2167,7 @@ pub unsafe fn av1_fdct8x64_new_sse2(input: *const __m128i, output: *mut __m128i,
     x5[59] = _mm_subs_epi16(x4[60], x4[59]);
     x5[60] = _mm_adds_epi16(x4[60], x4[59]);
     // stage 6
-    let mut x6: [__m128i; 64] = core::mem::zeroed();
+    let mut x6: [__m128i; 64] = [_mm_setzero_si128(); 64];
     btf_16_sse2!(
         cospi_p32_p32,
         cospi_p32_m32,
@@ -2241,7 +2329,7 @@ pub unsafe fn av1_fdct8x64_new_sse2(input: *const __m128i, output: *mut __m128i,
     x6[62] = x5[62];
     x6[63] = x5[63];
     // stage 7
-    let mut x7: [__m128i; 64] = core::mem::zeroed();
+    let mut x7: [__m128i; 64] = [_mm_setzero_si128(); 64];
     x7[0] = x6[0];
     x7[1] = x6[1];
     x7[2] = x6[2];
@@ -2355,7 +2443,7 @@ pub unsafe fn av1_fdct8x64_new_sse2(input: *const __m128i, output: *mut __m128i,
     x7[61] = _mm_subs_epi16(x6[62], x6[61]);
     x7[62] = _mm_adds_epi16(x6[62], x6[61]);
     // stage 8
-    let mut x8: [__m128i; 64] = core::mem::zeroed();
+    let mut x8: [__m128i; 64] = [_mm_setzero_si128(); 64];
     x8[0] = x7[0];
     x8[1] = x7[1];
     x8[2] = x7[2];
@@ -2517,7 +2605,7 @@ pub unsafe fn av1_fdct8x64_new_sse2(input: *const __m128i, output: *mut __m128i,
     x8[60] = x7[60];
     x8[63] = x7[63];
     // stage 9
-    let mut x9: [__m128i; 64] = core::mem::zeroed();
+    let mut x9: [__m128i; 64] = [_mm_setzero_si128(); 64];
     x9[0] = x8[0];
     x9[1] = x8[1];
     x9[2] = x8[2];
@@ -2647,7 +2735,7 @@ pub unsafe fn av1_fdct8x64_new_sse2(input: *const __m128i, output: *mut __m128i,
     x9[62] = _mm_subs_epi16(x8[63], x8[62]);
     x9[63] = _mm_adds_epi16(x8[63], x8[62]);
     // stage 10
-    let mut x10: [__m128i; 64] = core::mem::zeroed();
+    let mut x10: [__m128i; 64] = [_mm_setzero_si128(); 64];
     x10[0] = x9[0];
     x10[1] = x9[1];
     x10[2] = x9[2];
@@ -2841,91 +2929,98 @@ pub unsafe fn av1_fdct8x64_new_sse2(input: *const __m128i, output: *mut __m128i,
         cos_bit
     );
     // stage 11
-    *output = x10[0];
-    *output.offset(1) = x10[32];
-    *output.offset(2) = x10[16];
-    *output.offset(3) = x10[48];
-    *output.offset(4) = x10[8];
-    *output.offset(5) = x10[40];
-    *output.offset(6) = x10[24];
-    *output.offset(7) = x10[56];
-    *output.offset(8) = x10[4];
-    *output.offset(9) = x10[36];
-    *output.offset(10) = x10[20];
-    *output.offset(11) = x10[52];
-    *output.offset(12) = x10[12];
-    *output.offset(13) = x10[44];
-    *output.offset(14) = x10[28];
-    *output.offset(15) = x10[60];
-    *output.offset(16) = x10[2];
-    *output.offset(17) = x10[34];
-    *output.offset(18) = x10[18];
-    *output.offset(19) = x10[50];
-    *output.offset(20) = x10[10];
-    *output.offset(21) = x10[42];
-    *output.offset(22) = x10[26];
-    *output.offset(23) = x10[58];
-    *output.offset(24) = x10[6];
-    *output.offset(25) = x10[38];
-    *output.offset(26) = x10[22];
-    *output.offset(27) = x10[54];
-    *output.offset(28) = x10[14];
-    *output.offset(29) = x10[46];
-    *output.offset(30) = x10[30];
-    *output.offset(31) = x10[62];
-    *output.offset(32) = x10[1];
-    *output.offset(33) = x10[33];
-    *output.offset(34) = x10[17];
-    *output.offset(35) = x10[49];
-    *output.offset(36) = x10[9];
-    *output.offset(37) = x10[41];
-    *output.offset(38) = x10[25];
-    *output.offset(39) = x10[57];
-    *output.offset(40) = x10[5];
-    *output.offset(41) = x10[37];
-    *output.offset(42) = x10[21];
-    *output.offset(43) = x10[53];
-    *output.offset(44) = x10[13];
-    *output.offset(45) = x10[45];
-    *output.offset(46) = x10[29];
-    *output.offset(47) = x10[61];
-    *output.offset(48) = x10[3];
-    *output.offset(49) = x10[35];
-    *output.offset(50) = x10[19];
-    *output.offset(51) = x10[51];
-    *output.offset(52) = x10[11];
-    *output.offset(53) = x10[43];
-    *output.offset(54) = x10[27];
-    *output.offset(55) = x10[59];
-    *output.offset(56) = x10[7];
-    *output.offset(57) = x10[39];
-    *output.offset(58) = x10[23];
-    *output.offset(59) = x10[55];
-    *output.offset(60) = x10[15];
-    *output.offset(61) = x10[47];
-    *output.offset(62) = x10[31];
-    *output.offset(63) = x10[63];
+    output[0] = x10[0];
+    output[1] = x10[32];
+    output[2] = x10[16];
+    output[3] = x10[48];
+    output[4] = x10[8];
+    output[5] = x10[40];
+    output[6] = x10[24];
+    output[7] = x10[56];
+    output[8] = x10[4];
+    output[9] = x10[36];
+    output[10] = x10[20];
+    output[11] = x10[52];
+    output[12] = x10[12];
+    output[13] = x10[44];
+    output[14] = x10[28];
+    output[15] = x10[60];
+    output[16] = x10[2];
+    output[17] = x10[34];
+    output[18] = x10[18];
+    output[19] = x10[50];
+    output[20] = x10[10];
+    output[21] = x10[42];
+    output[22] = x10[26];
+    output[23] = x10[58];
+    output[24] = x10[6];
+    output[25] = x10[38];
+    output[26] = x10[22];
+    output[27] = x10[54];
+    output[28] = x10[14];
+    output[29] = x10[46];
+    output[30] = x10[30];
+    output[31] = x10[62];
+    output[32] = x10[1];
+    output[33] = x10[33];
+    output[34] = x10[17];
+    output[35] = x10[49];
+    output[36] = x10[9];
+    output[37] = x10[41];
+    output[38] = x10[25];
+    output[39] = x10[57];
+    output[40] = x10[5];
+    output[41] = x10[37];
+    output[42] = x10[21];
+    output[43] = x10[53];
+    output[44] = x10[13];
+    output[45] = x10[45];
+    output[46] = x10[29];
+    output[47] = x10[61];
+    output[48] = x10[3];
+    output[49] = x10[35];
+    output[50] = x10[19];
+    output[51] = x10[51];
+    output[52] = x10[11];
+    output[53] = x10[43];
+    output[54] = x10[27];
+    output[55] = x10[59];
+    output[56] = x10[7];
+    output[57] = x10[39];
+    output[58] = x10[23];
+    output[59] = x10[55];
+    output[60] = x10[15];
+    output[61] = x10[47];
+    output[62] = x10[31];
+    output[63] = x10[63];
+}
+
+#[target_feature(enable = "sse2")]
+pub unsafe fn av1_fdct8x64_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bit: i8) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 64 `__m128i`), `output` (>= 64 `__m128i`).
+    let input_v: [__m128i; 64] = core::ptr::read(input as *const [__m128i; 64]);
+    av1_fdct8x64_new_sse2_core(&input_v, &mut *(output as *mut [__m128i; 64]), cos_bit);
 }
 
 #[inline]
 #[target_feature(enable = "sse2")]
-unsafe fn fadst4x4_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bit: i8) {
-    let mut sinpi: *const i32 = sinpi_arr(cos_bit as i32);
-    let sinpi_p01_p02: __m128i = pair_set_epi16(*sinpi.offset(1), *sinpi.offset(2));
-    let sinpi_p04_m01: __m128i = pair_set_epi16(*sinpi.offset(4), -*sinpi.offset(1));
-    let sinpi_p03_p04: __m128i = pair_set_epi16(*sinpi.offset(3), *sinpi.offset(4));
-    let sinpi_m03_p02: __m128i = pair_set_epi16(-*sinpi.offset(3), *sinpi.offset(2));
-    let sinpi_p03_p03: __m128i = _mm_set1_epi16(*sinpi.offset(3) as i16);
+fn fadst4x4_new_sse2_core(input: &[__m128i; 4], output: &mut [__m128i; 4], cos_bit: i8) {
+    let sinpi: &[i32; 5] = sinpi_slice(cos_bit as i32);
+    let sinpi_p01_p02: __m128i = pair_set_epi16(sinpi[1], sinpi[2]);
+    let sinpi_p04_m01: __m128i = pair_set_epi16(sinpi[4], -sinpi[1]);
+    let sinpi_p03_p04: __m128i = pair_set_epi16(sinpi[3], sinpi[4]);
+    let sinpi_m03_p02: __m128i = pair_set_epi16(-sinpi[3], sinpi[2]);
+    let sinpi_p03_p03: __m128i = _mm_set1_epi16(sinpi[3] as i16);
     let __zero: __m128i = _mm_setzero_si128();
     let __rounding: __m128i = _mm_set1_epi32(1 << (cos_bit as i32 - 1));
-    let in7: __m128i = _mm_add_epi16(*input, *input.offset(1));
-    let mut u: [__m128i; 8] = core::mem::zeroed();
-    let mut v: [__m128i; 8] = core::mem::zeroed();
-    u[0] = _mm_unpacklo_epi16(*input, *input.offset(1));
-    u[1] = _mm_unpacklo_epi16(*input.offset(2), *input.offset(3));
+    let in7: __m128i = _mm_add_epi16(input[0], input[1]);
+    let mut u: [__m128i; 8] = [_mm_setzero_si128(); 8];
+    let mut v: [__m128i; 8] = [_mm_setzero_si128(); 8];
+    u[0] = _mm_unpacklo_epi16(input[0], input[1]);
+    u[1] = _mm_unpacklo_epi16(input[2], input[3]);
     u[2] = _mm_unpacklo_epi16(in7, __zero);
-    u[3] = _mm_unpacklo_epi16(*input.offset(2), __zero);
-    u[4] = _mm_unpacklo_epi16(*input.offset(3), __zero);
+    u[3] = _mm_unpacklo_epi16(input[2], __zero);
+    u[4] = _mm_unpacklo_epi16(input[3], __zero);
     v[0] = _mm_madd_epi16(u[0], sinpi_p01_p02); // s0 + s2
     v[1] = _mm_madd_epi16(u[1], sinpi_p03_p04); // s4 + s5
     v[2] = _mm_madd_epi16(u[2], sinpi_p03_p03); // x1
@@ -2948,69 +3043,73 @@ unsafe fn fadst4x4_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bit
     u[1] = _mm_sra_epi32(v[1], _mm_cvtsi32_si128(cos_bit as i32));
     u[2] = _mm_sra_epi32(v[2], _mm_cvtsi32_si128(cos_bit as i32));
     u[3] = _mm_sra_epi32(v[3], _mm_cvtsi32_si128(cos_bit as i32));
-    *output = _mm_packs_epi32(u[0], u[2]);
-    *output.offset(1) = _mm_packs_epi32(u[1], u[3]);
-    *output.offset(2) = _mm_srli_si128::<8>(*output);
-    *output.offset(3) = _mm_srli_si128::<8>(*output.offset(1));
+    output[0] = _mm_packs_epi32(u[0], u[2]);
+    output[1] = _mm_packs_epi32(u[1], u[3]);
+    output[2] = _mm_srli_si128::<8>(output[0]);
+    output[3] = _mm_srli_si128::<8>(output[1]);
 }
 
 #[inline]
 #[target_feature(enable = "sse2")]
-unsafe fn fadst4x8_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bit: i8) {
-    let mut cospi: *const i32 = cospi_arr(cos_bit as i32);
+unsafe fn fadst4x4_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bit: i8) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 4 `__m128i`), `output` (>= 4 `__m128i`).
+    let input_v: [__m128i; 4] = core::ptr::read(input as *const [__m128i; 4]);
+    fadst4x4_new_sse2_core(&input_v, &mut *(output as *mut [__m128i; 4]), cos_bit);
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+fn fadst4x8_new_sse2_core(input: &[__m128i; 8], output: &mut [__m128i; 8], cos_bit: i8) {
+    let cospi: &[i32; 64] = cospi_slice(cos_bit as i32);
     let __zero: __m128i = _mm_setzero_si128();
     let __rounding: __m128i = _mm_set1_epi32(1 << (cos_bit as i32 - 1));
-    let mut cospi_p32_p32: __m128i = pair_set_epi16(*cospi.offset(32), *cospi.offset(32));
-    let mut cospi_p32_m32: __m128i = pair_set_epi16(*cospi.offset(32), -*cospi.offset(32));
-    let mut cospi_p16_p48: __m128i = pair_set_epi16(*cospi.offset(16), *cospi.offset(48));
-    let mut cospi_p48_m16: __m128i = pair_set_epi16(*cospi.offset(48), -*cospi.offset(16));
-    let mut cospi_m48_p16: __m128i = pair_set_epi16(-*cospi.offset(48), *cospi.offset(16));
-    let mut cospi_p04_p60: __m128i = pair_set_epi16(*cospi.offset(4), *cospi.offset(60));
-    let mut cospi_p60_m04: __m128i = pair_set_epi16(*cospi.offset(60), -*cospi.offset(4));
-    let mut cospi_p20_p44: __m128i = pair_set_epi16(*cospi.offset(20), *cospi.offset(44));
-    let mut cospi_p44_m20: __m128i = pair_set_epi16(*cospi.offset(44), -*cospi.offset(20));
-    let mut cospi_p36_p28: __m128i = pair_set_epi16(*cospi.offset(36), *cospi.offset(28));
-    let mut cospi_p28_m36: __m128i = pair_set_epi16(*cospi.offset(28), -*cospi.offset(36));
-    let mut cospi_p52_p12: __m128i = pair_set_epi16(*cospi.offset(52), *cospi.offset(12));
-    let mut cospi_p12_m52: __m128i = pair_set_epi16(*cospi.offset(12), -*cospi.offset(52));
+    let mut cospi_p32_p32: __m128i = pair_set_epi16(cospi[32], cospi[32]);
+    let mut cospi_p32_m32: __m128i = pair_set_epi16(cospi[32], -cospi[32]);
+    let mut cospi_p16_p48: __m128i = pair_set_epi16(cospi[16], cospi[48]);
+    let mut cospi_p48_m16: __m128i = pair_set_epi16(cospi[48], -cospi[16]);
+    let mut cospi_m48_p16: __m128i = pair_set_epi16(-cospi[48], cospi[16]);
+    let mut cospi_p04_p60: __m128i = pair_set_epi16(cospi[4], cospi[60]);
+    let mut cospi_p60_m04: __m128i = pair_set_epi16(cospi[60], -cospi[4]);
+    let mut cospi_p20_p44: __m128i = pair_set_epi16(cospi[20], cospi[44]);
+    let mut cospi_p44_m20: __m128i = pair_set_epi16(cospi[44], -cospi[20]);
+    let mut cospi_p36_p28: __m128i = pair_set_epi16(cospi[36], cospi[28]);
+    let mut cospi_p28_m36: __m128i = pair_set_epi16(cospi[28], -cospi[36]);
+    let mut cospi_p52_p12: __m128i = pair_set_epi16(cospi[52], cospi[12]);
+    let mut cospi_p12_m52: __m128i = pair_set_epi16(cospi[12], -cospi[52]);
     // stage 1
-    let mut x1: [__m128i; 8] = core::mem::zeroed();
-    x1[0] = *input;
-    x1[1] = _mm_subs_epi16(__zero, *input.offset(7));
-    x1[2] = _mm_subs_epi16(__zero, *input.offset(3));
-    x1[3] = *input.offset(4);
-    x1[4] = _mm_subs_epi16(__zero, *input.offset(1));
-    x1[5] = *input.offset(6);
-    x1[6] = *input.offset(2);
-    x1[7] = _mm_subs_epi16(__zero, *input.offset(5));
+    let mut x1: [__m128i; 8] = [_mm_setzero_si128(); 8];
+    x1[0] = input[0];
+    x1[1] = _mm_subs_epi16(__zero, input[7]);
+    x1[2] = _mm_subs_epi16(__zero, input[3]);
+    x1[3] = input[4];
+    x1[4] = _mm_subs_epi16(__zero, input[1]);
+    x1[5] = input[6];
+    x1[6] = input[2];
+    x1[7] = _mm_subs_epi16(__zero, input[5]);
     // stage 2
-    let mut x2: [__m128i; 8] = core::mem::zeroed();
+    let mut x2: [__m128i; 8] = [_mm_setzero_si128(); 8];
     x2[0] = x1[0];
     x2[1] = x1[1];
-    btf_16_w4_sse2(
-        &raw mut cospi_p32_p32 as *const __m128i,
-        &raw mut cospi_p32_m32 as *const __m128i,
+    (x2[2], x2[3]) = btf_16_w4_sse2_val(
+        cospi_p32_p32,
+        cospi_p32_m32,
         __rounding,
         cos_bit,
-        x1.as_mut_ptr().offset(2) as *const __m128i,
-        x1.as_mut_ptr().offset(3) as *const __m128i,
-        x2.as_mut_ptr().offset(2),
-        x2.as_mut_ptr().offset(3),
+        x1[2],
+        x1[3],
     );
     x2[4] = x1[4];
     x2[5] = x1[5];
-    btf_16_w4_sse2(
-        &raw mut cospi_p32_p32 as *const __m128i,
-        &raw mut cospi_p32_m32 as *const __m128i,
+    (x2[6], x2[7]) = btf_16_w4_sse2_val(
+        cospi_p32_p32,
+        cospi_p32_m32,
         __rounding,
         cos_bit,
-        x1.as_mut_ptr().offset(6) as *const __m128i,
-        x1.as_mut_ptr().offset(7) as *const __m128i,
-        x2.as_mut_ptr().offset(6),
-        x2.as_mut_ptr().offset(7),
+        x1[6],
+        x1[7],
     );
     // stage 3
-    let mut x3: [__m128i; 8] = core::mem::zeroed();
+    let mut x3: [__m128i; 8] = [_mm_setzero_si128(); 8];
     x3[0] = _mm_adds_epi16(x2[0], x2[2]);
     x3[2] = _mm_subs_epi16(x2[0], x2[2]);
     x3[1] = _mm_adds_epi16(x2[1], x2[3]);
@@ -3020,33 +3119,29 @@ unsafe fn fadst4x8_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bit
     x3[5] = _mm_adds_epi16(x2[5], x2[7]);
     x3[7] = _mm_subs_epi16(x2[5], x2[7]);
     // stage 4
-    let mut x4: [__m128i; 8] = core::mem::zeroed();
+    let mut x4: [__m128i; 8] = [_mm_setzero_si128(); 8];
     x4[0] = x3[0];
     x4[1] = x3[1];
     x4[2] = x3[2];
     x4[3] = x3[3];
-    btf_16_w4_sse2(
-        &raw mut cospi_p16_p48 as *const __m128i,
-        &raw mut cospi_p48_m16 as *const __m128i,
+    (x4[4], x4[5]) = btf_16_w4_sse2_val(
+        cospi_p16_p48,
+        cospi_p48_m16,
         __rounding,
         cos_bit,
-        x3.as_mut_ptr().offset(4) as *const __m128i,
-        x3.as_mut_ptr().offset(5) as *const __m128i,
-        x4.as_mut_ptr().offset(4),
-        x4.as_mut_ptr().offset(5),
+        x3[4],
+        x3[5],
     );
-    btf_16_w4_sse2(
-        &raw mut cospi_m48_p16 as *const __m128i,
-        &raw mut cospi_p16_p48 as *const __m128i,
+    (x4[6], x4[7]) = btf_16_w4_sse2_val(
+        cospi_m48_p16,
+        cospi_p16_p48,
         __rounding,
         cos_bit,
-        x3.as_mut_ptr().offset(6) as *const __m128i,
-        x3.as_mut_ptr().offset(7) as *const __m128i,
-        x4.as_mut_ptr().offset(6),
-        x4.as_mut_ptr().offset(7),
+        x3[6],
+        x3[7],
     );
     // stage 5
-    let mut x5: [__m128i; 8] = core::mem::zeroed();
+    let mut x5: [__m128i; 8] = [_mm_setzero_si128(); 8];
     x5[0] = _mm_adds_epi16(x4[0], x4[4]);
     x5[4] = _mm_subs_epi16(x4[0], x4[4]);
     x5[1] = _mm_adds_epi16(x4[1], x4[5]);
@@ -3056,84 +3151,84 @@ unsafe fn fadst4x8_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bit
     x5[3] = _mm_adds_epi16(x4[3], x4[7]);
     x5[7] = _mm_subs_epi16(x4[3], x4[7]);
     // stage 6
-    let mut x6: [__m128i; 8] = core::mem::zeroed();
-    btf_16_w4_sse2(
-        &raw mut cospi_p04_p60 as *const __m128i,
-        &raw mut cospi_p60_m04 as *const __m128i,
+    let mut x6: [__m128i; 8] = [_mm_setzero_si128(); 8];
+    (x6[0], x6[1]) = btf_16_w4_sse2_val(
+        cospi_p04_p60,
+        cospi_p60_m04,
         __rounding,
         cos_bit,
-        x5.as_mut_ptr() as *const __m128i,
-        x5.as_mut_ptr().offset(1) as *const __m128i,
-        x6.as_mut_ptr(),
-        x6.as_mut_ptr().offset(1),
+        x5[0],
+        x5[1],
     );
-    btf_16_w4_sse2(
-        &raw mut cospi_p20_p44 as *const __m128i,
-        &raw mut cospi_p44_m20 as *const __m128i,
+    (x6[2], x6[3]) = btf_16_w4_sse2_val(
+        cospi_p20_p44,
+        cospi_p44_m20,
         __rounding,
         cos_bit,
-        x5.as_mut_ptr().offset(2) as *const __m128i,
-        x5.as_mut_ptr().offset(3) as *const __m128i,
-        x6.as_mut_ptr().offset(2),
-        x6.as_mut_ptr().offset(3),
+        x5[2],
+        x5[3],
     );
-    btf_16_w4_sse2(
-        &raw mut cospi_p36_p28 as *const __m128i,
-        &raw mut cospi_p28_m36 as *const __m128i,
+    (x6[4], x6[5]) = btf_16_w4_sse2_val(
+        cospi_p36_p28,
+        cospi_p28_m36,
         __rounding,
         cos_bit,
-        x5.as_mut_ptr().offset(4) as *const __m128i,
-        x5.as_mut_ptr().offset(5) as *const __m128i,
-        x6.as_mut_ptr().offset(4),
-        x6.as_mut_ptr().offset(5),
+        x5[4],
+        x5[5],
     );
-    btf_16_w4_sse2(
-        &raw mut cospi_p52_p12 as *const __m128i,
-        &raw mut cospi_p12_m52 as *const __m128i,
+    (x6[6], x6[7]) = btf_16_w4_sse2_val(
+        cospi_p52_p12,
+        cospi_p12_m52,
         __rounding,
         cos_bit,
-        x5.as_mut_ptr().offset(6) as *const __m128i,
-        x5.as_mut_ptr().offset(7) as *const __m128i,
-        x6.as_mut_ptr().offset(6),
-        x6.as_mut_ptr().offset(7),
+        x5[6],
+        x5[7],
     );
     // stage 7
-    *output = x6[1];
-    *output.offset(1) = x6[6];
-    *output.offset(2) = x6[3];
-    *output.offset(3) = x6[4];
-    *output.offset(4) = x6[5];
-    *output.offset(5) = x6[2];
-    *output.offset(6) = x6[7];
-    *output.offset(7) = x6[0];
+    output[0] = x6[1];
+    output[1] = x6[6];
+    output[2] = x6[3];
+    output[3] = x6[4];
+    output[4] = x6[5];
+    output[5] = x6[2];
+    output[6] = x6[7];
+    output[7] = x6[0];
 }
 
 #[inline]
 #[target_feature(enable = "sse2")]
-unsafe fn fadst8x4_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bit: i8) {
-    let mut sinpi: *const i32 = sinpi_arr(cos_bit as i32);
-    let sinpi_p01_p02: __m128i = pair_set_epi16(*sinpi.offset(1), *sinpi.offset(2));
-    let sinpi_p04_m01: __m128i = pair_set_epi16(*sinpi.offset(4), -*sinpi.offset(1));
-    let sinpi_p03_p04: __m128i = pair_set_epi16(*sinpi.offset(3), *sinpi.offset(4));
-    let sinpi_m03_p02: __m128i = pair_set_epi16(-*sinpi.offset(3), *sinpi.offset(2));
-    let sinpi_p03_p03: __m128i = _mm_set1_epi16(*sinpi.offset(3) as i16);
+unsafe fn fadst4x8_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bit: i8) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 8 `__m128i`), `output` (>= 8 `__m128i`).
+    let input_v: [__m128i; 8] = core::ptr::read(input as *const [__m128i; 8]);
+    fadst4x8_new_sse2_core(&input_v, &mut *(output as *mut [__m128i; 8]), cos_bit);
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+fn fadst8x4_new_sse2_core(input: &[__m128i; 4], output: &mut [__m128i; 4], cos_bit: i8) {
+    let sinpi: &[i32; 5] = sinpi_slice(cos_bit as i32);
+    let sinpi_p01_p02: __m128i = pair_set_epi16(sinpi[1], sinpi[2]);
+    let sinpi_p04_m01: __m128i = pair_set_epi16(sinpi[4], -sinpi[1]);
+    let sinpi_p03_p04: __m128i = pair_set_epi16(sinpi[3], sinpi[4]);
+    let sinpi_m03_p02: __m128i = pair_set_epi16(-sinpi[3], sinpi[2]);
+    let sinpi_p03_p03: __m128i = _mm_set1_epi16(sinpi[3] as i16);
     let __zero: __m128i = _mm_setzero_si128();
     let __rounding: __m128i = _mm_set1_epi32(1 << (cos_bit as i32 - 1));
-    let in7: __m128i = _mm_add_epi16(*input, *input.offset(1));
-    let mut u_lo: [__m128i; 8] = core::mem::zeroed();
-    let mut u_hi: [__m128i; 8] = core::mem::zeroed();
-    let mut v_lo: [__m128i; 8] = core::mem::zeroed();
-    let mut v_hi: [__m128i; 8] = core::mem::zeroed();
-    u_lo[0] = _mm_unpacklo_epi16(*input, *input.offset(1));
-    u_hi[0] = _mm_unpackhi_epi16(*input, *input.offset(1));
-    u_lo[1] = _mm_unpacklo_epi16(*input.offset(2), *input.offset(3));
-    u_hi[1] = _mm_unpackhi_epi16(*input.offset(2), *input.offset(3));
+    let in7: __m128i = _mm_add_epi16(input[0], input[1]);
+    let mut u_lo: [__m128i; 8] = [_mm_setzero_si128(); 8];
+    let mut u_hi: [__m128i; 8] = [_mm_setzero_si128(); 8];
+    let mut v_lo: [__m128i; 8] = [_mm_setzero_si128(); 8];
+    let mut v_hi: [__m128i; 8] = [_mm_setzero_si128(); 8];
+    u_lo[0] = _mm_unpacklo_epi16(input[0], input[1]);
+    u_hi[0] = _mm_unpackhi_epi16(input[0], input[1]);
+    u_lo[1] = _mm_unpacklo_epi16(input[2], input[3]);
+    u_hi[1] = _mm_unpackhi_epi16(input[2], input[3]);
     u_lo[2] = _mm_unpacklo_epi16(in7, __zero);
     u_hi[2] = _mm_unpackhi_epi16(in7, __zero);
-    u_lo[3] = _mm_unpacklo_epi16(*input.offset(2), __zero);
-    u_hi[3] = _mm_unpackhi_epi16(*input.offset(2), __zero);
-    u_lo[4] = _mm_unpacklo_epi16(*input.offset(3), __zero);
-    u_hi[4] = _mm_unpackhi_epi16(*input.offset(3), __zero);
+    u_lo[3] = _mm_unpacklo_epi16(input[2], __zero);
+    u_hi[3] = _mm_unpackhi_epi16(input[2], __zero);
+    u_lo[4] = _mm_unpacklo_epi16(input[3], __zero);
+    u_hi[4] = _mm_unpackhi_epi16(input[3], __zero);
     v_lo[0] = _mm_madd_epi16(u_lo[0], sinpi_p01_p02); // s0 + s2
     v_hi[0] = _mm_madd_epi16(u_hi[0], sinpi_p01_p02); // s0 + s2
     v_lo[1] = _mm_madd_epi16(u_lo[1], sinpi_p03_p04); // s4 + s5
@@ -3178,65 +3273,73 @@ unsafe fn fadst8x4_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bit
     u_hi[2] = _mm_sra_epi32(v_hi[2], _mm_cvtsi32_si128(cos_bit as i32));
     u_lo[3] = _mm_sra_epi32(v_lo[3], _mm_cvtsi32_si128(cos_bit as i32));
     u_hi[3] = _mm_sra_epi32(v_hi[3], _mm_cvtsi32_si128(cos_bit as i32));
-    *output = _mm_packs_epi32(u_lo[0], u_hi[0]);
-    *output.offset(1) = _mm_packs_epi32(u_lo[1], u_hi[1]);
-    *output.offset(2) = _mm_packs_epi32(u_lo[2], u_hi[2]);
-    *output.offset(3) = _mm_packs_epi32(u_lo[3], u_hi[3]);
+    output[0] = _mm_packs_epi32(u_lo[0], u_hi[0]);
+    output[1] = _mm_packs_epi32(u_lo[1], u_hi[1]);
+    output[2] = _mm_packs_epi32(u_lo[2], u_hi[2]);
+    output[3] = _mm_packs_epi32(u_lo[3], u_hi[3]);
 }
 
 #[inline]
 #[target_feature(enable = "sse2")]
-unsafe fn fadst8x16_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bit: i8) {
-    let mut cospi: *const i32 = cospi_arr(cos_bit as i32);
+unsafe fn fadst8x4_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bit: i8) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 4 `__m128i`), `output` (>= 4 `__m128i`).
+    let input_v: [__m128i; 4] = core::ptr::read(input as *const [__m128i; 4]);
+    fadst8x4_new_sse2_core(&input_v, &mut *(output as *mut [__m128i; 4]), cos_bit);
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+fn fadst8x16_new_sse2_core(input: &[__m128i; 16], output: &mut [__m128i; 16], cos_bit: i8) {
+    let cospi: &[i32; 64] = cospi_slice(cos_bit as i32);
     let __zero: __m128i = _mm_setzero_si128();
     let __rounding: __m128i = _mm_set1_epi32(1 << (cos_bit as i32 - 1));
-    let mut cospi_p32_p32: __m128i = pair_set_epi16(*cospi.offset(32), *cospi.offset(32));
-    let mut cospi_p32_m32: __m128i = pair_set_epi16(*cospi.offset(32), -*cospi.offset(32));
-    let mut cospi_p16_p48: __m128i = pair_set_epi16(*cospi.offset(16), *cospi.offset(48));
-    let mut cospi_p48_m16: __m128i = pair_set_epi16(*cospi.offset(48), -*cospi.offset(16));
-    let mut cospi_m48_p16: __m128i = pair_set_epi16(-*cospi.offset(48), *cospi.offset(16));
-    let mut cospi_p08_p56: __m128i = pair_set_epi16(*cospi.offset(8), *cospi.offset(56));
-    let mut cospi_p56_m08: __m128i = pair_set_epi16(*cospi.offset(56), -*cospi.offset(8));
-    let mut cospi_p40_p24: __m128i = pair_set_epi16(*cospi.offset(40), *cospi.offset(24));
-    let mut cospi_p24_m40: __m128i = pair_set_epi16(*cospi.offset(24), -*cospi.offset(40));
-    let mut cospi_m56_p08: __m128i = pair_set_epi16(-*cospi.offset(56), *cospi.offset(8));
-    let mut cospi_m24_p40: __m128i = pair_set_epi16(-*cospi.offset(24), *cospi.offset(40));
-    let mut cospi_p02_p62: __m128i = pair_set_epi16(*cospi.offset(2), *cospi.offset(62));
-    let mut cospi_p62_m02: __m128i = pair_set_epi16(*cospi.offset(62), -*cospi.offset(2));
-    let mut cospi_p10_p54: __m128i = pair_set_epi16(*cospi.offset(10), *cospi.offset(54));
-    let mut cospi_p54_m10: __m128i = pair_set_epi16(*cospi.offset(54), -*cospi.offset(10));
-    let mut cospi_p18_p46: __m128i = pair_set_epi16(*cospi.offset(18), *cospi.offset(46));
-    let mut cospi_p46_m18: __m128i = pair_set_epi16(*cospi.offset(46), -*cospi.offset(18));
-    let mut cospi_p26_p38: __m128i = pair_set_epi16(*cospi.offset(26), *cospi.offset(38));
-    let mut cospi_p38_m26: __m128i = pair_set_epi16(*cospi.offset(38), -*cospi.offset(26));
-    let mut cospi_p34_p30: __m128i = pair_set_epi16(*cospi.offset(34), *cospi.offset(30));
-    let mut cospi_p30_m34: __m128i = pair_set_epi16(*cospi.offset(30), -*cospi.offset(34));
-    let mut cospi_p42_p22: __m128i = pair_set_epi16(*cospi.offset(42), *cospi.offset(22));
-    let mut cospi_p22_m42: __m128i = pair_set_epi16(*cospi.offset(22), -*cospi.offset(42));
-    let mut cospi_p50_p14: __m128i = pair_set_epi16(*cospi.offset(50), *cospi.offset(14));
-    let mut cospi_p14_m50: __m128i = pair_set_epi16(*cospi.offset(14), -*cospi.offset(50));
-    let mut cospi_p58_p06: __m128i = pair_set_epi16(*cospi.offset(58), *cospi.offset(6));
-    let mut cospi_p06_m58: __m128i = pair_set_epi16(*cospi.offset(6), -*cospi.offset(58));
+    let mut cospi_p32_p32: __m128i = pair_set_epi16(cospi[32], cospi[32]);
+    let mut cospi_p32_m32: __m128i = pair_set_epi16(cospi[32], -cospi[32]);
+    let mut cospi_p16_p48: __m128i = pair_set_epi16(cospi[16], cospi[48]);
+    let mut cospi_p48_m16: __m128i = pair_set_epi16(cospi[48], -cospi[16]);
+    let mut cospi_m48_p16: __m128i = pair_set_epi16(-cospi[48], cospi[16]);
+    let mut cospi_p08_p56: __m128i = pair_set_epi16(cospi[8], cospi[56]);
+    let mut cospi_p56_m08: __m128i = pair_set_epi16(cospi[56], -cospi[8]);
+    let mut cospi_p40_p24: __m128i = pair_set_epi16(cospi[40], cospi[24]);
+    let mut cospi_p24_m40: __m128i = pair_set_epi16(cospi[24], -cospi[40]);
+    let mut cospi_m56_p08: __m128i = pair_set_epi16(-cospi[56], cospi[8]);
+    let mut cospi_m24_p40: __m128i = pair_set_epi16(-cospi[24], cospi[40]);
+    let mut cospi_p02_p62: __m128i = pair_set_epi16(cospi[2], cospi[62]);
+    let mut cospi_p62_m02: __m128i = pair_set_epi16(cospi[62], -cospi[2]);
+    let mut cospi_p10_p54: __m128i = pair_set_epi16(cospi[10], cospi[54]);
+    let mut cospi_p54_m10: __m128i = pair_set_epi16(cospi[54], -cospi[10]);
+    let mut cospi_p18_p46: __m128i = pair_set_epi16(cospi[18], cospi[46]);
+    let mut cospi_p46_m18: __m128i = pair_set_epi16(cospi[46], -cospi[18]);
+    let mut cospi_p26_p38: __m128i = pair_set_epi16(cospi[26], cospi[38]);
+    let mut cospi_p38_m26: __m128i = pair_set_epi16(cospi[38], -cospi[26]);
+    let mut cospi_p34_p30: __m128i = pair_set_epi16(cospi[34], cospi[30]);
+    let mut cospi_p30_m34: __m128i = pair_set_epi16(cospi[30], -cospi[34]);
+    let mut cospi_p42_p22: __m128i = pair_set_epi16(cospi[42], cospi[22]);
+    let mut cospi_p22_m42: __m128i = pair_set_epi16(cospi[22], -cospi[42]);
+    let mut cospi_p50_p14: __m128i = pair_set_epi16(cospi[50], cospi[14]);
+    let mut cospi_p14_m50: __m128i = pair_set_epi16(cospi[14], -cospi[50]);
+    let mut cospi_p58_p06: __m128i = pair_set_epi16(cospi[58], cospi[6]);
+    let mut cospi_p06_m58: __m128i = pair_set_epi16(cospi[6], -cospi[58]);
     // stage 1
-    let mut x1: [__m128i; 16] = core::mem::zeroed();
-    x1[0] = *input;
-    x1[1] = _mm_subs_epi16(__zero, *input.offset(15));
-    x1[2] = _mm_subs_epi16(__zero, *input.offset(7));
-    x1[3] = *input.offset(8);
-    x1[4] = _mm_subs_epi16(__zero, *input.offset(3));
-    x1[5] = *input.offset(12);
-    x1[6] = *input.offset(4);
-    x1[7] = _mm_subs_epi16(__zero, *input.offset(11));
-    x1[8] = _mm_subs_epi16(__zero, *input.offset(1));
-    x1[9] = *input.offset(14);
-    x1[10] = *input.offset(6);
-    x1[11] = _mm_subs_epi16(__zero, *input.offset(9));
-    x1[12] = *input.offset(2);
-    x1[13] = _mm_subs_epi16(__zero, *input.offset(13));
-    x1[14] = _mm_subs_epi16(__zero, *input.offset(5));
-    x1[15] = *input.offset(10);
+    let mut x1: [__m128i; 16] = [_mm_setzero_si128(); 16];
+    x1[0] = input[0];
+    x1[1] = _mm_subs_epi16(__zero, input[15]);
+    x1[2] = _mm_subs_epi16(__zero, input[7]);
+    x1[3] = input[8];
+    x1[4] = _mm_subs_epi16(__zero, input[3]);
+    x1[5] = input[12];
+    x1[6] = input[4];
+    x1[7] = _mm_subs_epi16(__zero, input[11]);
+    x1[8] = _mm_subs_epi16(__zero, input[1]);
+    x1[9] = input[14];
+    x1[10] = input[6];
+    x1[11] = _mm_subs_epi16(__zero, input[9]);
+    x1[12] = input[2];
+    x1[13] = _mm_subs_epi16(__zero, input[13]);
+    x1[14] = _mm_subs_epi16(__zero, input[5]);
+    x1[15] = input[10];
     // stage 2
-    let mut x2: [__m128i; 16] = core::mem::zeroed();
+    let mut x2: [__m128i; 16] = [_mm_setzero_si128(); 16];
     x2[0] = x1[0];
     x2[1] = x1[1];
     btf_16_sse2!(
@@ -3286,7 +3389,7 @@ unsafe fn fadst8x16_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bi
         cos_bit
     );
     // stage 3
-    let mut x3: [__m128i; 16] = core::mem::zeroed();
+    let mut x3: [__m128i; 16] = [_mm_setzero_si128(); 16];
     x3[0] = _mm_adds_epi16(x2[0], x2[2]);
     x3[2] = _mm_subs_epi16(x2[0], x2[2]);
     x3[1] = _mm_adds_epi16(x2[1], x2[3]);
@@ -3304,7 +3407,7 @@ unsafe fn fadst8x16_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bi
     x3[13] = _mm_adds_epi16(x2[13], x2[15]);
     x3[15] = _mm_subs_epi16(x2[13], x2[15]);
     // stage 4
-    let mut x4: [__m128i; 16] = core::mem::zeroed();
+    let mut x4: [__m128i; 16] = [_mm_setzero_si128(); 16];
     x4[0] = x3[0];
     x4[1] = x3[1];
     x4[2] = x3[2];
@@ -3354,7 +3457,7 @@ unsafe fn fadst8x16_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bi
         cos_bit
     );
     // stage 5
-    let mut x5: [__m128i; 16] = core::mem::zeroed();
+    let mut x5: [__m128i; 16] = [_mm_setzero_si128(); 16];
     x5[0] = _mm_adds_epi16(x4[0], x4[4]);
     x5[4] = _mm_subs_epi16(x4[0], x4[4]);
     x5[1] = _mm_adds_epi16(x4[1], x4[5]);
@@ -3372,7 +3475,7 @@ unsafe fn fadst8x16_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bi
     x5[11] = _mm_adds_epi16(x4[11], x4[15]);
     x5[15] = _mm_subs_epi16(x4[11], x4[15]);
     // stage 6
-    let mut x6: [__m128i; 16] = core::mem::zeroed();
+    let mut x6: [__m128i; 16] = [_mm_setzero_si128(); 16];
     x6[0] = x5[0];
     x6[1] = x5[1];
     x6[2] = x5[2];
@@ -3422,7 +3525,7 @@ unsafe fn fadst8x16_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bi
         cos_bit
     );
     // stage 7
-    let mut x7: [__m128i; 16] = core::mem::zeroed();
+    let mut x7: [__m128i; 16] = [_mm_setzero_si128(); 16];
     x7[0] = _mm_adds_epi16(x6[0], x6[8]);
     x7[8] = _mm_subs_epi16(x6[0], x6[8]);
     x7[1] = _mm_adds_epi16(x6[1], x6[9]);
@@ -3440,7 +3543,7 @@ unsafe fn fadst8x16_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bi
     x7[7] = _mm_adds_epi16(x6[7], x6[15]);
     x7[15] = _mm_subs_epi16(x6[7], x6[15]);
     // stage 8
-    let mut x8: [__m128i; 16] = core::mem::zeroed();
+    let mut x8: [__m128i; 16] = [_mm_setzero_si128(); 16];
     btf_16_sse2!(
         cospi_p02_p62,
         cospi_p62_m02,
@@ -3522,22 +3625,30 @@ unsafe fn fadst8x16_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bi
         cos_bit
     );
     // stage 9
-    *output = x8[1];
-    *output.offset(1) = x8[14];
-    *output.offset(2) = x8[3];
-    *output.offset(3) = x8[12];
-    *output.offset(4) = x8[5];
-    *output.offset(5) = x8[10];
-    *output.offset(6) = x8[7];
-    *output.offset(7) = x8[8];
-    *output.offset(8) = x8[9];
-    *output.offset(9) = x8[6];
-    *output.offset(10) = x8[11];
-    *output.offset(11) = x8[4];
-    *output.offset(12) = x8[13];
-    *output.offset(13) = x8[2];
-    *output.offset(14) = x8[15];
-    *output.offset(15) = x8[0];
+    output[0] = x8[1];
+    output[1] = x8[14];
+    output[2] = x8[3];
+    output[3] = x8[12];
+    output[4] = x8[5];
+    output[5] = x8[10];
+    output[6] = x8[7];
+    output[7] = x8[8];
+    output[8] = x8[9];
+    output[9] = x8[6];
+    output[10] = x8[11];
+    output[11] = x8[4];
+    output[12] = x8[13];
+    output[13] = x8[2];
+    output[14] = x8[15];
+    output[15] = x8[0];
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+unsafe fn fadst8x16_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bit: i8) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 16 `__m128i`), `output` (>= 16 `__m128i`).
+    let input_v: [__m128i; 16] = core::ptr::read(input as *const [__m128i; 16]);
+    fadst8x16_new_sse2_core(&input_v, &mut *(output as *mut [__m128i; 16]), cos_bit);
 }
 
 static col_txfm4x4_arr: [transform_1d_sse2; (TX_TYPES) as usize] = [
@@ -3925,6 +4036,26 @@ static row_txfm8x32_arr: [transform_1d_sse2; (TX_TYPES) as usize] = [
 // H_ADST
 // V_FLIPADST
 // H_FLIPADST
+#[inline]
+#[target_feature(enable = "sse2")]
+fn av1_lowbd_fwd_txfm2d_4x4_sse2_simd_1(
+    cos_bit_col_out: &mut i32,
+    cos_bit_row_out: &mut i32,
+    width_out: &mut i32,
+    height_out: &mut i32,
+) {
+    let txw_idx: i32 = get_txw_idx(TX_4X4 as u8);
+    let txh_idx: i32 = get_txh_idx(TX_4X4 as u8);
+    let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
+    let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
+    let width: i32 = 4;
+    let height: i32 = 4;
+    *cos_bit_col_out = cos_bit_col;
+    *cos_bit_row_out = cos_bit_row;
+    *width_out = width;
+    *height_out = height;
+}
+
 #[target_feature(enable = "sse2")]
 pub unsafe fn av1_lowbd_fwd_txfm2d_4x4_sse2(
     input: *const i16,
@@ -3933,17 +4064,22 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_4x4_sse2(
     tx_type: u8,
     bd: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_fwd_txfm2d_4x4_sse2`.
     let _ = bd;
-    let mut buf0: [__m128i; 4] = core::mem::zeroed();
-    let mut buf1: [__m128i; 4] = core::mem::zeroed();
-    let mut buf: *mut __m128i;
+    let mut buf0: [__m128i; 4] = [_mm_setzero_si128(); 4];
+    let mut buf1: [__m128i; 4] = [_mm_setzero_si128(); 4];
+    let mut buf: *mut __m128i = core::ptr::null_mut();
     let mut shift: *const i8 = av1_fwd_txfm_shift_ls[TX_4X4 as usize];
-    let txw_idx: i32 = get_txw_idx(TX_4X4 as u8);
-    let txh_idx: i32 = get_txh_idx(TX_4X4 as u8);
-    let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
-    let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
-    let width: i32 = 4;
-    let height: i32 = 4;
+    let mut cos_bit_col: i32 = 0;
+    let mut cos_bit_row: i32 = 0;
+    let mut width: i32 = 0;
+    let mut height: i32 = 0;
+    av1_lowbd_fwd_txfm2d_4x4_sse2_simd_1(
+        &mut cos_bit_col,
+        &mut cos_bit_row,
+        &mut width,
+        &mut height,
+    );
     let col_txfm: transform_1d_sse2 = col_txfm4x4_arr[tx_type as usize];
     let row_txfm: transform_1d_sse2 = row_txfm4x4_arr[tx_type as usize];
     let mut ud_flip: i32 = 0;
@@ -3973,6 +4109,26 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_4x4_sse2(
     store_buffer_16bit_to_32bit_w4(buf as *const __m128i, output, height, width);
 }
 
+#[inline]
+#[target_feature(enable = "sse2")]
+fn av1_lowbd_fwd_txfm2d_4x8_sse2_simd_1(
+    cos_bit_col_out: &mut i32,
+    cos_bit_row_out: &mut i32,
+    width_out: &mut i32,
+    height_out: &mut i32,
+) {
+    let txw_idx: i32 = get_txw_idx(TX_4X8 as u8);
+    let txh_idx: i32 = get_txh_idx(TX_4X8 as u8);
+    let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
+    let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
+    let width: i32 = 4;
+    let height: i32 = 8;
+    *cos_bit_col_out = cos_bit_col;
+    *cos_bit_row_out = cos_bit_row;
+    *width_out = width;
+    *height_out = height;
+}
+
 #[target_feature(enable = "sse2")]
 pub unsafe fn av1_lowbd_fwd_txfm2d_4x8_sse2(
     input: *const i16,
@@ -3981,18 +4137,23 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_4x8_sse2(
     tx_type: u8,
     bd: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_fwd_txfm2d_4x8_sse2`.
     let _ = stride;
     let _ = bd;
-    let mut buf0: [__m128i; 8] = core::mem::zeroed();
-    let mut buf1: [__m128i; 8] = core::mem::zeroed();
-    let mut buf: *mut __m128i;
+    let mut buf0: [__m128i; 8] = [_mm_setzero_si128(); 8];
+    let mut buf1: [__m128i; 8] = [_mm_setzero_si128(); 8];
+    let mut buf: *mut __m128i = core::ptr::null_mut();
     let mut shift: *const i8 = av1_fwd_txfm_shift_ls[TX_4X8 as usize];
-    let txw_idx: i32 = get_txw_idx(TX_4X8 as u8);
-    let txh_idx: i32 = get_txh_idx(TX_4X8 as u8);
-    let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
-    let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
-    let width: i32 = 4;
-    let height: i32 = 8;
+    let mut cos_bit_col: i32 = 0;
+    let mut cos_bit_row: i32 = 0;
+    let mut width: i32 = 0;
+    let mut height: i32 = 0;
+    av1_lowbd_fwd_txfm2d_4x8_sse2_simd_1(
+        &mut cos_bit_col,
+        &mut cos_bit_row,
+        &mut width,
+        &mut height,
+    );
     let col_txfm: transform_1d_sse2 = col_txfm4x8_arr[tx_type as usize];
     let row_txfm: transform_1d_sse2 = row_txfm8x4_arr[tx_type as usize];
     let mut ud_flip: i32 = 0;
@@ -4022,6 +4183,26 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_4x8_sse2(
     store_rect_buffer_16bit_to_32bit_w8(buf as *const __m128i, output, height, width);
 }
 
+#[inline]
+#[target_feature(enable = "sse2")]
+fn av1_lowbd_fwd_txfm2d_4x16_sse2_simd_1(
+    cos_bit_col_out: &mut i32,
+    cos_bit_row_out: &mut i32,
+    width_out: &mut i32,
+    height_out: &mut i32,
+) {
+    let txw_idx: i32 = get_txw_idx(TX_4X16 as u8);
+    let txh_idx: i32 = get_txh_idx(TX_4X16 as u8);
+    let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
+    let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
+    let width: i32 = 4;
+    let height: i32 = 16;
+    *cos_bit_col_out = cos_bit_col;
+    *cos_bit_row_out = cos_bit_row;
+    *width_out = width;
+    *height_out = height;
+}
+
 #[target_feature(enable = "sse2")]
 pub unsafe fn av1_lowbd_fwd_txfm2d_4x16_sse2(
     input: *const i16,
@@ -4030,16 +4211,21 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_4x16_sse2(
     tx_type: u8,
     bd: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_fwd_txfm2d_4x16_sse2`.
     let _ = bd;
-    let mut buf0: [__m128i; 16] = core::mem::zeroed();
-    let mut buf1: [__m128i; 16] = core::mem::zeroed();
+    let mut buf0: [__m128i; 16] = [_mm_setzero_si128(); 16];
+    let mut buf1: [__m128i; 16] = [_mm_setzero_si128(); 16];
     let mut shift: *const i8 = av1_fwd_txfm_shift_ls[TX_4X16 as usize];
-    let txw_idx: i32 = get_txw_idx(TX_4X16 as u8);
-    let txh_idx: i32 = get_txh_idx(TX_4X16 as u8);
-    let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
-    let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
-    let width: i32 = 4;
-    let height: i32 = 16;
+    let mut cos_bit_col: i32 = 0;
+    let mut cos_bit_row: i32 = 0;
+    let mut width: i32 = 0;
+    let mut height: i32 = 0;
+    av1_lowbd_fwd_txfm2d_4x16_sse2_simd_1(
+        &mut cos_bit_col,
+        &mut cos_bit_row,
+        &mut width,
+        &mut height,
+    );
     let col_txfm: transform_1d_sse2 = col_txfm8x16_arr[tx_type as usize];
     let row_txfm: transform_1d_sse2 = row_txfm8x4_arr[tx_type as usize];
     let mut ud_flip: i32 = 0;
@@ -4063,7 +4249,7 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_4x16_sse2(
         buf1.as_mut_ptr().offset(8),
     );
     for i in 0..2 {
-        let mut buf: *mut __m128i;
+        let mut buf: *mut __m128i = core::ptr::null_mut();
         if lr_flip != 0 {
             buf = buf0.as_mut_ptr();
             flip_buf_sse2(buf1.as_mut_ptr().offset((8 * i) as isize), buf, width);
@@ -4081,6 +4267,26 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_4x16_sse2(
     }
 }
 
+#[inline]
+#[target_feature(enable = "sse2")]
+fn av1_lowbd_fwd_txfm2d_8x4_sse2_simd_1(
+    cos_bit_col_out: &mut i32,
+    cos_bit_row_out: &mut i32,
+    width_out: &mut i32,
+    height_out: &mut i32,
+) {
+    let txw_idx: i32 = get_txw_idx(TX_8X4 as u8);
+    let txh_idx: i32 = get_txh_idx(TX_8X4 as u8);
+    let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
+    let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
+    let width: i32 = 8;
+    let height: i32 = 4;
+    *cos_bit_col_out = cos_bit_col;
+    *cos_bit_row_out = cos_bit_row;
+    *width_out = width;
+    *height_out = height;
+}
+
 #[target_feature(enable = "sse2")]
 pub unsafe fn av1_lowbd_fwd_txfm2d_8x4_sse2(
     input: *const i16,
@@ -4089,17 +4295,22 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_8x4_sse2(
     tx_type: u8,
     bd: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_fwd_txfm2d_8x4_sse2`.
     let _ = bd;
-    let mut buf0: [__m128i; 8] = core::mem::zeroed();
-    let mut buf1: [__m128i; 8] = core::mem::zeroed();
-    let mut buf: *mut __m128i;
+    let mut buf0: [__m128i; 8] = [_mm_setzero_si128(); 8];
+    let mut buf1: [__m128i; 8] = [_mm_setzero_si128(); 8];
+    let mut buf: *mut __m128i = core::ptr::null_mut();
     let mut shift: *const i8 = av1_fwd_txfm_shift_ls[TX_8X4 as usize];
-    let txw_idx: i32 = get_txw_idx(TX_8X4 as u8);
-    let txh_idx: i32 = get_txh_idx(TX_8X4 as u8);
-    let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
-    let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
-    let width: i32 = 8;
-    let height: i32 = 4;
+    let mut cos_bit_col: i32 = 0;
+    let mut cos_bit_row: i32 = 0;
+    let mut width: i32 = 0;
+    let mut height: i32 = 0;
+    av1_lowbd_fwd_txfm2d_8x4_sse2_simd_1(
+        &mut cos_bit_col,
+        &mut cos_bit_row,
+        &mut width,
+        &mut height,
+    );
     let col_txfm: transform_1d_sse2 = col_txfm8x4_arr[tx_type as usize];
     let row_txfm: transform_1d_sse2 = row_txfm4x8_arr[tx_type as usize];
     let mut ud_flip: i32 = 0;
@@ -4129,6 +4340,26 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_8x4_sse2(
     store_rect_buffer_16bit_to_32bit_w4(buf as *const __m128i, output, height, width);
 }
 
+#[inline]
+#[target_feature(enable = "sse2")]
+fn av1_lowbd_fwd_txfm2d_8x8_sse2_simd_1(
+    cos_bit_col_out: &mut i32,
+    cos_bit_row_out: &mut i32,
+    width_out: &mut i32,
+    height_out: &mut i32,
+) {
+    let txw_idx: i32 = get_txw_idx(TX_8X8 as u8);
+    let txh_idx: i32 = get_txh_idx(TX_8X8 as u8);
+    let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
+    let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
+    let width: i32 = 8;
+    let height: i32 = 8;
+    *cos_bit_col_out = cos_bit_col;
+    *cos_bit_row_out = cos_bit_row;
+    *width_out = width;
+    *height_out = height;
+}
+
 #[target_feature(enable = "sse2")]
 pub unsafe fn av1_lowbd_fwd_txfm2d_8x8_sse2(
     input: *const i16,
@@ -4137,17 +4368,22 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_8x8_sse2(
     tx_type: u8,
     bd: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_fwd_txfm2d_8x8_sse2`.
     let _ = bd;
-    let mut buf0: [__m128i; 8] = core::mem::zeroed();
-    let mut buf1: [__m128i; 8] = core::mem::zeroed();
-    let mut buf: *mut __m128i;
+    let mut buf0: [__m128i; 8] = [_mm_setzero_si128(); 8];
+    let mut buf1: [__m128i; 8] = [_mm_setzero_si128(); 8];
+    let mut buf: *mut __m128i = core::ptr::null_mut();
     let mut shift: *const i8 = av1_fwd_txfm_shift_ls[TX_8X8 as usize];
-    let txw_idx: i32 = get_txw_idx(TX_8X8 as u8);
-    let txh_idx: i32 = get_txh_idx(TX_8X8 as u8);
-    let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
-    let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
-    let width: i32 = 8;
-    let height: i32 = 8;
+    let mut cos_bit_col: i32 = 0;
+    let mut cos_bit_row: i32 = 0;
+    let mut width: i32 = 0;
+    let mut height: i32 = 0;
+    av1_lowbd_fwd_txfm2d_8x8_sse2_simd_1(
+        &mut cos_bit_col,
+        &mut cos_bit_row,
+        &mut width,
+        &mut height,
+    );
     let col_txfm: transform_1d_sse2 = col_txfm8x8_arr[tx_type as usize];
     let row_txfm: transform_1d_sse2 = row_txfm8x8_arr[tx_type as usize];
     let mut ud_flip: i32 = 0;
@@ -4177,6 +4413,26 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_8x8_sse2(
     store_buffer_16bit_to_32bit_w8(buf as *const __m128i, output, height, width);
 }
 
+#[inline]
+#[target_feature(enable = "sse2")]
+fn av1_lowbd_fwd_txfm2d_8x16_sse2_simd_1(
+    cos_bit_col_out: &mut i32,
+    cos_bit_row_out: &mut i32,
+    width_out: &mut i32,
+    height_out: &mut i32,
+) {
+    let txw_idx: i32 = get_txw_idx(TX_8X16 as u8);
+    let txh_idx: i32 = get_txh_idx(TX_8X16 as u8);
+    let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
+    let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
+    let width: i32 = 8;
+    let height: i32 = 16;
+    *cos_bit_col_out = cos_bit_col;
+    *cos_bit_row_out = cos_bit_row;
+    *width_out = width;
+    *height_out = height;
+}
+
 #[target_feature(enable = "sse2")]
 pub unsafe fn av1_lowbd_fwd_txfm2d_8x16_sse2(
     input: *const i16,
@@ -4185,16 +4441,21 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_8x16_sse2(
     tx_type: u8,
     bd: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_fwd_txfm2d_8x16_sse2`.
     let _ = bd;
-    let mut buf0: [__m128i; 16] = core::mem::zeroed();
-    let mut buf1: [__m128i; 16] = core::mem::zeroed();
+    let mut buf0: [__m128i; 16] = [_mm_setzero_si128(); 16];
+    let mut buf1: [__m128i; 16] = [_mm_setzero_si128(); 16];
     let mut shift: *const i8 = av1_fwd_txfm_shift_ls[TX_8X16 as usize];
-    let txw_idx: i32 = get_txw_idx(TX_8X16 as u8);
-    let txh_idx: i32 = get_txh_idx(TX_8X16 as u8);
-    let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
-    let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
-    let width: i32 = 8;
-    let height: i32 = 16;
+    let mut cos_bit_col: i32 = 0;
+    let mut cos_bit_row: i32 = 0;
+    let mut width: i32 = 0;
+    let mut height: i32 = 0;
+    av1_lowbd_fwd_txfm2d_8x16_sse2_simd_1(
+        &mut cos_bit_col,
+        &mut cos_bit_row,
+        &mut width,
+        &mut height,
+    );
     let col_txfm: transform_1d_sse2 = col_txfm8x16_arr[tx_type as usize];
     let row_txfm: transform_1d_sse2 = row_txfm8x8_arr[tx_type as usize];
     let mut ud_flip: i32 = 0;
@@ -4218,7 +4479,7 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_8x16_sse2(
         buf1.as_mut_ptr().offset(8),
     );
     for i in 0..2 {
-        let mut buf: *mut __m128i;
+        let mut buf: *mut __m128i = core::ptr::null_mut();
         if lr_flip != 0 {
             buf = buf0.as_mut_ptr();
             flip_buf_sse2(buf1.as_mut_ptr().offset((width * i) as isize), buf, width);
@@ -4236,6 +4497,26 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_8x16_sse2(
     }
 }
 
+#[inline]
+#[target_feature(enable = "sse2")]
+fn av1_lowbd_fwd_txfm2d_8x32_sse2_simd_1(
+    cos_bit_col_out: &mut i32,
+    cos_bit_row_out: &mut i32,
+    width_out: &mut i32,
+    height_out: &mut i32,
+) {
+    let txw_idx: i32 = get_txw_idx(TX_8X32 as u8);
+    let txh_idx: i32 = get_txh_idx(TX_8X32 as u8);
+    let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
+    let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
+    let width: i32 = 8;
+    let height: i32 = 32;
+    *cos_bit_col_out = cos_bit_col;
+    *cos_bit_row_out = cos_bit_row;
+    *width_out = width;
+    *height_out = height;
+}
+
 #[target_feature(enable = "sse2")]
 pub unsafe fn av1_lowbd_fwd_txfm2d_8x32_sse2(
     input: *const i16,
@@ -4244,16 +4525,21 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_8x32_sse2(
     tx_type: u8,
     bd: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_fwd_txfm2d_8x32_sse2`.
     let _ = bd;
-    let mut buf0: [__m128i; 32] = core::mem::zeroed();
-    let mut buf1: [__m128i; 32] = core::mem::zeroed();
+    let mut buf0: [__m128i; 32] = [_mm_setzero_si128(); 32];
+    let mut buf1: [__m128i; 32] = [_mm_setzero_si128(); 32];
     let mut shift: *const i8 = av1_fwd_txfm_shift_ls[TX_8X32 as usize];
-    let txw_idx: i32 = get_txw_idx(TX_8X32 as u8);
-    let txh_idx: i32 = get_txh_idx(TX_8X32 as u8);
-    let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
-    let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
-    let width: i32 = 8;
-    let height: i32 = 32;
+    let mut cos_bit_col: i32 = 0;
+    let mut cos_bit_row: i32 = 0;
+    let mut width: i32 = 0;
+    let mut height: i32 = 0;
+    av1_lowbd_fwd_txfm2d_8x32_sse2_simd_1(
+        &mut cos_bit_col,
+        &mut cos_bit_row,
+        &mut width,
+        &mut height,
+    );
     let col_txfm: transform_1d_sse2 = col_txfm8x32_arr[tx_type as usize];
     let row_txfm: transform_1d_sse2 = row_txfm8x8_arr[tx_type as usize];
     let mut ud_flip: i32 = 0;
@@ -4285,7 +4571,7 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_8x32_sse2(
         buf1.as_mut_ptr().offset(24),
     );
     for i in 0..4 {
-        let mut buf: *mut __m128i;
+        let mut buf: *mut __m128i = core::ptr::null_mut();
         if lr_flip != 0 {
             buf = buf0.as_mut_ptr();
             flip_buf_sse2(buf1.as_mut_ptr().offset((width * i) as isize), buf, width);
@@ -4303,6 +4589,26 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_8x32_sse2(
     }
 }
 
+#[inline]
+#[target_feature(enable = "sse2")]
+fn av1_lowbd_fwd_txfm2d_16x4_sse2_simd_1(
+    cos_bit_col_out: &mut i32,
+    cos_bit_row_out: &mut i32,
+    width_out: &mut i32,
+    height_out: &mut i32,
+) {
+    let txw_idx: i32 = get_txw_idx(TX_16X4 as u8);
+    let txh_idx: i32 = get_txh_idx(TX_16X4 as u8);
+    let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
+    let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
+    let width: i32 = 16;
+    let height: i32 = 4;
+    *cos_bit_col_out = cos_bit_col;
+    *cos_bit_row_out = cos_bit_row;
+    *width_out = width;
+    *height_out = height;
+}
+
 #[target_feature(enable = "sse2")]
 pub unsafe fn av1_lowbd_fwd_txfm2d_16x4_sse2(
     input: *const i16,
@@ -4311,19 +4617,24 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_16x4_sse2(
     tx_type: u8,
     bd: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_fwd_txfm2d_16x4_sse2`.
     let _ = bd;
-    let mut buf0: [__m128i; 16] = core::mem::zeroed();
-    let mut buf1: [__m128i; 16] = core::mem::zeroed();
+    let mut buf0: [__m128i; 16] = [_mm_setzero_si128(); 16];
+    let mut buf1: [__m128i; 16] = [_mm_setzero_si128(); 16];
     let mut shift: *const i8 = av1_fwd_txfm_shift_ls[TX_16X4 as usize];
-    let txw_idx: i32 = get_txw_idx(TX_16X4 as u8);
-    let txh_idx: i32 = get_txh_idx(TX_16X4 as u8);
-    let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
-    let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
-    let width: i32 = 16;
-    let height: i32 = 4;
+    let mut cos_bit_col: i32 = 0;
+    let mut cos_bit_row: i32 = 0;
+    let mut width: i32 = 0;
+    let mut height: i32 = 0;
+    av1_lowbd_fwd_txfm2d_16x4_sse2_simd_1(
+        &mut cos_bit_col,
+        &mut cos_bit_row,
+        &mut width,
+        &mut height,
+    );
     let col_txfm: transform_1d_sse2 = col_txfm8x4_arr[tx_type as usize];
     let row_txfm: transform_1d_sse2 = row_txfm8x16_arr[tx_type as usize];
-    let mut buf: *mut __m128i;
+    let mut buf: *mut __m128i = core::ptr::null_mut();
     let mut ud_flip: i32 = 0;
     let mut lr_flip: i32 = 0;
     get_flip_cfg(tx_type, &raw mut ud_flip, &raw mut lr_flip);
@@ -4366,6 +4677,26 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_16x4_sse2(
     store_buffer_16bit_to_32bit_w4(buf as *const __m128i, output, height, width);
 }
 
+#[inline]
+#[target_feature(enable = "sse2")]
+fn av1_lowbd_fwd_txfm2d_16x8_sse2_simd_1(
+    cos_bit_col_out: &mut i32,
+    cos_bit_row_out: &mut i32,
+    width_out: &mut i32,
+    height_out: &mut i32,
+) {
+    let txw_idx: i32 = get_txw_idx(TX_16X8 as u8);
+    let txh_idx: i32 = get_txh_idx(TX_16X8 as u8);
+    let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
+    let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
+    let width: i32 = 16;
+    let height: i32 = 8;
+    *cos_bit_col_out = cos_bit_col;
+    *cos_bit_row_out = cos_bit_row;
+    *width_out = width;
+    *height_out = height;
+}
+
 #[target_feature(enable = "sse2")]
 pub unsafe fn av1_lowbd_fwd_txfm2d_16x8_sse2(
     input: *const i16,
@@ -4374,19 +4705,24 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_16x8_sse2(
     tx_type: u8,
     bd: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_fwd_txfm2d_16x8_sse2`.
     let _ = bd;
-    let mut buf0: [__m128i; 16] = core::mem::zeroed();
-    let mut buf1: [__m128i; 16] = core::mem::zeroed();
+    let mut buf0: [__m128i; 16] = [_mm_setzero_si128(); 16];
+    let mut buf1: [__m128i; 16] = [_mm_setzero_si128(); 16];
     let mut shift: *const i8 = av1_fwd_txfm_shift_ls[TX_16X8 as usize];
-    let txw_idx: i32 = get_txw_idx(TX_16X8 as u8);
-    let txh_idx: i32 = get_txh_idx(TX_16X8 as u8);
-    let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
-    let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
-    let width: i32 = 16;
-    let height: i32 = 8;
+    let mut cos_bit_col: i32 = 0;
+    let mut cos_bit_row: i32 = 0;
+    let mut width: i32 = 0;
+    let mut height: i32 = 0;
+    av1_lowbd_fwd_txfm2d_16x8_sse2_simd_1(
+        &mut cos_bit_col,
+        &mut cos_bit_row,
+        &mut width,
+        &mut height,
+    );
     let col_txfm: transform_1d_sse2 = col_txfm8x8_arr[tx_type as usize];
     let row_txfm: transform_1d_sse2 = row_txfm8x16_arr[tx_type as usize];
-    let mut buf: *mut __m128i;
+    let mut buf: *mut __m128i = core::ptr::null_mut();
     let mut ud_flip: i32 = 0;
     let mut lr_flip: i32 = 0;
     get_flip_cfg(tx_type, &raw mut ud_flip, &raw mut lr_flip);
@@ -4429,6 +4765,23 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_16x8_sse2(
     store_rect_buffer_16bit_to_32bit_w8(buf as *const __m128i, output, height, width);
 }
 
+#[inline]
+#[target_feature(enable = "sse2")]
+fn av1_lowbd_fwd_txfm2d_16x16_sse2_simd_1(
+    cos_bit_col_out: &mut i32,
+    cos_bit_row_out: &mut i32,
+    width_out: &mut i32,
+) {
+    let txw_idx: i32 = get_txw_idx(TX_16X16 as u8);
+    let txh_idx: i32 = get_txh_idx(TX_16X16 as u8);
+    let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
+    let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
+    let width: i32 = 16;
+    *cos_bit_col_out = cos_bit_col;
+    *cos_bit_row_out = cos_bit_row;
+    *width_out = width;
+}
+
 #[target_feature(enable = "sse2")]
 pub unsafe fn av1_lowbd_fwd_txfm2d_16x16_sse2(
     input: *const i16,
@@ -4437,15 +4790,15 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_16x16_sse2(
     tx_type: u8,
     bd: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_fwd_txfm2d_16x16_sse2`.
     let _ = bd;
-    let mut buf0: [__m128i; 16] = core::mem::zeroed();
-    let mut buf1: [__m128i; 32] = core::mem::zeroed();
+    let mut buf0: [__m128i; 16] = [_mm_setzero_si128(); 16];
+    let mut buf1: [__m128i; 32] = [_mm_setzero_si128(); 32];
     let mut shift: *const i8 = av1_fwd_txfm_shift_ls[TX_16X16 as usize];
-    let txw_idx: i32 = get_txw_idx(TX_16X16 as u8);
-    let txh_idx: i32 = get_txh_idx(TX_16X16 as u8);
-    let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
-    let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
-    let width: i32 = 16;
+    let mut cos_bit_col: i32 = 0;
+    let mut cos_bit_row: i32 = 0;
+    let mut width: i32 = 0;
+    av1_lowbd_fwd_txfm2d_16x16_sse2_simd_1(&mut cos_bit_col, &mut cos_bit_row, &mut width);
     let height: i32 = 16;
     let col_txfm: transform_1d_sse2 = col_txfm8x16_arr[tx_type as usize];
     let row_txfm: transform_1d_sse2 = row_txfm8x16_arr[tx_type as usize];
@@ -4489,7 +4842,7 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_16x16_sse2(
         );
     }
     for i in 0..2 {
-        let mut buf: *mut __m128i;
+        let mut buf: *mut __m128i = core::ptr::null_mut();
         if lr_flip != 0 {
             buf = buf0.as_mut_ptr();
             flip_buf_sse2(buf1.as_mut_ptr().offset((width * i) as isize), buf, width);
@@ -4507,6 +4860,23 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_16x16_sse2(
     }
 }
 
+#[inline]
+#[target_feature(enable = "sse2")]
+fn av1_lowbd_fwd_txfm2d_16x32_sse2_simd_1(
+    cos_bit_col_out: &mut i32,
+    cos_bit_row_out: &mut i32,
+    width_out: &mut i32,
+) {
+    let txw_idx: i32 = get_txw_idx(TX_16X32 as u8);
+    let txh_idx: i32 = get_txh_idx(TX_16X32 as u8);
+    let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
+    let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
+    let width: i32 = 16;
+    *cos_bit_col_out = cos_bit_col;
+    *cos_bit_row_out = cos_bit_row;
+    *width_out = width;
+}
+
 #[target_feature(enable = "sse2")]
 pub unsafe fn av1_lowbd_fwd_txfm2d_16x32_sse2(
     input: *const i16,
@@ -4515,15 +4885,15 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_16x32_sse2(
     tx_type: u8,
     bd: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_fwd_txfm2d_16x32_sse2`.
     let _ = bd;
-    let mut buf0: [__m128i; 32] = core::mem::zeroed();
-    let mut buf1: [__m128i; 64] = core::mem::zeroed();
+    let mut buf0: [__m128i; 32] = [_mm_setzero_si128(); 32];
+    let mut buf1: [__m128i; 64] = [_mm_setzero_si128(); 64];
     let mut shift: *const i8 = av1_fwd_txfm_shift_ls[TX_16X32 as usize];
-    let txw_idx: i32 = get_txw_idx(TX_16X32 as u8);
-    let txh_idx: i32 = get_txh_idx(TX_16X32 as u8);
-    let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
-    let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
-    let width: i32 = 16;
+    let mut cos_bit_col: i32 = 0;
+    let mut cos_bit_row: i32 = 0;
+    let mut width: i32 = 0;
+    av1_lowbd_fwd_txfm2d_16x32_sse2_simd_1(&mut cos_bit_col, &mut cos_bit_row, &mut width);
     let height: i32 = 32;
     let col_txfm: transform_1d_sse2 = col_txfm8x32_arr[tx_type as usize];
     let row_txfm: transform_1d_sse2 = row_txfm8x16_arr[tx_type as usize];
@@ -4580,7 +4950,7 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_16x32_sse2(
             );
         }
         for i in 0..4 {
-            let mut buf: *mut __m128i;
+            let mut buf: *mut __m128i = core::ptr::null_mut();
             if lr_flip != 0 {
                 buf = buf0.as_mut_ptr();
                 flip_buf_sse2(buf1.as_mut_ptr().offset((width * i) as isize), buf, width);
@@ -4601,6 +4971,26 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_16x32_sse2(
     }
 }
 
+#[inline]
+#[target_feature(enable = "sse2")]
+fn av1_lowbd_fwd_txfm2d_32x8_sse2_simd_1(
+    cos_bit_col_out: &mut i32,
+    cos_bit_row_out: &mut i32,
+    width_out: &mut i32,
+    height_out: &mut i32,
+) {
+    let txw_idx: i32 = get_txw_idx(TX_32X8 as u8);
+    let txh_idx: i32 = get_txh_idx(TX_32X8 as u8);
+    let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
+    let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
+    let width: i32 = 32;
+    let height: i32 = 8;
+    *cos_bit_col_out = cos_bit_col;
+    *cos_bit_row_out = cos_bit_row;
+    *width_out = width;
+    *height_out = height;
+}
+
 #[target_feature(enable = "sse2")]
 pub unsafe fn av1_lowbd_fwd_txfm2d_32x8_sse2(
     input: *const i16,
@@ -4609,16 +4999,21 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_32x8_sse2(
     tx_type: u8,
     bd: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_fwd_txfm2d_32x8_sse2`.
     let _ = bd;
-    let mut buf0: [__m128i; 32] = core::mem::zeroed();
-    let mut buf1: [__m128i; 32] = core::mem::zeroed();
+    let mut buf0: [__m128i; 32] = [_mm_setzero_si128(); 32];
+    let mut buf1: [__m128i; 32] = [_mm_setzero_si128(); 32];
     let mut shift: *const i8 = av1_fwd_txfm_shift_ls[TX_32X8 as usize];
-    let txw_idx: i32 = get_txw_idx(TX_32X8 as u8);
-    let txh_idx: i32 = get_txh_idx(TX_32X8 as u8);
-    let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
-    let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
-    let width: i32 = 32;
-    let height: i32 = 8;
+    let mut cos_bit_col: i32 = 0;
+    let mut cos_bit_row: i32 = 0;
+    let mut width: i32 = 0;
+    let mut height: i32 = 0;
+    av1_lowbd_fwd_txfm2d_32x8_sse2_simd_1(
+        &mut cos_bit_col,
+        &mut cos_bit_row,
+        &mut width,
+        &mut height,
+    );
     let col_txfm: transform_1d_sse2 = col_txfm8x8_arr[tx_type as usize];
     let row_txfm: transform_1d_sse2 = row_txfm8x32_arr[tx_type as usize];
     if !col_txfm.is_none() && !row_txfm.is_none() {
@@ -4656,7 +5051,7 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_32x8_sse2(
             );
         }
         for i in 0..1 {
-            let mut buf: *mut __m128i;
+            let mut buf: *mut __m128i = core::ptr::null_mut();
             if lr_flip != 0 {
                 buf = buf0.as_mut_ptr();
                 flip_buf_sse2(buf1.as_mut_ptr().offset((width * i) as isize), buf, width);
@@ -4677,6 +5072,23 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_32x8_sse2(
     }
 }
 
+#[inline]
+#[target_feature(enable = "sse2")]
+fn av1_lowbd_fwd_txfm2d_32x16_sse2_simd_1(
+    cos_bit_col_out: &mut i32,
+    cos_bit_row_out: &mut i32,
+    width_out: &mut i32,
+) {
+    let txw_idx: i32 = get_txw_idx(TX_32X16 as u8);
+    let txh_idx: i32 = get_txh_idx(TX_32X16 as u8);
+    let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
+    let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
+    let width: i32 = 32;
+    *cos_bit_col_out = cos_bit_col;
+    *cos_bit_row_out = cos_bit_row;
+    *width_out = width;
+}
+
 #[target_feature(enable = "sse2")]
 pub unsafe fn av1_lowbd_fwd_txfm2d_32x16_sse2(
     input: *const i16,
@@ -4685,15 +5097,15 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_32x16_sse2(
     tx_type: u8,
     bd: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_fwd_txfm2d_32x16_sse2`.
     let _ = bd;
-    let mut buf0: [__m128i; 32] = core::mem::zeroed();
-    let mut buf1: [__m128i; 64] = core::mem::zeroed();
+    let mut buf0: [__m128i; 32] = [_mm_setzero_si128(); 32];
+    let mut buf1: [__m128i; 64] = [_mm_setzero_si128(); 64];
     let mut shift: *const i8 = av1_fwd_txfm_shift_ls[TX_32X16 as usize];
-    let txw_idx: i32 = get_txw_idx(TX_32X16 as u8);
-    let txh_idx: i32 = get_txh_idx(TX_32X16 as u8);
-    let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
-    let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
-    let width: i32 = 32;
+    let mut cos_bit_col: i32 = 0;
+    let mut cos_bit_row: i32 = 0;
+    let mut width: i32 = 0;
+    av1_lowbd_fwd_txfm2d_32x16_sse2_simd_1(&mut cos_bit_col, &mut cos_bit_row, &mut width);
     let height: i32 = 16;
     let col_txfm: transform_1d_sse2 = col_txfm8x16_arr[tx_type as usize];
     let row_txfm: transform_1d_sse2 = row_txfm8x32_arr[tx_type as usize];
@@ -4738,7 +5150,7 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_32x16_sse2(
             );
         }
         for i in 0..2 {
-            let mut buf: *mut __m128i;
+            let mut buf: *mut __m128i = core::ptr::null_mut();
             if lr_flip != 0 {
                 buf = buf0.as_mut_ptr();
                 flip_buf_sse2(buf1.as_mut_ptr().offset((width * i) as isize), buf, width);
@@ -4759,6 +5171,23 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_32x16_sse2(
     }
 }
 
+#[inline]
+#[target_feature(enable = "sse2")]
+fn av1_lowbd_fwd_txfm2d_32x32_sse2_simd_1(
+    cos_bit_col_out: &mut i32,
+    cos_bit_row_out: &mut i32,
+    width_out: &mut i32,
+) {
+    let txw_idx: i32 = get_txw_idx(TX_32X32 as u8);
+    let txh_idx: i32 = get_txh_idx(TX_32X32 as u8);
+    let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
+    let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
+    let width: i32 = 32;
+    *cos_bit_col_out = cos_bit_col;
+    *cos_bit_row_out = cos_bit_row;
+    *width_out = width;
+}
+
 #[target_feature(enable = "sse2")]
 pub unsafe fn av1_lowbd_fwd_txfm2d_32x32_sse2(
     input: *const i16,
@@ -4767,15 +5196,15 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_32x32_sse2(
     tx_type: u8,
     bd: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_fwd_txfm2d_32x32_sse2`.
     let _ = bd;
-    let mut buf0: [__m128i; 32] = core::mem::zeroed();
-    let mut buf1: [__m128i; 128] = core::mem::zeroed();
+    let mut buf0: [__m128i; 32] = [_mm_setzero_si128(); 32];
+    let mut buf1: [__m128i; 128] = [_mm_setzero_si128(); 128];
     let mut shift: *const i8 = av1_fwd_txfm_shift_ls[TX_32X32 as usize];
-    let txw_idx: i32 = get_txw_idx(TX_32X32 as u8);
-    let txh_idx: i32 = get_txh_idx(TX_32X32 as u8);
-    let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
-    let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
-    let width: i32 = 32;
+    let mut cos_bit_col: i32 = 0;
+    let mut cos_bit_row: i32 = 0;
+    let mut width: i32 = 0;
+    av1_lowbd_fwd_txfm2d_32x32_sse2_simd_1(&mut cos_bit_col, &mut cos_bit_row, &mut width);
     let height: i32 = 32;
     let col_txfm: transform_1d_sse2 = col_txfm8x32_arr[tx_type as usize];
     let row_txfm: transform_1d_sse2 = row_txfm8x32_arr[tx_type as usize];
@@ -4832,7 +5261,7 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_32x32_sse2(
             );
         }
         for i in 0..4 {
-            let mut buf: *mut __m128i;
+            let mut buf: *mut __m128i = core::ptr::null_mut();
             if lr_flip != 0 {
                 buf = buf0.as_mut_ptr();
                 flip_buf_sse2(buf1.as_mut_ptr().offset((width * i) as isize), buf, width);
@@ -4853,6 +5282,31 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_32x32_sse2(
     }
 }
 
+#[inline]
+#[target_feature(enable = "sse2")]
+fn av1_lowbd_fwd_txfm2d_64x16_sse2_simd_1(bd: i32, tx_type: u8, tx_size_out: &mut u8) {
+    let _ = bd;
+    let _ = tx_type;
+    debug_assert!((tx_type as i32) == DCT_DCT);
+    let tx_size: u8 = TX_64X16 as u8;
+    *tx_size_out = tx_size;
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+fn av1_lowbd_fwd_txfm2d_64x16_sse2_simd_2(
+    tx_size: u8,
+    cos_bit_col_out: &mut i32,
+    cos_bit_row_out: &mut i32,
+) {
+    let txw_idx: i32 = get_txw_idx(tx_size);
+    let txh_idx: i32 = get_txh_idx(tx_size);
+    let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
+    let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
+    *cos_bit_col_out = cos_bit_col;
+    *cos_bit_row_out = cos_bit_row;
+}
+
 #[target_feature(enable = "sse2")]
 pub unsafe fn av1_lowbd_fwd_txfm2d_64x16_sse2(
     input: *const i16,
@@ -4861,17 +5315,15 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_64x16_sse2(
     tx_type: u8,
     bd: i32,
 ) {
-    let _ = bd;
-    let _ = tx_type;
-    debug_assert!((tx_type as i32) == DCT_DCT);
-    let tx_size: u8 = TX_64X16 as u8;
-    let mut buf0: [__m128i; 64] = core::mem::zeroed();
-    let mut buf1: [__m128i; 128] = core::mem::zeroed();
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_fwd_txfm2d_64x16_sse2`.
+    let mut tx_size: u8 = 0;
+    av1_lowbd_fwd_txfm2d_64x16_sse2_simd_1(bd, tx_type, &mut tx_size);
+    let mut buf0: [__m128i; 64] = [_mm_setzero_si128(); 64];
+    let mut buf1: [__m128i; 128] = [_mm_setzero_si128(); 128];
     let mut shift: *const i8 = av1_fwd_txfm_shift_ls[tx_size as usize];
-    let txw_idx: i32 = get_txw_idx(tx_size);
-    let txh_idx: i32 = get_txh_idx(tx_size);
-    let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
-    let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
+    let mut cos_bit_col: i32 = 0;
+    let mut cos_bit_row: i32 = 0;
+    av1_lowbd_fwd_txfm2d_64x16_sse2_simd_2(tx_size, &mut cos_bit_col, &mut cos_bit_row);
     let width: i32 = tx_size_wide[tx_size as usize];
     let height: i32 = tx_size_high[tx_size as usize];
     let col_txfm: transform_1d_sse2 = Some(fdct8x16_new_sse2);
@@ -4920,6 +5372,16 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_64x16_sse2(
     );
 }
 
+#[inline]
+#[target_feature(enable = "sse2")]
+fn av1_lowbd_fwd_txfm2d_16x64_sse2_simd_1(bd: i32, tx_type: u8, tx_size_out: &mut u8) {
+    let _ = bd;
+    let _ = tx_type;
+    debug_assert!((tx_type as i32) == DCT_DCT);
+    let tx_size: u8 = TX_16X64 as u8;
+    *tx_size_out = tx_size;
+}
+
 #[target_feature(enable = "sse2")]
 pub unsafe fn av1_lowbd_fwd_txfm2d_16x64_sse2(
     input: *const i16,
@@ -4928,17 +5390,15 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_16x64_sse2(
     tx_type: u8,
     bd: i32,
 ) {
-    let _ = bd;
-    let _ = tx_type;
-    debug_assert!((tx_type as i32) == DCT_DCT);
-    let tx_size: u8 = TX_16X64 as u8;
-    let mut buf0: [__m128i; 64] = core::mem::zeroed();
-    let mut buf1: [__m128i; 128] = core::mem::zeroed();
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_fwd_txfm2d_16x64_sse2`.
+    let mut tx_size: u8 = 0;
+    av1_lowbd_fwd_txfm2d_16x64_sse2_simd_1(bd, tx_type, &mut tx_size);
+    let mut buf0: [__m128i; 64] = [_mm_setzero_si128(); 64];
+    let mut buf1: [__m128i; 128] = [_mm_setzero_si128(); 128];
     let mut shift: *const i8 = av1_fwd_txfm_shift_ls[tx_size as usize];
-    let txw_idx: i32 = get_txw_idx(tx_size);
-    let txh_idx: i32 = get_txh_idx(tx_size);
-    let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
-    let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
+    let mut cos_bit_col: i32 = 0;
+    let mut cos_bit_row: i32 = 0;
+    av1_lowbd_fwd_txfm2d_64x16_sse2_simd_2(tx_size, &mut cos_bit_col, &mut cos_bit_row);
     let width: i32 = tx_size_wide[tx_size as usize];
     let height: i32 = tx_size_high[tx_size as usize];
     let col_txfm: transform_1d_sse2 = Some(av1_fdct8x64_new_sse2);

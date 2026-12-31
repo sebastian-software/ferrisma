@@ -53,7 +53,8 @@ use core::arch::x86_64::*;
 use crate::aom_dsp::aom_dsp_common::AOMMIN;
 use crate::av1::common::av1_inv_txfm2d::av1_inv_txfm_shift_ls;
 use crate::av1::common::av1_txfm::{
-    cospi_arr, get_flip_cfg, get_rect_tx_log_ratio, get_txh_idx, get_txw_idx, sinpi_arr,
+    cospi_arr, cospi_slice, get_flip_cfg, get_rect_tx_log_ratio, get_txh_idx, get_txw_idx,
+    sinpi_arr, sinpi_slice,
 };
 use crate::av1::common::common_data::{tx_size_high, tx_size_wide};
 use crate::av1::common::idct::av1_inv_txfm_add_c;
@@ -79,23 +80,45 @@ pub const ITX_TYPES_1D: i32 = 3;
 
 #[inline]
 #[target_feature(enable = "ssse3")]
+fn get_eobx_eoby_scan_default_val(tx_size: TX_SIZE, eob: i32) -> (i32, i32) {
+    if eob == 1 {
+        return (0, 0);
+    }
+    let tx_w_log2: i32 = tx_size_wide_log2_eob[tx_size as usize];
+    let eob_row: i32 = (eob - 1) >> tx_w_log2;
+    let eobxy: i32 = av1_eob_to_eobxy_default[tx_size as usize][eob_row as usize] as i32;
+    (eobxy & 0xFF, eobxy >> 8)
+}
+
+#[inline]
+#[target_feature(enable = "ssse3")]
 pub unsafe fn get_eobx_eoby_scan_default(
     eobx: *mut i32,
     eoby: *mut i32,
     tx_size: TX_SIZE,
     eob: i32,
 ) {
-    if eob == 1 {
-        *eobx = 0;
-        *eoby = 0;
-        return;
-    }
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and `eobx` and `eoby`
+    // are valid, writable `i32` pointers.
+    let (x, y) = get_eobx_eoby_scan_default_val(tx_size, eob);
+    *eobx = x;
+    *eoby = y;
+}
 
-    let tx_w_log2: i32 = tx_size_wide_log2_eob[tx_size as usize];
-    let eob_row: i32 = (eob - 1) >> tx_w_log2;
-    let eobxy: i32 = av1_eob_to_eobxy_default[tx_size as usize][eob_row as usize] as i32;
-    *eobx = eobxy & 0xFF;
-    *eoby = eobxy >> 8;
+#[inline]
+#[target_feature(enable = "ssse3")]
+fn get_eobx_eoby_scan_h_identity_val(tx_size: TX_SIZE, mut eob: i32) -> (i32, i32) {
+    eob -= 1;
+    let txfm_size_col: i32 = tx_size_wide[tx_size as usize];
+    let eobx_max: i32 = AOMMIN(32, txfm_size_col) - 1;
+    let x = if eob >= eobx_max {
+        eobx_max
+    } else {
+        eob_fill[eob as usize]
+    };
+    let temp_eoby: i32 = eob / (eobx_max + 1);
+    debug_assert!(temp_eoby < 32);
+    (x, eob_fill[temp_eoby as usize])
 }
 
 #[inline]
@@ -104,19 +127,28 @@ pub unsafe fn get_eobx_eoby_scan_h_identity(
     eobx: *mut i32,
     eoby: *mut i32,
     tx_size: TX_SIZE,
-    mut eob: i32,
+    eob: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and `eobx` and `eoby`
+    // are valid, writable `i32` pointers.
+    let (x, y) = get_eobx_eoby_scan_h_identity_val(tx_size, eob);
+    *eobx = x;
+    *eoby = y;
+}
+
+#[inline]
+#[target_feature(enable = "ssse3")]
+fn get_eobx_eoby_scan_v_identity_val(tx_size: TX_SIZE, mut eob: i32) -> (i32, i32) {
     eob -= 1;
-    let txfm_size_col: i32 = tx_size_wide[tx_size as usize];
-    let eobx_max: i32 = AOMMIN(32, txfm_size_col) - 1;
-    *eobx = if eob >= eobx_max {
-        eobx_max
+    let txfm_size_row: i32 = tx_size_high[tx_size as usize];
+    let eoby_max: i32 = AOMMIN(32, txfm_size_row) - 1;
+    let x = eob_fill[(eob / (eoby_max + 1)) as usize];
+    let y = if eob >= eoby_max {
+        eoby_max
     } else {
         eob_fill[eob as usize]
     };
-    let temp_eoby: i32 = eob / (eobx_max + 1);
-    debug_assert!(temp_eoby < 32);
-    *eoby = eob_fill[temp_eoby as usize];
+    (x, y)
 }
 
 #[inline]
@@ -125,17 +157,13 @@ pub unsafe fn get_eobx_eoby_scan_v_identity(
     eobx: *mut i32,
     eoby: *mut i32,
     tx_size: TX_SIZE,
-    mut eob: i32,
+    eob: i32,
 ) {
-    eob -= 1;
-    let txfm_size_row: i32 = tx_size_high[tx_size as usize];
-    let eoby_max: i32 = AOMMIN(32, txfm_size_row) - 1;
-    *eobx = eob_fill[(eob / (eoby_max + 1)) as usize];
-    *eoby = if eob >= eoby_max {
-        eoby_max
-    } else {
-        eob_fill[eob as usize]
-    };
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and `eobx` and `eoby`
+    // are valid, writable `i32` pointers.
+    let (x, y) = get_eobx_eoby_scan_v_identity_val(tx_size, eob);
+    *eobx = x;
+    *eoby = y;
 }
 
 // From av1/common/enums.h.
@@ -236,6 +264,8 @@ pub(crate) use btf_16_adds_subs_out_sse2;
 #[inline]
 #[target_feature(enable = "ssse3")]
 pub unsafe fn round_shift_16bit_ssse3(in_: *mut __m128i, size: i32, bit: i32) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and `in_` points
+    // to a valid, aligned buffer of at least `size` `__m128i` vectors.
     if bit < 0 {
         let scale: __m128i = _mm_set1_epi16((1 << (15 + bit)) as i16);
         for i in 0..size {
@@ -262,20 +292,20 @@ pub static NewSqrt2list: [i32; (TX_SIZES) as usize] =
 // TODO(binpengsmail@gmail.com): replace some for loop with do {} while
 #[inline]
 #[target_feature(enable = "ssse3")]
-unsafe fn idct4_sse2(input: *const __m128i, output: *mut __m128i) {
+fn idct4_sse2_core(input: &[__m128i; 4], output: &mut [__m128i; 4]) {
     let cos_bit: i8 = INV_COS_BIT as i8;
-    let mut cospi: *const i32 = cospi_arr(INV_COS_BIT);
+    let cospi: &[i32; 64] = cospi_slice(INV_COS_BIT);
     let __rounding: __m128i = _mm_set1_epi32(1 << (INV_COS_BIT - 1));
-    let cospi_p32_p32: __m128i = pair_set_epi16(*cospi.offset(32), *cospi.offset(32));
-    let cospi_p32_m32: __m128i = pair_set_epi16(*cospi.offset(32), -*cospi.offset(32));
-    let cospi_p48_m16: __m128i = pair_set_epi16(*cospi.offset(48), -*cospi.offset(16));
-    let cospi_p16_p48: __m128i = pair_set_epi16(*cospi.offset(16), *cospi.offset(48));
+    let cospi_p32_p32: __m128i = pair_set_epi16(cospi[32], cospi[32]);
+    let cospi_p32_m32: __m128i = pair_set_epi16(cospi[32], -cospi[32]);
+    let cospi_p48_m16: __m128i = pair_set_epi16(cospi[48], -cospi[16]);
+    let cospi_p16_p48: __m128i = pair_set_epi16(cospi[16], cospi[48]);
     // stage 1
-    let mut x: [__m128i; 4] = core::mem::zeroed();
-    x[0] = *input;
-    x[1] = *input.offset(2);
-    x[2] = *input.offset(1);
-    x[3] = *input.offset(3);
+    let mut x: [__m128i; 4] = [_mm_setzero_si128(); 4];
+    x[0] = input[0];
+    x[1] = input[2];
+    x[2] = input[1];
+    x[3] = input[3];
     // stage 2
     btf_16_sse2!(
         cospi_p32_p32,
@@ -298,97 +328,122 @@ unsafe fn idct4_sse2(input: *const __m128i, output: *mut __m128i) {
         cos_bit
     );
     // stage 3
-    btf_16_adds_subs_out_sse2!(*output, *output.offset(3), x[0], x[3]);
-    btf_16_adds_subs_out_sse2!(*output.offset(1), *output.offset(2), x[1], x[2]);
+    btf_16_adds_subs_out_sse2!(output[0], output[3], x[0], x[3]);
+    btf_16_adds_subs_out_sse2!(output[1], output[2], x[1], x[2]);
+}
+
+#[inline]
+#[target_feature(enable = "ssse3")]
+unsafe fn idct4_sse2(input: *const __m128i, output: *mut __m128i) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments point to valid, aligned buffers: `input` (>= 4 `__m128i`), `output` (>= 4 `__m128i`).
+    let input_v: [__m128i; 4] = core::ptr::read(input as *const [__m128i; 4]);
+    idct4_sse2_core(&input_v, &mut *(output as *mut [__m128i; 4]));
+}
+
+#[inline]
+#[target_feature(enable = "ssse3")]
+fn idct4_w4_sse2_core(input: &[__m128i; 4], output: &mut [__m128i; 4]) {
+    let cos_bit: i8 = INV_COS_BIT as i8;
+    let cospi: &[i32; 64] = cospi_slice(INV_COS_BIT);
+    let __rounding: __m128i = _mm_set1_epi32(1 << (INV_COS_BIT - 1));
+    let cospi_p32_p32: __m128i = pair_set_epi16(cospi[32], cospi[32]);
+    let cospi_p32_m32: __m128i = pair_set_epi16(cospi[32], -cospi[32]);
+    let cospi_p48_m16: __m128i = pair_set_epi16(cospi[48], -cospi[16]);
+    let cospi_p16_p48: __m128i = pair_set_epi16(cospi[16], cospi[48]);
+    // stage 1
+    let mut x: [__m128i; 4] = [_mm_setzero_si128(); 4];
+    x[0] = input[0];
+    x[1] = input[2];
+    x[2] = input[1];
+    x[3] = input[3];
+    // stage 2
+    btf_16_4p_sse2!(
+        cospi_p32_p32,
+        cospi_p32_m32,
+        x[0],
+        x[1],
+        x[0],
+        x[1],
+        __rounding,
+        cos_bit
+    );
+    btf_16_4p_sse2!(
+        cospi_p48_m16,
+        cospi_p16_p48,
+        x[2],
+        x[3],
+        x[2],
+        x[3],
+        __rounding,
+        cos_bit
+    );
+    // stage 3
+    btf_16_adds_subs_out_sse2!(output[0], output[3], x[0], x[3]);
+    btf_16_adds_subs_out_sse2!(output[1], output[2], x[1], x[2]);
 }
 
 #[inline]
 #[target_feature(enable = "ssse3")]
 unsafe fn idct4_w4_sse2(input: *const __m128i, output: *mut __m128i) {
-    let cos_bit: i8 = INV_COS_BIT as i8;
-    let mut cospi: *const i32 = cospi_arr(INV_COS_BIT);
-    let __rounding: __m128i = _mm_set1_epi32(1 << (INV_COS_BIT - 1));
-    let cospi_p32_p32: __m128i = pair_set_epi16(*cospi.offset(32), *cospi.offset(32));
-    let cospi_p32_m32: __m128i = pair_set_epi16(*cospi.offset(32), -*cospi.offset(32));
-    let cospi_p48_m16: __m128i = pair_set_epi16(*cospi.offset(48), -*cospi.offset(16));
-    let cospi_p16_p48: __m128i = pair_set_epi16(*cospi.offset(16), *cospi.offset(48));
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments point to valid, aligned buffers: `input` (>= 4 `__m128i`), `output` (>= 4 `__m128i`).
+    let input_v: [__m128i; 4] = core::ptr::read(input as *const [__m128i; 4]);
+    idct4_w4_sse2_core(&input_v, &mut *(output as *mut [__m128i; 4]));
+}
+
+#[inline]
+#[target_feature(enable = "ssse3")]
+fn av1_idct8_low1_ssse3_core(input: &[__m128i; 1], output: &mut [__m128i; 8]) {
+    let cospi: &[i32; 64] = cospi_slice(INV_COS_BIT);
     // stage 1
-    let mut x: [__m128i; 4] = core::mem::zeroed();
-    x[0] = *input;
-    x[1] = *input.offset(2);
-    x[2] = *input.offset(1);
-    x[3] = *input.offset(3);
+    let mut x: [__m128i; 2] = [_mm_setzero_si128(); 2];
+    x[0] = input[0];
     // stage 2
-    btf_16_4p_sse2!(
-        cospi_p32_p32,
-        cospi_p32_m32,
-        x[0],
-        x[1],
-        x[0],
-        x[1],
-        __rounding,
-        cos_bit
-    );
-    btf_16_4p_sse2!(
-        cospi_p48_m16,
-        cospi_p16_p48,
-        x[2],
-        x[3],
-        x[2],
-        x[3],
-        __rounding,
-        cos_bit
-    );
     // stage 3
-    btf_16_adds_subs_out_sse2!(*output, *output.offset(3), x[0], x[3]);
-    btf_16_adds_subs_out_sse2!(*output.offset(1), *output.offset(2), x[1], x[2]);
+    btf_16_ssse3!(cospi[32], cospi[32], x[0], x[0], x[1]);
+    // stage 4
+    // stage 5
+    output[0] = x[0];
+    output[7] = x[0];
+    output[1] = x[1];
+    output[6] = x[1];
+    output[2] = x[1];
+    output[5] = x[1];
+    output[3] = x[0];
+    output[4] = x[0];
 }
 
 #[target_feature(enable = "ssse3")]
 pub unsafe fn av1_idct8_low1_ssse3(input: *const __m128i, output: *mut __m128i) {
-    let mut cospi: *const i32 = cospi_arr(INV_COS_BIT);
-    // stage 1
-    let mut x: [__m128i; 2] = core::mem::zeroed();
-    x[0] = *input;
-    // stage 2
-    // stage 3
-    btf_16_ssse3!(*cospi.offset(32), *cospi.offset(32), x[0], x[0], x[1]);
-    // stage 4
-    // stage 5
-    *output = x[0];
-    *output.offset(7) = x[0];
-    *output.offset(1) = x[1];
-    *output.offset(6) = x[1];
-    *output.offset(2) = x[1];
-    *output.offset(5) = x[1];
-    *output.offset(3) = x[0];
-    *output.offset(4) = x[0];
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments point to valid, aligned buffers: `input` (>= 1 `__m128i`), `output` (>= 8 `__m128i`).
+    let input_v: [__m128i; 1] = core::ptr::read(input as *const [__m128i; 1]);
+    av1_idct8_low1_ssse3_core(&input_v, &mut *(output as *mut [__m128i; 8]));
 }
 
+#[inline]
 #[target_feature(enable = "ssse3")]
-pub unsafe fn av1_idct8_sse2(input: *const __m128i, output: *mut __m128i) {
+fn av1_idct8_sse2_core(input: &[__m128i; 8], output: &mut [__m128i; 8]) {
     let cos_bit: i8 = INV_COS_BIT as i8;
-    let mut cospi: *const i32 = cospi_arr(INV_COS_BIT);
+    let cospi: &[i32; 64] = cospi_slice(INV_COS_BIT);
     let __rounding: __m128i = _mm_set1_epi32(1 << (INV_COS_BIT - 1));
-    let cospi_p56_m08: __m128i = pair_set_epi16(*cospi.offset(56), -*cospi.offset(8));
-    let cospi_p08_p56: __m128i = pair_set_epi16(*cospi.offset(8), *cospi.offset(56));
-    let cospi_p24_m40: __m128i = pair_set_epi16(*cospi.offset(24), -*cospi.offset(40));
-    let cospi_p40_p24: __m128i = pair_set_epi16(*cospi.offset(40), *cospi.offset(24));
-    let cospi_p32_p32: __m128i = pair_set_epi16(*cospi.offset(32), *cospi.offset(32));
-    let cospi_p32_m32: __m128i = pair_set_epi16(*cospi.offset(32), -*cospi.offset(32));
-    let cospi_p48_m16: __m128i = pair_set_epi16(*cospi.offset(48), -*cospi.offset(16));
-    let cospi_p16_p48: __m128i = pair_set_epi16(*cospi.offset(16), *cospi.offset(48));
-    let cospi_m32_p32: __m128i = pair_set_epi16(-*cospi.offset(32), *cospi.offset(32));
+    let cospi_p56_m08: __m128i = pair_set_epi16(cospi[56], -cospi[8]);
+    let cospi_p08_p56: __m128i = pair_set_epi16(cospi[8], cospi[56]);
+    let cospi_p24_m40: __m128i = pair_set_epi16(cospi[24], -cospi[40]);
+    let cospi_p40_p24: __m128i = pair_set_epi16(cospi[40], cospi[24]);
+    let cospi_p32_p32: __m128i = pair_set_epi16(cospi[32], cospi[32]);
+    let cospi_p32_m32: __m128i = pair_set_epi16(cospi[32], -cospi[32]);
+    let cospi_p48_m16: __m128i = pair_set_epi16(cospi[48], -cospi[16]);
+    let cospi_p16_p48: __m128i = pair_set_epi16(cospi[16], cospi[48]);
+    let cospi_m32_p32: __m128i = pair_set_epi16(-cospi[32], cospi[32]);
     // stage 1
-    let mut x: [__m128i; 8] = core::mem::zeroed();
-    x[0] = *input;
-    x[1] = *input.offset(4);
-    x[2] = *input.offset(2);
-    x[3] = *input.offset(6);
-    x[4] = *input.offset(1);
-    x[5] = *input.offset(5);
-    x[6] = *input.offset(3);
-    x[7] = *input.offset(7);
+    let mut x: [__m128i; 8] = [_mm_setzero_si128(); 8];
+    x[0] = input[0];
+    x[1] = input[4];
+    x[2] = input[2];
+    x[3] = input[6];
+    x[4] = input[1];
+    x[5] = input[5];
+    x[6] = input[3];
+    x[7] = input[7];
     // stage 2
     btf_16_sse2!(
         cospi_p56_m08,
@@ -447,85 +502,129 @@ pub unsafe fn av1_idct8_sse2(input: *const __m128i, output: *mut __m128i) {
         cos_bit
     );
     // stage 5
-    btf_16_adds_subs_out_sse2!(*output, *output.offset(7), x[0], x[7]);
-    btf_16_adds_subs_out_sse2!(*output.offset(1), *output.offset(6), x[1], x[6]);
-    btf_16_adds_subs_out_sse2!(*output.offset(2), *output.offset(5), x[2], x[5]);
-    btf_16_adds_subs_out_sse2!(*output.offset(3), *output.offset(4), x[3], x[4]);
+    btf_16_adds_subs_out_sse2!(output[0], output[7], x[0], x[7]);
+    btf_16_adds_subs_out_sse2!(output[1], output[6], x[1], x[6]);
+    btf_16_adds_subs_out_sse2!(output[2], output[5], x[2], x[5]);
+    btf_16_adds_subs_out_sse2!(output[3], output[4], x[3], x[4]);
+}
+
+#[target_feature(enable = "ssse3")]
+pub unsafe fn av1_idct8_sse2(input: *const __m128i, output: *mut __m128i) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments point to valid, aligned buffers: `input` (>= 8 `__m128i`), `output` (>= 8 `__m128i`).
+    let input_v: [__m128i; 8] = core::ptr::read(input as *const [__m128i; 8]);
+    av1_idct8_sse2_core(&input_v, &mut *(output as *mut [__m128i; 8]));
+}
+
+#[inline]
+#[target_feature(enable = "ssse3")]
+fn idct8_w4_sse2_core(input: &[__m128i; 8], output: &mut [__m128i; 8]) {
+    let cos_bit: i8 = INV_COS_BIT as i8;
+    let cospi: &[i32; 64] = cospi_slice(INV_COS_BIT);
+    let __rounding: __m128i = _mm_set1_epi32(1 << (INV_COS_BIT - 1));
+    let cospi_p56_m08: __m128i = pair_set_epi16(cospi[56], -cospi[8]);
+    let cospi_p08_p56: __m128i = pair_set_epi16(cospi[8], cospi[56]);
+    let cospi_p24_m40: __m128i = pair_set_epi16(cospi[24], -cospi[40]);
+    let cospi_p40_p24: __m128i = pair_set_epi16(cospi[40], cospi[24]);
+    let cospi_p32_p32: __m128i = pair_set_epi16(cospi[32], cospi[32]);
+    let cospi_p32_m32: __m128i = pair_set_epi16(cospi[32], -cospi[32]);
+    let cospi_p48_m16: __m128i = pair_set_epi16(cospi[48], -cospi[16]);
+    let cospi_p16_p48: __m128i = pair_set_epi16(cospi[16], cospi[48]);
+    let cospi_m32_p32: __m128i = pair_set_epi16(-cospi[32], cospi[32]);
+    // stage 1
+    let mut x: [__m128i; 8] = [_mm_setzero_si128(); 8];
+    x[0] = input[0];
+    x[1] = input[4];
+    x[2] = input[2];
+    x[3] = input[6];
+    x[4] = input[1];
+    x[5] = input[5];
+    x[6] = input[3];
+    x[7] = input[7];
+    // stage 2
+    btf_16_4p_sse2!(
+        cospi_p56_m08,
+        cospi_p08_p56,
+        x[4],
+        x[7],
+        x[4],
+        x[7],
+        __rounding,
+        cos_bit
+    );
+    btf_16_4p_sse2!(
+        cospi_p24_m40,
+        cospi_p40_p24,
+        x[5],
+        x[6],
+        x[5],
+        x[6],
+        __rounding,
+        cos_bit
+    );
+    // stage 3
+    btf_16_4p_sse2!(
+        cospi_p32_p32,
+        cospi_p32_m32,
+        x[0],
+        x[1],
+        x[0],
+        x[1],
+        __rounding,
+        cos_bit
+    );
+    btf_16_4p_sse2!(
+        cospi_p48_m16,
+        cospi_p16_p48,
+        x[2],
+        x[3],
+        x[2],
+        x[3],
+        __rounding,
+        cos_bit
+    );
+    btf_16_adds_subs_sse2!(x[4], x[5]);
+    btf_16_subs_adds_sse2!(x[7], x[6]);
+    // stage 4
+    btf_16_adds_subs_sse2!(x[0], x[3]);
+    btf_16_adds_subs_sse2!(x[1], x[2]);
+    btf_16_4p_sse2!(
+        cospi_m32_p32,
+        cospi_p32_p32,
+        x[5],
+        x[6],
+        x[5],
+        x[6],
+        __rounding,
+        cos_bit
+    );
+    // stage 5
+    btf_16_adds_subs_out_sse2!(output[0], output[7], x[0], x[7]);
+    btf_16_adds_subs_out_sse2!(output[1], output[6], x[1], x[6]);
+    btf_16_adds_subs_out_sse2!(output[2], output[5], x[2], x[5]);
+    btf_16_adds_subs_out_sse2!(output[3], output[4], x[3], x[4]);
 }
 
 #[inline]
 #[target_feature(enable = "ssse3")]
 unsafe fn idct8_w4_sse2(input: *const __m128i, output: *mut __m128i) {
-    let cos_bit: i8 = INV_COS_BIT as i8;
-    let mut cospi: *const i32 = cospi_arr(INV_COS_BIT);
-    let __rounding: __m128i = _mm_set1_epi32(1 << (INV_COS_BIT - 1));
-    let cospi_p56_m08: __m128i = pair_set_epi16(*cospi.offset(56), -*cospi.offset(8));
-    let cospi_p08_p56: __m128i = pair_set_epi16(*cospi.offset(8), *cospi.offset(56));
-    let cospi_p24_m40: __m128i = pair_set_epi16(*cospi.offset(24), -*cospi.offset(40));
-    let cospi_p40_p24: __m128i = pair_set_epi16(*cospi.offset(40), *cospi.offset(24));
-    let cospi_p32_p32: __m128i = pair_set_epi16(*cospi.offset(32), *cospi.offset(32));
-    let cospi_p32_m32: __m128i = pair_set_epi16(*cospi.offset(32), -*cospi.offset(32));
-    let cospi_p48_m16: __m128i = pair_set_epi16(*cospi.offset(48), -*cospi.offset(16));
-    let cospi_p16_p48: __m128i = pair_set_epi16(*cospi.offset(16), *cospi.offset(48));
-    let cospi_m32_p32: __m128i = pair_set_epi16(-*cospi.offset(32), *cospi.offset(32));
-    // stage 1
-    let mut x: [__m128i; 8] = core::mem::zeroed();
-    x[0] = *input;
-    x[1] = *input.offset(4);
-    x[2] = *input.offset(2);
-    x[3] = *input.offset(6);
-    x[4] = *input.offset(1);
-    x[5] = *input.offset(5);
-    x[6] = *input.offset(3);
-    x[7] = *input.offset(7);
-    // stage 2
-    btf_16_4p_sse2!(
-        cospi_p56_m08,
-        cospi_p08_p56,
-        x[4],
-        x[7],
-        x[4],
-        x[7],
-        __rounding,
-        cos_bit
-    );
-    btf_16_4p_sse2!(
-        cospi_p24_m40,
-        cospi_p40_p24,
-        x[5],
-        x[6],
-        x[5],
-        x[6],
-        __rounding,
-        cos_bit
-    );
-    // stage 3
-    btf_16_4p_sse2!(
-        cospi_p32_p32,
-        cospi_p32_m32,
-        x[0],
-        x[1],
-        x[0],
-        x[1],
-        __rounding,
-        cos_bit
-    );
-    btf_16_4p_sse2!(
-        cospi_p48_m16,
-        cospi_p16_p48,
-        x[2],
-        x[3],
-        x[2],
-        x[3],
-        __rounding,
-        cos_bit
-    );
-    btf_16_adds_subs_sse2!(x[4], x[5]);
-    btf_16_subs_adds_sse2!(x[7], x[6]);
-    // stage 4
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments point to valid, aligned buffers: `input` (>= 8 `__m128i`), `output` (>= 8 `__m128i`).
+    let input_v: [__m128i; 8] = core::ptr::read(input as *const [__m128i; 8]);
+    idct8_w4_sse2_core(&input_v, &mut *(output as *mut [__m128i; 8]));
+}
+
+#[inline]
+#[target_feature(enable = "ssse3")]
+fn idct16_stage5_sse2_core(
+    x: &mut [__m128i; 16],
+    cospi: &[i32; 64],
+    __rounding: __m128i,
+    cos_bit: i8,
+) {
+    let cospi_m32_p32: __m128i = pair_set_epi16(-cospi[32], cospi[32]);
+    let cospi_p32_p32: __m128i = pair_set_epi16(cospi[32], cospi[32]);
     btf_16_adds_subs_sse2!(x[0], x[3]);
     btf_16_adds_subs_sse2!(x[1], x[2]);
-    btf_16_4p_sse2!(
+    btf_16_sse2!(
         cospi_m32_p32,
         cospi_p32_p32,
         x[5],
@@ -535,181 +634,135 @@ unsafe fn idct8_w4_sse2(input: *const __m128i, output: *mut __m128i) {
         __rounding,
         cos_bit
     );
+    btf_16_adds_subs_sse2!(x[8], x[11]);
+    btf_16_adds_subs_sse2!(x[9], x[10]);
+    btf_16_subs_adds_sse2!(x[15], x[12]);
+    btf_16_subs_adds_sse2!(x[14], x[13]);
+}
+
+#[inline]
+#[target_feature(enable = "ssse3")]
+fn idct16_stage6_sse2_core(
+    x: &mut [__m128i; 14],
+    cospi: &[i32; 64],
+    __rounding: __m128i,
+    cos_bit: i8,
+) {
+    let cospi_m32_p32: __m128i = pair_set_epi16(-cospi[32], cospi[32]);
+    let cospi_p32_p32: __m128i = pair_set_epi16(cospi[32], cospi[32]);
+    btf_16_adds_subs_sse2!(x[0], x[7]);
+    btf_16_adds_subs_sse2!(x[1], x[6]);
+    btf_16_adds_subs_sse2!(x[2], x[5]);
+    btf_16_adds_subs_sse2!(x[3], x[4]);
+    btf_16_sse2!(
+        cospi_m32_p32,
+        cospi_p32_p32,
+        x[10],
+        x[13],
+        x[10],
+        x[13],
+        __rounding,
+        cos_bit
+    );
+    btf_16_sse2!(
+        cospi_m32_p32,
+        cospi_p32_p32,
+        x[11],
+        x[12],
+        x[11],
+        x[12],
+        __rounding,
+        cos_bit
+    );
+}
+
+#[inline]
+#[target_feature(enable = "ssse3")]
+fn idct16_stage7_sse2_core(output: &mut [__m128i; 16], x: &[__m128i; 16]) {
+    btf_16_adds_subs_out_sse2!(output[0], output[15], x[0], x[15]);
+    btf_16_adds_subs_out_sse2!(output[1], output[14], x[1], x[14]);
+    btf_16_adds_subs_out_sse2!(output[2], output[13], x[2], x[13]);
+    btf_16_adds_subs_out_sse2!(output[3], output[12], x[3], x[12]);
+    btf_16_adds_subs_out_sse2!(output[4], output[11], x[4], x[11]);
+    btf_16_adds_subs_out_sse2!(output[5], output[10], x[5], x[10]);
+    btf_16_adds_subs_out_sse2!(output[6], output[9], x[6], x[9]);
+    btf_16_adds_subs_out_sse2!(output[7], output[8], x[7], x[8]);
+}
+
+#[inline]
+#[target_feature(enable = "ssse3")]
+fn idct16_low1_ssse3_core(input: &[__m128i; 1], output: &mut [__m128i; 16]) {
+    let cospi: &[i32; 64] = cospi_slice(INV_COS_BIT);
+    // stage 1
+    let mut x: [__m128i; 2] = [_mm_setzero_si128(); 2];
+    x[0] = input[0];
+    // stage 2
+    // stage 3
+    // stage 4
+    btf_16_ssse3!(cospi[32], cospi[32], x[0], x[0], x[1]);
     // stage 5
-    btf_16_adds_subs_out_sse2!(*output, *output.offset(7), x[0], x[7]);
-    btf_16_adds_subs_out_sse2!(*output.offset(1), *output.offset(6), x[1], x[6]);
-    btf_16_adds_subs_out_sse2!(*output.offset(2), *output.offset(5), x[2], x[5]);
-    btf_16_adds_subs_out_sse2!(*output.offset(3), *output.offset(4), x[3], x[4]);
-}
-
-#[inline]
-#[target_feature(enable = "ssse3")]
-unsafe fn idct16_stage5_sse2(x: *mut __m128i, cospi: *const i32, __rounding: __m128i, cos_bit: i8) {
-    let cospi_m32_p32: __m128i = pair_set_epi16(-*cospi.offset(32), *cospi.offset(32));
-    let cospi_p32_p32: __m128i = pair_set_epi16(*cospi.offset(32), *cospi.offset(32));
-    btf_16_adds_subs_sse2!(*x, *x.offset(3));
-    btf_16_adds_subs_sse2!(*x.offset(1), *x.offset(2));
-    btf_16_sse2!(
-        cospi_m32_p32,
-        cospi_p32_p32,
-        *x.offset(5),
-        *x.offset(6),
-        *x.offset(5),
-        *x.offset(6),
-        __rounding,
-        cos_bit
-    );
-    btf_16_adds_subs_sse2!(*x.offset(8), *x.offset(11));
-    btf_16_adds_subs_sse2!(*x.offset(9), *x.offset(10));
-    btf_16_subs_adds_sse2!(*x.offset(15), *x.offset(12));
-    btf_16_subs_adds_sse2!(*x.offset(14), *x.offset(13));
-}
-
-#[inline]
-#[target_feature(enable = "ssse3")]
-unsafe fn idct16_stage6_sse2(x: *mut __m128i, cospi: *const i32, __rounding: __m128i, cos_bit: i8) {
-    let cospi_m32_p32: __m128i = pair_set_epi16(-*cospi.offset(32), *cospi.offset(32));
-    let cospi_p32_p32: __m128i = pair_set_epi16(*cospi.offset(32), *cospi.offset(32));
-    btf_16_adds_subs_sse2!(*x, *x.offset(7));
-    btf_16_adds_subs_sse2!(*x.offset(1), *x.offset(6));
-    btf_16_adds_subs_sse2!(*x.offset(2), *x.offset(5));
-    btf_16_adds_subs_sse2!(*x.offset(3), *x.offset(4));
-    btf_16_sse2!(
-        cospi_m32_p32,
-        cospi_p32_p32,
-        *x.offset(10),
-        *x.offset(13),
-        *x.offset(10),
-        *x.offset(13),
-        __rounding,
-        cos_bit
-    );
-    btf_16_sse2!(
-        cospi_m32_p32,
-        cospi_p32_p32,
-        *x.offset(11),
-        *x.offset(12),
-        *x.offset(11),
-        *x.offset(12),
-        __rounding,
-        cos_bit
-    );
-}
-
-#[inline]
-#[target_feature(enable = "ssse3")]
-unsafe fn idct16_stage7_sse2(output: *mut __m128i, x: *mut __m128i) {
-    btf_16_adds_subs_out_sse2!(*output, *output.offset(15), *x, *x.offset(15));
-    btf_16_adds_subs_out_sse2!(
-        *output.offset(1),
-        *output.offset(14),
-        *x.offset(1),
-        *x.offset(14)
-    );
-    btf_16_adds_subs_out_sse2!(
-        *output.offset(2),
-        *output.offset(13),
-        *x.offset(2),
-        *x.offset(13)
-    );
-    btf_16_adds_subs_out_sse2!(
-        *output.offset(3),
-        *output.offset(12),
-        *x.offset(3),
-        *x.offset(12)
-    );
-    btf_16_adds_subs_out_sse2!(
-        *output.offset(4),
-        *output.offset(11),
-        *x.offset(4),
-        *x.offset(11)
-    );
-    btf_16_adds_subs_out_sse2!(
-        *output.offset(5),
-        *output.offset(10),
-        *x.offset(5),
-        *x.offset(10)
-    );
-    btf_16_adds_subs_out_sse2!(
-        *output.offset(6),
-        *output.offset(9),
-        *x.offset(6),
-        *x.offset(9)
-    );
-    btf_16_adds_subs_out_sse2!(
-        *output.offset(7),
-        *output.offset(8),
-        *x.offset(7),
-        *x.offset(8)
-    );
+    // stage 6
+    // stage 7
+    output[0] = x[0];
+    output[15] = x[0];
+    output[1] = x[1];
+    output[14] = x[1];
+    output[2] = x[1];
+    output[13] = x[1];
+    output[3] = x[0];
+    output[12] = x[0];
+    output[4] = x[0];
+    output[11] = x[0];
+    output[5] = x[1];
+    output[10] = x[1];
+    output[6] = x[1];
+    output[9] = x[1];
+    output[7] = x[0];
+    output[8] = x[0];
 }
 
 #[inline]
 #[target_feature(enable = "ssse3")]
 unsafe fn idct16_low1_ssse3(input: *const __m128i, output: *mut __m128i) {
-    let mut cospi: *const i32 = cospi_arr(INV_COS_BIT);
-    // stage 1
-    let mut x: [__m128i; 2] = core::mem::zeroed();
-    x[0] = *input;
-    // stage 2
-    // stage 3
-    // stage 4
-    btf_16_ssse3!(*cospi.offset(32), *cospi.offset(32), x[0], x[0], x[1]);
-    // stage 5
-    // stage 6
-    // stage 7
-    *output = x[0];
-    *output.offset(15) = x[0];
-    *output.offset(1) = x[1];
-    *output.offset(14) = x[1];
-    *output.offset(2) = x[1];
-    *output.offset(13) = x[1];
-    *output.offset(3) = x[0];
-    *output.offset(12) = x[0];
-    *output.offset(4) = x[0];
-    *output.offset(11) = x[0];
-    *output.offset(5) = x[1];
-    *output.offset(10) = x[1];
-    *output.offset(6) = x[1];
-    *output.offset(9) = x[1];
-    *output.offset(7) = x[0];
-    *output.offset(8) = x[0];
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments point to valid, aligned buffers: `input` (>= 1 `__m128i`), `output` (>= 16 `__m128i`).
+    let input_v: [__m128i; 1] = core::ptr::read(input as *const [__m128i; 1]);
+    idct16_low1_ssse3_core(&input_v, &mut *(output as *mut [__m128i; 16]));
 }
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-unsafe fn idct16_low8_ssse3(input: *const __m128i, output: *mut __m128i) {
+fn idct16_low8_ssse3_core(input: &[__m128i; 8], output: &mut [__m128i; 16]) {
     let cos_bit: i8 = INV_COS_BIT as i8;
-    let mut cospi: *const i32 = cospi_arr(INV_COS_BIT);
+    let cospi: &[i32; 64] = cospi_slice(INV_COS_BIT);
     let __rounding: __m128i = _mm_set1_epi32(1 << (INV_COS_BIT - 1));
-    let cospi_m16_p48: __m128i = pair_set_epi16(-*cospi.offset(16), *cospi.offset(48));
-    let cospi_p48_p16: __m128i = pair_set_epi16(*cospi.offset(48), *cospi.offset(16));
-    let cospi_m48_m16: __m128i = pair_set_epi16(-*cospi.offset(48), -*cospi.offset(16));
+    let cospi_m16_p48: __m128i = pair_set_epi16(-cospi[16], cospi[48]);
+    let cospi_p48_p16: __m128i = pair_set_epi16(cospi[48], cospi[16]);
+    let cospi_m48_m16: __m128i = pair_set_epi16(-cospi[48], -cospi[16]);
     // stage 1
-    let mut x: [__m128i; 16] = core::mem::zeroed();
-    x[0] = *input;
-    x[2] = *input.offset(4);
-    x[4] = *input.offset(2);
-    x[6] = *input.offset(6);
-    x[8] = *input.offset(1);
-    x[10] = *input.offset(5);
-    x[12] = *input.offset(3);
-    x[14] = *input.offset(7);
+    let mut x: [__m128i; 16] = [_mm_setzero_si128(); 16];
+    x[0] = input[0];
+    x[2] = input[4];
+    x[4] = input[2];
+    x[6] = input[6];
+    x[8] = input[1];
+    x[10] = input[5];
+    x[12] = input[3];
+    x[14] = input[7];
     // stage 2
-    btf_16_ssse3!(*cospi.offset(60), *cospi.offset(4), x[8], x[8], x[15]);
-    btf_16_ssse3!(-*cospi.offset(36), *cospi.offset(28), x[14], x[9], x[14]);
-    btf_16_ssse3!(*cospi.offset(44), *cospi.offset(20), x[10], x[10], x[13]);
-    btf_16_ssse3!(-*cospi.offset(52), *cospi.offset(12), x[12], x[11], x[12]);
+    btf_16_ssse3!(cospi[60], cospi[4], x[8], x[8], x[15]);
+    btf_16_ssse3!(-cospi[36], cospi[28], x[14], x[9], x[14]);
+    btf_16_ssse3!(cospi[44], cospi[20], x[10], x[10], x[13]);
+    btf_16_ssse3!(-cospi[52], cospi[12], x[12], x[11], x[12]);
     // stage 3
-    btf_16_ssse3!(*cospi.offset(56), *cospi.offset(8), x[4], x[4], x[7]);
-    btf_16_ssse3!(-*cospi.offset(40), *cospi.offset(24), x[6], x[5], x[6]);
+    btf_16_ssse3!(cospi[56], cospi[8], x[4], x[4], x[7]);
+    btf_16_ssse3!(-cospi[40], cospi[24], x[6], x[5], x[6]);
     btf_16_adds_subs_sse2!(x[8], x[9]);
     btf_16_subs_adds_sse2!(x[11], x[10]);
     btf_16_adds_subs_sse2!(x[12], x[13]);
     btf_16_subs_adds_sse2!(x[15], x[14]);
     // stage 4
-    btf_16_ssse3!(*cospi.offset(32), *cospi.offset(32), x[0], x[0], x[1]);
-    btf_16_ssse3!(*cospi.offset(48), *cospi.offset(16), x[2], x[2], x[3]);
+    btf_16_ssse3!(cospi[32], cospi[32], x[0], x[0], x[1]);
+    btf_16_ssse3!(cospi[48], cospi[16], x[2], x[2], x[3]);
     btf_16_adds_subs_sse2!(x[4], x[5]);
     btf_16_subs_adds_sse2!(x[7], x[6]);
     btf_16_sse2!(
@@ -732,54 +785,67 @@ unsafe fn idct16_low8_ssse3(input: *const __m128i, output: *mut __m128i) {
         __rounding,
         cos_bit
     );
-    idct16_stage5_sse2(x.as_mut_ptr(), cospi, __rounding, cos_bit);
-    idct16_stage6_sse2(x.as_mut_ptr(), cospi, __rounding, cos_bit);
-    idct16_stage7_sse2(output, x.as_mut_ptr());
+    idct16_stage5_sse2_core(&mut x, cospi, __rounding, cos_bit);
+    idct16_stage6_sse2_core(
+        (&mut x[..14]).try_into().unwrap(),
+        cospi,
+        __rounding,
+        cos_bit,
+    );
+    idct16_stage7_sse2_core(output, &x);
 }
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-unsafe fn idct16_sse2(input: *const __m128i, output: *mut __m128i) {
+unsafe fn idct16_low8_ssse3(input: *const __m128i, output: *mut __m128i) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments point to valid, aligned buffers: `input` (>= 8 `__m128i`), `output` (>= 16 `__m128i`).
+    let input_v: [__m128i; 8] = core::ptr::read(input as *const [__m128i; 8]);
+    idct16_low8_ssse3_core(&input_v, &mut *(output as *mut [__m128i; 16]));
+}
+
+#[inline]
+#[target_feature(enable = "ssse3")]
+fn idct16_sse2_core(input: &[__m128i; 16], output: &mut [__m128i; 16]) {
     let cos_bit: i8 = INV_COS_BIT as i8;
-    let mut cospi: *const i32 = cospi_arr(INV_COS_BIT);
+    let cospi: &[i32; 64] = cospi_slice(INV_COS_BIT);
     let __rounding: __m128i = _mm_set1_epi32(1 << (INV_COS_BIT - 1));
-    let cospi_p60_m04: __m128i = pair_set_epi16(*cospi.offset(60), -*cospi.offset(4));
-    let cospi_p04_p60: __m128i = pair_set_epi16(*cospi.offset(4), *cospi.offset(60));
-    let cospi_p28_m36: __m128i = pair_set_epi16(*cospi.offset(28), -*cospi.offset(36));
-    let cospi_p36_p28: __m128i = pair_set_epi16(*cospi.offset(36), *cospi.offset(28));
-    let cospi_p44_m20: __m128i = pair_set_epi16(*cospi.offset(44), -*cospi.offset(20));
-    let cospi_p20_p44: __m128i = pair_set_epi16(*cospi.offset(20), *cospi.offset(44));
-    let cospi_p12_m52: __m128i = pair_set_epi16(*cospi.offset(12), -*cospi.offset(52));
-    let cospi_p52_p12: __m128i = pair_set_epi16(*cospi.offset(52), *cospi.offset(12));
-    let cospi_p56_m08: __m128i = pair_set_epi16(*cospi.offset(56), -*cospi.offset(8));
-    let cospi_p08_p56: __m128i = pair_set_epi16(*cospi.offset(8), *cospi.offset(56));
-    let cospi_p24_m40: __m128i = pair_set_epi16(*cospi.offset(24), -*cospi.offset(40));
-    let cospi_p40_p24: __m128i = pair_set_epi16(*cospi.offset(40), *cospi.offset(24));
-    let cospi_p32_p32: __m128i = pair_set_epi16(*cospi.offset(32), *cospi.offset(32));
-    let cospi_p32_m32: __m128i = pair_set_epi16(*cospi.offset(32), -*cospi.offset(32));
-    let cospi_p48_m16: __m128i = pair_set_epi16(*cospi.offset(48), -*cospi.offset(16));
-    let cospi_p16_p48: __m128i = pair_set_epi16(*cospi.offset(16), *cospi.offset(48));
-    let cospi_m16_p48: __m128i = pair_set_epi16(-*cospi.offset(16), *cospi.offset(48));
-    let cospi_p48_p16: __m128i = pair_set_epi16(*cospi.offset(48), *cospi.offset(16));
-    let cospi_m48_m16: __m128i = pair_set_epi16(-*cospi.offset(48), -*cospi.offset(16));
+    let cospi_p60_m04: __m128i = pair_set_epi16(cospi[60], -cospi[4]);
+    let cospi_p04_p60: __m128i = pair_set_epi16(cospi[4], cospi[60]);
+    let cospi_p28_m36: __m128i = pair_set_epi16(cospi[28], -cospi[36]);
+    let cospi_p36_p28: __m128i = pair_set_epi16(cospi[36], cospi[28]);
+    let cospi_p44_m20: __m128i = pair_set_epi16(cospi[44], -cospi[20]);
+    let cospi_p20_p44: __m128i = pair_set_epi16(cospi[20], cospi[44]);
+    let cospi_p12_m52: __m128i = pair_set_epi16(cospi[12], -cospi[52]);
+    let cospi_p52_p12: __m128i = pair_set_epi16(cospi[52], cospi[12]);
+    let cospi_p56_m08: __m128i = pair_set_epi16(cospi[56], -cospi[8]);
+    let cospi_p08_p56: __m128i = pair_set_epi16(cospi[8], cospi[56]);
+    let cospi_p24_m40: __m128i = pair_set_epi16(cospi[24], -cospi[40]);
+    let cospi_p40_p24: __m128i = pair_set_epi16(cospi[40], cospi[24]);
+    let cospi_p32_p32: __m128i = pair_set_epi16(cospi[32], cospi[32]);
+    let cospi_p32_m32: __m128i = pair_set_epi16(cospi[32], -cospi[32]);
+    let cospi_p48_m16: __m128i = pair_set_epi16(cospi[48], -cospi[16]);
+    let cospi_p16_p48: __m128i = pair_set_epi16(cospi[16], cospi[48]);
+    let cospi_m16_p48: __m128i = pair_set_epi16(-cospi[16], cospi[48]);
+    let cospi_p48_p16: __m128i = pair_set_epi16(cospi[48], cospi[16]);
+    let cospi_m48_m16: __m128i = pair_set_epi16(-cospi[48], -cospi[16]);
     // stage 1
-    let mut x: [__m128i; 16] = core::mem::zeroed();
-    x[0] = *input;
-    x[1] = *input.offset(8);
-    x[2] = *input.offset(4);
-    x[3] = *input.offset(12);
-    x[4] = *input.offset(2);
-    x[5] = *input.offset(10);
-    x[6] = *input.offset(6);
-    x[7] = *input.offset(14);
-    x[8] = *input.offset(1);
-    x[9] = *input.offset(9);
-    x[10] = *input.offset(5);
-    x[11] = *input.offset(13);
-    x[12] = *input.offset(3);
-    x[13] = *input.offset(11);
-    x[14] = *input.offset(7);
-    x[15] = *input.offset(15);
+    let mut x: [__m128i; 16] = [_mm_setzero_si128(); 16];
+    x[0] = input[0];
+    x[1] = input[8];
+    x[2] = input[4];
+    x[3] = input[12];
+    x[4] = input[2];
+    x[5] = input[10];
+    x[6] = input[6];
+    x[7] = input[14];
+    x[8] = input[1];
+    x[9] = input[9];
+    x[10] = input[5];
+    x[11] = input[13];
+    x[12] = input[3];
+    x[13] = input[11];
+    x[14] = input[7];
+    x[15] = input[15];
     // stage 2
     btf_16_sse2!(
         cospi_p60_m04,
@@ -890,55 +956,68 @@ unsafe fn idct16_sse2(input: *const __m128i, output: *mut __m128i) {
         cos_bit
     );
     // stage 5~7
-    idct16_stage5_sse2(x.as_mut_ptr(), cospi, __rounding, cos_bit);
-    idct16_stage6_sse2(x.as_mut_ptr(), cospi, __rounding, cos_bit);
-    idct16_stage7_sse2(output, x.as_mut_ptr());
+    idct16_stage5_sse2_core(&mut x, cospi, __rounding, cos_bit);
+    idct16_stage6_sse2_core(
+        (&mut x[..14]).try_into().unwrap(),
+        cospi,
+        __rounding,
+        cos_bit,
+    );
+    idct16_stage7_sse2_core(output, &x);
 }
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-unsafe fn idct16_w4_sse2(input: *const __m128i, output: *mut __m128i) {
+unsafe fn idct16_sse2(input: *const __m128i, output: *mut __m128i) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments point to valid, aligned buffers: `input` (>= 16 `__m128i`), `output` (>= 16 `__m128i`).
+    let input_v: [__m128i; 16] = core::ptr::read(input as *const [__m128i; 16]);
+    idct16_sse2_core(&input_v, &mut *(output as *mut [__m128i; 16]));
+}
+
+#[inline]
+#[target_feature(enable = "ssse3")]
+fn idct16_w4_sse2_core(input: &[__m128i; 16], output: &mut [__m128i; 16]) {
     let cos_bit: i8 = INV_COS_BIT as i8;
-    let mut cospi: *const i32 = cospi_arr(INV_COS_BIT);
+    let cospi: &[i32; 64] = cospi_slice(INV_COS_BIT);
     let __rounding: __m128i = _mm_set1_epi32(1 << (INV_COS_BIT - 1));
-    let cospi_p60_m04: __m128i = pair_set_epi16(*cospi.offset(60), -*cospi.offset(4));
-    let cospi_p04_p60: __m128i = pair_set_epi16(*cospi.offset(4), *cospi.offset(60));
-    let cospi_p28_m36: __m128i = pair_set_epi16(*cospi.offset(28), -*cospi.offset(36));
-    let cospi_p36_p28: __m128i = pair_set_epi16(*cospi.offset(36), *cospi.offset(28));
-    let cospi_p44_m20: __m128i = pair_set_epi16(*cospi.offset(44), -*cospi.offset(20));
-    let cospi_p20_p44: __m128i = pair_set_epi16(*cospi.offset(20), *cospi.offset(44));
-    let cospi_p12_m52: __m128i = pair_set_epi16(*cospi.offset(12), -*cospi.offset(52));
-    let cospi_p52_p12: __m128i = pair_set_epi16(*cospi.offset(52), *cospi.offset(12));
-    let cospi_p56_m08: __m128i = pair_set_epi16(*cospi.offset(56), -*cospi.offset(8));
-    let cospi_p08_p56: __m128i = pair_set_epi16(*cospi.offset(8), *cospi.offset(56));
-    let cospi_p24_m40: __m128i = pair_set_epi16(*cospi.offset(24), -*cospi.offset(40));
-    let cospi_p40_p24: __m128i = pair_set_epi16(*cospi.offset(40), *cospi.offset(24));
-    let cospi_p32_p32: __m128i = pair_set_epi16(*cospi.offset(32), *cospi.offset(32));
-    let cospi_p32_m32: __m128i = pair_set_epi16(*cospi.offset(32), -*cospi.offset(32));
-    let cospi_p48_m16: __m128i = pair_set_epi16(*cospi.offset(48), -*cospi.offset(16));
-    let cospi_p16_p48: __m128i = pair_set_epi16(*cospi.offset(16), *cospi.offset(48));
-    let cospi_m16_p48: __m128i = pair_set_epi16(-*cospi.offset(16), *cospi.offset(48));
-    let cospi_p48_p16: __m128i = pair_set_epi16(*cospi.offset(48), *cospi.offset(16));
-    let cospi_m48_m16: __m128i = pair_set_epi16(-*cospi.offset(48), -*cospi.offset(16));
-    let cospi_m32_p32: __m128i = pair_set_epi16(-*cospi.offset(32), *cospi.offset(32));
+    let cospi_p60_m04: __m128i = pair_set_epi16(cospi[60], -cospi[4]);
+    let cospi_p04_p60: __m128i = pair_set_epi16(cospi[4], cospi[60]);
+    let cospi_p28_m36: __m128i = pair_set_epi16(cospi[28], -cospi[36]);
+    let cospi_p36_p28: __m128i = pair_set_epi16(cospi[36], cospi[28]);
+    let cospi_p44_m20: __m128i = pair_set_epi16(cospi[44], -cospi[20]);
+    let cospi_p20_p44: __m128i = pair_set_epi16(cospi[20], cospi[44]);
+    let cospi_p12_m52: __m128i = pair_set_epi16(cospi[12], -cospi[52]);
+    let cospi_p52_p12: __m128i = pair_set_epi16(cospi[52], cospi[12]);
+    let cospi_p56_m08: __m128i = pair_set_epi16(cospi[56], -cospi[8]);
+    let cospi_p08_p56: __m128i = pair_set_epi16(cospi[8], cospi[56]);
+    let cospi_p24_m40: __m128i = pair_set_epi16(cospi[24], -cospi[40]);
+    let cospi_p40_p24: __m128i = pair_set_epi16(cospi[40], cospi[24]);
+    let cospi_p32_p32: __m128i = pair_set_epi16(cospi[32], cospi[32]);
+    let cospi_p32_m32: __m128i = pair_set_epi16(cospi[32], -cospi[32]);
+    let cospi_p48_m16: __m128i = pair_set_epi16(cospi[48], -cospi[16]);
+    let cospi_p16_p48: __m128i = pair_set_epi16(cospi[16], cospi[48]);
+    let cospi_m16_p48: __m128i = pair_set_epi16(-cospi[16], cospi[48]);
+    let cospi_p48_p16: __m128i = pair_set_epi16(cospi[48], cospi[16]);
+    let cospi_m48_m16: __m128i = pair_set_epi16(-cospi[48], -cospi[16]);
+    let cospi_m32_p32: __m128i = pair_set_epi16(-cospi[32], cospi[32]);
     // stage 1
-    let mut x: [__m128i; 16] = core::mem::zeroed();
-    x[0] = *input;
-    x[1] = *input.offset(8);
-    x[2] = *input.offset(4);
-    x[3] = *input.offset(12);
-    x[4] = *input.offset(2);
-    x[5] = *input.offset(10);
-    x[6] = *input.offset(6);
-    x[7] = *input.offset(14);
-    x[8] = *input.offset(1);
-    x[9] = *input.offset(9);
-    x[10] = *input.offset(5);
-    x[11] = *input.offset(13);
-    x[12] = *input.offset(3);
-    x[13] = *input.offset(11);
-    x[14] = *input.offset(7);
-    x[15] = *input.offset(15);
+    let mut x: [__m128i; 16] = [_mm_setzero_si128(); 16];
+    x[0] = input[0];
+    x[1] = input[8];
+    x[2] = input[4];
+    x[3] = input[12];
+    x[4] = input[2];
+    x[5] = input[10];
+    x[6] = input[6];
+    x[7] = input[14];
+    x[8] = input[1];
+    x[9] = input[9];
+    x[10] = input[5];
+    x[11] = input[13];
+    x[12] = input[3];
+    x[13] = input[11];
+    x[14] = input[7];
+    x[15] = input[15];
     // stage 2
     btf_16_4p_sse2!(
         cospi_p60_m04,
@@ -1091,73 +1170,81 @@ unsafe fn idct16_w4_sse2(input: *const __m128i, output: *mut __m128i) {
         cos_bit
     );
     // stage 7
-    idct16_stage7_sse2(output, x.as_mut_ptr());
+    idct16_stage7_sse2_core(output, &x);
 }
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-unsafe fn idct32_high16_stage3_sse2(x: *mut __m128i) {
-    btf_16_adds_subs_sse2!(*x.offset(16), *x.offset(17));
-    btf_16_subs_adds_sse2!(*x.offset(19), *x.offset(18));
-    btf_16_adds_subs_sse2!(*x.offset(20), *x.offset(21));
-    btf_16_subs_adds_sse2!(*x.offset(23), *x.offset(22));
-    btf_16_adds_subs_sse2!(*x.offset(24), *x.offset(25));
-    btf_16_subs_adds_sse2!(*x.offset(27), *x.offset(26));
-    btf_16_adds_subs_sse2!(*x.offset(28), *x.offset(29));
-    btf_16_subs_adds_sse2!(*x.offset(31), *x.offset(30));
+unsafe fn idct16_w4_sse2(input: *const __m128i, output: *mut __m128i) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments point to valid, aligned buffers: `input` (>= 16 `__m128i`), `output` (>= 16 `__m128i`).
+    let input_v: [__m128i; 16] = core::ptr::read(input as *const [__m128i; 16]);
+    idct16_w4_sse2_core(&input_v, &mut *(output as *mut [__m128i; 16]));
 }
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-unsafe fn idct32_high16_stage4_sse2(
-    x: *mut __m128i,
-    cospi: *const i32,
+fn idct32_high16_stage3_sse2_core(x: &mut [__m128i; 32]) {
+    btf_16_adds_subs_sse2!(x[16], x[17]);
+    btf_16_subs_adds_sse2!(x[19], x[18]);
+    btf_16_adds_subs_sse2!(x[20], x[21]);
+    btf_16_subs_adds_sse2!(x[23], x[22]);
+    btf_16_adds_subs_sse2!(x[24], x[25]);
+    btf_16_subs_adds_sse2!(x[27], x[26]);
+    btf_16_adds_subs_sse2!(x[28], x[29]);
+    btf_16_subs_adds_sse2!(x[31], x[30]);
+}
+
+#[inline]
+#[target_feature(enable = "ssse3")]
+fn idct32_high16_stage4_sse2_core(
+    x: &mut [__m128i; 31],
+    cospi: &[i32; 64],
     __rounding: __m128i,
     cos_bit: i8,
 ) {
-    let cospi_m08_p56: __m128i = pair_set_epi16(-*cospi.offset(8), *cospi.offset(56));
-    let cospi_p56_p08: __m128i = pair_set_epi16(*cospi.offset(56), *cospi.offset(8));
-    let cospi_m56_m08: __m128i = pair_set_epi16(-*cospi.offset(56), -*cospi.offset(8));
-    let cospi_m40_p24: __m128i = pair_set_epi16(-*cospi.offset(40), *cospi.offset(24));
-    let cospi_p24_p40: __m128i = pair_set_epi16(*cospi.offset(24), *cospi.offset(40));
-    let cospi_m24_m40: __m128i = pair_set_epi16(-*cospi.offset(24), -*cospi.offset(40));
+    let cospi_m08_p56: __m128i = pair_set_epi16(-cospi[8], cospi[56]);
+    let cospi_p56_p08: __m128i = pair_set_epi16(cospi[56], cospi[8]);
+    let cospi_m56_m08: __m128i = pair_set_epi16(-cospi[56], -cospi[8]);
+    let cospi_m40_p24: __m128i = pair_set_epi16(-cospi[40], cospi[24]);
+    let cospi_p24_p40: __m128i = pair_set_epi16(cospi[24], cospi[40]);
+    let cospi_m24_m40: __m128i = pair_set_epi16(-cospi[24], -cospi[40]);
     btf_16_sse2!(
         cospi_m08_p56,
         cospi_p56_p08,
-        *x.offset(17),
-        *x.offset(30),
-        *x.offset(17),
-        *x.offset(30),
+        x[17],
+        x[30],
+        x[17],
+        x[30],
         __rounding,
         cos_bit
     );
     btf_16_sse2!(
         cospi_m56_m08,
         cospi_m08_p56,
-        *x.offset(18),
-        *x.offset(29),
-        *x.offset(18),
-        *x.offset(29),
+        x[18],
+        x[29],
+        x[18],
+        x[29],
         __rounding,
         cos_bit
     );
     btf_16_sse2!(
         cospi_m40_p24,
         cospi_p24_p40,
-        *x.offset(21),
-        *x.offset(26),
-        *x.offset(21),
-        *x.offset(26),
+        x[21],
+        x[26],
+        x[21],
+        x[26],
         __rounding,
         cos_bit
     );
     btf_16_sse2!(
         cospi_m24_m40,
         cospi_m40_p24,
-        *x.offset(22),
-        *x.offset(25),
-        *x.offset(22),
-        *x.offset(25),
+        x[22],
+        x[25],
+        x[22],
+        x[25],
         __rounding,
         cos_bit
     );
@@ -1165,109 +1252,109 @@ unsafe fn idct32_high16_stage4_sse2(
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-unsafe fn idct32_high24_stage5_sse2(
-    x: *mut __m128i,
-    cospi: *const i32,
+fn idct32_high24_stage5_sse2_core(
+    x: &mut [__m128i; 32],
+    cospi: &[i32; 64],
     __rounding: __m128i,
     cos_bit: i8,
 ) {
-    let cospi_m16_p48: __m128i = pair_set_epi16(-*cospi.offset(16), *cospi.offset(48));
-    let cospi_p48_p16: __m128i = pair_set_epi16(*cospi.offset(48), *cospi.offset(16));
-    let cospi_m48_m16: __m128i = pair_set_epi16(-*cospi.offset(48), -*cospi.offset(16));
+    let cospi_m16_p48: __m128i = pair_set_epi16(-cospi[16], cospi[48]);
+    let cospi_p48_p16: __m128i = pair_set_epi16(cospi[48], cospi[16]);
+    let cospi_m48_m16: __m128i = pair_set_epi16(-cospi[48], -cospi[16]);
     btf_16_sse2!(
         cospi_m16_p48,
         cospi_p48_p16,
-        *x.offset(9),
-        *x.offset(14),
-        *x.offset(9),
-        *x.offset(14),
+        x[9],
+        x[14],
+        x[9],
+        x[14],
         __rounding,
         cos_bit
     );
     btf_16_sse2!(
         cospi_m48_m16,
         cospi_m16_p48,
-        *x.offset(10),
-        *x.offset(13),
-        *x.offset(10),
-        *x.offset(13),
+        x[10],
+        x[13],
+        x[10],
+        x[13],
         __rounding,
         cos_bit
     );
-    btf_16_adds_subs_sse2!(*x.offset(16), *x.offset(19));
-    btf_16_adds_subs_sse2!(*x.offset(17), *x.offset(18));
-    btf_16_subs_adds_sse2!(*x.offset(23), *x.offset(20));
-    btf_16_subs_adds_sse2!(*x.offset(22), *x.offset(21));
-    btf_16_adds_subs_sse2!(*x.offset(24), *x.offset(27));
-    btf_16_adds_subs_sse2!(*x.offset(25), *x.offset(26));
-    btf_16_subs_adds_sse2!(*x.offset(31), *x.offset(28));
-    btf_16_subs_adds_sse2!(*x.offset(30), *x.offset(29));
+    btf_16_adds_subs_sse2!(x[16], x[19]);
+    btf_16_adds_subs_sse2!(x[17], x[18]);
+    btf_16_subs_adds_sse2!(x[23], x[20]);
+    btf_16_subs_adds_sse2!(x[22], x[21]);
+    btf_16_adds_subs_sse2!(x[24], x[27]);
+    btf_16_adds_subs_sse2!(x[25], x[26]);
+    btf_16_subs_adds_sse2!(x[31], x[28]);
+    btf_16_subs_adds_sse2!(x[30], x[29]);
 }
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-unsafe fn idct32_high28_stage6_sse2(
-    x: *mut __m128i,
-    cospi: *const i32,
+fn idct32_high28_stage6_sse2_core(
+    x: &mut [__m128i; 30],
+    cospi: &[i32; 64],
     __rounding: __m128i,
     cos_bit: i8,
 ) {
-    let cospi_m32_p32: __m128i = pair_set_epi16(-*cospi.offset(32), *cospi.offset(32));
-    let cospi_p32_p32: __m128i = pair_set_epi16(*cospi.offset(32), *cospi.offset(32));
-    let cospi_m16_p48: __m128i = pair_set_epi16(-*cospi.offset(16), *cospi.offset(48));
-    let cospi_p48_p16: __m128i = pair_set_epi16(*cospi.offset(48), *cospi.offset(16));
-    let cospi_m48_m16: __m128i = pair_set_epi16(-*cospi.offset(48), -*cospi.offset(16));
+    let cospi_m32_p32: __m128i = pair_set_epi16(-cospi[32], cospi[32]);
+    let cospi_p32_p32: __m128i = pair_set_epi16(cospi[32], cospi[32]);
+    let cospi_m16_p48: __m128i = pair_set_epi16(-cospi[16], cospi[48]);
+    let cospi_p48_p16: __m128i = pair_set_epi16(cospi[48], cospi[16]);
+    let cospi_m48_m16: __m128i = pair_set_epi16(-cospi[48], -cospi[16]);
     btf_16_sse2!(
         cospi_m32_p32,
         cospi_p32_p32,
-        *x.offset(5),
-        *x.offset(6),
-        *x.offset(5),
-        *x.offset(6),
+        x[5],
+        x[6],
+        x[5],
+        x[6],
         __rounding,
         cos_bit
     );
-    btf_16_adds_subs_sse2!(*x.offset(8), *x.offset(11));
-    btf_16_adds_subs_sse2!(*x.offset(9), *x.offset(10));
-    btf_16_subs_adds_sse2!(*x.offset(15), *x.offset(12));
-    btf_16_subs_adds_sse2!(*x.offset(14), *x.offset(13));
+    btf_16_adds_subs_sse2!(x[8], x[11]);
+    btf_16_adds_subs_sse2!(x[9], x[10]);
+    btf_16_subs_adds_sse2!(x[15], x[12]);
+    btf_16_subs_adds_sse2!(x[14], x[13]);
     btf_16_sse2!(
         cospi_m16_p48,
         cospi_p48_p16,
-        *x.offset(18),
-        *x.offset(29),
-        *x.offset(18),
-        *x.offset(29),
+        x[18],
+        x[29],
+        x[18],
+        x[29],
         __rounding,
         cos_bit
     );
     btf_16_sse2!(
         cospi_m16_p48,
         cospi_p48_p16,
-        *x.offset(19),
-        *x.offset(28),
-        *x.offset(19),
-        *x.offset(28),
+        x[19],
+        x[28],
+        x[19],
+        x[28],
         __rounding,
         cos_bit
     );
     btf_16_sse2!(
         cospi_m48_m16,
         cospi_m16_p48,
-        *x.offset(20),
-        *x.offset(27),
-        *x.offset(20),
-        *x.offset(27),
+        x[20],
+        x[27],
+        x[20],
+        x[27],
         __rounding,
         cos_bit
     );
     btf_16_sse2!(
         cospi_m48_m16,
         cospi_m16_p48,
-        *x.offset(21),
-        *x.offset(26),
-        *x.offset(21),
-        *x.offset(26),
+        x[21],
+        x[26],
+        x[21],
+        x[26],
         __rounding,
         cos_bit
     );
@@ -1275,93 +1362,103 @@ unsafe fn idct32_high28_stage6_sse2(
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-unsafe fn idct32_stage7_sse2(x: *mut __m128i, cospi: *const i32, __rounding: __m128i, cos_bit: i8) {
-    let cospi_m32_p32: __m128i = pair_set_epi16(-*cospi.offset(32), *cospi.offset(32));
-    let cospi_p32_p32: __m128i = pair_set_epi16(*cospi.offset(32), *cospi.offset(32));
-    btf_16_adds_subs_sse2!(*x, *x.offset(7));
-    btf_16_adds_subs_sse2!(*x.offset(1), *x.offset(6));
-    btf_16_adds_subs_sse2!(*x.offset(2), *x.offset(5));
-    btf_16_adds_subs_sse2!(*x.offset(3), *x.offset(4));
+fn idct32_stage7_sse2_core(
+    x: &mut [__m128i; 32],
+    cospi: &[i32; 64],
+    __rounding: __m128i,
+    cos_bit: i8,
+) {
+    let cospi_m32_p32: __m128i = pair_set_epi16(-cospi[32], cospi[32]);
+    let cospi_p32_p32: __m128i = pair_set_epi16(cospi[32], cospi[32]);
+    btf_16_adds_subs_sse2!(x[0], x[7]);
+    btf_16_adds_subs_sse2!(x[1], x[6]);
+    btf_16_adds_subs_sse2!(x[2], x[5]);
+    btf_16_adds_subs_sse2!(x[3], x[4]);
     btf_16_sse2!(
         cospi_m32_p32,
         cospi_p32_p32,
-        *x.offset(10),
-        *x.offset(13),
-        *x.offset(10),
-        *x.offset(13),
+        x[10],
+        x[13],
+        x[10],
+        x[13],
         __rounding,
         cos_bit
     );
     btf_16_sse2!(
         cospi_m32_p32,
         cospi_p32_p32,
-        *x.offset(11),
-        *x.offset(12),
-        *x.offset(11),
-        *x.offset(12),
+        x[11],
+        x[12],
+        x[11],
+        x[12],
         __rounding,
         cos_bit
     );
-    btf_16_adds_subs_sse2!(*x.offset(16), *x.offset(23));
-    btf_16_adds_subs_sse2!(*x.offset(17), *x.offset(22));
-    btf_16_adds_subs_sse2!(*x.offset(18), *x.offset(21));
-    btf_16_adds_subs_sse2!(*x.offset(19), *x.offset(20));
-    btf_16_subs_adds_sse2!(*x.offset(31), *x.offset(24));
-    btf_16_subs_adds_sse2!(*x.offset(30), *x.offset(25));
-    btf_16_subs_adds_sse2!(*x.offset(29), *x.offset(26));
-    btf_16_subs_adds_sse2!(*x.offset(28), *x.offset(27));
+    btf_16_adds_subs_sse2!(x[16], x[23]);
+    btf_16_adds_subs_sse2!(x[17], x[22]);
+    btf_16_adds_subs_sse2!(x[18], x[21]);
+    btf_16_adds_subs_sse2!(x[19], x[20]);
+    btf_16_subs_adds_sse2!(x[31], x[24]);
+    btf_16_subs_adds_sse2!(x[30], x[25]);
+    btf_16_subs_adds_sse2!(x[29], x[26]);
+    btf_16_subs_adds_sse2!(x[28], x[27]);
 }
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-unsafe fn idct32_stage8_sse2(x: *mut __m128i, cospi: *const i32, __rounding: __m128i, cos_bit: i8) {
-    let cospi_m32_p32: __m128i = pair_set_epi16(-*cospi.offset(32), *cospi.offset(32));
-    let cospi_p32_p32: __m128i = pair_set_epi16(*cospi.offset(32), *cospi.offset(32));
-    btf_16_adds_subs_sse2!(*x, *x.offset(15));
-    btf_16_adds_subs_sse2!(*x.offset(1), *x.offset(14));
-    btf_16_adds_subs_sse2!(*x.offset(2), *x.offset(13));
-    btf_16_adds_subs_sse2!(*x.offset(3), *x.offset(12));
-    btf_16_adds_subs_sse2!(*x.offset(4), *x.offset(11));
-    btf_16_adds_subs_sse2!(*x.offset(5), *x.offset(10));
-    btf_16_adds_subs_sse2!(*x.offset(6), *x.offset(9));
-    btf_16_adds_subs_sse2!(*x.offset(7), *x.offset(8));
+fn idct32_stage8_sse2_core(
+    x: &mut [__m128i; 28],
+    cospi: &[i32; 64],
+    __rounding: __m128i,
+    cos_bit: i8,
+) {
+    let cospi_m32_p32: __m128i = pair_set_epi16(-cospi[32], cospi[32]);
+    let cospi_p32_p32: __m128i = pair_set_epi16(cospi[32], cospi[32]);
+    btf_16_adds_subs_sse2!(x[0], x[15]);
+    btf_16_adds_subs_sse2!(x[1], x[14]);
+    btf_16_adds_subs_sse2!(x[2], x[13]);
+    btf_16_adds_subs_sse2!(x[3], x[12]);
+    btf_16_adds_subs_sse2!(x[4], x[11]);
+    btf_16_adds_subs_sse2!(x[5], x[10]);
+    btf_16_adds_subs_sse2!(x[6], x[9]);
+    btf_16_adds_subs_sse2!(x[7], x[8]);
     btf_16_sse2!(
         cospi_m32_p32,
         cospi_p32_p32,
-        *x.offset(20),
-        *x.offset(27),
-        *x.offset(20),
-        *x.offset(27),
+        x[20],
+        x[27],
+        x[20],
+        x[27],
         __rounding,
         cos_bit
     );
     btf_16_sse2!(
         cospi_m32_p32,
         cospi_p32_p32,
-        *x.offset(21),
-        *x.offset(26),
-        *x.offset(21),
-        *x.offset(26),
+        x[21],
+        x[26],
+        x[21],
+        x[26],
         __rounding,
         cos_bit
     );
     btf_16_sse2!(
         cospi_m32_p32,
         cospi_p32_p32,
-        *x.offset(22),
-        *x.offset(25),
-        *x.offset(22),
-        *x.offset(25),
+        x[22],
+        x[25],
+        x[22],
+        x[25],
         __rounding,
         cos_bit
     );
     btf_16_sse2!(
         cospi_m32_p32,
         cospi_p32_p32,
-        *x.offset(23),
-        *x.offset(24),
-        *x.offset(23),
-        *x.offset(24),
+        x[23],
+        x[24],
+        x[23],
+        x[24],
         __rounding,
         cos_bit
     );
@@ -1369,174 +1466,107 @@ unsafe fn idct32_stage8_sse2(x: *mut __m128i, cospi: *const i32, __rounding: __m
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-unsafe fn idct32_stage9_sse2(output: *mut __m128i, x: *mut __m128i) {
-    btf_16_adds_subs_out_sse2!(*output, *output.offset(31), *x, *x.offset(31));
-    btf_16_adds_subs_out_sse2!(
-        *output.offset(1),
-        *output.offset(30),
-        *x.offset(1),
-        *x.offset(30)
-    );
-    btf_16_adds_subs_out_sse2!(
-        *output.offset(2),
-        *output.offset(29),
-        *x.offset(2),
-        *x.offset(29)
-    );
-    btf_16_adds_subs_out_sse2!(
-        *output.offset(3),
-        *output.offset(28),
-        *x.offset(3),
-        *x.offset(28)
-    );
-    btf_16_adds_subs_out_sse2!(
-        *output.offset(4),
-        *output.offset(27),
-        *x.offset(4),
-        *x.offset(27)
-    );
-    btf_16_adds_subs_out_sse2!(
-        *output.offset(5),
-        *output.offset(26),
-        *x.offset(5),
-        *x.offset(26)
-    );
-    btf_16_adds_subs_out_sse2!(
-        *output.offset(6),
-        *output.offset(25),
-        *x.offset(6),
-        *x.offset(25)
-    );
-    btf_16_adds_subs_out_sse2!(
-        *output.offset(7),
-        *output.offset(24),
-        *x.offset(7),
-        *x.offset(24)
-    );
-    btf_16_adds_subs_out_sse2!(
-        *output.offset(8),
-        *output.offset(23),
-        *x.offset(8),
-        *x.offset(23)
-    );
-    btf_16_adds_subs_out_sse2!(
-        *output.offset(9),
-        *output.offset(22),
-        *x.offset(9),
-        *x.offset(22)
-    );
-    btf_16_adds_subs_out_sse2!(
-        *output.offset(10),
-        *output.offset(21),
-        *x.offset(10),
-        *x.offset(21)
-    );
-    btf_16_adds_subs_out_sse2!(
-        *output.offset(11),
-        *output.offset(20),
-        *x.offset(11),
-        *x.offset(20)
-    );
-    btf_16_adds_subs_out_sse2!(
-        *output.offset(12),
-        *output.offset(19),
-        *x.offset(12),
-        *x.offset(19)
-    );
-    btf_16_adds_subs_out_sse2!(
-        *output.offset(13),
-        *output.offset(18),
-        *x.offset(13),
-        *x.offset(18)
-    );
-    btf_16_adds_subs_out_sse2!(
-        *output.offset(14),
-        *output.offset(17),
-        *x.offset(14),
-        *x.offset(17)
-    );
-    btf_16_adds_subs_out_sse2!(
-        *output.offset(15),
-        *output.offset(16),
-        *x.offset(15),
-        *x.offset(16)
-    );
+fn idct32_stage9_sse2_core(output: &mut [__m128i; 32], x: &[__m128i; 32]) {
+    btf_16_adds_subs_out_sse2!(output[0], output[31], x[0], x[31]);
+    btf_16_adds_subs_out_sse2!(output[1], output[30], x[1], x[30]);
+    btf_16_adds_subs_out_sse2!(output[2], output[29], x[2], x[29]);
+    btf_16_adds_subs_out_sse2!(output[3], output[28], x[3], x[28]);
+    btf_16_adds_subs_out_sse2!(output[4], output[27], x[4], x[27]);
+    btf_16_adds_subs_out_sse2!(output[5], output[26], x[5], x[26]);
+    btf_16_adds_subs_out_sse2!(output[6], output[25], x[6], x[25]);
+    btf_16_adds_subs_out_sse2!(output[7], output[24], x[7], x[24]);
+    btf_16_adds_subs_out_sse2!(output[8], output[23], x[8], x[23]);
+    btf_16_adds_subs_out_sse2!(output[9], output[22], x[9], x[22]);
+    btf_16_adds_subs_out_sse2!(output[10], output[21], x[10], x[21]);
+    btf_16_adds_subs_out_sse2!(output[11], output[20], x[11], x[20]);
+    btf_16_adds_subs_out_sse2!(output[12], output[19], x[12], x[19]);
+    btf_16_adds_subs_out_sse2!(output[13], output[18], x[13], x[18]);
+    btf_16_adds_subs_out_sse2!(output[14], output[17], x[14], x[17]);
+    btf_16_adds_subs_out_sse2!(output[15], output[16], x[15], x[16]);
+}
+
+#[inline]
+#[target_feature(enable = "ssse3")]
+fn idct32_low1_ssse3_core(input: &[__m128i; 1], output: &mut [__m128i; 32]) {
+    let cospi: &[i32; 64] = cospi_slice(INV_COS_BIT);
+    // stage 1
+    let mut x: [__m128i; 2] = [_mm_setzero_si128(); 2];
+    x[0] = input[0];
+    // stage 2
+    // stage 3
+    // stage 4
+    // stage 5
+    btf_16_ssse3!(cospi[32], cospi[32], x[0], x[0], x[1]);
+    // stage 6
+    // stage 7
+    // stage 8
+    // stage 9
+    output[0] = x[0];
+    output[31] = x[0];
+    output[1] = x[1];
+    output[30] = x[1];
+    output[2] = x[1];
+    output[29] = x[1];
+    output[3] = x[0];
+    output[28] = x[0];
+    output[4] = x[0];
+    output[27] = x[0];
+    output[5] = x[1];
+    output[26] = x[1];
+    output[6] = x[1];
+    output[25] = x[1];
+    output[7] = x[0];
+    output[24] = x[0];
+    output[8] = x[0];
+    output[23] = x[0];
+    output[9] = x[1];
+    output[22] = x[1];
+    output[10] = x[1];
+    output[21] = x[1];
+    output[11] = x[0];
+    output[20] = x[0];
+    output[12] = x[0];
+    output[19] = x[0];
+    output[13] = x[1];
+    output[18] = x[1];
+    output[14] = x[1];
+    output[17] = x[1];
+    output[15] = x[0];
+    output[16] = x[0];
 }
 
 #[inline]
 #[target_feature(enable = "ssse3")]
 unsafe fn idct32_low1_ssse3(input: *const __m128i, output: *mut __m128i) {
-    let mut cospi: *const i32 = cospi_arr(INV_COS_BIT);
-    // stage 1
-    let mut x: [__m128i; 2] = core::mem::zeroed();
-    x[0] = *input;
-    // stage 2
-    // stage 3
-    // stage 4
-    // stage 5
-    btf_16_ssse3!(*cospi.offset(32), *cospi.offset(32), x[0], x[0], x[1]);
-    // stage 6
-    // stage 7
-    // stage 8
-    // stage 9
-    *output = x[0];
-    *output.offset(31) = x[0];
-    *output.offset(1) = x[1];
-    *output.offset(30) = x[1];
-    *output.offset(2) = x[1];
-    *output.offset(29) = x[1];
-    *output.offset(3) = x[0];
-    *output.offset(28) = x[0];
-    *output.offset(4) = x[0];
-    *output.offset(27) = x[0];
-    *output.offset(5) = x[1];
-    *output.offset(26) = x[1];
-    *output.offset(6) = x[1];
-    *output.offset(25) = x[1];
-    *output.offset(7) = x[0];
-    *output.offset(24) = x[0];
-    *output.offset(8) = x[0];
-    *output.offset(23) = x[0];
-    *output.offset(9) = x[1];
-    *output.offset(22) = x[1];
-    *output.offset(10) = x[1];
-    *output.offset(21) = x[1];
-    *output.offset(11) = x[0];
-    *output.offset(20) = x[0];
-    *output.offset(12) = x[0];
-    *output.offset(19) = x[0];
-    *output.offset(13) = x[1];
-    *output.offset(18) = x[1];
-    *output.offset(14) = x[1];
-    *output.offset(17) = x[1];
-    *output.offset(15) = x[0];
-    *output.offset(16) = x[0];
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments point to valid, aligned buffers: `input` (>= 1 `__m128i`), `output` (>= 32 `__m128i`).
+    let input_v: [__m128i; 1] = core::ptr::read(input as *const [__m128i; 1]);
+    idct32_low1_ssse3_core(&input_v, &mut *(output as *mut [__m128i; 32]));
 }
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-unsafe fn idct32_low8_ssse3(input: *const __m128i, output: *mut __m128i) {
+fn idct32_low8_ssse3_core(input: &[__m128i; 8], output: &mut [__m128i; 32]) {
     let cos_bit: i8 = INV_COS_BIT as i8;
-    let mut cospi: *const i32 = cospi_arr(INV_COS_BIT);
+    let cospi: &[i32; 64] = cospi_slice(INV_COS_BIT);
     let __rounding: __m128i = _mm_set1_epi32(1 << (INV_COS_BIT - 1));
     // stage 1
-    let mut x: [__m128i; 32] = core::mem::zeroed();
-    x[0] = *input;
-    x[4] = *input.offset(4);
-    x[8] = *input.offset(2);
-    x[12] = *input.offset(6);
-    x[16] = *input.offset(1);
-    x[20] = *input.offset(5);
-    x[24] = *input.offset(3);
-    x[28] = *input.offset(7);
+    let mut x: [__m128i; 32] = [_mm_setzero_si128(); 32];
+    x[0] = input[0];
+    x[4] = input[4];
+    x[8] = input[2];
+    x[12] = input[6];
+    x[16] = input[1];
+    x[20] = input[5];
+    x[24] = input[3];
+    x[28] = input[7];
     // stage 2
-    btf_16_ssse3!(*cospi.offset(62), *cospi.offset(2), x[16], x[16], x[31]);
-    btf_16_ssse3!(-*cospi.offset(50), *cospi.offset(14), x[28], x[19], x[28]);
-    btf_16_ssse3!(*cospi.offset(54), *cospi.offset(10), x[20], x[20], x[27]);
-    btf_16_ssse3!(-*cospi.offset(58), *cospi.offset(6), x[24], x[23], x[24]);
+    btf_16_ssse3!(cospi[62], cospi[2], x[16], x[16], x[31]);
+    btf_16_ssse3!(-cospi[50], cospi[14], x[28], x[19], x[28]);
+    btf_16_ssse3!(cospi[54], cospi[10], x[20], x[20], x[27]);
+    btf_16_ssse3!(-cospi[58], cospi[6], x[24], x[23], x[24]);
     // stage 3
-    btf_16_ssse3!(*cospi.offset(60), *cospi.offset(4), x[8], x[8], x[15]);
-    btf_16_ssse3!(-*cospi.offset(52), *cospi.offset(12), x[12], x[11], x[12]);
+    btf_16_ssse3!(cospi[60], cospi[4], x[8], x[8], x[15]);
+    btf_16_ssse3!(-cospi[52], cospi[12], x[12], x[11], x[12]);
     x[17] = x[16];
     x[18] = x[19];
     x[21] = x[20];
@@ -1546,159 +1576,205 @@ unsafe fn idct32_low8_ssse3(input: *const __m128i, output: *mut __m128i) {
     x[29] = x[28];
     x[30] = x[31];
     // stage 4
-    btf_16_ssse3!(*cospi.offset(56), *cospi.offset(8), x[4], x[4], x[7]);
+    btf_16_ssse3!(cospi[56], cospi[8], x[4], x[4], x[7]);
     x[9] = x[8];
     x[10] = x[11];
     x[13] = x[12];
     x[14] = x[15];
-    idct32_high16_stage4_sse2(x.as_mut_ptr(), cospi, __rounding, cos_bit);
+    idct32_high16_stage4_sse2_core(
+        (&mut x[..31]).try_into().unwrap(),
+        cospi,
+        __rounding,
+        cos_bit,
+    );
     // stage 5
-    btf_16_ssse3!(*cospi.offset(32), *cospi.offset(32), x[0], x[0], x[1]);
+    btf_16_ssse3!(cospi[32], cospi[32], x[0], x[0], x[1]);
     x[5] = x[4];
     x[6] = x[7];
-    idct32_high24_stage5_sse2(x.as_mut_ptr(), cospi, __rounding, cos_bit);
+    idct32_high24_stage5_sse2_core(&mut x, cospi, __rounding, cos_bit);
     // stage 6
     x[3] = x[0];
     x[2] = x[1];
-    idct32_high28_stage6_sse2(x.as_mut_ptr(), cospi, __rounding, cos_bit);
-    idct32_stage7_sse2(x.as_mut_ptr(), cospi, __rounding, cos_bit);
-    idct32_stage8_sse2(x.as_mut_ptr(), cospi, __rounding, cos_bit);
-    idct32_stage9_sse2(output, x.as_mut_ptr());
+    idct32_high28_stage6_sse2_core(
+        (&mut x[..30]).try_into().unwrap(),
+        cospi,
+        __rounding,
+        cos_bit,
+    );
+    idct32_stage7_sse2_core(&mut x, cospi, __rounding, cos_bit);
+    idct32_stage8_sse2_core(
+        (&mut x[..28]).try_into().unwrap(),
+        cospi,
+        __rounding,
+        cos_bit,
+    );
+    idct32_stage9_sse2_core(output, &x);
+}
+
+#[inline]
+#[target_feature(enable = "ssse3")]
+unsafe fn idct32_low8_ssse3(input: *const __m128i, output: *mut __m128i) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments point to valid, aligned buffers: `input` (>= 8 `__m128i`), `output` (>= 32 `__m128i`).
+    let input_v: [__m128i; 8] = core::ptr::read(input as *const [__m128i; 8]);
+    idct32_low8_ssse3_core(&input_v, &mut *(output as *mut [__m128i; 32]));
+}
+
+#[inline]
+#[target_feature(enable = "ssse3")]
+fn idct32_low16_ssse3_core(input: &[__m128i; 16], output: &mut [__m128i; 32]) {
+    let cos_bit: i8 = INV_COS_BIT as i8;
+    let cospi: &[i32; 64] = cospi_slice(INV_COS_BIT);
+    let __rounding: __m128i = _mm_set1_epi32(1 << (INV_COS_BIT - 1));
+    // stage 1
+    let mut x: [__m128i; 32] = [_mm_setzero_si128(); 32];
+    x[0] = input[0];
+    x[2] = input[8];
+    x[4] = input[4];
+    x[6] = input[12];
+    x[8] = input[2];
+    x[10] = input[10];
+    x[12] = input[6];
+    x[14] = input[14];
+    x[16] = input[1];
+    x[18] = input[9];
+    x[20] = input[5];
+    x[22] = input[13];
+    x[24] = input[3];
+    x[26] = input[11];
+    x[28] = input[7];
+    x[30] = input[15];
+    // stage 2
+    btf_16_ssse3!(cospi[62], cospi[2], x[16], x[16], x[31]);
+    btf_16_ssse3!(-cospi[34], cospi[30], x[30], x[17], x[30]);
+    btf_16_ssse3!(cospi[46], cospi[18], x[18], x[18], x[29]);
+    btf_16_ssse3!(-cospi[50], cospi[14], x[28], x[19], x[28]);
+    btf_16_ssse3!(cospi[54], cospi[10], x[20], x[20], x[27]);
+    btf_16_ssse3!(-cospi[42], cospi[22], x[26], x[21], x[26]);
+    btf_16_ssse3!(cospi[38], cospi[26], x[22], x[22], x[25]);
+    btf_16_ssse3!(-cospi[58], cospi[6], x[24], x[23], x[24]);
+    // stage 3
+    btf_16_ssse3!(cospi[60], cospi[4], x[8], x[8], x[15]);
+    btf_16_ssse3!(-cospi[36], cospi[28], x[14], x[9], x[14]);
+    btf_16_ssse3!(cospi[44], cospi[20], x[10], x[10], x[13]);
+    btf_16_ssse3!(-cospi[52], cospi[12], x[12], x[11], x[12]);
+    idct32_high16_stage3_sse2_core(&mut x);
+    // stage 4
+    btf_16_ssse3!(cospi[56], cospi[8], x[4], x[4], x[7]);
+    btf_16_ssse3!(-cospi[40], cospi[24], x[6], x[5], x[6]);
+    btf_16_adds_subs_sse2!(x[8], x[9]);
+    btf_16_subs_adds_sse2!(x[11], x[10]);
+    btf_16_adds_subs_sse2!(x[12], x[13]);
+    btf_16_subs_adds_sse2!(x[15], x[14]);
+    idct32_high16_stage4_sse2_core(
+        (&mut x[..31]).try_into().unwrap(),
+        cospi,
+        __rounding,
+        cos_bit,
+    );
+    // stage 5
+    btf_16_ssse3!(cospi[32], cospi[32], x[0], x[0], x[1]);
+    btf_16_ssse3!(cospi[48], cospi[16], x[2], x[2], x[3]);
+    btf_16_adds_subs_sse2!(x[4], x[5]);
+    btf_16_subs_adds_sse2!(x[7], x[6]);
+    idct32_high24_stage5_sse2_core(&mut x, cospi, __rounding, cos_bit);
+    btf_16_adds_subs_sse2!(x[0], x[3]);
+    btf_16_adds_subs_sse2!(x[1], x[2]);
+    idct32_high28_stage6_sse2_core(
+        (&mut x[..30]).try_into().unwrap(),
+        cospi,
+        __rounding,
+        cos_bit,
+    );
+    idct32_stage7_sse2_core(&mut x, cospi, __rounding, cos_bit);
+    idct32_stage8_sse2_core(
+        (&mut x[..28]).try_into().unwrap(),
+        cospi,
+        __rounding,
+        cos_bit,
+    );
+    idct32_stage9_sse2_core(output, &x);
 }
 
 #[inline]
 #[target_feature(enable = "ssse3")]
 unsafe fn idct32_low16_ssse3(input: *const __m128i, output: *mut __m128i) {
-    let cos_bit: i8 = INV_COS_BIT as i8;
-    let mut cospi: *const i32 = cospi_arr(INV_COS_BIT);
-    let __rounding: __m128i = _mm_set1_epi32(1 << (INV_COS_BIT - 1));
-    // stage 1
-    let mut x: [__m128i; 32] = core::mem::zeroed();
-    x[0] = *input;
-    x[2] = *input.offset(8);
-    x[4] = *input.offset(4);
-    x[6] = *input.offset(12);
-    x[8] = *input.offset(2);
-    x[10] = *input.offset(10);
-    x[12] = *input.offset(6);
-    x[14] = *input.offset(14);
-    x[16] = *input.offset(1);
-    x[18] = *input.offset(9);
-    x[20] = *input.offset(5);
-    x[22] = *input.offset(13);
-    x[24] = *input.offset(3);
-    x[26] = *input.offset(11);
-    x[28] = *input.offset(7);
-    x[30] = *input.offset(15);
-    // stage 2
-    btf_16_ssse3!(*cospi.offset(62), *cospi.offset(2), x[16], x[16], x[31]);
-    btf_16_ssse3!(-*cospi.offset(34), *cospi.offset(30), x[30], x[17], x[30]);
-    btf_16_ssse3!(*cospi.offset(46), *cospi.offset(18), x[18], x[18], x[29]);
-    btf_16_ssse3!(-*cospi.offset(50), *cospi.offset(14), x[28], x[19], x[28]);
-    btf_16_ssse3!(*cospi.offset(54), *cospi.offset(10), x[20], x[20], x[27]);
-    btf_16_ssse3!(-*cospi.offset(42), *cospi.offset(22), x[26], x[21], x[26]);
-    btf_16_ssse3!(*cospi.offset(38), *cospi.offset(26), x[22], x[22], x[25]);
-    btf_16_ssse3!(-*cospi.offset(58), *cospi.offset(6), x[24], x[23], x[24]);
-    // stage 3
-    btf_16_ssse3!(*cospi.offset(60), *cospi.offset(4), x[8], x[8], x[15]);
-    btf_16_ssse3!(-*cospi.offset(36), *cospi.offset(28), x[14], x[9], x[14]);
-    btf_16_ssse3!(*cospi.offset(44), *cospi.offset(20), x[10], x[10], x[13]);
-    btf_16_ssse3!(-*cospi.offset(52), *cospi.offset(12), x[12], x[11], x[12]);
-    idct32_high16_stage3_sse2(x.as_mut_ptr());
-    // stage 4
-    btf_16_ssse3!(*cospi.offset(56), *cospi.offset(8), x[4], x[4], x[7]);
-    btf_16_ssse3!(-*cospi.offset(40), *cospi.offset(24), x[6], x[5], x[6]);
-    btf_16_adds_subs_sse2!(x[8], x[9]);
-    btf_16_subs_adds_sse2!(x[11], x[10]);
-    btf_16_adds_subs_sse2!(x[12], x[13]);
-    btf_16_subs_adds_sse2!(x[15], x[14]);
-    idct32_high16_stage4_sse2(x.as_mut_ptr(), cospi, __rounding, cos_bit);
-    // stage 5
-    btf_16_ssse3!(*cospi.offset(32), *cospi.offset(32), x[0], x[0], x[1]);
-    btf_16_ssse3!(*cospi.offset(48), *cospi.offset(16), x[2], x[2], x[3]);
-    btf_16_adds_subs_sse2!(x[4], x[5]);
-    btf_16_subs_adds_sse2!(x[7], x[6]);
-    idct32_high24_stage5_sse2(x.as_mut_ptr(), cospi, __rounding, cos_bit);
-    btf_16_adds_subs_sse2!(x[0], x[3]);
-    btf_16_adds_subs_sse2!(x[1], x[2]);
-    idct32_high28_stage6_sse2(x.as_mut_ptr(), cospi, __rounding, cos_bit);
-    idct32_stage7_sse2(x.as_mut_ptr(), cospi, __rounding, cos_bit);
-    idct32_stage8_sse2(x.as_mut_ptr(), cospi, __rounding, cos_bit);
-    idct32_stage9_sse2(output, x.as_mut_ptr());
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments point to valid, aligned buffers: `input` (>= 16 `__m128i`), `output` (>= 32 `__m128i`).
+    let input_v: [__m128i; 16] = core::ptr::read(input as *const [__m128i; 16]);
+    idct32_low16_ssse3_core(&input_v, &mut *(output as *mut [__m128i; 32]));
 }
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-unsafe fn idct32_sse2(input: *const __m128i, output: *mut __m128i) {
+fn idct32_sse2_core(input: &[__m128i; 32], output: &mut [__m128i; 32]) {
     let cos_bit: i8 = INV_COS_BIT as i8;
-    let mut cospi: *const i32 = cospi_arr(INV_COS_BIT);
+    let cospi: &[i32; 64] = cospi_slice(INV_COS_BIT);
     let __rounding: __m128i = _mm_set1_epi32(1 << (INV_COS_BIT - 1));
-    let cospi_p62_m02: __m128i = pair_set_epi16(*cospi.offset(62), -*cospi.offset(2));
-    let cospi_p02_p62: __m128i = pair_set_epi16(*cospi.offset(2), *cospi.offset(62));
-    let cospi_p30_m34: __m128i = pair_set_epi16(*cospi.offset(30), -*cospi.offset(34));
-    let cospi_p34_p30: __m128i = pair_set_epi16(*cospi.offset(34), *cospi.offset(30));
-    let cospi_p46_m18: __m128i = pair_set_epi16(*cospi.offset(46), -*cospi.offset(18));
-    let cospi_p18_p46: __m128i = pair_set_epi16(*cospi.offset(18), *cospi.offset(46));
-    let cospi_p14_m50: __m128i = pair_set_epi16(*cospi.offset(14), -*cospi.offset(50));
-    let cospi_p50_p14: __m128i = pair_set_epi16(*cospi.offset(50), *cospi.offset(14));
-    let cospi_p54_m10: __m128i = pair_set_epi16(*cospi.offset(54), -*cospi.offset(10));
-    let cospi_p10_p54: __m128i = pair_set_epi16(*cospi.offset(10), *cospi.offset(54));
-    let cospi_p22_m42: __m128i = pair_set_epi16(*cospi.offset(22), -*cospi.offset(42));
-    let cospi_p42_p22: __m128i = pair_set_epi16(*cospi.offset(42), *cospi.offset(22));
-    let cospi_p38_m26: __m128i = pair_set_epi16(*cospi.offset(38), -*cospi.offset(26));
-    let cospi_p26_p38: __m128i = pair_set_epi16(*cospi.offset(26), *cospi.offset(38));
-    let cospi_p06_m58: __m128i = pair_set_epi16(*cospi.offset(6), -*cospi.offset(58));
-    let cospi_p58_p06: __m128i = pair_set_epi16(*cospi.offset(58), *cospi.offset(6));
-    let cospi_p60_m04: __m128i = pair_set_epi16(*cospi.offset(60), -*cospi.offset(4));
-    let cospi_p04_p60: __m128i = pair_set_epi16(*cospi.offset(4), *cospi.offset(60));
-    let cospi_p28_m36: __m128i = pair_set_epi16(*cospi.offset(28), -*cospi.offset(36));
-    let cospi_p36_p28: __m128i = pair_set_epi16(*cospi.offset(36), *cospi.offset(28));
-    let cospi_p44_m20: __m128i = pair_set_epi16(*cospi.offset(44), -*cospi.offset(20));
-    let cospi_p20_p44: __m128i = pair_set_epi16(*cospi.offset(20), *cospi.offset(44));
-    let cospi_p12_m52: __m128i = pair_set_epi16(*cospi.offset(12), -*cospi.offset(52));
-    let cospi_p52_p12: __m128i = pair_set_epi16(*cospi.offset(52), *cospi.offset(12));
-    let cospi_p56_m08: __m128i = pair_set_epi16(*cospi.offset(56), -*cospi.offset(8));
-    let cospi_p08_p56: __m128i = pair_set_epi16(*cospi.offset(8), *cospi.offset(56));
-    let cospi_p24_m40: __m128i = pair_set_epi16(*cospi.offset(24), -*cospi.offset(40));
-    let cospi_p40_p24: __m128i = pair_set_epi16(*cospi.offset(40), *cospi.offset(24));
-    let cospi_p32_p32: __m128i = pair_set_epi16(*cospi.offset(32), *cospi.offset(32));
-    let cospi_p32_m32: __m128i = pair_set_epi16(*cospi.offset(32), -*cospi.offset(32));
-    let cospi_p48_m16: __m128i = pair_set_epi16(*cospi.offset(48), -*cospi.offset(16));
-    let cospi_p16_p48: __m128i = pair_set_epi16(*cospi.offset(16), *cospi.offset(48));
+    let cospi_p62_m02: __m128i = pair_set_epi16(cospi[62], -cospi[2]);
+    let cospi_p02_p62: __m128i = pair_set_epi16(cospi[2], cospi[62]);
+    let cospi_p30_m34: __m128i = pair_set_epi16(cospi[30], -cospi[34]);
+    let cospi_p34_p30: __m128i = pair_set_epi16(cospi[34], cospi[30]);
+    let cospi_p46_m18: __m128i = pair_set_epi16(cospi[46], -cospi[18]);
+    let cospi_p18_p46: __m128i = pair_set_epi16(cospi[18], cospi[46]);
+    let cospi_p14_m50: __m128i = pair_set_epi16(cospi[14], -cospi[50]);
+    let cospi_p50_p14: __m128i = pair_set_epi16(cospi[50], cospi[14]);
+    let cospi_p54_m10: __m128i = pair_set_epi16(cospi[54], -cospi[10]);
+    let cospi_p10_p54: __m128i = pair_set_epi16(cospi[10], cospi[54]);
+    let cospi_p22_m42: __m128i = pair_set_epi16(cospi[22], -cospi[42]);
+    let cospi_p42_p22: __m128i = pair_set_epi16(cospi[42], cospi[22]);
+    let cospi_p38_m26: __m128i = pair_set_epi16(cospi[38], -cospi[26]);
+    let cospi_p26_p38: __m128i = pair_set_epi16(cospi[26], cospi[38]);
+    let cospi_p06_m58: __m128i = pair_set_epi16(cospi[6], -cospi[58]);
+    let cospi_p58_p06: __m128i = pair_set_epi16(cospi[58], cospi[6]);
+    let cospi_p60_m04: __m128i = pair_set_epi16(cospi[60], -cospi[4]);
+    let cospi_p04_p60: __m128i = pair_set_epi16(cospi[4], cospi[60]);
+    let cospi_p28_m36: __m128i = pair_set_epi16(cospi[28], -cospi[36]);
+    let cospi_p36_p28: __m128i = pair_set_epi16(cospi[36], cospi[28]);
+    let cospi_p44_m20: __m128i = pair_set_epi16(cospi[44], -cospi[20]);
+    let cospi_p20_p44: __m128i = pair_set_epi16(cospi[20], cospi[44]);
+    let cospi_p12_m52: __m128i = pair_set_epi16(cospi[12], -cospi[52]);
+    let cospi_p52_p12: __m128i = pair_set_epi16(cospi[52], cospi[12]);
+    let cospi_p56_m08: __m128i = pair_set_epi16(cospi[56], -cospi[8]);
+    let cospi_p08_p56: __m128i = pair_set_epi16(cospi[8], cospi[56]);
+    let cospi_p24_m40: __m128i = pair_set_epi16(cospi[24], -cospi[40]);
+    let cospi_p40_p24: __m128i = pair_set_epi16(cospi[40], cospi[24]);
+    let cospi_p32_p32: __m128i = pair_set_epi16(cospi[32], cospi[32]);
+    let cospi_p32_m32: __m128i = pair_set_epi16(cospi[32], -cospi[32]);
+    let cospi_p48_m16: __m128i = pair_set_epi16(cospi[48], -cospi[16]);
+    let cospi_p16_p48: __m128i = pair_set_epi16(cospi[16], cospi[48]);
     // stage 1
-    let mut x: [__m128i; 32] = core::mem::zeroed();
-    x[0] = *input;
-    x[1] = *input.offset(16);
-    x[2] = *input.offset(8);
-    x[3] = *input.offset(24);
-    x[4] = *input.offset(4);
-    x[5] = *input.offset(20);
-    x[6] = *input.offset(12);
-    x[7] = *input.offset(28);
-    x[8] = *input.offset(2);
-    x[9] = *input.offset(18);
-    x[10] = *input.offset(10);
-    x[11] = *input.offset(26);
-    x[12] = *input.offset(6);
-    x[13] = *input.offset(22);
-    x[14] = *input.offset(14);
-    x[15] = *input.offset(30);
-    x[16] = *input.offset(1);
-    x[17] = *input.offset(17);
-    x[18] = *input.offset(9);
-    x[19] = *input.offset(25);
-    x[20] = *input.offset(5);
-    x[21] = *input.offset(21);
-    x[22] = *input.offset(13);
-    x[23] = *input.offset(29);
-    x[24] = *input.offset(3);
-    x[25] = *input.offset(19);
-    x[26] = *input.offset(11);
-    x[27] = *input.offset(27);
-    x[28] = *input.offset(7);
-    x[29] = *input.offset(23);
-    x[30] = *input.offset(15);
-    x[31] = *input.offset(31);
+    let mut x: [__m128i; 32] = [_mm_setzero_si128(); 32];
+    x[0] = input[0];
+    x[1] = input[16];
+    x[2] = input[8];
+    x[3] = input[24];
+    x[4] = input[4];
+    x[5] = input[20];
+    x[6] = input[12];
+    x[7] = input[28];
+    x[8] = input[2];
+    x[9] = input[18];
+    x[10] = input[10];
+    x[11] = input[26];
+    x[12] = input[6];
+    x[13] = input[22];
+    x[14] = input[14];
+    x[15] = input[30];
+    x[16] = input[1];
+    x[17] = input[17];
+    x[18] = input[9];
+    x[19] = input[25];
+    x[20] = input[5];
+    x[21] = input[21];
+    x[22] = input[13];
+    x[23] = input[29];
+    x[24] = input[3];
+    x[25] = input[19];
+    x[26] = input[11];
+    x[27] = input[27];
+    x[28] = input[7];
+    x[29] = input[23];
+    x[30] = input[15];
+    x[31] = input[31];
     // stage 2
     btf_16_sse2!(
         cospi_p62_m02,
@@ -1821,7 +1897,7 @@ unsafe fn idct32_sse2(input: *const __m128i, output: *mut __m128i) {
         __rounding,
         cos_bit
     );
-    idct32_high16_stage3_sse2(x.as_mut_ptr());
+    idct32_high16_stage3_sse2_core(&mut x);
     // stage 4
     btf_16_sse2!(
         cospi_p56_m08,
@@ -1847,7 +1923,12 @@ unsafe fn idct32_sse2(input: *const __m128i, output: *mut __m128i) {
     btf_16_subs_adds_sse2!(x[11], x[10]);
     btf_16_adds_subs_sse2!(x[12], x[13]);
     btf_16_subs_adds_sse2!(x[15], x[14]);
-    idct32_high16_stage4_sse2(x.as_mut_ptr(), cospi, __rounding, cos_bit);
+    idct32_high16_stage4_sse2_core(
+        (&mut x[..31]).try_into().unwrap(),
+        cospi,
+        __rounding,
+        cos_bit,
+    );
     // stage 5
     btf_16_sse2!(
         cospi_p32_p32,
@@ -1871,114 +1952,132 @@ unsafe fn idct32_sse2(input: *const __m128i, output: *mut __m128i) {
     );
     btf_16_adds_subs_sse2!(x[4], x[5]);
     btf_16_adds_subs_sse2!(x[7], x[6]);
-    idct32_high24_stage5_sse2(x.as_mut_ptr(), cospi, __rounding, cos_bit);
+    idct32_high24_stage5_sse2_core(&mut x, cospi, __rounding, cos_bit);
     // stage 6
     btf_16_adds_subs_sse2!(x[0], x[3]);
     btf_16_adds_subs_sse2!(x[1], x[2]);
-    idct32_high28_stage6_sse2(x.as_mut_ptr(), cospi, __rounding, cos_bit);
+    idct32_high28_stage6_sse2_core(
+        (&mut x[..30]).try_into().unwrap(),
+        cospi,
+        __rounding,
+        cos_bit,
+    );
     // stage 7~8
-    idct32_stage7_sse2(x.as_mut_ptr(), cospi, __rounding, cos_bit);
-    idct32_stage8_sse2(x.as_mut_ptr(), cospi, __rounding, cos_bit);
-    idct32_stage9_sse2(output, x.as_mut_ptr());
+    idct32_stage7_sse2_core(&mut x, cospi, __rounding, cos_bit);
+    idct32_stage8_sse2_core(
+        (&mut x[..28]).try_into().unwrap(),
+        cospi,
+        __rounding,
+        cos_bit,
+    );
+    idct32_stage9_sse2_core(output, &x);
 }
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-unsafe fn idct64_stage4_high32_sse2(
-    x: *mut __m128i,
-    cospi: *const i32,
+unsafe fn idct32_sse2(input: *const __m128i, output: *mut __m128i) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments point to valid, aligned buffers: `input` (>= 32 `__m128i`), `output` (>= 32 `__m128i`).
+    let input_v: [__m128i; 32] = core::ptr::read(input as *const [__m128i; 32]);
+    idct32_sse2_core(&input_v, &mut *(output as *mut [__m128i; 32]));
+}
+
+#[inline]
+#[target_feature(enable = "ssse3")]
+fn idct64_stage4_high32_sse2_core(
+    x: &mut [__m128i; 63],
+    cospi: &[i32; 64],
     __rounding: __m128i,
     cos_bit: i8,
 ) {
-    let cospi_m04_p60: __m128i = pair_set_epi16(-*cospi.offset(4), *cospi.offset(60));
-    let cospi_p60_p04: __m128i = pair_set_epi16(*cospi.offset(60), *cospi.offset(4));
-    let cospi_m60_m04: __m128i = pair_set_epi16(-*cospi.offset(60), -*cospi.offset(4));
-    let cospi_m36_p28: __m128i = pair_set_epi16(-*cospi.offset(36), *cospi.offset(28));
-    let cospi_p28_p36: __m128i = pair_set_epi16(*cospi.offset(28), *cospi.offset(36));
-    let cospi_m28_m36: __m128i = pair_set_epi16(-*cospi.offset(28), -*cospi.offset(36));
-    let cospi_m20_p44: __m128i = pair_set_epi16(-*cospi.offset(20), *cospi.offset(44));
-    let cospi_p44_p20: __m128i = pair_set_epi16(*cospi.offset(44), *cospi.offset(20));
-    let cospi_m44_m20: __m128i = pair_set_epi16(-*cospi.offset(44), -*cospi.offset(20));
-    let cospi_m52_p12: __m128i = pair_set_epi16(-*cospi.offset(52), *cospi.offset(12));
-    let cospi_p12_p52: __m128i = pair_set_epi16(*cospi.offset(12), *cospi.offset(52));
-    let cospi_m12_m52: __m128i = pair_set_epi16(-*cospi.offset(12), -*cospi.offset(52));
+    let cospi_m04_p60: __m128i = pair_set_epi16(-cospi[4], cospi[60]);
+    let cospi_p60_p04: __m128i = pair_set_epi16(cospi[60], cospi[4]);
+    let cospi_m60_m04: __m128i = pair_set_epi16(-cospi[60], -cospi[4]);
+    let cospi_m36_p28: __m128i = pair_set_epi16(-cospi[36], cospi[28]);
+    let cospi_p28_p36: __m128i = pair_set_epi16(cospi[28], cospi[36]);
+    let cospi_m28_m36: __m128i = pair_set_epi16(-cospi[28], -cospi[36]);
+    let cospi_m20_p44: __m128i = pair_set_epi16(-cospi[20], cospi[44]);
+    let cospi_p44_p20: __m128i = pair_set_epi16(cospi[44], cospi[20]);
+    let cospi_m44_m20: __m128i = pair_set_epi16(-cospi[44], -cospi[20]);
+    let cospi_m52_p12: __m128i = pair_set_epi16(-cospi[52], cospi[12]);
+    let cospi_p12_p52: __m128i = pair_set_epi16(cospi[12], cospi[52]);
+    let cospi_m12_m52: __m128i = pair_set_epi16(-cospi[12], -cospi[52]);
     btf_16_sse2!(
         cospi_m04_p60,
         cospi_p60_p04,
-        *x.offset(33),
-        *x.offset(62),
-        *x.offset(33),
-        *x.offset(62),
+        x[33],
+        x[62],
+        x[33],
+        x[62],
         __rounding,
         cos_bit
     );
     btf_16_sse2!(
         cospi_m60_m04,
         cospi_m04_p60,
-        *x.offset(34),
-        *x.offset(61),
-        *x.offset(34),
-        *x.offset(61),
+        x[34],
+        x[61],
+        x[34],
+        x[61],
         __rounding,
         cos_bit
     );
     btf_16_sse2!(
         cospi_m36_p28,
         cospi_p28_p36,
-        *x.offset(37),
-        *x.offset(58),
-        *x.offset(37),
-        *x.offset(58),
+        x[37],
+        x[58],
+        x[37],
+        x[58],
         __rounding,
         cos_bit
     );
     btf_16_sse2!(
         cospi_m28_m36,
         cospi_m36_p28,
-        *x.offset(38),
-        *x.offset(57),
-        *x.offset(38),
-        *x.offset(57),
+        x[38],
+        x[57],
+        x[38],
+        x[57],
         __rounding,
         cos_bit
     );
     btf_16_sse2!(
         cospi_m20_p44,
         cospi_p44_p20,
-        *x.offset(41),
-        *x.offset(54),
-        *x.offset(41),
-        *x.offset(54),
+        x[41],
+        x[54],
+        x[41],
+        x[54],
         __rounding,
         cos_bit
     );
     btf_16_sse2!(
         cospi_m44_m20,
         cospi_m20_p44,
-        *x.offset(42),
-        *x.offset(53),
-        *x.offset(42),
-        *x.offset(53),
+        x[42],
+        x[53],
+        x[42],
+        x[53],
         __rounding,
         cos_bit
     );
     btf_16_sse2!(
         cospi_m52_p12,
         cospi_p12_p52,
-        *x.offset(45),
-        *x.offset(50),
-        *x.offset(45),
-        *x.offset(50),
+        x[45],
+        x[50],
+        x[45],
+        x[50],
         __rounding,
         cos_bit
     );
     btf_16_sse2!(
         cospi_m12_m52,
         cospi_m52_p12,
-        *x.offset(46),
-        *x.offset(49),
-        *x.offset(46),
-        *x.offset(49),
+        x[46],
+        x[49],
+        x[46],
+        x[49],
         __rounding,
         cos_bit
     );
@@ -1986,167 +2085,167 @@ unsafe fn idct64_stage4_high32_sse2(
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-unsafe fn idct64_stage5_high48_sse2(
-    x: *mut __m128i,
-    cospi: *const i32,
+fn idct64_stage5_high48_sse2_core(
+    x: &mut [__m128i; 64],
+    cospi: &[i32; 64],
     __rounding: __m128i,
     cos_bit: i8,
 ) {
-    let cospi_m08_p56: __m128i = pair_set_epi16(-*cospi.offset(8), *cospi.offset(56));
-    let cospi_p56_p08: __m128i = pair_set_epi16(*cospi.offset(56), *cospi.offset(8));
-    let cospi_m56_m08: __m128i = pair_set_epi16(-*cospi.offset(56), -*cospi.offset(8));
-    let cospi_m40_p24: __m128i = pair_set_epi16(-*cospi.offset(40), *cospi.offset(24));
-    let cospi_p24_p40: __m128i = pair_set_epi16(*cospi.offset(24), *cospi.offset(40));
-    let cospi_m24_m40: __m128i = pair_set_epi16(-*cospi.offset(24), -*cospi.offset(40));
+    let cospi_m08_p56: __m128i = pair_set_epi16(-cospi[8], cospi[56]);
+    let cospi_p56_p08: __m128i = pair_set_epi16(cospi[56], cospi[8]);
+    let cospi_m56_m08: __m128i = pair_set_epi16(-cospi[56], -cospi[8]);
+    let cospi_m40_p24: __m128i = pair_set_epi16(-cospi[40], cospi[24]);
+    let cospi_p24_p40: __m128i = pair_set_epi16(cospi[24], cospi[40]);
+    let cospi_m24_m40: __m128i = pair_set_epi16(-cospi[24], -cospi[40]);
     btf_16_sse2!(
         cospi_m08_p56,
         cospi_p56_p08,
-        *x.offset(17),
-        *x.offset(30),
-        *x.offset(17),
-        *x.offset(30),
+        x[17],
+        x[30],
+        x[17],
+        x[30],
         __rounding,
         cos_bit
     );
     btf_16_sse2!(
         cospi_m56_m08,
         cospi_m08_p56,
-        *x.offset(18),
-        *x.offset(29),
-        *x.offset(18),
-        *x.offset(29),
+        x[18],
+        x[29],
+        x[18],
+        x[29],
         __rounding,
         cos_bit
     );
     btf_16_sse2!(
         cospi_m40_p24,
         cospi_p24_p40,
-        *x.offset(21),
-        *x.offset(26),
-        *x.offset(21),
-        *x.offset(26),
+        x[21],
+        x[26],
+        x[21],
+        x[26],
         __rounding,
         cos_bit
     );
     btf_16_sse2!(
         cospi_m24_m40,
         cospi_m40_p24,
-        *x.offset(22),
-        *x.offset(25),
-        *x.offset(22),
-        *x.offset(25),
+        x[22],
+        x[25],
+        x[22],
+        x[25],
         __rounding,
         cos_bit
     );
-    btf_16_adds_subs_sse2!(*x.offset(32), *x.offset(35));
-    btf_16_adds_subs_sse2!(*x.offset(33), *x.offset(34));
-    btf_16_subs_adds_sse2!(*x.offset(39), *x.offset(36));
-    btf_16_subs_adds_sse2!(*x.offset(38), *x.offset(37));
-    btf_16_adds_subs_sse2!(*x.offset(40), *x.offset(43));
-    btf_16_adds_subs_sse2!(*x.offset(41), *x.offset(42));
-    btf_16_subs_adds_sse2!(*x.offset(47), *x.offset(44));
-    btf_16_subs_adds_sse2!(*x.offset(46), *x.offset(45));
-    btf_16_adds_subs_sse2!(*x.offset(48), *x.offset(51));
-    btf_16_adds_subs_sse2!(*x.offset(49), *x.offset(50));
-    btf_16_subs_adds_sse2!(*x.offset(55), *x.offset(52));
-    btf_16_subs_adds_sse2!(*x.offset(54), *x.offset(53));
-    btf_16_adds_subs_sse2!(*x.offset(56), *x.offset(59));
-    btf_16_adds_subs_sse2!(*x.offset(57), *x.offset(58));
-    btf_16_subs_adds_sse2!(*x.offset(63), *x.offset(60));
-    btf_16_subs_adds_sse2!(*x.offset(62), *x.offset(61));
+    btf_16_adds_subs_sse2!(x[32], x[35]);
+    btf_16_adds_subs_sse2!(x[33], x[34]);
+    btf_16_subs_adds_sse2!(x[39], x[36]);
+    btf_16_subs_adds_sse2!(x[38], x[37]);
+    btf_16_adds_subs_sse2!(x[40], x[43]);
+    btf_16_adds_subs_sse2!(x[41], x[42]);
+    btf_16_subs_adds_sse2!(x[47], x[44]);
+    btf_16_subs_adds_sse2!(x[46], x[45]);
+    btf_16_adds_subs_sse2!(x[48], x[51]);
+    btf_16_adds_subs_sse2!(x[49], x[50]);
+    btf_16_subs_adds_sse2!(x[55], x[52]);
+    btf_16_subs_adds_sse2!(x[54], x[53]);
+    btf_16_adds_subs_sse2!(x[56], x[59]);
+    btf_16_adds_subs_sse2!(x[57], x[58]);
+    btf_16_subs_adds_sse2!(x[63], x[60]);
+    btf_16_subs_adds_sse2!(x[62], x[61]);
 }
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-unsafe fn idct64_stage6_high32_sse2(
-    x: *mut __m128i,
-    cospi: *const i32,
+fn idct64_stage6_high32_sse2_core(
+    x: &mut [__m128i; 62],
+    cospi: &[i32; 64],
     __rounding: __m128i,
     cos_bit: i8,
 ) {
-    let cospi_m08_p56: __m128i = pair_set_epi16(-*cospi.offset(8), *cospi.offset(56));
-    let cospi_p56_p08: __m128i = pair_set_epi16(*cospi.offset(56), *cospi.offset(8));
-    let cospi_m56_m08: __m128i = pair_set_epi16(-*cospi.offset(56), -*cospi.offset(8));
-    let cospi_m40_p24: __m128i = pair_set_epi16(-*cospi.offset(40), *cospi.offset(24));
-    let cospi_p24_p40: __m128i = pair_set_epi16(*cospi.offset(24), *cospi.offset(40));
-    let cospi_m24_m40: __m128i = pair_set_epi16(-*cospi.offset(24), -*cospi.offset(40));
+    let cospi_m08_p56: __m128i = pair_set_epi16(-cospi[8], cospi[56]);
+    let cospi_p56_p08: __m128i = pair_set_epi16(cospi[56], cospi[8]);
+    let cospi_m56_m08: __m128i = pair_set_epi16(-cospi[56], -cospi[8]);
+    let cospi_m40_p24: __m128i = pair_set_epi16(-cospi[40], cospi[24]);
+    let cospi_p24_p40: __m128i = pair_set_epi16(cospi[24], cospi[40]);
+    let cospi_m24_m40: __m128i = pair_set_epi16(-cospi[24], -cospi[40]);
     btf_16_sse2!(
         cospi_m08_p56,
         cospi_p56_p08,
-        *x.offset(34),
-        *x.offset(61),
-        *x.offset(34),
-        *x.offset(61),
+        x[34],
+        x[61],
+        x[34],
+        x[61],
         __rounding,
         cos_bit
     );
     btf_16_sse2!(
         cospi_m08_p56,
         cospi_p56_p08,
-        *x.offset(35),
-        *x.offset(60),
-        *x.offset(35),
-        *x.offset(60),
+        x[35],
+        x[60],
+        x[35],
+        x[60],
         __rounding,
         cos_bit
     );
     btf_16_sse2!(
         cospi_m56_m08,
         cospi_m08_p56,
-        *x.offset(36),
-        *x.offset(59),
-        *x.offset(36),
-        *x.offset(59),
+        x[36],
+        x[59],
+        x[36],
+        x[59],
         __rounding,
         cos_bit
     );
     btf_16_sse2!(
         cospi_m56_m08,
         cospi_m08_p56,
-        *x.offset(37),
-        *x.offset(58),
-        *x.offset(37),
-        *x.offset(58),
+        x[37],
+        x[58],
+        x[37],
+        x[58],
         __rounding,
         cos_bit
     );
     btf_16_sse2!(
         cospi_m40_p24,
         cospi_p24_p40,
-        *x.offset(42),
-        *x.offset(53),
-        *x.offset(42),
-        *x.offset(53),
+        x[42],
+        x[53],
+        x[42],
+        x[53],
         __rounding,
         cos_bit
     );
     btf_16_sse2!(
         cospi_m40_p24,
         cospi_p24_p40,
-        *x.offset(43),
-        *x.offset(52),
-        *x.offset(43),
-        *x.offset(52),
+        x[43],
+        x[52],
+        x[43],
+        x[52],
         __rounding,
         cos_bit
     );
     btf_16_sse2!(
         cospi_m24_m40,
         cospi_m40_p24,
-        *x.offset(44),
-        *x.offset(51),
-        *x.offset(44),
-        *x.offset(51),
+        x[44],
+        x[51],
+        x[44],
+        x[51],
         __rounding,
         cos_bit
     );
     btf_16_sse2!(
         cospi_m24_m40,
         cospi_m40_p24,
-        *x.offset(45),
-        *x.offset(50),
-        *x.offset(45),
-        *x.offset(50),
+        x[45],
+        x[50],
+        x[45],
+        x[50],
         __rounding,
         cos_bit
     );
@@ -2154,188 +2253,188 @@ unsafe fn idct64_stage6_high32_sse2(
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-unsafe fn idct64_stage6_high48_sse2(
-    x: *mut __m128i,
-    cospi: *const i32,
+fn idct64_stage6_high48_sse2_core(
+    x: &mut [__m128i; 62],
+    cospi: &[i32; 64],
     __rounding: __m128i,
     cos_bit: i8,
 ) {
-    btf_16_adds_subs_sse2!(*x.offset(16), *x.offset(19));
-    btf_16_adds_subs_sse2!(*x.offset(17), *x.offset(18));
-    btf_16_subs_adds_sse2!(*x.offset(23), *x.offset(20));
-    btf_16_subs_adds_sse2!(*x.offset(22), *x.offset(21));
-    btf_16_adds_subs_sse2!(*x.offset(24), *x.offset(27));
-    btf_16_adds_subs_sse2!(*x.offset(25), *x.offset(26));
-    btf_16_subs_adds_sse2!(*x.offset(31), *x.offset(28));
-    btf_16_subs_adds_sse2!(*x.offset(30), *x.offset(29));
-    idct64_stage6_high32_sse2(x, cospi, __rounding, cos_bit);
+    btf_16_adds_subs_sse2!(x[16], x[19]);
+    btf_16_adds_subs_sse2!(x[17], x[18]);
+    btf_16_subs_adds_sse2!(x[23], x[20]);
+    btf_16_subs_adds_sse2!(x[22], x[21]);
+    btf_16_adds_subs_sse2!(x[24], x[27]);
+    btf_16_adds_subs_sse2!(x[25], x[26]);
+    btf_16_subs_adds_sse2!(x[31], x[28]);
+    btf_16_subs_adds_sse2!(x[30], x[29]);
+    idct64_stage6_high32_sse2_core(x, cospi, __rounding, cos_bit);
 }
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-unsafe fn idct64_stage7_high48_sse2(
-    x: *mut __m128i,
-    cospi: *const i32,
+fn idct64_stage7_high48_sse2_core(
+    x: &mut [__m128i; 64],
+    cospi: &[i32; 64],
     __rounding: __m128i,
     cos_bit: i8,
 ) {
-    let cospi_m16_p48: __m128i = pair_set_epi16(-*cospi.offset(16), *cospi.offset(48));
-    let cospi_p48_p16: __m128i = pair_set_epi16(*cospi.offset(48), *cospi.offset(16));
-    let cospi_m48_m16: __m128i = pair_set_epi16(-*cospi.offset(48), -*cospi.offset(16));
+    let cospi_m16_p48: __m128i = pair_set_epi16(-cospi[16], cospi[48]);
+    let cospi_p48_p16: __m128i = pair_set_epi16(cospi[48], cospi[16]);
+    let cospi_m48_m16: __m128i = pair_set_epi16(-cospi[48], -cospi[16]);
     btf_16_sse2!(
         cospi_m16_p48,
         cospi_p48_p16,
-        *x.offset(18),
-        *x.offset(29),
-        *x.offset(18),
-        *x.offset(29),
+        x[18],
+        x[29],
+        x[18],
+        x[29],
         __rounding,
         cos_bit
     );
     btf_16_sse2!(
         cospi_m16_p48,
         cospi_p48_p16,
-        *x.offset(19),
-        *x.offset(28),
-        *x.offset(19),
-        *x.offset(28),
+        x[19],
+        x[28],
+        x[19],
+        x[28],
         __rounding,
         cos_bit
     );
     btf_16_sse2!(
         cospi_m48_m16,
         cospi_m16_p48,
-        *x.offset(20),
-        *x.offset(27),
-        *x.offset(20),
-        *x.offset(27),
+        x[20],
+        x[27],
+        x[20],
+        x[27],
         __rounding,
         cos_bit
     );
     btf_16_sse2!(
         cospi_m48_m16,
         cospi_m16_p48,
-        *x.offset(21),
-        *x.offset(26),
-        *x.offset(21),
-        *x.offset(26),
+        x[21],
+        x[26],
+        x[21],
+        x[26],
         __rounding,
         cos_bit
     );
-    btf_16_adds_subs_sse2!(*x.offset(32), *x.offset(39));
-    btf_16_adds_subs_sse2!(*x.offset(33), *x.offset(38));
-    btf_16_adds_subs_sse2!(*x.offset(34), *x.offset(37));
-    btf_16_adds_subs_sse2!(*x.offset(35), *x.offset(36));
-    btf_16_subs_adds_sse2!(*x.offset(47), *x.offset(40));
-    btf_16_subs_adds_sse2!(*x.offset(46), *x.offset(41));
-    btf_16_subs_adds_sse2!(*x.offset(45), *x.offset(42));
-    btf_16_subs_adds_sse2!(*x.offset(44), *x.offset(43));
-    btf_16_adds_subs_sse2!(*x.offset(48), *x.offset(55));
-    btf_16_adds_subs_sse2!(*x.offset(49), *x.offset(54));
-    btf_16_adds_subs_sse2!(*x.offset(50), *x.offset(53));
-    btf_16_adds_subs_sse2!(*x.offset(51), *x.offset(52));
-    btf_16_subs_adds_sse2!(*x.offset(63), *x.offset(56));
-    btf_16_subs_adds_sse2!(*x.offset(62), *x.offset(57));
-    btf_16_subs_adds_sse2!(*x.offset(61), *x.offset(58));
-    btf_16_subs_adds_sse2!(*x.offset(60), *x.offset(59));
+    btf_16_adds_subs_sse2!(x[32], x[39]);
+    btf_16_adds_subs_sse2!(x[33], x[38]);
+    btf_16_adds_subs_sse2!(x[34], x[37]);
+    btf_16_adds_subs_sse2!(x[35], x[36]);
+    btf_16_subs_adds_sse2!(x[47], x[40]);
+    btf_16_subs_adds_sse2!(x[46], x[41]);
+    btf_16_subs_adds_sse2!(x[45], x[42]);
+    btf_16_subs_adds_sse2!(x[44], x[43]);
+    btf_16_adds_subs_sse2!(x[48], x[55]);
+    btf_16_adds_subs_sse2!(x[49], x[54]);
+    btf_16_adds_subs_sse2!(x[50], x[53]);
+    btf_16_adds_subs_sse2!(x[51], x[52]);
+    btf_16_subs_adds_sse2!(x[63], x[56]);
+    btf_16_subs_adds_sse2!(x[62], x[57]);
+    btf_16_subs_adds_sse2!(x[61], x[58]);
+    btf_16_subs_adds_sse2!(x[60], x[59]);
 }
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-unsafe fn idct64_stage8_high48_sse2(
-    x: *mut __m128i,
-    cospi: *const i32,
+fn idct64_stage8_high48_sse2_core(
+    x: &mut [__m128i; 60],
+    cospi: &[i32; 64],
     __rounding: __m128i,
     cos_bit: i8,
 ) {
-    let cospi_m16_p48: __m128i = pair_set_epi16(-*cospi.offset(16), *cospi.offset(48));
-    let cospi_p48_p16: __m128i = pair_set_epi16(*cospi.offset(48), *cospi.offset(16));
-    let cospi_m48_m16: __m128i = pair_set_epi16(-*cospi.offset(48), -*cospi.offset(16));
-    btf_16_adds_subs_sse2!(*x.offset(16), *x.offset(23));
-    btf_16_adds_subs_sse2!(*x.offset(17), *x.offset(22));
-    btf_16_adds_subs_sse2!(*x.offset(18), *x.offset(21));
-    btf_16_adds_subs_sse2!(*x.offset(19), *x.offset(20));
-    btf_16_subs_adds_sse2!(*x.offset(31), *x.offset(24));
-    btf_16_subs_adds_sse2!(*x.offset(30), *x.offset(25));
-    btf_16_subs_adds_sse2!(*x.offset(29), *x.offset(26));
-    btf_16_subs_adds_sse2!(*x.offset(28), *x.offset(27));
+    let cospi_m16_p48: __m128i = pair_set_epi16(-cospi[16], cospi[48]);
+    let cospi_p48_p16: __m128i = pair_set_epi16(cospi[48], cospi[16]);
+    let cospi_m48_m16: __m128i = pair_set_epi16(-cospi[48], -cospi[16]);
+    btf_16_adds_subs_sse2!(x[16], x[23]);
+    btf_16_adds_subs_sse2!(x[17], x[22]);
+    btf_16_adds_subs_sse2!(x[18], x[21]);
+    btf_16_adds_subs_sse2!(x[19], x[20]);
+    btf_16_subs_adds_sse2!(x[31], x[24]);
+    btf_16_subs_adds_sse2!(x[30], x[25]);
+    btf_16_subs_adds_sse2!(x[29], x[26]);
+    btf_16_subs_adds_sse2!(x[28], x[27]);
     btf_16_sse2!(
         cospi_m16_p48,
         cospi_p48_p16,
-        *x.offset(36),
-        *x.offset(59),
-        *x.offset(36),
-        *x.offset(59),
-        __rounding,
-        cos_bit
-    );
-    btf_16_sse2!(
-        cospi_m16_p48,
-        cospi_p48_p16,
-        *x.offset(37),
-        *x.offset(58),
-        *x.offset(37),
-        *x.offset(58),
+        x[36],
+        x[59],
+        x[36],
+        x[59],
         __rounding,
         cos_bit
     );
     btf_16_sse2!(
         cospi_m16_p48,
         cospi_p48_p16,
-        *x.offset(38),
-        *x.offset(57),
-        *x.offset(38),
-        *x.offset(57),
+        x[37],
+        x[58],
+        x[37],
+        x[58],
         __rounding,
         cos_bit
     );
     btf_16_sse2!(
         cospi_m16_p48,
         cospi_p48_p16,
-        *x.offset(39),
-        *x.offset(56),
-        *x.offset(39),
-        *x.offset(56),
+        x[38],
+        x[57],
+        x[38],
+        x[57],
+        __rounding,
+        cos_bit
+    );
+    btf_16_sse2!(
+        cospi_m16_p48,
+        cospi_p48_p16,
+        x[39],
+        x[56],
+        x[39],
+        x[56],
         __rounding,
         cos_bit
     );
     btf_16_sse2!(
         cospi_m48_m16,
         cospi_m16_p48,
-        *x.offset(40),
-        *x.offset(55),
-        *x.offset(40),
-        *x.offset(55),
+        x[40],
+        x[55],
+        x[40],
+        x[55],
         __rounding,
         cos_bit
     );
     btf_16_sse2!(
         cospi_m48_m16,
         cospi_m16_p48,
-        *x.offset(41),
-        *x.offset(54),
-        *x.offset(41),
-        *x.offset(54),
+        x[41],
+        x[54],
+        x[41],
+        x[54],
         __rounding,
         cos_bit
     );
     btf_16_sse2!(
         cospi_m48_m16,
         cospi_m16_p48,
-        *x.offset(42),
-        *x.offset(53),
-        *x.offset(42),
-        *x.offset(53),
+        x[42],
+        x[53],
+        x[42],
+        x[53],
         __rounding,
         cos_bit
     );
     btf_16_sse2!(
         cospi_m48_m16,
         cospi_m16_p48,
-        *x.offset(43),
-        *x.offset(52),
-        *x.offset(43),
-        *x.offset(52),
+        x[43],
+        x[52],
+        x[43],
+        x[52],
         __rounding,
         cos_bit
     );
@@ -2343,178 +2442,183 @@ unsafe fn idct64_stage8_high48_sse2(
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-unsafe fn idct64_stage9_sse2(x: *mut __m128i, cospi: *const i32, __rounding: __m128i, cos_bit: i8) {
-    let cospi_m32_p32: __m128i = pair_set_epi16(-*cospi.offset(32), *cospi.offset(32));
-    let cospi_p32_p32: __m128i = pair_set_epi16(*cospi.offset(32), *cospi.offset(32));
-    btf_16_adds_subs_sse2!(*x, *x.offset(15));
-    btf_16_adds_subs_sse2!(*x.offset(1), *x.offset(14));
-    btf_16_adds_subs_sse2!(*x.offset(2), *x.offset(13));
-    btf_16_adds_subs_sse2!(*x.offset(3), *x.offset(12));
-    btf_16_adds_subs_sse2!(*x.offset(4), *x.offset(11));
-    btf_16_adds_subs_sse2!(*x.offset(5), *x.offset(10));
-    btf_16_adds_subs_sse2!(*x.offset(6), *x.offset(9));
-    btf_16_adds_subs_sse2!(*x.offset(7), *x.offset(8));
-    btf_16_sse2!(
-        cospi_m32_p32,
-        cospi_p32_p32,
-        *x.offset(20),
-        *x.offset(27),
-        *x.offset(20),
-        *x.offset(27),
-        __rounding,
-        cos_bit
-    );
-    btf_16_sse2!(
-        cospi_m32_p32,
-        cospi_p32_p32,
-        *x.offset(21),
-        *x.offset(26),
-        *x.offset(21),
-        *x.offset(26),
-        __rounding,
-        cos_bit
-    );
-    btf_16_sse2!(
-        cospi_m32_p32,
-        cospi_p32_p32,
-        *x.offset(22),
-        *x.offset(25),
-        *x.offset(22),
-        *x.offset(25),
-        __rounding,
-        cos_bit
-    );
-    btf_16_sse2!(
-        cospi_m32_p32,
-        cospi_p32_p32,
-        *x.offset(23),
-        *x.offset(24),
-        *x.offset(23),
-        *x.offset(24),
-        __rounding,
-        cos_bit
-    );
-    btf_16_adds_subs_sse2!(*x.offset(32), *x.offset(47));
-    btf_16_adds_subs_sse2!(*x.offset(33), *x.offset(46));
-    btf_16_adds_subs_sse2!(*x.offset(34), *x.offset(45));
-    btf_16_adds_subs_sse2!(*x.offset(35), *x.offset(44));
-    btf_16_adds_subs_sse2!(*x.offset(36), *x.offset(43));
-    btf_16_adds_subs_sse2!(*x.offset(37), *x.offset(42));
-    btf_16_adds_subs_sse2!(*x.offset(38), *x.offset(41));
-    btf_16_adds_subs_sse2!(*x.offset(39), *x.offset(40));
-    btf_16_subs_adds_sse2!(*x.offset(63), *x.offset(48));
-    btf_16_subs_adds_sse2!(*x.offset(62), *x.offset(49));
-    btf_16_subs_adds_sse2!(*x.offset(61), *x.offset(50));
-    btf_16_subs_adds_sse2!(*x.offset(60), *x.offset(51));
-    btf_16_subs_adds_sse2!(*x.offset(59), *x.offset(52));
-    btf_16_subs_adds_sse2!(*x.offset(58), *x.offset(53));
-    btf_16_subs_adds_sse2!(*x.offset(57), *x.offset(54));
-    btf_16_subs_adds_sse2!(*x.offset(56), *x.offset(55));
-}
-
-#[inline]
-#[target_feature(enable = "ssse3")]
-unsafe fn idct64_stage10_sse2(
-    x: *mut __m128i,
-    cospi: *const i32,
+fn idct64_stage9_sse2_core(
+    x: &mut [__m128i; 64],
+    cospi: &[i32; 64],
     __rounding: __m128i,
     cos_bit: i8,
 ) {
-    let cospi_m32_p32: __m128i = pair_set_epi16(-*cospi.offset(32), *cospi.offset(32));
-    let cospi_p32_p32: __m128i = pair_set_epi16(*cospi.offset(32), *cospi.offset(32));
-    btf_16_adds_subs_sse2!(*x, *x.offset(31));
-    btf_16_adds_subs_sse2!(*x.offset(1), *x.offset(30));
-    btf_16_adds_subs_sse2!(*x.offset(2), *x.offset(29));
-    btf_16_adds_subs_sse2!(*x.offset(3), *x.offset(28));
-    btf_16_adds_subs_sse2!(*x.offset(4), *x.offset(27));
-    btf_16_adds_subs_sse2!(*x.offset(5), *x.offset(26));
-    btf_16_adds_subs_sse2!(*x.offset(6), *x.offset(25));
-    btf_16_adds_subs_sse2!(*x.offset(7), *x.offset(24));
-    btf_16_adds_subs_sse2!(*x.offset(8), *x.offset(23));
-    btf_16_adds_subs_sse2!(*x.offset(9), *x.offset(22));
-    btf_16_adds_subs_sse2!(*x.offset(10), *x.offset(21));
-    btf_16_adds_subs_sse2!(*x.offset(11), *x.offset(20));
-    btf_16_adds_subs_sse2!(*x.offset(12), *x.offset(19));
-    btf_16_adds_subs_sse2!(*x.offset(13), *x.offset(18));
-    btf_16_adds_subs_sse2!(*x.offset(14), *x.offset(17));
-    btf_16_adds_subs_sse2!(*x.offset(15), *x.offset(16));
+    let cospi_m32_p32: __m128i = pair_set_epi16(-cospi[32], cospi[32]);
+    let cospi_p32_p32: __m128i = pair_set_epi16(cospi[32], cospi[32]);
+    btf_16_adds_subs_sse2!(x[0], x[15]);
+    btf_16_adds_subs_sse2!(x[1], x[14]);
+    btf_16_adds_subs_sse2!(x[2], x[13]);
+    btf_16_adds_subs_sse2!(x[3], x[12]);
+    btf_16_adds_subs_sse2!(x[4], x[11]);
+    btf_16_adds_subs_sse2!(x[5], x[10]);
+    btf_16_adds_subs_sse2!(x[6], x[9]);
+    btf_16_adds_subs_sse2!(x[7], x[8]);
     btf_16_sse2!(
         cospi_m32_p32,
         cospi_p32_p32,
-        *x.offset(40),
-        *x.offset(55),
-        *x.offset(40),
-        *x.offset(55),
+        x[20],
+        x[27],
+        x[20],
+        x[27],
         __rounding,
         cos_bit
     );
     btf_16_sse2!(
         cospi_m32_p32,
         cospi_p32_p32,
-        *x.offset(41),
-        *x.offset(54),
-        *x.offset(41),
-        *x.offset(54),
+        x[21],
+        x[26],
+        x[21],
+        x[26],
         __rounding,
         cos_bit
     );
     btf_16_sse2!(
         cospi_m32_p32,
         cospi_p32_p32,
-        *x.offset(42),
-        *x.offset(53),
-        *x.offset(42),
-        *x.offset(53),
+        x[22],
+        x[25],
+        x[22],
+        x[25],
         __rounding,
         cos_bit
     );
     btf_16_sse2!(
         cospi_m32_p32,
         cospi_p32_p32,
-        *x.offset(43),
-        *x.offset(52),
-        *x.offset(43),
-        *x.offset(52),
+        x[23],
+        x[24],
+        x[23],
+        x[24],
+        __rounding,
+        cos_bit
+    );
+    btf_16_adds_subs_sse2!(x[32], x[47]);
+    btf_16_adds_subs_sse2!(x[33], x[46]);
+    btf_16_adds_subs_sse2!(x[34], x[45]);
+    btf_16_adds_subs_sse2!(x[35], x[44]);
+    btf_16_adds_subs_sse2!(x[36], x[43]);
+    btf_16_adds_subs_sse2!(x[37], x[42]);
+    btf_16_adds_subs_sse2!(x[38], x[41]);
+    btf_16_adds_subs_sse2!(x[39], x[40]);
+    btf_16_subs_adds_sse2!(x[63], x[48]);
+    btf_16_subs_adds_sse2!(x[62], x[49]);
+    btf_16_subs_adds_sse2!(x[61], x[50]);
+    btf_16_subs_adds_sse2!(x[60], x[51]);
+    btf_16_subs_adds_sse2!(x[59], x[52]);
+    btf_16_subs_adds_sse2!(x[58], x[53]);
+    btf_16_subs_adds_sse2!(x[57], x[54]);
+    btf_16_subs_adds_sse2!(x[56], x[55]);
+}
+
+#[inline]
+#[target_feature(enable = "ssse3")]
+fn idct64_stage10_sse2_core(
+    x: &mut [__m128i; 56],
+    cospi: &[i32; 64],
+    __rounding: __m128i,
+    cos_bit: i8,
+) {
+    let cospi_m32_p32: __m128i = pair_set_epi16(-cospi[32], cospi[32]);
+    let cospi_p32_p32: __m128i = pair_set_epi16(cospi[32], cospi[32]);
+    btf_16_adds_subs_sse2!(x[0], x[31]);
+    btf_16_adds_subs_sse2!(x[1], x[30]);
+    btf_16_adds_subs_sse2!(x[2], x[29]);
+    btf_16_adds_subs_sse2!(x[3], x[28]);
+    btf_16_adds_subs_sse2!(x[4], x[27]);
+    btf_16_adds_subs_sse2!(x[5], x[26]);
+    btf_16_adds_subs_sse2!(x[6], x[25]);
+    btf_16_adds_subs_sse2!(x[7], x[24]);
+    btf_16_adds_subs_sse2!(x[8], x[23]);
+    btf_16_adds_subs_sse2!(x[9], x[22]);
+    btf_16_adds_subs_sse2!(x[10], x[21]);
+    btf_16_adds_subs_sse2!(x[11], x[20]);
+    btf_16_adds_subs_sse2!(x[12], x[19]);
+    btf_16_adds_subs_sse2!(x[13], x[18]);
+    btf_16_adds_subs_sse2!(x[14], x[17]);
+    btf_16_adds_subs_sse2!(x[15], x[16]);
+    btf_16_sse2!(
+        cospi_m32_p32,
+        cospi_p32_p32,
+        x[40],
+        x[55],
+        x[40],
+        x[55],
         __rounding,
         cos_bit
     );
     btf_16_sse2!(
         cospi_m32_p32,
         cospi_p32_p32,
-        *x.offset(44),
-        *x.offset(51),
-        *x.offset(44),
-        *x.offset(51),
+        x[41],
+        x[54],
+        x[41],
+        x[54],
         __rounding,
         cos_bit
     );
     btf_16_sse2!(
         cospi_m32_p32,
         cospi_p32_p32,
-        *x.offset(45),
-        *x.offset(50),
-        *x.offset(45),
-        *x.offset(50),
+        x[42],
+        x[53],
+        x[42],
+        x[53],
         __rounding,
         cos_bit
     );
     btf_16_sse2!(
         cospi_m32_p32,
         cospi_p32_p32,
-        *x.offset(46),
-        *x.offset(49),
-        *x.offset(46),
-        *x.offset(49),
+        x[43],
+        x[52],
+        x[43],
+        x[52],
         __rounding,
         cos_bit
     );
     btf_16_sse2!(
         cospi_m32_p32,
         cospi_p32_p32,
-        *x.offset(47),
-        *x.offset(48),
-        *x.offset(47),
-        *x.offset(48),
+        x[44],
+        x[51],
+        x[44],
+        x[51],
+        __rounding,
+        cos_bit
+    );
+    btf_16_sse2!(
+        cospi_m32_p32,
+        cospi_p32_p32,
+        x[45],
+        x[50],
+        x[45],
+        x[50],
+        __rounding,
+        cos_bit
+    );
+    btf_16_sse2!(
+        cospi_m32_p32,
+        cospi_p32_p32,
+        x[46],
+        x[49],
+        x[46],
+        x[49],
+        __rounding,
+        cos_bit
+    );
+    btf_16_sse2!(
+        cospi_m32_p32,
+        cospi_p32_p32,
+        x[47],
+        x[48],
+        x[47],
+        x[48],
         __rounding,
         cos_bit
     );
@@ -2522,320 +2626,173 @@ unsafe fn idct64_stage10_sse2(
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-unsafe fn idct64_stage11_sse2(output: *mut __m128i, x: *mut __m128i) {
-    btf_16_adds_subs_out_sse2!(*output, *output.offset(63), *x, *x.offset(63));
-    btf_16_adds_subs_out_sse2!(
-        *output.offset(1),
-        *output.offset(62),
-        *x.offset(1),
-        *x.offset(62)
-    );
-    btf_16_adds_subs_out_sse2!(
-        *output.offset(2),
-        *output.offset(61),
-        *x.offset(2),
-        *x.offset(61)
-    );
-    btf_16_adds_subs_out_sse2!(
-        *output.offset(3),
-        *output.offset(60),
-        *x.offset(3),
-        *x.offset(60)
-    );
-    btf_16_adds_subs_out_sse2!(
-        *output.offset(4),
-        *output.offset(59),
-        *x.offset(4),
-        *x.offset(59)
-    );
-    btf_16_adds_subs_out_sse2!(
-        *output.offset(5),
-        *output.offset(58),
-        *x.offset(5),
-        *x.offset(58)
-    );
-    btf_16_adds_subs_out_sse2!(
-        *output.offset(6),
-        *output.offset(57),
-        *x.offset(6),
-        *x.offset(57)
-    );
-    btf_16_adds_subs_out_sse2!(
-        *output.offset(7),
-        *output.offset(56),
-        *x.offset(7),
-        *x.offset(56)
-    );
-    btf_16_adds_subs_out_sse2!(
-        *output.offset(8),
-        *output.offset(55),
-        *x.offset(8),
-        *x.offset(55)
-    );
-    btf_16_adds_subs_out_sse2!(
-        *output.offset(9),
-        *output.offset(54),
-        *x.offset(9),
-        *x.offset(54)
-    );
-    btf_16_adds_subs_out_sse2!(
-        *output.offset(10),
-        *output.offset(53),
-        *x.offset(10),
-        *x.offset(53)
-    );
-    btf_16_adds_subs_out_sse2!(
-        *output.offset(11),
-        *output.offset(52),
-        *x.offset(11),
-        *x.offset(52)
-    );
-    btf_16_adds_subs_out_sse2!(
-        *output.offset(12),
-        *output.offset(51),
-        *x.offset(12),
-        *x.offset(51)
-    );
-    btf_16_adds_subs_out_sse2!(
-        *output.offset(13),
-        *output.offset(50),
-        *x.offset(13),
-        *x.offset(50)
-    );
-    btf_16_adds_subs_out_sse2!(
-        *output.offset(14),
-        *output.offset(49),
-        *x.offset(14),
-        *x.offset(49)
-    );
-    btf_16_adds_subs_out_sse2!(
-        *output.offset(15),
-        *output.offset(48),
-        *x.offset(15),
-        *x.offset(48)
-    );
-    btf_16_adds_subs_out_sse2!(
-        *output.offset(16),
-        *output.offset(47),
-        *x.offset(16),
-        *x.offset(47)
-    );
-    btf_16_adds_subs_out_sse2!(
-        *output.offset(17),
-        *output.offset(46),
-        *x.offset(17),
-        *x.offset(46)
-    );
-    btf_16_adds_subs_out_sse2!(
-        *output.offset(18),
-        *output.offset(45),
-        *x.offset(18),
-        *x.offset(45)
-    );
-    btf_16_adds_subs_out_sse2!(
-        *output.offset(19),
-        *output.offset(44),
-        *x.offset(19),
-        *x.offset(44)
-    );
-    btf_16_adds_subs_out_sse2!(
-        *output.offset(20),
-        *output.offset(43),
-        *x.offset(20),
-        *x.offset(43)
-    );
-    btf_16_adds_subs_out_sse2!(
-        *output.offset(21),
-        *output.offset(42),
-        *x.offset(21),
-        *x.offset(42)
-    );
-    btf_16_adds_subs_out_sse2!(
-        *output.offset(22),
-        *output.offset(41),
-        *x.offset(22),
-        *x.offset(41)
-    );
-    btf_16_adds_subs_out_sse2!(
-        *output.offset(23),
-        *output.offset(40),
-        *x.offset(23),
-        *x.offset(40)
-    );
-    btf_16_adds_subs_out_sse2!(
-        *output.offset(24),
-        *output.offset(39),
-        *x.offset(24),
-        *x.offset(39)
-    );
-    btf_16_adds_subs_out_sse2!(
-        *output.offset(25),
-        *output.offset(38),
-        *x.offset(25),
-        *x.offset(38)
-    );
-    btf_16_adds_subs_out_sse2!(
-        *output.offset(26),
-        *output.offset(37),
-        *x.offset(26),
-        *x.offset(37)
-    );
-    btf_16_adds_subs_out_sse2!(
-        *output.offset(27),
-        *output.offset(36),
-        *x.offset(27),
-        *x.offset(36)
-    );
-    btf_16_adds_subs_out_sse2!(
-        *output.offset(28),
-        *output.offset(35),
-        *x.offset(28),
-        *x.offset(35)
-    );
-    btf_16_adds_subs_out_sse2!(
-        *output.offset(29),
-        *output.offset(34),
-        *x.offset(29),
-        *x.offset(34)
-    );
-    btf_16_adds_subs_out_sse2!(
-        *output.offset(30),
-        *output.offset(33),
-        *x.offset(30),
-        *x.offset(33)
-    );
-    btf_16_adds_subs_out_sse2!(
-        *output.offset(31),
-        *output.offset(32),
-        *x.offset(31),
-        *x.offset(32)
-    );
+fn idct64_stage11_sse2_core(output: &mut [__m128i; 64], x: &[__m128i; 64]) {
+    btf_16_adds_subs_out_sse2!(output[0], output[63], x[0], x[63]);
+    btf_16_adds_subs_out_sse2!(output[1], output[62], x[1], x[62]);
+    btf_16_adds_subs_out_sse2!(output[2], output[61], x[2], x[61]);
+    btf_16_adds_subs_out_sse2!(output[3], output[60], x[3], x[60]);
+    btf_16_adds_subs_out_sse2!(output[4], output[59], x[4], x[59]);
+    btf_16_adds_subs_out_sse2!(output[5], output[58], x[5], x[58]);
+    btf_16_adds_subs_out_sse2!(output[6], output[57], x[6], x[57]);
+    btf_16_adds_subs_out_sse2!(output[7], output[56], x[7], x[56]);
+    btf_16_adds_subs_out_sse2!(output[8], output[55], x[8], x[55]);
+    btf_16_adds_subs_out_sse2!(output[9], output[54], x[9], x[54]);
+    btf_16_adds_subs_out_sse2!(output[10], output[53], x[10], x[53]);
+    btf_16_adds_subs_out_sse2!(output[11], output[52], x[11], x[52]);
+    btf_16_adds_subs_out_sse2!(output[12], output[51], x[12], x[51]);
+    btf_16_adds_subs_out_sse2!(output[13], output[50], x[13], x[50]);
+    btf_16_adds_subs_out_sse2!(output[14], output[49], x[14], x[49]);
+    btf_16_adds_subs_out_sse2!(output[15], output[48], x[15], x[48]);
+    btf_16_adds_subs_out_sse2!(output[16], output[47], x[16], x[47]);
+    btf_16_adds_subs_out_sse2!(output[17], output[46], x[17], x[46]);
+    btf_16_adds_subs_out_sse2!(output[18], output[45], x[18], x[45]);
+    btf_16_adds_subs_out_sse2!(output[19], output[44], x[19], x[44]);
+    btf_16_adds_subs_out_sse2!(output[20], output[43], x[20], x[43]);
+    btf_16_adds_subs_out_sse2!(output[21], output[42], x[21], x[42]);
+    btf_16_adds_subs_out_sse2!(output[22], output[41], x[22], x[41]);
+    btf_16_adds_subs_out_sse2!(output[23], output[40], x[23], x[40]);
+    btf_16_adds_subs_out_sse2!(output[24], output[39], x[24], x[39]);
+    btf_16_adds_subs_out_sse2!(output[25], output[38], x[25], x[38]);
+    btf_16_adds_subs_out_sse2!(output[26], output[37], x[26], x[37]);
+    btf_16_adds_subs_out_sse2!(output[27], output[36], x[27], x[36]);
+    btf_16_adds_subs_out_sse2!(output[28], output[35], x[28], x[35]);
+    btf_16_adds_subs_out_sse2!(output[29], output[34], x[29], x[34]);
+    btf_16_adds_subs_out_sse2!(output[30], output[33], x[30], x[33]);
+    btf_16_adds_subs_out_sse2!(output[31], output[32], x[31], x[32]);
 }
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-unsafe fn idct64_low1_ssse3(input: *const __m128i, output: *mut __m128i) {
-    let mut cospi: *const i32 = cospi_arr(INV_COS_BIT);
+fn idct64_low1_ssse3_core(input: &[__m128i; 1], output: &mut [__m128i; 64]) {
+    let cospi: &[i32; 64] = cospi_slice(INV_COS_BIT);
     // stage 1
-    let mut x: [__m128i; 32] = core::mem::zeroed();
-    x[0] = *input;
+    let mut x: [__m128i; 32] = [_mm_setzero_si128(); 32];
+    x[0] = input[0];
     // stage 2
     // stage 3
     // stage 4
     // stage 5
     // stage 6
-    btf_16_ssse3!(*cospi.offset(32), *cospi.offset(32), x[0], x[0], x[1]);
+    btf_16_ssse3!(cospi[32], cospi[32], x[0], x[0], x[1]);
     // stage 7
     // stage 8
     // stage 9
     // stage 10
     // stage 11
-    *output = x[0];
-    *output.offset(63) = x[0];
-    *output.offset(1) = x[1];
-    *output.offset(62) = x[1];
-    *output.offset(2) = x[1];
-    *output.offset(61) = x[1];
-    *output.offset(3) = x[0];
-    *output.offset(60) = x[0];
-    *output.offset(4) = x[0];
-    *output.offset(59) = x[0];
-    *output.offset(5) = x[1];
-    *output.offset(58) = x[1];
-    *output.offset(6) = x[1];
-    *output.offset(57) = x[1];
-    *output.offset(7) = x[0];
-    *output.offset(56) = x[0];
-    *output.offset(8) = x[0];
-    *output.offset(55) = x[0];
-    *output.offset(9) = x[1];
-    *output.offset(54) = x[1];
-    *output.offset(10) = x[1];
-    *output.offset(53) = x[1];
-    *output.offset(11) = x[0];
-    *output.offset(52) = x[0];
-    *output.offset(12) = x[0];
-    *output.offset(51) = x[0];
-    *output.offset(13) = x[1];
-    *output.offset(50) = x[1];
-    *output.offset(14) = x[1];
-    *output.offset(49) = x[1];
-    *output.offset(15) = x[0];
-    *output.offset(48) = x[0];
-    *output.offset(16) = x[0];
-    *output.offset(47) = x[0];
-    *output.offset(17) = x[1];
-    *output.offset(46) = x[1];
-    *output.offset(18) = x[1];
-    *output.offset(45) = x[1];
-    *output.offset(19) = x[0];
-    *output.offset(44) = x[0];
-    *output.offset(20) = x[0];
-    *output.offset(43) = x[0];
-    *output.offset(21) = x[1];
-    *output.offset(42) = x[1];
-    *output.offset(22) = x[1];
-    *output.offset(41) = x[1];
-    *output.offset(23) = x[0];
-    *output.offset(40) = x[0];
-    *output.offset(24) = x[0];
-    *output.offset(39) = x[0];
-    *output.offset(25) = x[1];
-    *output.offset(38) = x[1];
-    *output.offset(26) = x[1];
-    *output.offset(37) = x[1];
-    *output.offset(27) = x[0];
-    *output.offset(36) = x[0];
-    *output.offset(28) = x[0];
-    *output.offset(35) = x[0];
-    *output.offset(29) = x[1];
-    *output.offset(34) = x[1];
-    *output.offset(30) = x[1];
-    *output.offset(33) = x[1];
-    *output.offset(31) = x[0];
-    *output.offset(32) = x[0];
+    output[0] = x[0];
+    output[63] = x[0];
+    output[1] = x[1];
+    output[62] = x[1];
+    output[2] = x[1];
+    output[61] = x[1];
+    output[3] = x[0];
+    output[60] = x[0];
+    output[4] = x[0];
+    output[59] = x[0];
+    output[5] = x[1];
+    output[58] = x[1];
+    output[6] = x[1];
+    output[57] = x[1];
+    output[7] = x[0];
+    output[56] = x[0];
+    output[8] = x[0];
+    output[55] = x[0];
+    output[9] = x[1];
+    output[54] = x[1];
+    output[10] = x[1];
+    output[53] = x[1];
+    output[11] = x[0];
+    output[52] = x[0];
+    output[12] = x[0];
+    output[51] = x[0];
+    output[13] = x[1];
+    output[50] = x[1];
+    output[14] = x[1];
+    output[49] = x[1];
+    output[15] = x[0];
+    output[48] = x[0];
+    output[16] = x[0];
+    output[47] = x[0];
+    output[17] = x[1];
+    output[46] = x[1];
+    output[18] = x[1];
+    output[45] = x[1];
+    output[19] = x[0];
+    output[44] = x[0];
+    output[20] = x[0];
+    output[43] = x[0];
+    output[21] = x[1];
+    output[42] = x[1];
+    output[22] = x[1];
+    output[41] = x[1];
+    output[23] = x[0];
+    output[40] = x[0];
+    output[24] = x[0];
+    output[39] = x[0];
+    output[25] = x[1];
+    output[38] = x[1];
+    output[26] = x[1];
+    output[37] = x[1];
+    output[27] = x[0];
+    output[36] = x[0];
+    output[28] = x[0];
+    output[35] = x[0];
+    output[29] = x[1];
+    output[34] = x[1];
+    output[30] = x[1];
+    output[33] = x[1];
+    output[31] = x[0];
+    output[32] = x[0];
 }
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-unsafe fn idct64_low8_ssse3(input: *const __m128i, output: *mut __m128i) {
+unsafe fn idct64_low1_ssse3(input: *const __m128i, output: *mut __m128i) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments point to valid, aligned buffers: `input` (>= 1 `__m128i`), `output` (>= 64 `__m128i`).
+    let input_v: [__m128i; 1] = core::ptr::read(input as *const [__m128i; 1]);
+    idct64_low1_ssse3_core(&input_v, &mut *(output as *mut [__m128i; 64]));
+}
+
+#[inline]
+#[target_feature(enable = "ssse3")]
+fn idct64_low8_ssse3_core(input: &[__m128i; 8], output: &mut [__m128i; 64]) {
     let cos_bit: i8 = INV_COS_BIT as i8;
-    let mut cospi: *const i32 = cospi_arr(INV_COS_BIT);
+    let cospi: &[i32; 64] = cospi_slice(INV_COS_BIT);
     let __rounding: __m128i = _mm_set1_epi32(1 << (INV_COS_BIT - 1));
-    let cospi_m04_p60: __m128i = pair_set_epi16(-*cospi.offset(4), *cospi.offset(60));
-    let cospi_p60_p04: __m128i = pair_set_epi16(*cospi.offset(60), *cospi.offset(4));
-    let cospi_m36_p28: __m128i = pair_set_epi16(-*cospi.offset(36), *cospi.offset(28));
-    let cospi_m28_m36: __m128i = pair_set_epi16(-*cospi.offset(28), -*cospi.offset(36));
-    let cospi_m20_p44: __m128i = pair_set_epi16(-*cospi.offset(20), *cospi.offset(44));
-    let cospi_p44_p20: __m128i = pair_set_epi16(*cospi.offset(44), *cospi.offset(20));
-    let cospi_m52_p12: __m128i = pair_set_epi16(-*cospi.offset(52), *cospi.offset(12));
-    let cospi_m12_m52: __m128i = pair_set_epi16(-*cospi.offset(12), -*cospi.offset(52));
-    let cospi_m08_p56: __m128i = pair_set_epi16(-*cospi.offset(8), *cospi.offset(56));
-    let cospi_p56_p08: __m128i = pair_set_epi16(*cospi.offset(56), *cospi.offset(8));
-    let cospi_m40_p24: __m128i = pair_set_epi16(-*cospi.offset(40), *cospi.offset(24));
-    let cospi_m24_m40: __m128i = pair_set_epi16(-*cospi.offset(24), -*cospi.offset(40));
-    let cospi_p32_p32: __m128i = pair_set_epi16(*cospi.offset(32), *cospi.offset(32));
-    let cospi_m16_p48: __m128i = pair_set_epi16(-*cospi.offset(16), *cospi.offset(48));
-    let cospi_p48_p16: __m128i = pair_set_epi16(*cospi.offset(48), *cospi.offset(16));
-    let cospi_m32_p32: __m128i = pair_set_epi16(-*cospi.offset(32), *cospi.offset(32));
+    let cospi_m04_p60: __m128i = pair_set_epi16(-cospi[4], cospi[60]);
+    let cospi_p60_p04: __m128i = pair_set_epi16(cospi[60], cospi[4]);
+    let cospi_m36_p28: __m128i = pair_set_epi16(-cospi[36], cospi[28]);
+    let cospi_m28_m36: __m128i = pair_set_epi16(-cospi[28], -cospi[36]);
+    let cospi_m20_p44: __m128i = pair_set_epi16(-cospi[20], cospi[44]);
+    let cospi_p44_p20: __m128i = pair_set_epi16(cospi[44], cospi[20]);
+    let cospi_m52_p12: __m128i = pair_set_epi16(-cospi[52], cospi[12]);
+    let cospi_m12_m52: __m128i = pair_set_epi16(-cospi[12], -cospi[52]);
+    let cospi_m08_p56: __m128i = pair_set_epi16(-cospi[8], cospi[56]);
+    let cospi_p56_p08: __m128i = pair_set_epi16(cospi[56], cospi[8]);
+    let cospi_m40_p24: __m128i = pair_set_epi16(-cospi[40], cospi[24]);
+    let cospi_m24_m40: __m128i = pair_set_epi16(-cospi[24], -cospi[40]);
+    let cospi_p32_p32: __m128i = pair_set_epi16(cospi[32], cospi[32]);
+    let cospi_m16_p48: __m128i = pair_set_epi16(-cospi[16], cospi[48]);
+    let cospi_p48_p16: __m128i = pair_set_epi16(cospi[48], cospi[16]);
+    let cospi_m32_p32: __m128i = pair_set_epi16(-cospi[32], cospi[32]);
     // stage 1
-    let mut x: [__m128i; 64] = core::mem::zeroed();
-    x[0] = *input;
-    x[8] = *input.offset(4);
-    x[16] = *input.offset(2);
-    x[24] = *input.offset(6);
-    x[32] = *input.offset(1);
-    x[40] = *input.offset(5);
-    x[48] = *input.offset(3);
-    x[56] = *input.offset(7);
+    let mut x: [__m128i; 64] = [_mm_setzero_si128(); 64];
+    x[0] = input[0];
+    x[8] = input[4];
+    x[16] = input[2];
+    x[24] = input[6];
+    x[32] = input[1];
+    x[40] = input[5];
+    x[48] = input[3];
+    x[56] = input[7];
     // stage 2
-    btf_16_ssse3!(*cospi.offset(63), *cospi.offset(1), x[32], x[32], x[63]);
-    btf_16_ssse3!(-*cospi.offset(57), *cospi.offset(7), x[56], x[39], x[56]);
-    btf_16_ssse3!(*cospi.offset(59), *cospi.offset(5), x[40], x[40], x[55]);
-    btf_16_ssse3!(-*cospi.offset(61), *cospi.offset(3), x[48], x[47], x[48]);
+    btf_16_ssse3!(cospi[63], cospi[1], x[32], x[32], x[63]);
+    btf_16_ssse3!(-cospi[57], cospi[7], x[56], x[39], x[56]);
+    btf_16_ssse3!(cospi[59], cospi[5], x[40], x[40], x[55]);
+    btf_16_ssse3!(-cospi[61], cospi[3], x[48], x[47], x[48]);
     // stage 3
-    btf_16_ssse3!(*cospi.offset(62), *cospi.offset(2), x[16], x[16], x[31]);
-    btf_16_ssse3!(-*cospi.offset(58), *cospi.offset(6), x[24], x[23], x[24]);
+    btf_16_ssse3!(cospi[62], cospi[2], x[16], x[16], x[31]);
+    btf_16_ssse3!(-cospi[58], cospi[6], x[24], x[23], x[24]);
     x[33] = x[32];
     x[38] = x[39];
     x[41] = x[40];
@@ -2845,7 +2802,7 @@ unsafe fn idct64_low8_ssse3(input: *const __m128i, output: *mut __m128i) {
     x[57] = x[56];
     x[62] = x[63];
     // stage 4
-    btf_16_ssse3!(*cospi.offset(60), *cospi.offset(4), x[8], x[8], x[15]);
+    btf_16_ssse3!(cospi[60], cospi[4], x[8], x[8], x[15]);
     x[17] = x[16];
     x[22] = x[23];
     x[25] = x[24];
@@ -2930,7 +2887,7 @@ unsafe fn idct64_low8_ssse3(input: *const __m128i, output: *mut __m128i) {
     x[60] = x[63];
     x[61] = x[62];
     // stage 6
-    btf_16_ssse3!(*cospi.offset(32), *cospi.offset(32), x[0], x[0], x[1]);
+    btf_16_ssse3!(cospi[32], cospi[32], x[0], x[0], x[1]);
     btf_16_sse2!(
         cospi_m16_p48,
         cospi_p48_p16,
@@ -2949,7 +2906,12 @@ unsafe fn idct64_low8_ssse3(input: *const __m128i, output: *mut __m128i) {
     x[26] = x[25];
     x[28] = x[31];
     x[29] = x[30];
-    idct64_stage6_high32_sse2(x.as_mut_ptr(), cospi, __rounding, cos_bit);
+    idct64_stage6_high32_sse2_core(
+        (&mut x[..62]).try_into().unwrap(),
+        cospi,
+        __rounding,
+        cos_bit,
+    );
     // stage 7
     x[3] = x[0];
     x[2] = x[1];
@@ -2957,7 +2919,7 @@ unsafe fn idct64_low8_ssse3(input: *const __m128i, output: *mut __m128i) {
     x[10] = x[9];
     x[12] = x[15];
     x[13] = x[14];
-    idct64_stage7_high48_sse2(x.as_mut_ptr(), cospi, __rounding, cos_bit);
+    idct64_stage7_high48_sse2_core(&mut x, cospi, __rounding, cos_bit);
     // stage 8
     x[7] = x[0];
     x[6] = x[1];
@@ -2983,55 +2945,73 @@ unsafe fn idct64_low8_ssse3(input: *const __m128i, output: *mut __m128i) {
         __rounding,
         cos_bit
     );
-    idct64_stage8_high48_sse2(x.as_mut_ptr(), cospi, __rounding, cos_bit);
-    idct64_stage9_sse2(x.as_mut_ptr(), cospi, __rounding, cos_bit);
-    idct64_stage10_sse2(x.as_mut_ptr(), cospi, __rounding, cos_bit);
-    idct64_stage11_sse2(output, x.as_mut_ptr());
+    idct64_stage8_high48_sse2_core(
+        (&mut x[..60]).try_into().unwrap(),
+        cospi,
+        __rounding,
+        cos_bit,
+    );
+    idct64_stage9_sse2_core(&mut x, cospi, __rounding, cos_bit);
+    idct64_stage10_sse2_core(
+        (&mut x[..56]).try_into().unwrap(),
+        cospi,
+        __rounding,
+        cos_bit,
+    );
+    idct64_stage11_sse2_core(output, &x);
 }
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-unsafe fn idct64_low16_ssse3(input: *const __m128i, output: *mut __m128i) {
+unsafe fn idct64_low8_ssse3(input: *const __m128i, output: *mut __m128i) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments point to valid, aligned buffers: `input` (>= 8 `__m128i`), `output` (>= 64 `__m128i`).
+    let input_v: [__m128i; 8] = core::ptr::read(input as *const [__m128i; 8]);
+    idct64_low8_ssse3_core(&input_v, &mut *(output as *mut [__m128i; 64]));
+}
+
+#[inline]
+#[target_feature(enable = "ssse3")]
+fn idct64_low16_ssse3_core(input: &[__m128i; 16], output: &mut [__m128i; 64]) {
     let cos_bit: i8 = INV_COS_BIT as i8;
-    let mut cospi: *const i32 = cospi_arr(INV_COS_BIT);
+    let cospi: &[i32; 64] = cospi_slice(INV_COS_BIT);
     let __rounding: __m128i = _mm_set1_epi32(1 << (INV_COS_BIT - 1));
-    let cospi_p32_p32: __m128i = pair_set_epi16(*cospi.offset(32), *cospi.offset(32));
-    let cospi_m16_p48: __m128i = pair_set_epi16(-*cospi.offset(16), *cospi.offset(48));
-    let cospi_p48_p16: __m128i = pair_set_epi16(*cospi.offset(48), *cospi.offset(16));
-    let cospi_m48_m16: __m128i = pair_set_epi16(-*cospi.offset(48), -*cospi.offset(16));
-    let cospi_m32_p32: __m128i = pair_set_epi16(-*cospi.offset(32), *cospi.offset(32));
+    let cospi_p32_p32: __m128i = pair_set_epi16(cospi[32], cospi[32]);
+    let cospi_m16_p48: __m128i = pair_set_epi16(-cospi[16], cospi[48]);
+    let cospi_p48_p16: __m128i = pair_set_epi16(cospi[48], cospi[16]);
+    let cospi_m48_m16: __m128i = pair_set_epi16(-cospi[48], -cospi[16]);
+    let cospi_m32_p32: __m128i = pair_set_epi16(-cospi[32], cospi[32]);
     // stage 1
-    let mut x: [__m128i; 64] = core::mem::zeroed();
-    x[0] = *input;
-    x[4] = *input.offset(8);
-    x[8] = *input.offset(4);
-    x[12] = *input.offset(12);
-    x[16] = *input.offset(2);
-    x[20] = *input.offset(10);
-    x[24] = *input.offset(6);
-    x[28] = *input.offset(14);
-    x[32] = *input.offset(1);
-    x[36] = *input.offset(9);
-    x[40] = *input.offset(5);
-    x[44] = *input.offset(13);
-    x[48] = *input.offset(3);
-    x[52] = *input.offset(11);
-    x[56] = *input.offset(7);
-    x[60] = *input.offset(15);
+    let mut x: [__m128i; 64] = [_mm_setzero_si128(); 64];
+    x[0] = input[0];
+    x[4] = input[8];
+    x[8] = input[4];
+    x[12] = input[12];
+    x[16] = input[2];
+    x[20] = input[10];
+    x[24] = input[6];
+    x[28] = input[14];
+    x[32] = input[1];
+    x[36] = input[9];
+    x[40] = input[5];
+    x[44] = input[13];
+    x[48] = input[3];
+    x[52] = input[11];
+    x[56] = input[7];
+    x[60] = input[15];
     // stage 2
-    btf_16_ssse3!(*cospi.offset(63), *cospi.offset(1), x[32], x[32], x[63]);
-    btf_16_ssse3!(-*cospi.offset(49), *cospi.offset(15), x[60], x[35], x[60]);
-    btf_16_ssse3!(*cospi.offset(55), *cospi.offset(9), x[36], x[36], x[59]);
-    btf_16_ssse3!(-*cospi.offset(57), *cospi.offset(7), x[56], x[39], x[56]);
-    btf_16_ssse3!(*cospi.offset(59), *cospi.offset(5), x[40], x[40], x[55]);
-    btf_16_ssse3!(-*cospi.offset(53), *cospi.offset(11), x[52], x[43], x[52]);
-    btf_16_ssse3!(*cospi.offset(51), *cospi.offset(13), x[44], x[44], x[51]);
-    btf_16_ssse3!(-*cospi.offset(61), *cospi.offset(3), x[48], x[47], x[48]);
+    btf_16_ssse3!(cospi[63], cospi[1], x[32], x[32], x[63]);
+    btf_16_ssse3!(-cospi[49], cospi[15], x[60], x[35], x[60]);
+    btf_16_ssse3!(cospi[55], cospi[9], x[36], x[36], x[59]);
+    btf_16_ssse3!(-cospi[57], cospi[7], x[56], x[39], x[56]);
+    btf_16_ssse3!(cospi[59], cospi[5], x[40], x[40], x[55]);
+    btf_16_ssse3!(-cospi[53], cospi[11], x[52], x[43], x[52]);
+    btf_16_ssse3!(cospi[51], cospi[13], x[44], x[44], x[51]);
+    btf_16_ssse3!(-cospi[61], cospi[3], x[48], x[47], x[48]);
     // stage 3
-    btf_16_ssse3!(*cospi.offset(62), *cospi.offset(2), x[16], x[16], x[31]);
-    btf_16_ssse3!(-*cospi.offset(50), *cospi.offset(14), x[28], x[19], x[28]);
-    btf_16_ssse3!(*cospi.offset(54), *cospi.offset(10), x[20], x[20], x[27]);
-    btf_16_ssse3!(-*cospi.offset(58), *cospi.offset(6), x[24], x[23], x[24]);
+    btf_16_ssse3!(cospi[62], cospi[2], x[16], x[16], x[31]);
+    btf_16_ssse3!(-cospi[50], cospi[14], x[28], x[19], x[28]);
+    btf_16_ssse3!(cospi[54], cospi[10], x[20], x[20], x[27]);
+    btf_16_ssse3!(-cospi[58], cospi[6], x[24], x[23], x[24]);
     x[33] = x[32];
     x[34] = x[35];
     x[37] = x[36];
@@ -3049,8 +3029,8 @@ unsafe fn idct64_low16_ssse3(input: *const __m128i, output: *mut __m128i) {
     x[61] = x[60];
     x[62] = x[63];
     // stage 4
-    btf_16_ssse3!(*cospi.offset(60), *cospi.offset(4), x[8], x[8], x[15]);
-    btf_16_ssse3!(-*cospi.offset(52), *cospi.offset(12), x[12], x[11], x[12]);
+    btf_16_ssse3!(cospi[60], cospi[4], x[8], x[8], x[15]);
+    btf_16_ssse3!(-cospi[52], cospi[12], x[12], x[11], x[12]);
     x[17] = x[16];
     x[18] = x[19];
     x[21] = x[20];
@@ -3059,16 +3039,21 @@ unsafe fn idct64_low16_ssse3(input: *const __m128i, output: *mut __m128i) {
     x[26] = x[27];
     x[29] = x[28];
     x[30] = x[31];
-    idct64_stage4_high32_sse2(x.as_mut_ptr(), cospi, __rounding, cos_bit);
+    idct64_stage4_high32_sse2_core(
+        (&mut x[..63]).try_into().unwrap(),
+        cospi,
+        __rounding,
+        cos_bit,
+    );
     // stage 5
-    btf_16_ssse3!(*cospi.offset(56), *cospi.offset(8), x[4], x[4], x[7]);
+    btf_16_ssse3!(cospi[56], cospi[8], x[4], x[4], x[7]);
     x[9] = x[8];
     x[10] = x[11];
     x[13] = x[12];
     x[14] = x[15];
-    idct64_stage5_high48_sse2(x.as_mut_ptr(), cospi, __rounding, cos_bit);
+    idct64_stage5_high48_sse2_core(&mut x, cospi, __rounding, cos_bit);
     // stage 6
-    btf_16_ssse3!(*cospi.offset(32), *cospi.offset(32), x[0], x[0], x[1]);
+    btf_16_ssse3!(cospi[32], cospi[32], x[0], x[0], x[1]);
     x[5] = x[4];
     x[6] = x[7];
     btf_16_sse2!(
@@ -3091,7 +3076,12 @@ unsafe fn idct64_low16_ssse3(input: *const __m128i, output: *mut __m128i) {
         __rounding,
         cos_bit
     );
-    idct64_stage6_high48_sse2(x.as_mut_ptr(), cospi, __rounding, cos_bit);
+    idct64_stage6_high48_sse2_core(
+        (&mut x[..62]).try_into().unwrap(),
+        cospi,
+        __rounding,
+        cos_bit,
+    );
     // stage 7
     x[3] = x[0];
     x[2] = x[1];
@@ -3109,7 +3099,7 @@ unsafe fn idct64_low16_ssse3(input: *const __m128i, output: *mut __m128i) {
     btf_16_adds_subs_sse2!(x[9], x[10]);
     btf_16_subs_adds_sse2!(x[15], x[12]);
     btf_16_subs_adds_sse2!(x[14], x[13]);
-    idct64_stage7_high48_sse2(x.as_mut_ptr(), cospi, __rounding, cos_bit);
+    idct64_stage7_high48_sse2_core(&mut x, cospi, __rounding, cos_bit);
     // stage 8
     btf_16_adds_subs_sse2!(x[0], x[7]);
     btf_16_adds_subs_sse2!(x[1], x[6]);
@@ -3135,83 +3125,101 @@ unsafe fn idct64_low16_ssse3(input: *const __m128i, output: *mut __m128i) {
         __rounding,
         cos_bit
     );
-    idct64_stage8_high48_sse2(x.as_mut_ptr(), cospi, __rounding, cos_bit);
-    idct64_stage9_sse2(x.as_mut_ptr(), cospi, __rounding, cos_bit);
-    idct64_stage10_sse2(x.as_mut_ptr(), cospi, __rounding, cos_bit);
-    idct64_stage11_sse2(output, x.as_mut_ptr());
+    idct64_stage8_high48_sse2_core(
+        (&mut x[..60]).try_into().unwrap(),
+        cospi,
+        __rounding,
+        cos_bit,
+    );
+    idct64_stage9_sse2_core(&mut x, cospi, __rounding, cos_bit);
+    idct64_stage10_sse2_core(
+        (&mut x[..56]).try_into().unwrap(),
+        cospi,
+        __rounding,
+        cos_bit,
+    );
+    idct64_stage11_sse2_core(output, &x);
 }
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-unsafe fn idct64_low32_ssse3(input: *const __m128i, output: *mut __m128i) {
+unsafe fn idct64_low16_ssse3(input: *const __m128i, output: *mut __m128i) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments point to valid, aligned buffers: `input` (>= 16 `__m128i`), `output` (>= 64 `__m128i`).
+    let input_v: [__m128i; 16] = core::ptr::read(input as *const [__m128i; 16]);
+    idct64_low16_ssse3_core(&input_v, &mut *(output as *mut [__m128i; 64]));
+}
+
+#[inline]
+#[target_feature(enable = "ssse3")]
+fn idct64_low32_ssse3_core(input: &[__m128i; 32], output: &mut [__m128i; 64]) {
     let cos_bit: i8 = INV_COS_BIT as i8;
-    let mut cospi: *const i32 = cospi_arr(INV_COS_BIT);
+    let cospi: &[i32; 64] = cospi_slice(INV_COS_BIT);
     let __rounding: __m128i = _mm_set1_epi32(1 << (INV_COS_BIT - 1));
-    let cospi_p32_p32: __m128i = pair_set_epi16(*cospi.offset(32), *cospi.offset(32));
-    let cospi_m16_p48: __m128i = pair_set_epi16(-*cospi.offset(16), *cospi.offset(48));
-    let cospi_p48_p16: __m128i = pair_set_epi16(*cospi.offset(48), *cospi.offset(16));
-    let cospi_m48_m16: __m128i = pair_set_epi16(-*cospi.offset(48), -*cospi.offset(16));
-    let cospi_m32_p32: __m128i = pair_set_epi16(-*cospi.offset(32), *cospi.offset(32));
+    let cospi_p32_p32: __m128i = pair_set_epi16(cospi[32], cospi[32]);
+    let cospi_m16_p48: __m128i = pair_set_epi16(-cospi[16], cospi[48]);
+    let cospi_p48_p16: __m128i = pair_set_epi16(cospi[48], cospi[16]);
+    let cospi_m48_m16: __m128i = pair_set_epi16(-cospi[48], -cospi[16]);
+    let cospi_m32_p32: __m128i = pair_set_epi16(-cospi[32], cospi[32]);
     // stage 1
-    let mut x: [__m128i; 64] = core::mem::zeroed();
-    x[0] = *input;
-    x[2] = *input.offset(16);
-    x[4] = *input.offset(8);
-    x[6] = *input.offset(24);
-    x[8] = *input.offset(4);
-    x[10] = *input.offset(20);
-    x[12] = *input.offset(12);
-    x[14] = *input.offset(28);
-    x[16] = *input.offset(2);
-    x[18] = *input.offset(18);
-    x[20] = *input.offset(10);
-    x[22] = *input.offset(26);
-    x[24] = *input.offset(6);
-    x[26] = *input.offset(22);
-    x[28] = *input.offset(14);
-    x[30] = *input.offset(30);
-    x[32] = *input.offset(1);
-    x[34] = *input.offset(17);
-    x[36] = *input.offset(9);
-    x[38] = *input.offset(25);
-    x[40] = *input.offset(5);
-    x[42] = *input.offset(21);
-    x[44] = *input.offset(13);
-    x[46] = *input.offset(29);
-    x[48] = *input.offset(3);
-    x[50] = *input.offset(19);
-    x[52] = *input.offset(11);
-    x[54] = *input.offset(27);
-    x[56] = *input.offset(7);
-    x[58] = *input.offset(23);
-    x[60] = *input.offset(15);
-    x[62] = *input.offset(31);
+    let mut x: [__m128i; 64] = [_mm_setzero_si128(); 64];
+    x[0] = input[0];
+    x[2] = input[16];
+    x[4] = input[8];
+    x[6] = input[24];
+    x[8] = input[4];
+    x[10] = input[20];
+    x[12] = input[12];
+    x[14] = input[28];
+    x[16] = input[2];
+    x[18] = input[18];
+    x[20] = input[10];
+    x[22] = input[26];
+    x[24] = input[6];
+    x[26] = input[22];
+    x[28] = input[14];
+    x[30] = input[30];
+    x[32] = input[1];
+    x[34] = input[17];
+    x[36] = input[9];
+    x[38] = input[25];
+    x[40] = input[5];
+    x[42] = input[21];
+    x[44] = input[13];
+    x[46] = input[29];
+    x[48] = input[3];
+    x[50] = input[19];
+    x[52] = input[11];
+    x[54] = input[27];
+    x[56] = input[7];
+    x[58] = input[23];
+    x[60] = input[15];
+    x[62] = input[31];
     // stage 2
-    btf_16_ssse3!(*cospi.offset(63), *cospi.offset(1), x[32], x[32], x[63]);
-    btf_16_ssse3!(-*cospi.offset(33), *cospi.offset(31), x[62], x[33], x[62]);
-    btf_16_ssse3!(*cospi.offset(47), *cospi.offset(17), x[34], x[34], x[61]);
-    btf_16_ssse3!(-*cospi.offset(49), *cospi.offset(15), x[60], x[35], x[60]);
-    btf_16_ssse3!(*cospi.offset(55), *cospi.offset(9), x[36], x[36], x[59]);
-    btf_16_ssse3!(-*cospi.offset(41), *cospi.offset(23), x[58], x[37], x[58]);
-    btf_16_ssse3!(*cospi.offset(39), *cospi.offset(25), x[38], x[38], x[57]);
-    btf_16_ssse3!(-*cospi.offset(57), *cospi.offset(7), x[56], x[39], x[56]);
-    btf_16_ssse3!(*cospi.offset(59), *cospi.offset(5), x[40], x[40], x[55]);
-    btf_16_ssse3!(-*cospi.offset(37), *cospi.offset(27), x[54], x[41], x[54]);
-    btf_16_ssse3!(*cospi.offset(43), *cospi.offset(21), x[42], x[42], x[53]);
-    btf_16_ssse3!(-*cospi.offset(53), *cospi.offset(11), x[52], x[43], x[52]);
-    btf_16_ssse3!(*cospi.offset(51), *cospi.offset(13), x[44], x[44], x[51]);
-    btf_16_ssse3!(-*cospi.offset(45), *cospi.offset(19), x[50], x[45], x[50]);
-    btf_16_ssse3!(*cospi.offset(35), *cospi.offset(29), x[46], x[46], x[49]);
-    btf_16_ssse3!(-*cospi.offset(61), *cospi.offset(3), x[48], x[47], x[48]);
+    btf_16_ssse3!(cospi[63], cospi[1], x[32], x[32], x[63]);
+    btf_16_ssse3!(-cospi[33], cospi[31], x[62], x[33], x[62]);
+    btf_16_ssse3!(cospi[47], cospi[17], x[34], x[34], x[61]);
+    btf_16_ssse3!(-cospi[49], cospi[15], x[60], x[35], x[60]);
+    btf_16_ssse3!(cospi[55], cospi[9], x[36], x[36], x[59]);
+    btf_16_ssse3!(-cospi[41], cospi[23], x[58], x[37], x[58]);
+    btf_16_ssse3!(cospi[39], cospi[25], x[38], x[38], x[57]);
+    btf_16_ssse3!(-cospi[57], cospi[7], x[56], x[39], x[56]);
+    btf_16_ssse3!(cospi[59], cospi[5], x[40], x[40], x[55]);
+    btf_16_ssse3!(-cospi[37], cospi[27], x[54], x[41], x[54]);
+    btf_16_ssse3!(cospi[43], cospi[21], x[42], x[42], x[53]);
+    btf_16_ssse3!(-cospi[53], cospi[11], x[52], x[43], x[52]);
+    btf_16_ssse3!(cospi[51], cospi[13], x[44], x[44], x[51]);
+    btf_16_ssse3!(-cospi[45], cospi[19], x[50], x[45], x[50]);
+    btf_16_ssse3!(cospi[35], cospi[29], x[46], x[46], x[49]);
+    btf_16_ssse3!(-cospi[61], cospi[3], x[48], x[47], x[48]);
     // stage 3
-    btf_16_ssse3!(*cospi.offset(62), *cospi.offset(2), x[16], x[16], x[31]);
-    btf_16_ssse3!(-*cospi.offset(34), *cospi.offset(30), x[30], x[17], x[30]);
-    btf_16_ssse3!(*cospi.offset(46), *cospi.offset(18), x[18], x[18], x[29]);
-    btf_16_ssse3!(-*cospi.offset(50), *cospi.offset(14), x[28], x[19], x[28]);
-    btf_16_ssse3!(*cospi.offset(54), *cospi.offset(10), x[20], x[20], x[27]);
-    btf_16_ssse3!(-*cospi.offset(42), *cospi.offset(22), x[26], x[21], x[26]);
-    btf_16_ssse3!(*cospi.offset(38), *cospi.offset(26), x[22], x[22], x[25]);
-    btf_16_ssse3!(-*cospi.offset(58), *cospi.offset(6), x[24], x[23], x[24]);
+    btf_16_ssse3!(cospi[62], cospi[2], x[16], x[16], x[31]);
+    btf_16_ssse3!(-cospi[34], cospi[30], x[30], x[17], x[30]);
+    btf_16_ssse3!(cospi[46], cospi[18], x[18], x[18], x[29]);
+    btf_16_ssse3!(-cospi[50], cospi[14], x[28], x[19], x[28]);
+    btf_16_ssse3!(cospi[54], cospi[10], x[20], x[20], x[27]);
+    btf_16_ssse3!(-cospi[42], cospi[22], x[26], x[21], x[26]);
+    btf_16_ssse3!(cospi[38], cospi[26], x[22], x[22], x[25]);
+    btf_16_ssse3!(-cospi[58], cospi[6], x[24], x[23], x[24]);
     btf_16_adds_subs_sse2!(x[32], x[33]);
     btf_16_subs_adds_sse2!(x[35], x[34]);
     btf_16_adds_subs_sse2!(x[36], x[37]);
@@ -3229,10 +3237,10 @@ unsafe fn idct64_low32_ssse3(input: *const __m128i, output: *mut __m128i) {
     btf_16_adds_subs_sse2!(x[60], x[61]);
     btf_16_subs_adds_sse2!(x[63], x[62]);
     // stage 4
-    btf_16_ssse3!(*cospi.offset(60), *cospi.offset(4), x[8], x[8], x[15]);
-    btf_16_ssse3!(-*cospi.offset(36), *cospi.offset(28), x[14], x[9], x[14]);
-    btf_16_ssse3!(*cospi.offset(44), *cospi.offset(20), x[10], x[10], x[13]);
-    btf_16_ssse3!(-*cospi.offset(52), *cospi.offset(12), x[12], x[11], x[12]);
+    btf_16_ssse3!(cospi[60], cospi[4], x[8], x[8], x[15]);
+    btf_16_ssse3!(-cospi[36], cospi[28], x[14], x[9], x[14]);
+    btf_16_ssse3!(cospi[44], cospi[20], x[10], x[10], x[13]);
+    btf_16_ssse3!(-cospi[52], cospi[12], x[12], x[11], x[12]);
     btf_16_adds_subs_sse2!(x[16], x[17]);
     btf_16_subs_adds_sse2!(x[19], x[18]);
     btf_16_adds_subs_sse2!(x[20], x[21]);
@@ -3241,18 +3249,23 @@ unsafe fn idct64_low32_ssse3(input: *const __m128i, output: *mut __m128i) {
     btf_16_subs_adds_sse2!(x[27], x[26]);
     btf_16_adds_subs_sse2!(x[28], x[29]);
     btf_16_subs_adds_sse2!(x[31], x[30]);
-    idct64_stage4_high32_sse2(x.as_mut_ptr(), cospi, __rounding, cos_bit);
+    idct64_stage4_high32_sse2_core(
+        (&mut x[..63]).try_into().unwrap(),
+        cospi,
+        __rounding,
+        cos_bit,
+    );
     // stage 5
-    btf_16_ssse3!(*cospi.offset(56), *cospi.offset(8), x[4], x[4], x[7]);
-    btf_16_ssse3!(-*cospi.offset(40), *cospi.offset(24), x[6], x[5], x[6]);
+    btf_16_ssse3!(cospi[56], cospi[8], x[4], x[4], x[7]);
+    btf_16_ssse3!(-cospi[40], cospi[24], x[6], x[5], x[6]);
     btf_16_adds_subs_sse2!(x[8], x[9]);
     btf_16_subs_adds_sse2!(x[11], x[10]);
     btf_16_adds_subs_sse2!(x[12], x[13]);
     btf_16_subs_adds_sse2!(x[15], x[14]);
-    idct64_stage5_high48_sse2(x.as_mut_ptr(), cospi, __rounding, cos_bit);
+    idct64_stage5_high48_sse2_core(&mut x, cospi, __rounding, cos_bit);
     // stage 6
-    btf_16_ssse3!(*cospi.offset(32), *cospi.offset(32), x[0], x[0], x[1]);
-    btf_16_ssse3!(*cospi.offset(48), *cospi.offset(16), x[2], x[2], x[3]);
+    btf_16_ssse3!(cospi[32], cospi[32], x[0], x[0], x[1]);
+    btf_16_ssse3!(cospi[48], cospi[16], x[2], x[2], x[3]);
     btf_16_adds_subs_sse2!(x[4], x[5]);
     btf_16_subs_adds_sse2!(x[7], x[6]);
     btf_16_sse2!(
@@ -3275,7 +3288,12 @@ unsafe fn idct64_low32_ssse3(input: *const __m128i, output: *mut __m128i) {
         __rounding,
         cos_bit
     );
-    idct64_stage6_high48_sse2(x.as_mut_ptr(), cospi, __rounding, cos_bit);
+    idct64_stage6_high48_sse2_core(
+        (&mut x[..62]).try_into().unwrap(),
+        cospi,
+        __rounding,
+        cos_bit,
+    );
     // stage 7
     btf_16_adds_subs_sse2!(x[0], x[3]);
     btf_16_adds_subs_sse2!(x[1], x[2]);
@@ -3293,7 +3311,7 @@ unsafe fn idct64_low32_ssse3(input: *const __m128i, output: *mut __m128i) {
     btf_16_adds_subs_sse2!(x[9], x[10]);
     btf_16_subs_adds_sse2!(x[15], x[12]);
     btf_16_subs_adds_sse2!(x[14], x[13]);
-    idct64_stage7_high48_sse2(x.as_mut_ptr(), cospi, __rounding, cos_bit);
+    idct64_stage7_high48_sse2_core(&mut x, cospi, __rounding, cos_bit);
     // stage 8
     btf_16_adds_subs_sse2!(x[0], x[7]);
     btf_16_adds_subs_sse2!(x[1], x[6]);
@@ -3319,36 +3337,54 @@ unsafe fn idct64_low32_ssse3(input: *const __m128i, output: *mut __m128i) {
         __rounding,
         cos_bit
     );
-    idct64_stage8_high48_sse2(x.as_mut_ptr(), cospi, __rounding, cos_bit);
+    idct64_stage8_high48_sse2_core(
+        (&mut x[..60]).try_into().unwrap(),
+        cospi,
+        __rounding,
+        cos_bit,
+    );
     // stage 9~11
-    idct64_stage9_sse2(x.as_mut_ptr(), cospi, __rounding, cos_bit);
-    idct64_stage10_sse2(x.as_mut_ptr(), cospi, __rounding, cos_bit);
-    idct64_stage11_sse2(output, x.as_mut_ptr());
+    idct64_stage9_sse2_core(&mut x, cospi, __rounding, cos_bit);
+    idct64_stage10_sse2_core(
+        (&mut x[..56]).try_into().unwrap(),
+        cospi,
+        __rounding,
+        cos_bit,
+    );
+    idct64_stage11_sse2_core(output, &x);
 }
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-unsafe fn iadst4_sse2(input: *const __m128i, output: *mut __m128i) {
-    let mut sinpi: *const i32 = sinpi_arr(INV_COS_BIT);
-    let sinpi_p01_p04: __m128i = pair_set_epi16(*sinpi.offset(1), *sinpi.offset(4));
-    let sinpi_p02_m01: __m128i = pair_set_epi16(*sinpi.offset(2), -*sinpi.offset(1));
-    let sinpi_p03_p02: __m128i = pair_set_epi16(*sinpi.offset(3), *sinpi.offset(2));
-    let sinpi_p03_m04: __m128i = pair_set_epi16(*sinpi.offset(3), -*sinpi.offset(4));
-    let sinpi_p03_m03: __m128i = pair_set_epi16(*sinpi.offset(3), -*sinpi.offset(3));
-    let sinpi_0_p03: __m128i = pair_set_epi16(0, *sinpi.offset(3));
-    let sinpi_p04_p02: __m128i = pair_set_epi16(*sinpi.offset(4), *sinpi.offset(2));
-    let sinpi_m03_m01: __m128i = pair_set_epi16(-*sinpi.offset(3), -*sinpi.offset(1));
-    let mut x0: [__m128i; 4] = core::mem::zeroed();
-    x0[0] = *input;
-    x0[1] = *input.offset(1);
-    x0[2] = *input.offset(2);
-    x0[3] = *input.offset(3);
-    let mut u: [__m128i; 4] = core::mem::zeroed();
+unsafe fn idct64_low32_ssse3(input: *const __m128i, output: *mut __m128i) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments point to valid, aligned buffers: `input` (>= 32 `__m128i`), `output` (>= 64 `__m128i`).
+    let input_v: [__m128i; 32] = core::ptr::read(input as *const [__m128i; 32]);
+    idct64_low32_ssse3_core(&input_v, &mut *(output as *mut [__m128i; 64]));
+}
+
+#[inline]
+#[target_feature(enable = "ssse3")]
+fn iadst4_sse2_core(input: &[__m128i; 4], output: &mut [__m128i; 4]) {
+    let sinpi: &[i32; 5] = sinpi_slice(INV_COS_BIT);
+    let sinpi_p01_p04: __m128i = pair_set_epi16(sinpi[1], sinpi[4]);
+    let sinpi_p02_m01: __m128i = pair_set_epi16(sinpi[2], -sinpi[1]);
+    let sinpi_p03_p02: __m128i = pair_set_epi16(sinpi[3], sinpi[2]);
+    let sinpi_p03_m04: __m128i = pair_set_epi16(sinpi[3], -sinpi[4]);
+    let sinpi_p03_m03: __m128i = pair_set_epi16(sinpi[3], -sinpi[3]);
+    let sinpi_0_p03: __m128i = pair_set_epi16(0, sinpi[3]);
+    let sinpi_p04_p02: __m128i = pair_set_epi16(sinpi[4], sinpi[2]);
+    let sinpi_m03_m01: __m128i = pair_set_epi16(-sinpi[3], -sinpi[1]);
+    let mut x0: [__m128i; 4] = [_mm_setzero_si128(); 4];
+    x0[0] = input[0];
+    x0[1] = input[1];
+    x0[2] = input[2];
+    x0[3] = input[3];
+    let mut u: [__m128i; 4] = [_mm_setzero_si128(); 4];
     u[0] = _mm_unpacklo_epi16(x0[0], x0[2]);
     u[1] = _mm_unpackhi_epi16(x0[0], x0[2]);
     u[2] = _mm_unpacklo_epi16(x0[1], x0[3]);
     u[3] = _mm_unpackhi_epi16(x0[1], x0[3]);
-    let mut x1: [__m128i; 16] = core::mem::zeroed();
+    let mut x1: [__m128i; 16] = [_mm_setzero_si128(); 16];
     x1[0] = _mm_madd_epi16(u[0], sinpi_p01_p04); // x0*sin1 + x2*sin4
     x1[1] = _mm_madd_epi16(u[1], sinpi_p01_p04);
     x1[2] = _mm_madd_epi16(u[0], sinpi_p02_m01); // x0*sin2 - x2*sin1
@@ -3365,7 +3401,7 @@ unsafe fn iadst4_sse2(input: *const __m128i, output: *mut __m128i) {
     x1[13] = _mm_madd_epi16(u[1], sinpi_p04_p02);
     x1[14] = _mm_madd_epi16(u[2], sinpi_m03_m01); // -x1*sin3 - x3*sin1
     x1[15] = _mm_madd_epi16(u[3], sinpi_m03_m01);
-    let mut x2: [__m128i; 8] = core::mem::zeroed();
+    let mut x2: [__m128i; 8] = [_mm_setzero_si128(); 8];
     x2[0] = _mm_add_epi32(x1[0], x1[4]); // x0*sin1 +x2*sin4 +x1*sin3 +x3*sin2
     x2[1] = _mm_add_epi32(x1[1], x1[5]);
     x2[2] = _mm_add_epi32(x1[2], x1[6]); // x0*sin2 -x2*sin1 +x1*sin3 -x3*sin4
@@ -3380,31 +3416,39 @@ unsafe fn iadst4_sse2(input: *const __m128i, output: *mut __m128i) {
         let mut out1: __m128i = _mm_add_epi32(x2[(2 * i + 1) as usize], rounding);
         out0 = _mm_srai_epi32::<{ INV_COS_BIT }>(out0);
         out1 = _mm_srai_epi32::<{ INV_COS_BIT }>(out1);
-        *output.offset(i as isize) = _mm_packs_epi32(out0, out1);
+        output[i as usize] = _mm_packs_epi32(out0, out1);
     }
 }
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-unsafe fn iadst4_w4_sse2(input: *const __m128i, output: *mut __m128i) {
-    let mut sinpi: *const i32 = sinpi_arr(INV_COS_BIT);
-    let sinpi_p01_p04: __m128i = pair_set_epi16(*sinpi.offset(1), *sinpi.offset(4));
-    let sinpi_p02_m01: __m128i = pair_set_epi16(*sinpi.offset(2), -*sinpi.offset(1));
-    let sinpi_p03_p02: __m128i = pair_set_epi16(*sinpi.offset(3), *sinpi.offset(2));
-    let sinpi_p03_m04: __m128i = pair_set_epi16(*sinpi.offset(3), -*sinpi.offset(4));
-    let sinpi_p03_m03: __m128i = pair_set_epi16(*sinpi.offset(3), -*sinpi.offset(3));
-    let sinpi_0_p03: __m128i = pair_set_epi16(0, *sinpi.offset(3));
-    let sinpi_p04_p02: __m128i = pair_set_epi16(*sinpi.offset(4), *sinpi.offset(2));
-    let sinpi_m03_m01: __m128i = pair_set_epi16(-*sinpi.offset(3), -*sinpi.offset(1));
-    let mut x0: [__m128i; 4] = core::mem::zeroed();
-    x0[0] = *input;
-    x0[1] = *input.offset(1);
-    x0[2] = *input.offset(2);
-    x0[3] = *input.offset(3);
-    let mut u: [__m128i; 2] = core::mem::zeroed();
+unsafe fn iadst4_sse2(input: *const __m128i, output: *mut __m128i) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments point to valid, aligned buffers: `input` (>= 4 `__m128i`), `output` (>= 4 `__m128i`).
+    let input_v: [__m128i; 4] = core::ptr::read(input as *const [__m128i; 4]);
+    iadst4_sse2_core(&input_v, &mut *(output as *mut [__m128i; 4]));
+}
+
+#[inline]
+#[target_feature(enable = "ssse3")]
+fn iadst4_w4_sse2_core(input: &[__m128i; 4], output: &mut [__m128i; 4]) {
+    let sinpi: &[i32; 5] = sinpi_slice(INV_COS_BIT);
+    let sinpi_p01_p04: __m128i = pair_set_epi16(sinpi[1], sinpi[4]);
+    let sinpi_p02_m01: __m128i = pair_set_epi16(sinpi[2], -sinpi[1]);
+    let sinpi_p03_p02: __m128i = pair_set_epi16(sinpi[3], sinpi[2]);
+    let sinpi_p03_m04: __m128i = pair_set_epi16(sinpi[3], -sinpi[4]);
+    let sinpi_p03_m03: __m128i = pair_set_epi16(sinpi[3], -sinpi[3]);
+    let sinpi_0_p03: __m128i = pair_set_epi16(0, sinpi[3]);
+    let sinpi_p04_p02: __m128i = pair_set_epi16(sinpi[4], sinpi[2]);
+    let sinpi_m03_m01: __m128i = pair_set_epi16(-sinpi[3], -sinpi[1]);
+    let mut x0: [__m128i; 4] = [_mm_setzero_si128(); 4];
+    x0[0] = input[0];
+    x0[1] = input[1];
+    x0[2] = input[2];
+    x0[3] = input[3];
+    let mut u: [__m128i; 2] = [_mm_setzero_si128(); 2];
     u[0] = _mm_unpacklo_epi16(x0[0], x0[2]);
     u[1] = _mm_unpacklo_epi16(x0[1], x0[3]);
-    let mut x1: [__m128i; 8] = core::mem::zeroed();
+    let mut x1: [__m128i; 8] = [_mm_setzero_si128(); 8];
     x1[0] = _mm_madd_epi16(u[0], sinpi_p01_p04); // x0*sin1 + x2*sin4
     x1[1] = _mm_madd_epi16(u[0], sinpi_p02_m01); // x0*sin2 - x2*sin1
     x1[2] = _mm_madd_epi16(u[1], sinpi_p03_p02); // x1*sin3 + x3*sin2
@@ -3413,7 +3457,7 @@ unsafe fn iadst4_w4_sse2(input: *const __m128i, output: *mut __m128i) {
     x1[5] = _mm_madd_epi16(u[1], sinpi_0_p03); // x2*sin3
     x1[6] = _mm_madd_epi16(u[0], sinpi_p04_p02); // x0*sin4 + x2*sin2
     x1[7] = _mm_madd_epi16(u[1], sinpi_m03_m01); // -x1*sin3 - x3*sin1
-    let mut x2: [__m128i; 4] = core::mem::zeroed();
+    let mut x2: [__m128i; 4] = [_mm_setzero_si128(); 4];
     x2[0] = _mm_add_epi32(x1[0], x1[2]); // x0*sin1 + x2*sin4 + x1*sin3 + x3*sin2
     x2[1] = _mm_add_epi32(x1[1], x1[3]); // x0*sin2 - x2*sin1 + x1*sin3 - x3*sin4
     x2[2] = _mm_add_epi32(x1[4], x1[5]); // x0*sin3 - x2*sin3 + x3*sin3
@@ -3422,25 +3466,34 @@ unsafe fn iadst4_w4_sse2(input: *const __m128i, output: *mut __m128i) {
     for i in 0..4 {
         let mut out0: __m128i = _mm_add_epi32(x2[i as usize], rounding);
         out0 = _mm_srai_epi32::<{ INV_COS_BIT }>(out0);
-        *output.offset(i as isize) = _mm_packs_epi32(out0, out0);
+        output[i as usize] = _mm_packs_epi32(out0, out0);
     }
 }
 
+#[inline]
 #[target_feature(enable = "ssse3")]
-pub unsafe fn av1_iadst8_low1_ssse3(input: *const __m128i, output: *mut __m128i) {
+unsafe fn iadst4_w4_sse2(input: *const __m128i, output: *mut __m128i) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments point to valid, aligned buffers: `input` (>= 4 `__m128i`), `output` (>= 4 `__m128i`).
+    let input_v: [__m128i; 4] = core::ptr::read(input as *const [__m128i; 4]);
+    iadst4_w4_sse2_core(&input_v, &mut *(output as *mut [__m128i; 4]));
+}
+
+#[inline]
+#[target_feature(enable = "ssse3")]
+fn av1_iadst8_low1_ssse3_core(input: &[__m128i; 1], output: &mut [__m128i; 8]) {
     let cos_bit: i8 = INV_COS_BIT as i8;
-    let mut cospi: *const i32 = cospi_arr(INV_COS_BIT);
+    let cospi: &[i32; 64] = cospi_slice(INV_COS_BIT);
     let __zero: __m128i = _mm_setzero_si128();
     let __rounding: __m128i = _mm_set1_epi32(1 << (INV_COS_BIT - 1));
-    let cospi_p16_p48: __m128i = pair_set_epi16(*cospi.offset(16), *cospi.offset(48));
-    let cospi_p48_m16: __m128i = pair_set_epi16(*cospi.offset(48), -*cospi.offset(16));
-    let cospi_p32_p32: __m128i = pair_set_epi16(*cospi.offset(32), *cospi.offset(32));
-    let cospi_p32_m32: __m128i = pair_set_epi16(*cospi.offset(32), -*cospi.offset(32));
+    let cospi_p16_p48: __m128i = pair_set_epi16(cospi[16], cospi[48]);
+    let cospi_p48_m16: __m128i = pair_set_epi16(cospi[48], -cospi[16]);
+    let cospi_p32_p32: __m128i = pair_set_epi16(cospi[32], cospi[32]);
+    let cospi_p32_m32: __m128i = pair_set_epi16(cospi[32], -cospi[32]);
     // stage 1
-    let mut x: [__m128i; 8] = core::mem::zeroed();
-    x[1] = *input;
+    let mut x: [__m128i; 8] = [_mm_setzero_si128(); 8];
+    x[1] = input[0];
     // stage 2
-    btf_16_ssse3!(*cospi.offset(60), -*cospi.offset(4), x[1], x[0], x[1]);
+    btf_16_ssse3!(cospi[60], -cospi[4], x[1], x[0], x[1]);
     // stage 3
     x[4] = x[0];
     x[5] = x[1];
@@ -3482,45 +3535,53 @@ pub unsafe fn av1_iadst8_low1_ssse3(input: *const __m128i, output: *mut __m128i)
         cos_bit
     );
     // stage 7
-    *output = x[0];
-    *output.offset(1) = _mm_subs_epi16(__zero, x[4]);
-    *output.offset(2) = x[6];
-    *output.offset(3) = _mm_subs_epi16(__zero, x[2]);
-    *output.offset(4) = x[3];
-    *output.offset(5) = _mm_subs_epi16(__zero, x[7]);
-    *output.offset(6) = x[5];
-    *output.offset(7) = _mm_subs_epi16(__zero, x[1]);
+    output[0] = x[0];
+    output[1] = _mm_subs_epi16(__zero, x[4]);
+    output[2] = x[6];
+    output[3] = _mm_subs_epi16(__zero, x[2]);
+    output[4] = x[3];
+    output[5] = _mm_subs_epi16(__zero, x[7]);
+    output[6] = x[5];
+    output[7] = _mm_subs_epi16(__zero, x[1]);
 }
 
 #[target_feature(enable = "ssse3")]
-pub unsafe fn av1_iadst8_sse2(input: *const __m128i, output: *mut __m128i) {
+pub unsafe fn av1_iadst8_low1_ssse3(input: *const __m128i, output: *mut __m128i) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments point to valid, aligned buffers: `input` (>= 1 `__m128i`), `output` (>= 8 `__m128i`).
+    let input_v: [__m128i; 1] = core::ptr::read(input as *const [__m128i; 1]);
+    av1_iadst8_low1_ssse3_core(&input_v, &mut *(output as *mut [__m128i; 8]));
+}
+
+#[inline]
+#[target_feature(enable = "ssse3")]
+fn av1_iadst8_sse2_core(input: &[__m128i; 8], output: &mut [__m128i; 8]) {
     let cos_bit: i8 = INV_COS_BIT as i8;
-    let mut cospi: *const i32 = cospi_arr(INV_COS_BIT);
+    let cospi: &[i32; 64] = cospi_slice(INV_COS_BIT);
     let __zero: __m128i = _mm_setzero_si128();
     let __rounding: __m128i = _mm_set1_epi32(1 << (INV_COS_BIT - 1));
-    let cospi_p04_p60: __m128i = pair_set_epi16(*cospi.offset(4), *cospi.offset(60));
-    let cospi_p60_m04: __m128i = pair_set_epi16(*cospi.offset(60), -*cospi.offset(4));
-    let cospi_p20_p44: __m128i = pair_set_epi16(*cospi.offset(20), *cospi.offset(44));
-    let cospi_p44_m20: __m128i = pair_set_epi16(*cospi.offset(44), -*cospi.offset(20));
-    let cospi_p36_p28: __m128i = pair_set_epi16(*cospi.offset(36), *cospi.offset(28));
-    let cospi_p28_m36: __m128i = pair_set_epi16(*cospi.offset(28), -*cospi.offset(36));
-    let cospi_p52_p12: __m128i = pair_set_epi16(*cospi.offset(52), *cospi.offset(12));
-    let cospi_p12_m52: __m128i = pair_set_epi16(*cospi.offset(12), -*cospi.offset(52));
-    let cospi_p16_p48: __m128i = pair_set_epi16(*cospi.offset(16), *cospi.offset(48));
-    let cospi_p48_m16: __m128i = pair_set_epi16(*cospi.offset(48), -*cospi.offset(16));
-    let cospi_m48_p16: __m128i = pair_set_epi16(-*cospi.offset(48), *cospi.offset(16));
-    let cospi_p32_p32: __m128i = pair_set_epi16(*cospi.offset(32), *cospi.offset(32));
-    let cospi_p32_m32: __m128i = pair_set_epi16(*cospi.offset(32), -*cospi.offset(32));
+    let cospi_p04_p60: __m128i = pair_set_epi16(cospi[4], cospi[60]);
+    let cospi_p60_m04: __m128i = pair_set_epi16(cospi[60], -cospi[4]);
+    let cospi_p20_p44: __m128i = pair_set_epi16(cospi[20], cospi[44]);
+    let cospi_p44_m20: __m128i = pair_set_epi16(cospi[44], -cospi[20]);
+    let cospi_p36_p28: __m128i = pair_set_epi16(cospi[36], cospi[28]);
+    let cospi_p28_m36: __m128i = pair_set_epi16(cospi[28], -cospi[36]);
+    let cospi_p52_p12: __m128i = pair_set_epi16(cospi[52], cospi[12]);
+    let cospi_p12_m52: __m128i = pair_set_epi16(cospi[12], -cospi[52]);
+    let cospi_p16_p48: __m128i = pair_set_epi16(cospi[16], cospi[48]);
+    let cospi_p48_m16: __m128i = pair_set_epi16(cospi[48], -cospi[16]);
+    let cospi_m48_p16: __m128i = pair_set_epi16(-cospi[48], cospi[16]);
+    let cospi_p32_p32: __m128i = pair_set_epi16(cospi[32], cospi[32]);
+    let cospi_p32_m32: __m128i = pair_set_epi16(cospi[32], -cospi[32]);
     // stage 1
-    let mut x: [__m128i; 8] = core::mem::zeroed();
-    x[0] = *input.offset(7);
-    x[1] = *input;
-    x[2] = *input.offset(5);
-    x[3] = *input.offset(2);
-    x[4] = *input.offset(3);
-    x[5] = *input.offset(4);
-    x[6] = *input.offset(1);
-    x[7] = *input.offset(6);
+    let mut x: [__m128i; 8] = [_mm_setzero_si128(); 8];
+    x[0] = input[7];
+    x[1] = input[0];
+    x[2] = input[5];
+    x[3] = input[2];
+    x[4] = input[3];
+    x[5] = input[4];
+    x[6] = input[1];
+    x[7] = input[6];
     // stage 2
     btf_16_sse2!(
         cospi_p04_p60,
@@ -3615,214 +3676,229 @@ pub unsafe fn av1_iadst8_sse2(input: *const __m128i, output: *mut __m128i) {
         cos_bit
     );
     // stage 7
-    *output = x[0];
-    *output.offset(1) = _mm_subs_epi16(__zero, x[4]);
-    *output.offset(2) = x[6];
-    *output.offset(3) = _mm_subs_epi16(__zero, x[2]);
-    *output.offset(4) = x[3];
-    *output.offset(5) = _mm_subs_epi16(__zero, x[7]);
-    *output.offset(6) = x[5];
-    *output.offset(7) = _mm_subs_epi16(__zero, x[1]);
+    output[0] = x[0];
+    output[1] = _mm_subs_epi16(__zero, x[4]);
+    output[2] = x[6];
+    output[3] = _mm_subs_epi16(__zero, x[2]);
+    output[4] = x[3];
+    output[5] = _mm_subs_epi16(__zero, x[7]);
+    output[6] = x[5];
+    output[7] = _mm_subs_epi16(__zero, x[1]);
+}
+
+#[target_feature(enable = "ssse3")]
+pub unsafe fn av1_iadst8_sse2(input: *const __m128i, output: *mut __m128i) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments point to valid, aligned buffers: `input` (>= 8 `__m128i`), `output` (>= 8 `__m128i`).
+    let input_v: [__m128i; 8] = core::ptr::read(input as *const [__m128i; 8]);
+    av1_iadst8_sse2_core(&input_v, &mut *(output as *mut [__m128i; 8]));
+}
+
+#[inline]
+#[target_feature(enable = "ssse3")]
+fn iadst8_w4_sse2_core(input: &[__m128i; 8], output: &mut [__m128i; 8]) {
+    let cos_bit: i8 = INV_COS_BIT as i8;
+    let cospi: &[i32; 64] = cospi_slice(INV_COS_BIT);
+    let __zero: __m128i = _mm_setzero_si128();
+    let __rounding: __m128i = _mm_set1_epi32(1 << (INV_COS_BIT - 1));
+    let cospi_p04_p60: __m128i = pair_set_epi16(cospi[4], cospi[60]);
+    let cospi_p60_m04: __m128i = pair_set_epi16(cospi[60], -cospi[4]);
+    let cospi_p20_p44: __m128i = pair_set_epi16(cospi[20], cospi[44]);
+    let cospi_p44_m20: __m128i = pair_set_epi16(cospi[44], -cospi[20]);
+    let cospi_p36_p28: __m128i = pair_set_epi16(cospi[36], cospi[28]);
+    let cospi_p28_m36: __m128i = pair_set_epi16(cospi[28], -cospi[36]);
+    let cospi_p52_p12: __m128i = pair_set_epi16(cospi[52], cospi[12]);
+    let cospi_p12_m52: __m128i = pair_set_epi16(cospi[12], -cospi[52]);
+    let cospi_p16_p48: __m128i = pair_set_epi16(cospi[16], cospi[48]);
+    let cospi_p48_m16: __m128i = pair_set_epi16(cospi[48], -cospi[16]);
+    let cospi_m48_p16: __m128i = pair_set_epi16(-cospi[48], cospi[16]);
+    let cospi_p32_p32: __m128i = pair_set_epi16(cospi[32], cospi[32]);
+    let cospi_p32_m32: __m128i = pair_set_epi16(cospi[32], -cospi[32]);
+    // stage 1
+    let mut x: [__m128i; 8] = [_mm_setzero_si128(); 8];
+    x[0] = input[7];
+    x[1] = input[0];
+    x[2] = input[5];
+    x[3] = input[2];
+    x[4] = input[3];
+    x[5] = input[4];
+    x[6] = input[1];
+    x[7] = input[6];
+    // stage 2
+    btf_16_4p_sse2!(
+        cospi_p04_p60,
+        cospi_p60_m04,
+        x[0],
+        x[1],
+        x[0],
+        x[1],
+        __rounding,
+        cos_bit
+    );
+    btf_16_4p_sse2!(
+        cospi_p20_p44,
+        cospi_p44_m20,
+        x[2],
+        x[3],
+        x[2],
+        x[3],
+        __rounding,
+        cos_bit
+    );
+    btf_16_4p_sse2!(
+        cospi_p36_p28,
+        cospi_p28_m36,
+        x[4],
+        x[5],
+        x[4],
+        x[5],
+        __rounding,
+        cos_bit
+    );
+    btf_16_4p_sse2!(
+        cospi_p52_p12,
+        cospi_p12_m52,
+        x[6],
+        x[7],
+        x[6],
+        x[7],
+        __rounding,
+        cos_bit
+    );
+    // stage 3
+    btf_16_adds_subs_sse2!(x[0], x[4]);
+    btf_16_adds_subs_sse2!(x[1], x[5]);
+    btf_16_adds_subs_sse2!(x[2], x[6]);
+    btf_16_adds_subs_sse2!(x[3], x[7]);
+    // stage 4
+    btf_16_4p_sse2!(
+        cospi_p16_p48,
+        cospi_p48_m16,
+        x[4],
+        x[5],
+        x[4],
+        x[5],
+        __rounding,
+        cos_bit
+    );
+    btf_16_4p_sse2!(
+        cospi_m48_p16,
+        cospi_p16_p48,
+        x[6],
+        x[7],
+        x[6],
+        x[7],
+        __rounding,
+        cos_bit
+    );
+    // stage 5
+    btf_16_adds_subs_sse2!(x[0], x[2]);
+    btf_16_adds_subs_sse2!(x[1], x[3]);
+    btf_16_adds_subs_sse2!(x[4], x[6]);
+    btf_16_adds_subs_sse2!(x[5], x[7]);
+    // stage 6
+    btf_16_4p_sse2!(
+        cospi_p32_p32,
+        cospi_p32_m32,
+        x[2],
+        x[3],
+        x[2],
+        x[3],
+        __rounding,
+        cos_bit
+    );
+    btf_16_4p_sse2!(
+        cospi_p32_p32,
+        cospi_p32_m32,
+        x[6],
+        x[7],
+        x[6],
+        x[7],
+        __rounding,
+        cos_bit
+    );
+    // stage 7
+    output[0] = x[0];
+    output[1] = _mm_subs_epi16(__zero, x[4]);
+    output[2] = x[6];
+    output[3] = _mm_subs_epi16(__zero, x[2]);
+    output[4] = x[3];
+    output[5] = _mm_subs_epi16(__zero, x[7]);
+    output[6] = x[5];
+    output[7] = _mm_subs_epi16(__zero, x[1]);
 }
 
 #[inline]
 #[target_feature(enable = "ssse3")]
 unsafe fn iadst8_w4_sse2(input: *const __m128i, output: *mut __m128i) {
-    let cos_bit: i8 = INV_COS_BIT as i8;
-    let mut cospi: *const i32 = cospi_arr(INV_COS_BIT);
-    let __zero: __m128i = _mm_setzero_si128();
-    let __rounding: __m128i = _mm_set1_epi32(1 << (INV_COS_BIT - 1));
-    let cospi_p04_p60: __m128i = pair_set_epi16(*cospi.offset(4), *cospi.offset(60));
-    let cospi_p60_m04: __m128i = pair_set_epi16(*cospi.offset(60), -*cospi.offset(4));
-    let cospi_p20_p44: __m128i = pair_set_epi16(*cospi.offset(20), *cospi.offset(44));
-    let cospi_p44_m20: __m128i = pair_set_epi16(*cospi.offset(44), -*cospi.offset(20));
-    let cospi_p36_p28: __m128i = pair_set_epi16(*cospi.offset(36), *cospi.offset(28));
-    let cospi_p28_m36: __m128i = pair_set_epi16(*cospi.offset(28), -*cospi.offset(36));
-    let cospi_p52_p12: __m128i = pair_set_epi16(*cospi.offset(52), *cospi.offset(12));
-    let cospi_p12_m52: __m128i = pair_set_epi16(*cospi.offset(12), -*cospi.offset(52));
-    let cospi_p16_p48: __m128i = pair_set_epi16(*cospi.offset(16), *cospi.offset(48));
-    let cospi_p48_m16: __m128i = pair_set_epi16(*cospi.offset(48), -*cospi.offset(16));
-    let cospi_m48_p16: __m128i = pair_set_epi16(-*cospi.offset(48), *cospi.offset(16));
-    let cospi_p32_p32: __m128i = pair_set_epi16(*cospi.offset(32), *cospi.offset(32));
-    let cospi_p32_m32: __m128i = pair_set_epi16(*cospi.offset(32), -*cospi.offset(32));
-    // stage 1
-    let mut x: [__m128i; 8] = core::mem::zeroed();
-    x[0] = *input.offset(7);
-    x[1] = *input;
-    x[2] = *input.offset(5);
-    x[3] = *input.offset(2);
-    x[4] = *input.offset(3);
-    x[5] = *input.offset(4);
-    x[6] = *input.offset(1);
-    x[7] = *input.offset(6);
-    // stage 2
-    btf_16_4p_sse2!(
-        cospi_p04_p60,
-        cospi_p60_m04,
-        x[0],
-        x[1],
-        x[0],
-        x[1],
-        __rounding,
-        cos_bit
-    );
-    btf_16_4p_sse2!(
-        cospi_p20_p44,
-        cospi_p44_m20,
-        x[2],
-        x[3],
-        x[2],
-        x[3],
-        __rounding,
-        cos_bit
-    );
-    btf_16_4p_sse2!(
-        cospi_p36_p28,
-        cospi_p28_m36,
-        x[4],
-        x[5],
-        x[4],
-        x[5],
-        __rounding,
-        cos_bit
-    );
-    btf_16_4p_sse2!(
-        cospi_p52_p12,
-        cospi_p12_m52,
-        x[6],
-        x[7],
-        x[6],
-        x[7],
-        __rounding,
-        cos_bit
-    );
-    // stage 3
-    btf_16_adds_subs_sse2!(x[0], x[4]);
-    btf_16_adds_subs_sse2!(x[1], x[5]);
-    btf_16_adds_subs_sse2!(x[2], x[6]);
-    btf_16_adds_subs_sse2!(x[3], x[7]);
-    // stage 4
-    btf_16_4p_sse2!(
-        cospi_p16_p48,
-        cospi_p48_m16,
-        x[4],
-        x[5],
-        x[4],
-        x[5],
-        __rounding,
-        cos_bit
-    );
-    btf_16_4p_sse2!(
-        cospi_m48_p16,
-        cospi_p16_p48,
-        x[6],
-        x[7],
-        x[6],
-        x[7],
-        __rounding,
-        cos_bit
-    );
-    // stage 5
-    btf_16_adds_subs_sse2!(x[0], x[2]);
-    btf_16_adds_subs_sse2!(x[1], x[3]);
-    btf_16_adds_subs_sse2!(x[4], x[6]);
-    btf_16_adds_subs_sse2!(x[5], x[7]);
-    // stage 6
-    btf_16_4p_sse2!(
-        cospi_p32_p32,
-        cospi_p32_m32,
-        x[2],
-        x[3],
-        x[2],
-        x[3],
-        __rounding,
-        cos_bit
-    );
-    btf_16_4p_sse2!(
-        cospi_p32_p32,
-        cospi_p32_m32,
-        x[6],
-        x[7],
-        x[6],
-        x[7],
-        __rounding,
-        cos_bit
-    );
-    // stage 7
-    *output = x[0];
-    *output.offset(1) = _mm_subs_epi16(__zero, x[4]);
-    *output.offset(2) = x[6];
-    *output.offset(3) = _mm_subs_epi16(__zero, x[2]);
-    *output.offset(4) = x[3];
-    *output.offset(5) = _mm_subs_epi16(__zero, x[7]);
-    *output.offset(6) = x[5];
-    *output.offset(7) = _mm_subs_epi16(__zero, x[1]);
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments point to valid, aligned buffers: `input` (>= 8 `__m128i`), `output` (>= 8 `__m128i`).
+    let input_v: [__m128i; 8] = core::ptr::read(input as *const [__m128i; 8]);
+    iadst8_w4_sse2_core(&input_v, &mut *(output as *mut [__m128i; 8]));
 }
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-unsafe fn iadst16_stage3_ssse3(x: *mut __m128i) {
-    btf_16_adds_subs_sse2!(*x, *x.offset(8));
-    btf_16_adds_subs_sse2!(*x.offset(1), *x.offset(9));
-    btf_16_adds_subs_sse2!(*x.offset(2), *x.offset(10));
-    btf_16_adds_subs_sse2!(*x.offset(3), *x.offset(11));
-    btf_16_adds_subs_sse2!(*x.offset(4), *x.offset(12));
-    btf_16_adds_subs_sse2!(*x.offset(5), *x.offset(13));
-    btf_16_adds_subs_sse2!(*x.offset(6), *x.offset(14));
-    btf_16_adds_subs_sse2!(*x.offset(7), *x.offset(15));
+fn iadst16_stage3_ssse3_core(x: &mut [__m128i; 16]) {
+    btf_16_adds_subs_sse2!(x[0], x[8]);
+    btf_16_adds_subs_sse2!(x[1], x[9]);
+    btf_16_adds_subs_sse2!(x[2], x[10]);
+    btf_16_adds_subs_sse2!(x[3], x[11]);
+    btf_16_adds_subs_sse2!(x[4], x[12]);
+    btf_16_adds_subs_sse2!(x[5], x[13]);
+    btf_16_adds_subs_sse2!(x[6], x[14]);
+    btf_16_adds_subs_sse2!(x[7], x[15]);
 }
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-unsafe fn iadst16_stage4_ssse3(
-    x: *mut __m128i,
-    cospi: *const i32,
+fn iadst16_stage4_ssse3_core(
+    x: &mut [__m128i; 16],
+    cospi: &[i32; 64],
     __rounding: __m128i,
     cos_bit: i8,
 ) {
-    let cospi_p08_p56: __m128i = pair_set_epi16(*cospi.offset(8), *cospi.offset(56));
-    let cospi_p56_m08: __m128i = pair_set_epi16(*cospi.offset(56), -*cospi.offset(8));
-    let cospi_p40_p24: __m128i = pair_set_epi16(*cospi.offset(40), *cospi.offset(24));
-    let cospi_p24_m40: __m128i = pair_set_epi16(*cospi.offset(24), -*cospi.offset(40));
-    let cospi_m56_p08: __m128i = pair_set_epi16(-*cospi.offset(56), *cospi.offset(8));
-    let cospi_m24_p40: __m128i = pair_set_epi16(-*cospi.offset(24), *cospi.offset(40));
+    let cospi_p08_p56: __m128i = pair_set_epi16(cospi[8], cospi[56]);
+    let cospi_p56_m08: __m128i = pair_set_epi16(cospi[56], -cospi[8]);
+    let cospi_p40_p24: __m128i = pair_set_epi16(cospi[40], cospi[24]);
+    let cospi_p24_m40: __m128i = pair_set_epi16(cospi[24], -cospi[40]);
+    let cospi_m56_p08: __m128i = pair_set_epi16(-cospi[56], cospi[8]);
+    let cospi_m24_p40: __m128i = pair_set_epi16(-cospi[24], cospi[40]);
     btf_16_sse2!(
         cospi_p08_p56,
         cospi_p56_m08,
-        *x.offset(8),
-        *x.offset(9),
-        *x.offset(8),
-        *x.offset(9),
+        x[8],
+        x[9],
+        x[8],
+        x[9],
         __rounding,
         cos_bit
     );
     btf_16_sse2!(
         cospi_p40_p24,
         cospi_p24_m40,
-        *x.offset(10),
-        *x.offset(11),
-        *x.offset(10),
-        *x.offset(11),
+        x[10],
+        x[11],
+        x[10],
+        x[11],
         __rounding,
         cos_bit
     );
     btf_16_sse2!(
         cospi_m56_p08,
         cospi_p08_p56,
-        *x.offset(12),
-        *x.offset(13),
-        *x.offset(12),
-        *x.offset(13),
+        x[12],
+        x[13],
+        x[12],
+        x[13],
         __rounding,
         cos_bit
     );
     btf_16_sse2!(
         cospi_m24_p40,
         cospi_p40_p24,
-        *x.offset(14),
-        *x.offset(15),
-        *x.offset(14),
-        *x.offset(15),
+        x[14],
+        x[15],
+        x[14],
+        x[15],
         __rounding,
         cos_bit
     );
@@ -3830,65 +3906,65 @@ unsafe fn iadst16_stage4_ssse3(
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-unsafe fn iadst16_stage5_ssse3(x: *mut __m128i) {
-    btf_16_adds_subs_sse2!(*x, *x.offset(4));
-    btf_16_adds_subs_sse2!(*x.offset(1), *x.offset(5));
-    btf_16_adds_subs_sse2!(*x.offset(2), *x.offset(6));
-    btf_16_adds_subs_sse2!(*x.offset(3), *x.offset(7));
-    btf_16_adds_subs_sse2!(*x.offset(8), *x.offset(12));
-    btf_16_adds_subs_sse2!(*x.offset(9), *x.offset(13));
-    btf_16_adds_subs_sse2!(*x.offset(10), *x.offset(14));
-    btf_16_adds_subs_sse2!(*x.offset(11), *x.offset(15));
+fn iadst16_stage5_ssse3_core(x: &mut [__m128i; 16]) {
+    btf_16_adds_subs_sse2!(x[0], x[4]);
+    btf_16_adds_subs_sse2!(x[1], x[5]);
+    btf_16_adds_subs_sse2!(x[2], x[6]);
+    btf_16_adds_subs_sse2!(x[3], x[7]);
+    btf_16_adds_subs_sse2!(x[8], x[12]);
+    btf_16_adds_subs_sse2!(x[9], x[13]);
+    btf_16_adds_subs_sse2!(x[10], x[14]);
+    btf_16_adds_subs_sse2!(x[11], x[15]);
 }
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-unsafe fn iadst16_stage6_ssse3(
-    x: *mut __m128i,
-    cospi: *const i32,
+fn iadst16_stage6_ssse3_core(
+    x: &mut [__m128i; 16],
+    cospi: &[i32; 64],
     __rounding: __m128i,
     cos_bit: i8,
 ) {
-    let cospi_p16_p48: __m128i = pair_set_epi16(*cospi.offset(16), *cospi.offset(48));
-    let cospi_p48_m16: __m128i = pair_set_epi16(*cospi.offset(48), -*cospi.offset(16));
-    let cospi_m48_p16: __m128i = pair_set_epi16(-*cospi.offset(48), *cospi.offset(16));
+    let cospi_p16_p48: __m128i = pair_set_epi16(cospi[16], cospi[48]);
+    let cospi_p48_m16: __m128i = pair_set_epi16(cospi[48], -cospi[16]);
+    let cospi_m48_p16: __m128i = pair_set_epi16(-cospi[48], cospi[16]);
     btf_16_sse2!(
         cospi_p16_p48,
         cospi_p48_m16,
-        *x.offset(4),
-        *x.offset(5),
-        *x.offset(4),
-        *x.offset(5),
+        x[4],
+        x[5],
+        x[4],
+        x[5],
         __rounding,
         cos_bit
     );
     btf_16_sse2!(
         cospi_m48_p16,
         cospi_p16_p48,
-        *x.offset(6),
-        *x.offset(7),
-        *x.offset(6),
-        *x.offset(7),
+        x[6],
+        x[7],
+        x[6],
+        x[7],
         __rounding,
         cos_bit
     );
     btf_16_sse2!(
         cospi_p16_p48,
         cospi_p48_m16,
-        *x.offset(12),
-        *x.offset(13),
-        *x.offset(12),
-        *x.offset(13),
+        x[12],
+        x[13],
+        x[12],
+        x[13],
         __rounding,
         cos_bit
     );
     btf_16_sse2!(
         cospi_m48_p16,
         cospi_p16_p48,
-        *x.offset(14),
-        *x.offset(15),
-        *x.offset(14),
-        *x.offset(15),
+        x[14],
+        x[15],
+        x[14],
+        x[15],
         __rounding,
         cos_bit
     );
@@ -3896,64 +3972,64 @@ unsafe fn iadst16_stage6_ssse3(
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-unsafe fn iadst16_stage7_ssse3(x: *mut __m128i) {
-    btf_16_adds_subs_sse2!(*x, *x.offset(2));
-    btf_16_adds_subs_sse2!(*x.offset(1), *x.offset(3));
-    btf_16_adds_subs_sse2!(*x.offset(4), *x.offset(6));
-    btf_16_adds_subs_sse2!(*x.offset(5), *x.offset(7));
-    btf_16_adds_subs_sse2!(*x.offset(8), *x.offset(10));
-    btf_16_adds_subs_sse2!(*x.offset(9), *x.offset(11));
-    btf_16_adds_subs_sse2!(*x.offset(12), *x.offset(14));
-    btf_16_adds_subs_sse2!(*x.offset(13), *x.offset(15));
+fn iadst16_stage7_ssse3_core(x: &mut [__m128i; 16]) {
+    btf_16_adds_subs_sse2!(x[0], x[2]);
+    btf_16_adds_subs_sse2!(x[1], x[3]);
+    btf_16_adds_subs_sse2!(x[4], x[6]);
+    btf_16_adds_subs_sse2!(x[5], x[7]);
+    btf_16_adds_subs_sse2!(x[8], x[10]);
+    btf_16_adds_subs_sse2!(x[9], x[11]);
+    btf_16_adds_subs_sse2!(x[12], x[14]);
+    btf_16_adds_subs_sse2!(x[13], x[15]);
 }
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-unsafe fn iadst16_stage8_ssse3(
-    x: *mut __m128i,
-    cospi: *const i32,
+fn iadst16_stage8_ssse3_core(
+    x: &mut [__m128i; 16],
+    cospi: &[i32; 64],
     __rounding: __m128i,
     cos_bit: i8,
 ) {
-    let cospi_p32_p32: __m128i = pair_set_epi16(*cospi.offset(32), *cospi.offset(32));
-    let cospi_p32_m32: __m128i = pair_set_epi16(*cospi.offset(32), -*cospi.offset(32));
+    let cospi_p32_p32: __m128i = pair_set_epi16(cospi[32], cospi[32]);
+    let cospi_p32_m32: __m128i = pair_set_epi16(cospi[32], -cospi[32]);
     btf_16_sse2!(
         cospi_p32_p32,
         cospi_p32_m32,
-        *x.offset(2),
-        *x.offset(3),
-        *x.offset(2),
-        *x.offset(3),
+        x[2],
+        x[3],
+        x[2],
+        x[3],
         __rounding,
         cos_bit
     );
     btf_16_sse2!(
         cospi_p32_p32,
         cospi_p32_m32,
-        *x.offset(6),
-        *x.offset(7),
-        *x.offset(6),
-        *x.offset(7),
+        x[6],
+        x[7],
+        x[6],
+        x[7],
         __rounding,
         cos_bit
     );
     btf_16_sse2!(
         cospi_p32_p32,
         cospi_p32_m32,
-        *x.offset(10),
-        *x.offset(11),
-        *x.offset(10),
-        *x.offset(11),
+        x[10],
+        x[11],
+        x[10],
+        x[11],
         __rounding,
         cos_bit
     );
     btf_16_sse2!(
         cospi_p32_p32,
         cospi_p32_m32,
-        *x.offset(14),
-        *x.offset(15),
-        *x.offset(14),
-        *x.offset(15),
+        x[14],
+        x[15],
+        x[14],
+        x[15],
         __rounding,
         cos_bit
     );
@@ -3961,41 +4037,41 @@ unsafe fn iadst16_stage8_ssse3(
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-unsafe fn iadst16_stage9_ssse3(output: *mut __m128i, x: *mut __m128i) {
+fn iadst16_stage9_ssse3_core(output: &mut [__m128i; 16], x: &[__m128i; 16]) {
     let __zero: __m128i = _mm_setzero_si128();
-    *output = *x;
-    *output.offset(1) = _mm_subs_epi16(__zero, *x.offset(8));
-    *output.offset(2) = *x.offset(12);
-    *output.offset(3) = _mm_subs_epi16(__zero, *x.offset(4));
-    *output.offset(4) = *x.offset(6);
-    *output.offset(5) = _mm_subs_epi16(__zero, *x.offset(14));
-    *output.offset(6) = *x.offset(10);
-    *output.offset(7) = _mm_subs_epi16(__zero, *x.offset(2));
-    *output.offset(8) = *x.offset(3);
-    *output.offset(9) = _mm_subs_epi16(__zero, *x.offset(11));
-    *output.offset(10) = *x.offset(15);
-    *output.offset(11) = _mm_subs_epi16(__zero, *x.offset(7));
-    *output.offset(12) = *x.offset(5);
-    *output.offset(13) = _mm_subs_epi16(__zero, *x.offset(13));
-    *output.offset(14) = *x.offset(9);
-    *output.offset(15) = _mm_subs_epi16(__zero, *x.offset(1));
+    output[0] = x[0];
+    output[1] = _mm_subs_epi16(__zero, x[8]);
+    output[2] = x[12];
+    output[3] = _mm_subs_epi16(__zero, x[4]);
+    output[4] = x[6];
+    output[5] = _mm_subs_epi16(__zero, x[14]);
+    output[6] = x[10];
+    output[7] = _mm_subs_epi16(__zero, x[2]);
+    output[8] = x[3];
+    output[9] = _mm_subs_epi16(__zero, x[11]);
+    output[10] = x[15];
+    output[11] = _mm_subs_epi16(__zero, x[7]);
+    output[12] = x[5];
+    output[13] = _mm_subs_epi16(__zero, x[13]);
+    output[14] = x[9];
+    output[15] = _mm_subs_epi16(__zero, x[1]);
 }
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-unsafe fn iadst16_low1_ssse3(input: *const __m128i, output: *mut __m128i) {
+fn iadst16_low1_ssse3_core(input: &[__m128i; 1], output: &mut [__m128i; 16]) {
     let cos_bit: i8 = INV_COS_BIT as i8;
-    let mut cospi: *const i32 = cospi_arr(INV_COS_BIT);
+    let cospi: &[i32; 64] = cospi_slice(INV_COS_BIT);
     let __rounding: __m128i = _mm_set1_epi32(1 << (INV_COS_BIT - 1));
-    let cospi_p08_p56: __m128i = pair_set_epi16(*cospi.offset(8), *cospi.offset(56));
-    let cospi_p56_m08: __m128i = pair_set_epi16(*cospi.offset(56), -*cospi.offset(8));
-    let cospi_p16_p48: __m128i = pair_set_epi16(*cospi.offset(16), *cospi.offset(48));
-    let cospi_p48_m16: __m128i = pair_set_epi16(*cospi.offset(48), -*cospi.offset(16));
+    let cospi_p08_p56: __m128i = pair_set_epi16(cospi[8], cospi[56]);
+    let cospi_p56_m08: __m128i = pair_set_epi16(cospi[56], -cospi[8]);
+    let cospi_p16_p48: __m128i = pair_set_epi16(cospi[16], cospi[48]);
+    let cospi_p48_m16: __m128i = pair_set_epi16(cospi[48], -cospi[16]);
     // stage 1
-    let mut x: [__m128i; 16] = core::mem::zeroed();
-    x[1] = *input;
+    let mut x: [__m128i; 16] = [_mm_setzero_si128(); 16];
+    x[1] = input[0];
     // stage 2
-    btf_16_ssse3!(*cospi.offset(62), -*cospi.offset(2), x[1], x[0], x[1]);
+    btf_16_ssse3!(cospi[62], -cospi[2], x[1], x[0], x[1]);
     // stage 3
     x[8] = x[0];
     x[9] = x[1];
@@ -4045,85 +4121,101 @@ unsafe fn iadst16_low1_ssse3(input: *const __m128i, output: *mut __m128i) {
     x[11] = x[9];
     x[14] = x[12];
     x[15] = x[13];
-    iadst16_stage8_ssse3(x.as_mut_ptr(), cospi, __rounding, cos_bit);
-    iadst16_stage9_ssse3(output, x.as_mut_ptr());
+    iadst16_stage8_ssse3_core(&mut x, cospi, __rounding, cos_bit);
+    iadst16_stage9_ssse3_core(output, &x);
+}
+
+#[inline]
+#[target_feature(enable = "ssse3")]
+unsafe fn iadst16_low1_ssse3(input: *const __m128i, output: *mut __m128i) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments point to valid, aligned buffers: `input` (>= 1 `__m128i`), `output` (>= 16 `__m128i`).
+    let input_v: [__m128i; 1] = core::ptr::read(input as *const [__m128i; 1]);
+    iadst16_low1_ssse3_core(&input_v, &mut *(output as *mut [__m128i; 16]));
+}
+
+#[inline]
+#[target_feature(enable = "ssse3")]
+fn iadst16_low8_ssse3_core(input: &[__m128i; 8], output: &mut [__m128i; 16]) {
+    let cos_bit: i8 = INV_COS_BIT as i8;
+    let cospi: &[i32; 64] = cospi_slice(INV_COS_BIT);
+    let __rounding: __m128i = _mm_set1_epi32(1 << (INV_COS_BIT - 1));
+    // stage 1
+    let mut x: [__m128i; 16] = [_mm_setzero_si128(); 16];
+    x[1] = input[0];
+    x[3] = input[2];
+    x[5] = input[4];
+    x[7] = input[6];
+    x[8] = input[7];
+    x[10] = input[5];
+    x[12] = input[3];
+    x[14] = input[1];
+    // stage 2
+    btf_16_ssse3!(cospi[62], -cospi[2], x[1], x[0], x[1]);
+    btf_16_ssse3!(cospi[54], -cospi[10], x[3], x[2], x[3]);
+    btf_16_ssse3!(cospi[46], -cospi[18], x[5], x[4], x[5]);
+    btf_16_ssse3!(cospi[38], -cospi[26], x[7], x[6], x[7]);
+    btf_16_ssse3!(cospi[34], cospi[30], x[8], x[8], x[9]);
+    btf_16_ssse3!(cospi[42], cospi[22], x[10], x[10], x[11]);
+    btf_16_ssse3!(cospi[50], cospi[14], x[12], x[12], x[13]);
+    btf_16_ssse3!(cospi[58], cospi[6], x[14], x[14], x[15]);
+    // stage 3
+    iadst16_stage3_ssse3_core(&mut x);
+    iadst16_stage4_ssse3_core(&mut x, cospi, __rounding, cos_bit);
+    iadst16_stage5_ssse3_core(&mut x);
+    iadst16_stage6_ssse3_core(&mut x, cospi, __rounding, cos_bit);
+    iadst16_stage7_ssse3_core(&mut x);
+    iadst16_stage8_ssse3_core(&mut x, cospi, __rounding, cos_bit);
+    iadst16_stage9_ssse3_core(output, &x);
 }
 
 #[inline]
 #[target_feature(enable = "ssse3")]
 unsafe fn iadst16_low8_ssse3(input: *const __m128i, output: *mut __m128i) {
-    let cos_bit: i8 = INV_COS_BIT as i8;
-    let mut cospi: *const i32 = cospi_arr(INV_COS_BIT);
-    let __rounding: __m128i = _mm_set1_epi32(1 << (INV_COS_BIT - 1));
-    // stage 1
-    let mut x: [__m128i; 16] = core::mem::zeroed();
-    x[1] = *input;
-    x[3] = *input.offset(2);
-    x[5] = *input.offset(4);
-    x[7] = *input.offset(6);
-    x[8] = *input.offset(7);
-    x[10] = *input.offset(5);
-    x[12] = *input.offset(3);
-    x[14] = *input.offset(1);
-    // stage 2
-    btf_16_ssse3!(*cospi.offset(62), -*cospi.offset(2), x[1], x[0], x[1]);
-    btf_16_ssse3!(*cospi.offset(54), -*cospi.offset(10), x[3], x[2], x[3]);
-    btf_16_ssse3!(*cospi.offset(46), -*cospi.offset(18), x[5], x[4], x[5]);
-    btf_16_ssse3!(*cospi.offset(38), -*cospi.offset(26), x[7], x[6], x[7]);
-    btf_16_ssse3!(*cospi.offset(34), *cospi.offset(30), x[8], x[8], x[9]);
-    btf_16_ssse3!(*cospi.offset(42), *cospi.offset(22), x[10], x[10], x[11]);
-    btf_16_ssse3!(*cospi.offset(50), *cospi.offset(14), x[12], x[12], x[13]);
-    btf_16_ssse3!(*cospi.offset(58), *cospi.offset(6), x[14], x[14], x[15]);
-    // stage 3
-    iadst16_stage3_ssse3(x.as_mut_ptr());
-    iadst16_stage4_ssse3(x.as_mut_ptr(), cospi, __rounding, cos_bit);
-    iadst16_stage5_ssse3(x.as_mut_ptr());
-    iadst16_stage6_ssse3(x.as_mut_ptr(), cospi, __rounding, cos_bit);
-    iadst16_stage7_ssse3(x.as_mut_ptr());
-    iadst16_stage8_ssse3(x.as_mut_ptr(), cospi, __rounding, cos_bit);
-    iadst16_stage9_ssse3(output, x.as_mut_ptr());
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments point to valid, aligned buffers: `input` (>= 8 `__m128i`), `output` (>= 16 `__m128i`).
+    let input_v: [__m128i; 8] = core::ptr::read(input as *const [__m128i; 8]);
+    iadst16_low8_ssse3_core(&input_v, &mut *(output as *mut [__m128i; 16]));
 }
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-unsafe fn iadst16_sse2(input: *const __m128i, output: *mut __m128i) {
+fn iadst16_sse2_core(input: &[__m128i; 16], output: &mut [__m128i; 16]) {
     let cos_bit: i8 = INV_COS_BIT as i8;
-    let mut cospi: *const i32 = cospi_arr(INV_COS_BIT);
+    let cospi: &[i32; 64] = cospi_slice(INV_COS_BIT);
     let __rounding: __m128i = _mm_set1_epi32(1 << (INV_COS_BIT - 1));
-    let cospi_p02_p62: __m128i = pair_set_epi16(*cospi.offset(2), *cospi.offset(62));
-    let cospi_p62_m02: __m128i = pair_set_epi16(*cospi.offset(62), -*cospi.offset(2));
-    let cospi_p10_p54: __m128i = pair_set_epi16(*cospi.offset(10), *cospi.offset(54));
-    let cospi_p54_m10: __m128i = pair_set_epi16(*cospi.offset(54), -*cospi.offset(10));
-    let cospi_p18_p46: __m128i = pair_set_epi16(*cospi.offset(18), *cospi.offset(46));
-    let cospi_p46_m18: __m128i = pair_set_epi16(*cospi.offset(46), -*cospi.offset(18));
-    let cospi_p26_p38: __m128i = pair_set_epi16(*cospi.offset(26), *cospi.offset(38));
-    let cospi_p38_m26: __m128i = pair_set_epi16(*cospi.offset(38), -*cospi.offset(26));
-    let cospi_p34_p30: __m128i = pair_set_epi16(*cospi.offset(34), *cospi.offset(30));
-    let cospi_p30_m34: __m128i = pair_set_epi16(*cospi.offset(30), -*cospi.offset(34));
-    let cospi_p42_p22: __m128i = pair_set_epi16(*cospi.offset(42), *cospi.offset(22));
-    let cospi_p22_m42: __m128i = pair_set_epi16(*cospi.offset(22), -*cospi.offset(42));
-    let cospi_p50_p14: __m128i = pair_set_epi16(*cospi.offset(50), *cospi.offset(14));
-    let cospi_p14_m50: __m128i = pair_set_epi16(*cospi.offset(14), -*cospi.offset(50));
-    let cospi_p58_p06: __m128i = pair_set_epi16(*cospi.offset(58), *cospi.offset(6));
-    let cospi_p06_m58: __m128i = pair_set_epi16(*cospi.offset(6), -*cospi.offset(58));
+    let cospi_p02_p62: __m128i = pair_set_epi16(cospi[2], cospi[62]);
+    let cospi_p62_m02: __m128i = pair_set_epi16(cospi[62], -cospi[2]);
+    let cospi_p10_p54: __m128i = pair_set_epi16(cospi[10], cospi[54]);
+    let cospi_p54_m10: __m128i = pair_set_epi16(cospi[54], -cospi[10]);
+    let cospi_p18_p46: __m128i = pair_set_epi16(cospi[18], cospi[46]);
+    let cospi_p46_m18: __m128i = pair_set_epi16(cospi[46], -cospi[18]);
+    let cospi_p26_p38: __m128i = pair_set_epi16(cospi[26], cospi[38]);
+    let cospi_p38_m26: __m128i = pair_set_epi16(cospi[38], -cospi[26]);
+    let cospi_p34_p30: __m128i = pair_set_epi16(cospi[34], cospi[30]);
+    let cospi_p30_m34: __m128i = pair_set_epi16(cospi[30], -cospi[34]);
+    let cospi_p42_p22: __m128i = pair_set_epi16(cospi[42], cospi[22]);
+    let cospi_p22_m42: __m128i = pair_set_epi16(cospi[22], -cospi[42]);
+    let cospi_p50_p14: __m128i = pair_set_epi16(cospi[50], cospi[14]);
+    let cospi_p14_m50: __m128i = pair_set_epi16(cospi[14], -cospi[50]);
+    let cospi_p58_p06: __m128i = pair_set_epi16(cospi[58], cospi[6]);
+    let cospi_p06_m58: __m128i = pair_set_epi16(cospi[6], -cospi[58]);
     // stage 1
-    let mut x: [__m128i; 16] = core::mem::zeroed();
-    x[0] = *input.offset(15);
-    x[1] = *input;
-    x[2] = *input.offset(13);
-    x[3] = *input.offset(2);
-    x[4] = *input.offset(11);
-    x[5] = *input.offset(4);
-    x[6] = *input.offset(9);
-    x[7] = *input.offset(6);
-    x[8] = *input.offset(7);
-    x[9] = *input.offset(8);
-    x[10] = *input.offset(5);
-    x[11] = *input.offset(10);
-    x[12] = *input.offset(3);
-    x[13] = *input.offset(12);
-    x[14] = *input.offset(1);
-    x[15] = *input.offset(14);
+    let mut x: [__m128i; 16] = [_mm_setzero_si128(); 16];
+    x[0] = input[15];
+    x[1] = input[0];
+    x[2] = input[13];
+    x[3] = input[2];
+    x[4] = input[11];
+    x[5] = input[4];
+    x[6] = input[9];
+    x[7] = input[6];
+    x[8] = input[7];
+    x[9] = input[8];
+    x[10] = input[5];
+    x[11] = input[10];
+    x[12] = input[3];
+    x[13] = input[12];
+    x[14] = input[1];
+    x[15] = input[14];
     // stage 2
     btf_16_sse2!(
         cospi_p02_p62,
@@ -4206,66 +4298,74 @@ unsafe fn iadst16_sse2(input: *const __m128i, output: *mut __m128i) {
         cos_bit
     );
     // stage 3~9
-    iadst16_stage3_ssse3(x.as_mut_ptr());
-    iadst16_stage4_ssse3(x.as_mut_ptr(), cospi, __rounding, cos_bit);
-    iadst16_stage5_ssse3(x.as_mut_ptr());
-    iadst16_stage6_ssse3(x.as_mut_ptr(), cospi, __rounding, cos_bit);
-    iadst16_stage7_ssse3(x.as_mut_ptr());
-    iadst16_stage8_ssse3(x.as_mut_ptr(), cospi, __rounding, cos_bit);
-    iadst16_stage9_ssse3(output, x.as_mut_ptr());
+    iadst16_stage3_ssse3_core(&mut x);
+    iadst16_stage4_ssse3_core(&mut x, cospi, __rounding, cos_bit);
+    iadst16_stage5_ssse3_core(&mut x);
+    iadst16_stage6_ssse3_core(&mut x, cospi, __rounding, cos_bit);
+    iadst16_stage7_ssse3_core(&mut x);
+    iadst16_stage8_ssse3_core(&mut x, cospi, __rounding, cos_bit);
+    iadst16_stage9_ssse3_core(output, &x);
 }
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-unsafe fn iadst16_w4_sse2(input: *const __m128i, output: *mut __m128i) {
+unsafe fn iadst16_sse2(input: *const __m128i, output: *mut __m128i) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments point to valid, aligned buffers: `input` (>= 16 `__m128i`), `output` (>= 16 `__m128i`).
+    let input_v: [__m128i; 16] = core::ptr::read(input as *const [__m128i; 16]);
+    iadst16_sse2_core(&input_v, &mut *(output as *mut [__m128i; 16]));
+}
+
+#[inline]
+#[target_feature(enable = "ssse3")]
+fn iadst16_w4_sse2_core(input: &[__m128i; 16], output: &mut [__m128i; 16]) {
     let cos_bit: i8 = INV_COS_BIT as i8;
-    let mut cospi: *const i32 = cospi_arr(INV_COS_BIT);
+    let cospi: &[i32; 64] = cospi_slice(INV_COS_BIT);
     let __rounding: __m128i = _mm_set1_epi32(1 << (INV_COS_BIT - 1));
-    let cospi_p02_p62: __m128i = pair_set_epi16(*cospi.offset(2), *cospi.offset(62));
-    let cospi_p62_m02: __m128i = pair_set_epi16(*cospi.offset(62), -*cospi.offset(2));
-    let cospi_p10_p54: __m128i = pair_set_epi16(*cospi.offset(10), *cospi.offset(54));
-    let cospi_p54_m10: __m128i = pair_set_epi16(*cospi.offset(54), -*cospi.offset(10));
-    let cospi_p18_p46: __m128i = pair_set_epi16(*cospi.offset(18), *cospi.offset(46));
-    let cospi_p46_m18: __m128i = pair_set_epi16(*cospi.offset(46), -*cospi.offset(18));
-    let cospi_p26_p38: __m128i = pair_set_epi16(*cospi.offset(26), *cospi.offset(38));
-    let cospi_p38_m26: __m128i = pair_set_epi16(*cospi.offset(38), -*cospi.offset(26));
-    let cospi_p34_p30: __m128i = pair_set_epi16(*cospi.offset(34), *cospi.offset(30));
-    let cospi_p30_m34: __m128i = pair_set_epi16(*cospi.offset(30), -*cospi.offset(34));
-    let cospi_p42_p22: __m128i = pair_set_epi16(*cospi.offset(42), *cospi.offset(22));
-    let cospi_p22_m42: __m128i = pair_set_epi16(*cospi.offset(22), -*cospi.offset(42));
-    let cospi_p50_p14: __m128i = pair_set_epi16(*cospi.offset(50), *cospi.offset(14));
-    let cospi_p14_m50: __m128i = pair_set_epi16(*cospi.offset(14), -*cospi.offset(50));
-    let cospi_p58_p06: __m128i = pair_set_epi16(*cospi.offset(58), *cospi.offset(6));
-    let cospi_p06_m58: __m128i = pair_set_epi16(*cospi.offset(6), -*cospi.offset(58));
-    let cospi_p08_p56: __m128i = pair_set_epi16(*cospi.offset(8), *cospi.offset(56));
-    let cospi_p56_m08: __m128i = pair_set_epi16(*cospi.offset(56), -*cospi.offset(8));
-    let cospi_p40_p24: __m128i = pair_set_epi16(*cospi.offset(40), *cospi.offset(24));
-    let cospi_p24_m40: __m128i = pair_set_epi16(*cospi.offset(24), -*cospi.offset(40));
-    let cospi_m56_p08: __m128i = pair_set_epi16(-*cospi.offset(56), *cospi.offset(8));
-    let cospi_m24_p40: __m128i = pair_set_epi16(-*cospi.offset(24), *cospi.offset(40));
-    let cospi_p16_p48: __m128i = pair_set_epi16(*cospi.offset(16), *cospi.offset(48));
-    let cospi_p48_m16: __m128i = pair_set_epi16(*cospi.offset(48), -*cospi.offset(16));
-    let cospi_m48_p16: __m128i = pair_set_epi16(-*cospi.offset(48), *cospi.offset(16));
-    let cospi_p32_p32: __m128i = pair_set_epi16(*cospi.offset(32), *cospi.offset(32));
-    let cospi_p32_m32: __m128i = pair_set_epi16(*cospi.offset(32), -*cospi.offset(32));
+    let cospi_p02_p62: __m128i = pair_set_epi16(cospi[2], cospi[62]);
+    let cospi_p62_m02: __m128i = pair_set_epi16(cospi[62], -cospi[2]);
+    let cospi_p10_p54: __m128i = pair_set_epi16(cospi[10], cospi[54]);
+    let cospi_p54_m10: __m128i = pair_set_epi16(cospi[54], -cospi[10]);
+    let cospi_p18_p46: __m128i = pair_set_epi16(cospi[18], cospi[46]);
+    let cospi_p46_m18: __m128i = pair_set_epi16(cospi[46], -cospi[18]);
+    let cospi_p26_p38: __m128i = pair_set_epi16(cospi[26], cospi[38]);
+    let cospi_p38_m26: __m128i = pair_set_epi16(cospi[38], -cospi[26]);
+    let cospi_p34_p30: __m128i = pair_set_epi16(cospi[34], cospi[30]);
+    let cospi_p30_m34: __m128i = pair_set_epi16(cospi[30], -cospi[34]);
+    let cospi_p42_p22: __m128i = pair_set_epi16(cospi[42], cospi[22]);
+    let cospi_p22_m42: __m128i = pair_set_epi16(cospi[22], -cospi[42]);
+    let cospi_p50_p14: __m128i = pair_set_epi16(cospi[50], cospi[14]);
+    let cospi_p14_m50: __m128i = pair_set_epi16(cospi[14], -cospi[50]);
+    let cospi_p58_p06: __m128i = pair_set_epi16(cospi[58], cospi[6]);
+    let cospi_p06_m58: __m128i = pair_set_epi16(cospi[6], -cospi[58]);
+    let cospi_p08_p56: __m128i = pair_set_epi16(cospi[8], cospi[56]);
+    let cospi_p56_m08: __m128i = pair_set_epi16(cospi[56], -cospi[8]);
+    let cospi_p40_p24: __m128i = pair_set_epi16(cospi[40], cospi[24]);
+    let cospi_p24_m40: __m128i = pair_set_epi16(cospi[24], -cospi[40]);
+    let cospi_m56_p08: __m128i = pair_set_epi16(-cospi[56], cospi[8]);
+    let cospi_m24_p40: __m128i = pair_set_epi16(-cospi[24], cospi[40]);
+    let cospi_p16_p48: __m128i = pair_set_epi16(cospi[16], cospi[48]);
+    let cospi_p48_m16: __m128i = pair_set_epi16(cospi[48], -cospi[16]);
+    let cospi_m48_p16: __m128i = pair_set_epi16(-cospi[48], cospi[16]);
+    let cospi_p32_p32: __m128i = pair_set_epi16(cospi[32], cospi[32]);
+    let cospi_p32_m32: __m128i = pair_set_epi16(cospi[32], -cospi[32]);
     // stage 1
-    let mut x: [__m128i; 16] = core::mem::zeroed();
-    x[0] = *input.offset(15);
-    x[1] = *input;
-    x[2] = *input.offset(13);
-    x[3] = *input.offset(2);
-    x[4] = *input.offset(11);
-    x[5] = *input.offset(4);
-    x[6] = *input.offset(9);
-    x[7] = *input.offset(6);
-    x[8] = *input.offset(7);
-    x[9] = *input.offset(8);
-    x[10] = *input.offset(5);
-    x[11] = *input.offset(10);
-    x[12] = *input.offset(3);
-    x[13] = *input.offset(12);
-    x[14] = *input.offset(1);
-    x[15] = *input.offset(14);
+    let mut x: [__m128i; 16] = [_mm_setzero_si128(); 16];
+    x[0] = input[15];
+    x[1] = input[0];
+    x[2] = input[13];
+    x[3] = input[2];
+    x[4] = input[11];
+    x[5] = input[4];
+    x[6] = input[9];
+    x[7] = input[6];
+    x[8] = input[7];
+    x[9] = input[8];
+    x[10] = input[5];
+    x[11] = input[10];
+    x[12] = input[3];
+    x[13] = input[12];
+    x[14] = input[1];
+    x[15] = input[14];
     // stage 2
     btf_16_4p_sse2!(
         cospi_p02_p62,
@@ -4348,7 +4448,7 @@ unsafe fn iadst16_w4_sse2(input: *const __m128i, output: *mut __m128i) {
         cos_bit
     );
     // stage 3
-    iadst16_stage3_ssse3(x.as_mut_ptr());
+    iadst16_stage3_ssse3_core(&mut x);
     // stage 4
     btf_16_4p_sse2!(
         cospi_p08_p56,
@@ -4391,7 +4491,7 @@ unsafe fn iadst16_w4_sse2(input: *const __m128i, output: *mut __m128i) {
         cos_bit
     );
     // stage 5
-    iadst16_stage5_ssse3(x.as_mut_ptr());
+    iadst16_stage5_ssse3_core(&mut x);
     // stage 6
     btf_16_4p_sse2!(
         cospi_p16_p48,
@@ -4434,7 +4534,7 @@ unsafe fn iadst16_w4_sse2(input: *const __m128i, output: *mut __m128i) {
         cos_bit
     );
     // stage 7
-    iadst16_stage7_ssse3(x.as_mut_ptr());
+    iadst16_stage7_ssse3_core(&mut x);
     // stage 8
     btf_16_4p_sse2!(
         cospi_p32_p32,
@@ -4477,45 +4577,75 @@ unsafe fn iadst16_w4_sse2(input: *const __m128i, output: *mut __m128i) {
         cos_bit
     );
     // stage 9
-    iadst16_stage9_ssse3(output, x.as_mut_ptr());
+    iadst16_stage9_ssse3_core(output, &x);
+}
+
+#[inline]
+#[target_feature(enable = "ssse3")]
+unsafe fn iadst16_w4_sse2(input: *const __m128i, output: *mut __m128i) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments point to valid, aligned buffers: `input` (>= 16 `__m128i`), `output` (>= 16 `__m128i`).
+    let input_v: [__m128i; 16] = core::ptr::read(input as *const [__m128i; 16]);
+    iadst16_w4_sse2_core(&input_v, &mut *(output as *mut [__m128i; 16]));
+}
+
+#[inline]
+#[target_feature(enable = "ssse3")]
+fn iidentity4_ssse3_core(input: &[__m128i; 4], output: &mut [__m128i; 4]) {
+    let scale_fractional: i16 = (NewSqrt2 - (1 << NewSqrt2Bits)) as i16;
+    let scale: __m128i = _mm_set1_epi16(((scale_fractional as i32) << (15 - NewSqrt2Bits)) as i16);
+    for i in 0..4 {
+        let mut x: __m128i = _mm_mulhrs_epi16(input[i as usize], scale);
+        output[i as usize] = _mm_adds_epi16(x, input[i as usize]);
+    }
 }
 
 #[inline]
 #[target_feature(enable = "ssse3")]
 unsafe fn iidentity4_ssse3(input: *const __m128i, output: *mut __m128i) {
-    let scale_fractional: i16 = (NewSqrt2 - (1 << NewSqrt2Bits)) as i16;
-    let scale: __m128i = _mm_set1_epi16(((scale_fractional as i32) << (15 - NewSqrt2Bits)) as i16);
-    for i in 0..4 {
-        let mut x: __m128i = _mm_mulhrs_epi16(*input.offset(i as isize), scale);
-        *output.offset(i as isize) = _mm_adds_epi16(x, *input.offset(i as isize));
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments point to valid, aligned buffers: `input` (>= 4 `__m128i`), `output` (>= 4 `__m128i`).
+    let input_v: [__m128i; 4] = core::ptr::read(input as *const [__m128i; 4]);
+    iidentity4_ssse3_core(&input_v, &mut *(output as *mut [__m128i; 4]));
+}
+
+#[inline]
+#[target_feature(enable = "ssse3")]
+fn iidentity8_sse2_core(input: &[__m128i; 8], output: &mut [__m128i; 8]) {
+    for i in 0..8 {
+        output[i as usize] = _mm_adds_epi16(input[i as usize], input[i as usize]);
     }
 }
 
 #[inline]
 #[target_feature(enable = "ssse3")]
 unsafe fn iidentity8_sse2(input: *const __m128i, output: *mut __m128i) {
-    for i in 0..8 {
-        *output.offset(i as isize) =
-            _mm_adds_epi16(*input.offset(i as isize), *input.offset(i as isize));
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments point to valid, aligned buffers: `input` (>= 8 `__m128i`), `output` (>= 8 `__m128i`).
+    let input_v: [__m128i; 8] = core::ptr::read(input as *const [__m128i; 8]);
+    iidentity8_sse2_core(&input_v, &mut *(output as *mut [__m128i; 8]));
+}
+
+#[inline]
+#[target_feature(enable = "ssse3")]
+fn iidentity16_ssse3_core(input: &[__m128i; 16], output: &mut [__m128i; 16]) {
+    let scale_fractional: i16 = (2 * (NewSqrt2 - (1 << NewSqrt2Bits))) as i16;
+    let scale: __m128i = _mm_set1_epi16(((scale_fractional as i32) << (15 - NewSqrt2Bits)) as i16);
+    for i in 0..16 {
+        let mut x: __m128i = _mm_mulhrs_epi16(input[i as usize], scale);
+        let mut srcx2: __m128i = _mm_adds_epi16(input[i as usize], input[i as usize]);
+        output[i as usize] = _mm_adds_epi16(x, srcx2);
     }
 }
 
 #[inline]
 #[target_feature(enable = "ssse3")]
 unsafe fn iidentity16_ssse3(input: *const __m128i, output: *mut __m128i) {
-    let scale_fractional: i16 = (2 * (NewSqrt2 - (1 << NewSqrt2Bits))) as i16;
-    let scale: __m128i = _mm_set1_epi16(((scale_fractional as i32) << (15 - NewSqrt2Bits)) as i16);
-    for i in 0..16 {
-        let mut x: __m128i = _mm_mulhrs_epi16(*input.offset(i as isize), scale);
-        let mut srcx2: __m128i =
-            _mm_adds_epi16(*input.offset(i as isize), *input.offset(i as isize));
-        *output.offset(i as isize) = _mm_adds_epi16(x, srcx2);
-    }
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments point to valid, aligned buffers: `input` (>= 16 `__m128i`), `output` (>= 16 `__m128i`).
+    let input_v: [__m128i; 16] = core::ptr::read(input as *const [__m128i; 16]);
+    iidentity16_ssse3_core(&input_v, &mut *(output as *mut [__m128i; 16]));
 }
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-unsafe fn lowbd_get_recon_8x8_sse2(pred: __m128i, res: __m128i) -> __m128i {
+fn lowbd_get_recon_8x8_sse2(pred: __m128i, res: __m128i) -> __m128i {
     let zero: __m128i = _mm_setzero_si128();
     let mut x0: __m128i = _mm_adds_epi16(res, _mm_unpacklo_epi8(pred, zero));
     return _mm_packus_epi16(x0, x0);
@@ -4530,6 +4660,7 @@ unsafe fn lowbd_write_buffer_4xn_sse2(
     flipud: i32,
     height: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`in_`, `output`) are valid for the region and alignment accessed by `lowbd_write_buffer_4xn_sse2`.
     let mut j: i32 = if flipud != 0 { height - 1 } else { 0 };
     let step: i32 = if flipud != 0 { -1 } else { 1 };
     let zero: __m128i = _mm_setzero_si128();
@@ -4561,6 +4692,7 @@ unsafe fn lowbd_write_buffer_8xn_sse2(
     flipud: i32,
     height: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`in_`, `output`) are valid for the region and alignment accessed by `lowbd_write_buffer_8xn_sse2`.
     let mut j: i32 = if flipud != 0 { height - 1 } else { 0 };
     let step: i32 = if flipud != 0 { -1 } else { 1 };
     {
@@ -4675,8 +4807,25 @@ static lowbd_txfm_all_1d_w4_arr: [[transform_1d_ssse3; (ITX_TYPES_1D) as usize];
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-unsafe fn iidentity_row_8xn_ssse3(
-    out: *mut __m128i,
+fn iidentity_row_8xn_ssse3_simd_1(
+    shift: i32,
+    txw_idx: i32,
+    one_out: &mut __m128i,
+    scale_rounding_out: &mut __m128i,
+) {
+    let scale: __m128i = _mm_set1_epi16(NewSqrt2list[txw_idx as usize] as i16);
+    let rounding: __m128i =
+        _mm_set1_epi16(((1 << (NewSqrt2Bits - 1)) + (1 << (NewSqrt2Bits - shift - 1))) as i16);
+    let one: __m128i = _mm_set1_epi16(1);
+    let scale_rounding: __m128i = _mm_unpacklo_epi16(scale, rounding);
+    *one_out = one;
+    *scale_rounding_out = scale_rounding;
+}
+
+#[inline]
+#[target_feature(enable = "ssse3")]
+unsafe fn iidentity_row_8xn_ssse3_ref(
+    out: &mut [__m128i],
     input: *const i32,
     stride: i32,
     shift: i32,
@@ -4684,12 +4833,11 @@ unsafe fn iidentity_row_8xn_ssse3(
     txw_idx: i32,
     rect_type: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`input`) are valid for the region and alignment accessed by `iidentity_row_8xn_ssse3_ref`.
     let mut input_row: *const i32 = input;
-    let scale: __m128i = _mm_set1_epi16(NewSqrt2list[txw_idx as usize] as i16);
-    let rounding: __m128i =
-        _mm_set1_epi16(((1 << (NewSqrt2Bits - 1)) + (1 << (NewSqrt2Bits - shift - 1))) as i16);
-    let one: __m128i = _mm_set1_epi16(1);
-    let scale_rounding: __m128i = _mm_unpacklo_epi16(scale, rounding);
+    let mut one: __m128i = _mm_setzero_si128();
+    let mut scale_rounding: __m128i = _mm_setzero_si128();
+    iidentity_row_8xn_ssse3_simd_1(shift, txw_idx, &mut one, &mut scale_rounding);
     if rect_type != 1 && rect_type != -1 {
         for i in 0..height {
             let src: __m128i = load_32bit_to_16bit(input_row);
@@ -4700,7 +4848,7 @@ unsafe fn iidentity_row_8xn_ssse3(
             hi = _mm_madd_epi16(hi, scale_rounding);
             lo = _mm_sra_epi32(lo, _mm_cvtsi32_si128(NewSqrt2Bits - shift));
             hi = _mm_sra_epi32(hi, _mm_cvtsi32_si128(NewSqrt2Bits - shift));
-            *out.offset(i as isize) = _mm_packs_epi32(lo, hi);
+            out[i as usize] = _mm_packs_epi32(lo, hi);
         }
     } else {
         let rect_scale: __m128i = _mm_set1_epi16((NewInvSqrt2 << (15 - NewSqrt2Bits)) as i16);
@@ -4714,9 +4862,64 @@ unsafe fn iidentity_row_8xn_ssse3(
             hi = _mm_madd_epi16(hi, scale_rounding);
             lo = _mm_sra_epi32(lo, _mm_cvtsi32_si128(NewSqrt2Bits - shift));
             hi = _mm_sra_epi32(hi, _mm_cvtsi32_si128(NewSqrt2Bits - shift));
-            *out.offset(i as isize) = _mm_packs_epi32(lo, hi);
+            out[i as usize] = _mm_packs_epi32(lo, hi);
         }
     }
+}
+
+#[inline]
+#[target_feature(enable = "ssse3")]
+unsafe fn iidentity_row_8xn_ssse3(
+    out: *mut __m128i,
+    input: *const i32,
+    stride: i32,
+    shift: i32,
+    height: i32,
+    txw_idx: i32,
+    rect_type: i32,
+) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`out`, `input`) are valid for the region and alignment accessed by `iidentity_row_8xn_ssse3`.
+    iidentity_row_8xn_ssse3_ref(
+        core::slice::from_raw_parts_mut(out, height as usize),
+        input,
+        stride,
+        shift,
+        height,
+        txw_idx,
+        rect_type,
+    );
+}
+
+#[inline]
+#[target_feature(enable = "ssse3")]
+fn iidentity_col_8xn_ssse3_simd_1(shift: i32, txh_idx: i32, _esc128: &mut [__m128i; 4]) {
+    let scale: __m128i = _mm_set1_epi16(NewSqrt2list[txh_idx as usize] as i16);
+    let scale_rounding: __m128i = _mm_set1_epi16((1 << (NewSqrt2Bits - 1)) as i16);
+    let shift_rounding: __m128i = _mm_set1_epi32(1 << (-shift - 1));
+    let one: __m128i = _mm_set1_epi16(1);
+    let scale_coeff: __m128i = _mm_unpacklo_epi16(scale, scale_rounding);
+    let zero: __m128i = _mm_setzero_si128();
+    *_esc128 = [shift_rounding, one, scale_coeff, zero];
+}
+
+#[inline]
+#[target_feature(enable = "ssse3")]
+fn iidentity_col_8xn_ssse3_simd_2(
+    hi_out: &mut __m128i,
+    lo_out: &mut __m128i,
+    scale_coeff: __m128i,
+    shift_rounding: __m128i,
+) {
+    let mut hi: __m128i = *hi_out;
+    let mut lo: __m128i = *lo_out;
+    lo = _mm_madd_epi16(lo, scale_coeff);
+    hi = _mm_madd_epi16(hi, scale_coeff);
+    lo = _mm_srai_epi32::<{ NewSqrt2Bits }>(lo);
+    hi = _mm_srai_epi32::<{ NewSqrt2Bits }>(hi);
+    lo = _mm_add_epi32(lo, shift_rounding);
+    hi = _mm_add_epi32(hi, shift_rounding);
+    *hi_out = hi;
+    *lo_out = lo;
 }
 
 #[inline]
@@ -4729,21 +4932,14 @@ unsafe fn iidentity_col_8xn_ssse3(
     height: i32,
     txh_idx: i32,
 ) {
-    let scale: __m128i = _mm_set1_epi16(NewSqrt2list[txh_idx as usize] as i16);
-    let scale_rounding: __m128i = _mm_set1_epi16((1 << (NewSqrt2Bits - 1)) as i16);
-    let shift_rounding: __m128i = _mm_set1_epi32(1 << (-shift - 1));
-    let one: __m128i = _mm_set1_epi16(1);
-    let scale_coeff: __m128i = _mm_unpacklo_epi16(scale, scale_rounding);
-    let zero: __m128i = _mm_setzero_si128();
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`output`, `buf`) are valid for the region and alignment accessed by `iidentity_col_8xn_ssse3`.
+    let mut _esc128 = [_mm_setzero_si128(); 4];
+    iidentity_col_8xn_ssse3_simd_1(shift, txh_idx, &mut _esc128);
+    let [mut shift_rounding, mut one, mut scale_coeff, mut zero] = _esc128;
     for h in 0..height {
         let mut lo: __m128i = _mm_unpacklo_epi16(*buf.offset(h as isize), one);
         let mut hi: __m128i = _mm_unpackhi_epi16(*buf.offset(h as isize), one);
-        lo = _mm_madd_epi16(lo, scale_coeff);
-        hi = _mm_madd_epi16(hi, scale_coeff);
-        lo = _mm_srai_epi32::<{ NewSqrt2Bits }>(lo);
-        hi = _mm_srai_epi32::<{ NewSqrt2Bits }>(hi);
-        lo = _mm_add_epi32(lo, shift_rounding);
-        hi = _mm_add_epi32(hi, shift_rounding);
+        iidentity_col_8xn_ssse3_simd_2(&mut hi, &mut lo, scale_coeff, shift_rounding);
         lo = _mm_sra_epi32(lo, _mm_cvtsi32_si128(-shift));
         hi = _mm_sra_epi32(hi, _mm_cvtsi32_si128(-shift));
         let mut x: __m128i = _mm_packs_epi32(lo, hi);
@@ -4762,6 +4958,7 @@ pub unsafe fn av1_lowbd_inv_txfm2d_add_idtx_ssse3(
     stride: i32,
     tx_size: u8,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_inv_txfm2d_add_idtx_ssse3`.
     let mut shift: *const i8 = av1_inv_txfm_shift_ls[tx_size as usize];
     let txw_idx: i32 = get_txw_idx(tx_size);
     let txh_idx: i32 = get_txh_idx(tx_size);
@@ -4773,9 +4970,9 @@ pub unsafe fn av1_lowbd_inv_txfm2d_add_idtx_ssse3(
     let rect_type: i32 = get_rect_tx_log_ratio(txfm_size_col, txfm_size_row);
     for i in 0..(col_max >> 3) {
         for j in 0..(row_max >> 3) {
-            let mut buf: [__m128i; 8] = core::mem::zeroed();
-            iidentity_row_8xn_ssse3(
-                buf.as_mut_ptr(),
+            let mut buf: [__m128i; 8] = [_mm_setzero_si128(); 8];
+            iidentity_row_8xn_ssse3_ref(
+                &mut buf,
                 input
                     .offset((j * 8) as isize)
                     .offset((i * 8 * input_stride) as isize),
@@ -4810,9 +5007,10 @@ unsafe fn lowbd_inv_txfm2d_add_4x4_ssse3(
     tx_size_: u8,
     eob: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `lowbd_inv_txfm2d_add_4x4_ssse3`.
     let _ = tx_size_;
     let _ = eob;
-    let mut buf: [__m128i; 4] = core::mem::zeroed();
+    let mut buf: [__m128i; 4] = [_mm_setzero_si128(); 4];
     let tx_size: u8 = TX_4X4 as u8;
     let mut shift: *const i8 = av1_inv_txfm_shift_ls[tx_size as usize];
     let txw_idx: i32 = get_txw_idx(tx_size);
@@ -4829,7 +5027,7 @@ unsafe fn lowbd_inv_txfm2d_add_4x4_ssse3(
     load_buffer_32bit_to_16bit_w4(input, txfm_size_row, buf.as_mut_ptr(), txfm_size_col);
     row_txfm.unwrap()(buf.as_mut_ptr() as *const __m128i, buf.as_mut_ptr());
     if lr_flip != 0 {
-        let mut temp: [__m128i; 4] = core::mem::zeroed();
+        let mut temp: [__m128i; 4] = [_mm_setzero_si128(); 4];
         flip_buf_sse2(buf.as_mut_ptr(), temp.as_mut_ptr(), txfm_size_col);
         transpose_16bit_4x4(temp.as_mut_ptr() as *const __m128i, buf.as_mut_ptr());
     } else {
@@ -4842,7 +5040,7 @@ unsafe fn lowbd_inv_txfm2d_add_4x4_ssse3(
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-unsafe fn lowbd_get_recon_16x16_sse2(pred: __m128i, res0: __m128i, res1: __m128i) -> __m128i {
+fn lowbd_get_recon_16x16_sse2(pred: __m128i, res0: __m128i, res1: __m128i) -> __m128i {
     let zero: __m128i = _mm_setzero_si128();
     let mut x0: __m128i = _mm_unpacklo_epi8(pred, zero);
     let mut x1: __m128i = _mm_unpackhi_epi8(pred, zero);
@@ -4860,6 +5058,7 @@ unsafe fn lowbd_write_buffer_16xn_sse2(
     flipud: i32,
     height: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`in_`, `output`) are valid for the region and alignment accessed by `lowbd_write_buffer_16xn_sse2`.
     let mut j: i32 = if flipud != 0 { height - 1 } else { 0 };
     let step: i32 = if flipud != 0 { -1 } else { 1 };
     {
@@ -4881,11 +5080,22 @@ unsafe fn lowbd_write_buffer_16xn_sse2(
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-unsafe fn round_shift_ssse3(input: *const __m128i, output: *mut __m128i, size: i32) {
+fn round_shift_ssse3_core(input: &[__m128i], output: &mut [__m128i], size: i32) {
     let scale: __m128i = _mm_set1_epi16((NewInvSqrt2 * 8) as i16);
     for i in 0..size {
-        *output.offset(i as isize) = _mm_mulhrs_epi16(*input.offset(i as isize), scale);
+        output[i as usize] = _mm_mulhrs_epi16(input[i as usize], scale);
     }
+}
+
+#[inline]
+#[target_feature(enable = "ssse3")]
+unsafe fn round_shift_ssse3(input: *const __m128i, output: *mut __m128i, size: i32) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments point to valid, aligned buffers: `input` (>= `size` `__m128i`), `output` (>= `size` `__m128i`).
+    round_shift_ssse3_core(
+        core::slice::from_raw_parts(input, size as usize),
+        core::slice::from_raw_parts_mut(output, size as usize),
+        size,
+    );
 }
 
 #[inline]
@@ -4898,7 +5108,8 @@ unsafe fn lowbd_inv_txfm2d_add_no_identity_ssse3(
     tx_size: u8,
     eob: i32,
 ) {
-    let mut buf1: [__m128i; (64 * 8) as usize] = core::mem::zeroed();
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `lowbd_inv_txfm2d_add_no_identity_ssse3`.
+    let mut buf1: [__m128i; (64 * 8) as usize] = [_mm_setzero_si128(); (64 * 8) as usize];
     let mut eobx: i32 = 0;
     let mut eoby: i32 = 0;
     get_eobx_eoby_scan_default(&raw mut eobx, &raw mut eoby, tx_size, eob);
@@ -4924,7 +5135,7 @@ unsafe fn lowbd_inv_txfm2d_add_no_identity_ssse3(
     let mut lr_flip: i32 = 0;
     get_flip_cfg(tx_type, &raw mut ud_flip, &raw mut lr_flip);
     for i in 0..buf_size_nonzero_h_div8 {
-        let mut buf0: [__m128i; 64] = core::mem::zeroed();
+        let mut buf0: [__m128i; 64] = [_mm_setzero_si128(); 64];
         load_buffer_32bit_to_16bit(
             input.offset((8 * i) as isize),
             input_stride,
@@ -4943,7 +5154,7 @@ unsafe fn lowbd_inv_txfm2d_add_no_identity_ssse3(
         let mut _buf1: *mut __m128i = buf1.as_mut_ptr().offset((i * 8) as isize);
         if lr_flip != 0 {
             for j in 0..buf_size_w_div8 {
-                let mut temp: [__m128i; 8] = core::mem::zeroed();
+                let mut temp: [__m128i; 8] = [_mm_setzero_si128(); 8];
                 flip_buf_sse2(
                     buf0.as_mut_ptr().offset((8 * j) as isize),
                     temp.as_mut_ptr(),
@@ -4998,6 +5209,7 @@ pub unsafe fn av1_lowbd_inv_txfm2d_add_h_identity_ssse3(
     tx_size: u8,
     eob: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_inv_txfm2d_add_h_identity_ssse3`.
     let mut shift: *const i8 = av1_inv_txfm_shift_ls[tx_size as usize];
     let mut eobx: i32 = 0;
     let mut eoby: i32 = 0;
@@ -5019,7 +5231,7 @@ pub unsafe fn av1_lowbd_inv_txfm2d_add_h_identity_ssse3(
     let mut lr_flip: i32 = 0;
     get_flip_cfg(tx_type, &raw mut ud_flip, &raw mut lr_flip);
     for i in 0..buf_size_w_div8 {
-        let mut buf0: [__m128i; 64] = core::mem::zeroed();
+        let mut buf0: [__m128i; 64] = [_mm_setzero_si128(); 64];
         for j in 0..buf_size_h_div8 {
             let mut buf0_cur: *mut __m128i = buf0.as_mut_ptr().offset((j * 8) as isize);
             let mut input_cur: *const i32 = input
@@ -5065,7 +5277,8 @@ pub unsafe fn av1_lowbd_inv_txfm2d_add_v_identity_ssse3(
     tx_size: u8,
     eob: i32,
 ) {
-    let mut buf1: [__m128i; 64] = core::mem::zeroed();
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_inv_txfm2d_add_v_identity_ssse3`.
+    let mut buf1: [__m128i; 64] = [_mm_setzero_si128(); 64];
     let mut eobx: i32 = 0;
     let mut eoby: i32 = 0;
     get_eobx_eoby_scan_v_identity(&raw mut eobx, &raw mut eoby, tx_size, eob);
@@ -5087,7 +5300,7 @@ pub unsafe fn av1_lowbd_inv_txfm2d_add_v_identity_ssse3(
     let mut lr_flip: i32 = 0;
     get_flip_cfg(tx_type, &raw mut ud_flip, &raw mut lr_flip);
     for i in 0..buf_size_h_div8 {
-        let mut buf0: [__m128i; 64] = core::mem::zeroed();
+        let mut buf0: [__m128i; 64] = [_mm_setzero_si128(); 64];
         load_buffer_32bit_to_16bit(
             input.offset((i * 8) as isize),
             input_stride,
@@ -5106,7 +5319,7 @@ pub unsafe fn av1_lowbd_inv_txfm2d_add_v_identity_ssse3(
         let mut _buf1: *mut __m128i = buf1.as_mut_ptr();
         if lr_flip != 0 {
             for j in 0..buf_size_w_div8 {
-                let mut temp: [__m128i; 8] = core::mem::zeroed();
+                let mut temp: [__m128i; 8] = [_mm_setzero_si128(); 8];
                 flip_buf_sse2(
                     buf0.as_mut_ptr().offset((8 * j) as isize),
                     temp.as_mut_ptr(),
@@ -5151,6 +5364,7 @@ unsafe fn lowbd_inv_txfm2d_add_universe_ssse3(
     tx_size: u8,
     eob: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `lowbd_inv_txfm2d_add_universe_ssse3`.
     match tx_type as i32 {
         DCT_DCT => {
             lowbd_inv_txfm2d_add_no_identity_ssse3(input, output, stride, tx_type, tx_size, eob);
@@ -5180,9 +5394,10 @@ unsafe fn lowbd_inv_txfm2d_add_4x8_ssse3(
     tx_size_: u8,
     eob: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `lowbd_inv_txfm2d_add_4x8_ssse3`.
     let _ = tx_size_;
     let _ = eob;
-    let mut buf: [__m128i; 8] = core::mem::zeroed();
+    let mut buf: [__m128i; 8] = [_mm_setzero_si128(); 8];
     let tx_size: u8 = TX_4X8 as u8;
     let mut shift: *const i8 = av1_inv_txfm_shift_ls[tx_size as usize];
     let txw_idx: i32 = get_txw_idx(tx_size);
@@ -5205,7 +5420,7 @@ unsafe fn lowbd_inv_txfm2d_add_4x8_ssse3(
     row_txfm.unwrap()(buf.as_mut_ptr() as *const __m128i, buf.as_mut_ptr());
     // round_shift_16bit_ssse3(buf, txfm_size_col, shift[0]);// shift[0] is 0
     if lr_flip != 0 {
-        let mut temp: [__m128i; 4] = core::mem::zeroed();
+        let mut temp: [__m128i; 4] = [_mm_setzero_si128(); 4];
         flip_buf_sse2(buf.as_mut_ptr(), temp.as_mut_ptr(), txfm_size_col);
         transpose_16bit_8x4(temp.as_mut_ptr() as *const __m128i, buf.as_mut_ptr());
     } else {
@@ -5226,9 +5441,10 @@ unsafe fn lowbd_inv_txfm2d_add_8x4_ssse3(
     tx_size_: u8,
     eob: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `lowbd_inv_txfm2d_add_8x4_ssse3`.
     let _ = tx_size_;
     let _ = eob;
-    let mut buf: [__m128i; 8] = core::mem::zeroed();
+    let mut buf: [__m128i; 8] = [_mm_setzero_si128(); 8];
     let tx_size: u8 = TX_8X4 as u8;
     let mut shift: *const i8 = av1_inv_txfm_shift_ls[tx_size as usize];
     let txw_idx: i32 = get_txw_idx(tx_size);
@@ -5251,7 +5467,7 @@ unsafe fn lowbd_inv_txfm2d_add_8x4_ssse3(
     row_txfm.unwrap()(buf.as_mut_ptr() as *const __m128i, buf.as_mut_ptr());
     // round_shift_16bit_ssse3(buf, txfm_size_col, shift[0]); // shift[0] is 0
     if lr_flip != 0 {
-        let mut temp: [__m128i; 8] = core::mem::zeroed();
+        let mut temp: [__m128i; 8] = [_mm_setzero_si128(); 8];
         flip_buf_sse2(buf.as_mut_ptr(), temp.as_mut_ptr(), txfm_size_col);
         transpose_16bit_4x8(temp.as_mut_ptr() as *const __m128i, buf.as_mut_ptr());
     } else {
@@ -5272,9 +5488,10 @@ unsafe fn lowbd_inv_txfm2d_add_4x16_ssse3(
     tx_size_: u8,
     eob: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `lowbd_inv_txfm2d_add_4x16_ssse3`.
     let _ = tx_size_;
     let _ = eob;
-    let mut buf: [__m128i; 16] = core::mem::zeroed();
+    let mut buf: [__m128i; 16] = [_mm_setzero_si128(); 16];
     let tx_size: u8 = TX_4X16 as u8;
     let mut shift: *const i8 = av1_inv_txfm_shift_ls[tx_size as usize];
     let txw_idx: i32 = get_txw_idx(tx_size);
@@ -5310,7 +5527,7 @@ unsafe fn lowbd_inv_txfm2d_add_4x16_ssse3(
             round_shift_16bit_ssse3(buf_cur, row_one_loop, *shift as i32);
         }
         if lr_flip != 0 {
-            let mut temp: [__m128i; 8] = core::mem::zeroed();
+            let mut temp: [__m128i; 8] = [_mm_setzero_si128(); 8];
             flip_buf_sse2(buf_cur, temp.as_mut_ptr(), txfm_size_col);
             transpose_16bit_8x4(temp.as_mut_ptr() as *const __m128i, buf_cur);
         } else {
@@ -5324,6 +5541,22 @@ unsafe fn lowbd_inv_txfm2d_add_4x16_ssse3(
 
 #[inline]
 #[target_feature(enable = "ssse3")]
+fn lowbd_inv_txfm2d_add_16x4_ssse3_simd_1(buf: &mut [__m128i; 16]) {
+    let scale: __m128i = pair_set_epi16(2 * NewSqrt2, 3 << (NewSqrt2Bits - 1));
+    let ones: __m128i = _mm_set1_epi16(1);
+    for j in 0..16 {
+        let buf_lo: __m128i = _mm_unpacklo_epi16(buf[j as usize], ones);
+        let buf_hi: __m128i = _mm_unpackhi_epi16(buf[j as usize], ones);
+        let buf_32_lo: __m128i =
+            _mm_srai_epi32::<{ NewSqrt2Bits + 1 }>(_mm_madd_epi16(buf_lo, scale));
+        let buf_32_hi: __m128i =
+            _mm_srai_epi32::<{ NewSqrt2Bits + 1 }>(_mm_madd_epi16(buf_hi, scale));
+        buf[j as usize] = _mm_packs_epi32(buf_32_lo, buf_32_hi);
+    }
+}
+
+#[inline]
+#[target_feature(enable = "ssse3")]
 unsafe fn lowbd_inv_txfm2d_add_16x4_ssse3(
     input: *const i32,
     output: *mut u8,
@@ -5332,9 +5565,10 @@ unsafe fn lowbd_inv_txfm2d_add_16x4_ssse3(
     tx_size_: u8,
     eob: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `lowbd_inv_txfm2d_add_16x4_ssse3`.
     let _ = tx_size_;
     let _ = eob;
-    let mut buf: [__m128i; 16] = core::mem::zeroed();
+    let mut buf: [__m128i; 16] = [_mm_setzero_si128(); 16];
     let tx_size: u8 = TX_16X4 as u8;
     let mut shift: *const i8 = av1_inv_txfm_shift_ls[tx_size as usize];
     let txw_idx: i32 = get_txw_idx(tx_size);
@@ -5352,23 +5586,13 @@ unsafe fn lowbd_inv_txfm2d_add_16x4_ssse3(
     let row_one_loop: i32 = 8;
     load_buffer_32bit_to_16bit_w4(input, txfm_size_row, buf.as_mut_ptr(), txfm_size_col);
     if row_txfm == Some(iidentity16_ssse3) {
-        let scale: __m128i = pair_set_epi16(2 * NewSqrt2, 3 << (NewSqrt2Bits - 1));
-        let ones: __m128i = _mm_set1_epi16(1);
-        for j in 0..16 {
-            let buf_lo: __m128i = _mm_unpacklo_epi16(buf[j as usize], ones);
-            let buf_hi: __m128i = _mm_unpackhi_epi16(buf[j as usize], ones);
-            let buf_32_lo: __m128i =
-                _mm_srai_epi32::<{ NewSqrt2Bits + 1 }>(_mm_madd_epi16(buf_lo, scale));
-            let buf_32_hi: __m128i =
-                _mm_srai_epi32::<{ NewSqrt2Bits + 1 }>(_mm_madd_epi16(buf_hi, scale));
-            buf[j as usize] = _mm_packs_epi32(buf_32_lo, buf_32_hi);
-        }
+        lowbd_inv_txfm2d_add_16x4_ssse3_simd_1(&mut buf);
     } else {
         row_txfm.unwrap()(buf.as_mut_ptr() as *const __m128i, buf.as_mut_ptr());
         round_shift_16bit_ssse3(buf.as_mut_ptr(), txfm_size_col, *shift as i32);
     }
     if lr_flip != 0 {
-        let mut temp: [__m128i; 16] = core::mem::zeroed();
+        let mut temp: [__m128i; 16] = [_mm_setzero_si128(); 16];
         flip_buf_sse2(buf.as_mut_ptr(), temp.as_mut_ptr(), 16);
         transpose_16bit_4x8(temp.as_mut_ptr() as *const __m128i, buf.as_mut_ptr());
         transpose_16bit_4x8(
@@ -5412,6 +5636,7 @@ pub unsafe extern "C-unwind" fn av1_lowbd_inv_txfm2d_add_ssse3(
     tx_size: u8,
     eob: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_inv_txfm2d_add_ssse3`.
     match tx_size as i32 {
         TX_4X4 => {
             lowbd_inv_txfm2d_add_4x4_ssse3(input, output, stride, tx_type, tx_size, eob);
@@ -5441,6 +5666,7 @@ pub unsafe extern "C-unwind" fn av1_inv_txfm_add_ssse3(
     stride: i32,
     txfm_param: *const TxfmParam,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dqcoeff`, `dst`, `txfm_param`) are valid for the region and alignment accessed by `av1_inv_txfm_add_ssse3`.
     if !((*txfm_param).lossless != 0) {
         let tx_type: u8 = (*txfm_param).tx_type;
         av1_lowbd_inv_txfm2d_add_ssse3(

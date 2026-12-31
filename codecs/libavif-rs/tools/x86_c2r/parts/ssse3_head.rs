@@ -47,7 +47,8 @@ use core::arch::x86_64::*;
 use crate::av1::common::av1_inv_txfm2d::av1_inv_txfm_shift_ls;
 use crate::aom_dsp::aom_dsp_common::AOMMIN;
 use crate::av1::common::av1_txfm::{
-    cospi_arr, get_flip_cfg, get_rect_tx_log_ratio, get_txh_idx, get_txw_idx, sinpi_arr,
+    cospi_arr, cospi_slice, get_flip_cfg, get_rect_tx_log_ratio, get_txh_idx, get_txw_idx,
+    sinpi_arr, sinpi_slice,
 };
 use crate::av1::common::common_data::{tx_size_high, tx_size_wide};
 use crate::av1::common::idct::av1_inv_txfm_add_c;

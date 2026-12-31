@@ -49,6 +49,40 @@ use core::arch::x86_64::*;
 #[repr(C, align(16))]
 struct Aligned16<T>(T);
 
+#[inline]
+#[target_feature(enable = "ssse3")]
+fn av1_highbd_wiener_convolve_add_src_ssse3_simd_1(coeffs_x: __m128i, _esc128: &mut [__m128i; 4]) {
+    let tmp_0: __m128i = _mm_unpacklo_epi32(coeffs_x, coeffs_x);
+    // coeffs 0 1 0 1 2 3 2 3
+    let tmp_1: __m128i = _mm_unpackhi_epi32(coeffs_x, coeffs_x);
+    // coeffs 4 5 4 5 6 7 6 7
+    let coeff_01: __m128i = _mm_unpacklo_epi64(tmp_0, tmp_0);
+    // coeffs 0 1 0 1 0 1 0 1
+    let coeff_23: __m128i = _mm_unpackhi_epi64(tmp_0, tmp_0);
+    // coeffs 2 3 2 3 2 3 2 3
+    let coeff_45: __m128i = _mm_unpacklo_epi64(tmp_1, tmp_1);
+    // coeffs 4 5 4 5 4 5 4 5
+    let coeff_67: __m128i = _mm_unpackhi_epi64(tmp_1, tmp_1);
+    *_esc128 = [coeff_01, coeff_23, coeff_45, coeff_67];
+}
+
+#[inline]
+#[target_feature(enable = "ssse3")]
+fn av1_highbd_wiener_convolve_add_src_ssse3_simd_2(coeffs_y: __m128i, _esc128: &mut [__m128i; 4]) {
+    let tmp_0: __m128i = _mm_unpacklo_epi32(coeffs_y, coeffs_y);
+    // coeffs 0 1 0 1 2 3 2 3
+    let tmp_1: __m128i = _mm_unpackhi_epi32(coeffs_y, coeffs_y);
+    // coeffs 4 5 4 5 6 7 6 7
+    let coeff_01: __m128i = _mm_unpacklo_epi64(tmp_0, tmp_0);
+    // coeffs 0 1 0 1 0 1 0 1
+    let coeff_23: __m128i = _mm_unpackhi_epi64(tmp_0, tmp_0);
+    // coeffs 2 3 2 3 2 3 2 3
+    let coeff_45: __m128i = _mm_unpacklo_epi64(tmp_1, tmp_1);
+    // coeffs 4 5 4 5 4 5 4 5
+    let coeff_67: __m128i = _mm_unpackhi_epi64(tmp_1, tmp_1);
+    *_esc128 = [coeff_01, coeff_23, coeff_45, coeff_67];
+}
+
 #[target_feature(enable = "ssse3")]
 pub unsafe extern "C-unwind" fn av1_highbd_wiener_convolve_add_src_ssse3(
     src8: *const u8,
@@ -64,6 +98,7 @@ pub unsafe extern "C-unwind" fn av1_highbd_wiener_convolve_add_src_ssse3(
     conv_params: *const WienerConvolveParams,
     bd: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`src8`, `dst8`, `filter_x`, `filter_y`, `conv_params`) are valid for the region and alignment accessed by `av1_highbd_wiener_convolve_add_src_ssse3`.
     debug_assert!(x_step_q4 == 16 && y_step_q4 == 16);
     debug_assert!(!(w & 7 != 0));
     debug_assert!(bd + 7 - (*conv_params).round_0 + 2 <= 16);
@@ -71,7 +106,8 @@ pub unsafe extern "C-unwind" fn av1_highbd_wiener_convolve_add_src_ssse3(
     let _ = y_step_q4;
     let mut src: *const u16 = ((src8 as usize) << 1) as *mut u16 as *const u16;
     let mut dst: *mut u16 = ((dst8 as usize) << 1) as *mut u16;
-    let mut temp: Aligned16<[u16; (((1 << 7) + 8 - 1) * (1 << 7)) as usize]> = core::mem::zeroed();
+    let mut temp: Aligned16<[u16; (((1 << 7) + 8 - 1) * (1 << 7)) as usize]> =
+        Aligned16([0; (((1 << 7) + 8 - 1) * (1 << 7)) as usize]);
     let mut intermediate_height: i32 = h + 8 - 1;
     let mut i: i32 = 0;
     let mut j: i32 = 0;
@@ -88,17 +124,9 @@ pub unsafe extern "C-unwind" fn av1_highbd_wiener_convolve_add_src_ssse3(
             _mm_loadu_si128(filter_x as *mut __m128i as *const __m128i),
             offset,
         );
-        let tmp_0: __m128i = _mm_unpacklo_epi32(coeffs_x, coeffs_x);
-        // coeffs 0 1 0 1 2 3 2 3
-        let tmp_1: __m128i = _mm_unpackhi_epi32(coeffs_x, coeffs_x);
-        // coeffs 4 5 4 5 6 7 6 7
-        let coeff_01: __m128i = _mm_unpacklo_epi64(tmp_0, tmp_0);
-        // coeffs 0 1 0 1 0 1 0 1
-        let coeff_23: __m128i = _mm_unpackhi_epi64(tmp_0, tmp_0);
-        // coeffs 2 3 2 3 2 3 2 3
-        let coeff_45: __m128i = _mm_unpacklo_epi64(tmp_1, tmp_1);
-        // coeffs 4 5 4 5 4 5 4 5
-        let coeff_67: __m128i = _mm_unpackhi_epi64(tmp_1, tmp_1);
+        let mut _esc128 = [_mm_setzero_si128(); 4];
+        av1_highbd_wiener_convolve_add_src_ssse3_simd_1(coeffs_x, &mut _esc128);
+        let [mut coeff_01, mut coeff_23, mut coeff_45, mut coeff_67] = _esc128;
         // coeffs 6 7 6 7 6 7 6 7
         let round_const: __m128i =
             _mm_set1_epi32((1 << ((*conv_params).round_0 - 1)) + (1 << (bd + 7 - 1)));
@@ -168,17 +196,9 @@ pub unsafe extern "C-unwind" fn av1_highbd_wiener_convolve_add_src_ssse3(
             _mm_loadu_si128(filter_y as *mut __m128i as *const __m128i),
             offset,
         );
-        let tmp_0: __m128i = _mm_unpacklo_epi32(coeffs_y, coeffs_y);
-        // coeffs 0 1 0 1 2 3 2 3
-        let tmp_1: __m128i = _mm_unpackhi_epi32(coeffs_y, coeffs_y);
-        // coeffs 4 5 4 5 6 7 6 7
-        let coeff_01: __m128i = _mm_unpacklo_epi64(tmp_0, tmp_0);
-        // coeffs 0 1 0 1 0 1 0 1
-        let coeff_23: __m128i = _mm_unpackhi_epi64(tmp_0, tmp_0);
-        // coeffs 2 3 2 3 2 3 2 3
-        let coeff_45: __m128i = _mm_unpacklo_epi64(tmp_1, tmp_1);
-        // coeffs 4 5 4 5 4 5 4 5
-        let coeff_67: __m128i = _mm_unpackhi_epi64(tmp_1, tmp_1);
+        let mut _esc128 = [_mm_setzero_si128(); 4];
+        av1_highbd_wiener_convolve_add_src_ssse3_simd_2(coeffs_y, &mut _esc128);
+        let [mut coeff_01, mut coeff_23, mut coeff_45, mut coeff_67] = _esc128;
         // coeffs 6 7 6 7 6 7 6 7
         let round_const: __m128i = _mm_set1_epi32(
             (1 << ((*conv_params).round_1 - 1)) - (1 << (bd + (*conv_params).round_1 - 1)),

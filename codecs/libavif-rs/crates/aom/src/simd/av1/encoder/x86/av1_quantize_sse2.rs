@@ -42,7 +42,8 @@ use core::arch::x86_64::*;
 
 #[inline]
 #[target_feature(enable = "sse2")]
-unsafe fn read_coeff(coeff: *const i32, offset: isize, c0: *mut __m128i, c1: *mut __m128i) {
+unsafe fn read_coeff_ref(coeff: *const i32, offset: isize, c0: &mut __m128i, c1: &mut __m128i) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`coeff`) are valid for the region and alignment accessed by `read_coeff_ref`.
     let mut addr: *const i32 = coeff.offset(offset);
     if core::mem::size_of::<i32>() == 4 {
         let x0: __m128i = _mm_load_si128(addr as *const __m128i);
@@ -60,6 +61,7 @@ unsafe fn read_coeff(coeff: *const i32, offset: isize, c0: *mut __m128i, c1: *mu
 #[inline]
 #[target_feature(enable = "sse2")]
 unsafe fn write_qcoeff(qc0: *const __m128i, qc1: *const __m128i, qcoeff: *mut i32, offset: isize) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`qc0`, `qc1`, `qcoeff`) are valid for the region and alignment accessed by `write_qcoeff`.
     let mut addr: *mut i32 = qcoeff.offset(offset);
     if core::mem::size_of::<i32>() == 4 {
         let zero: __m128i = _mm_setzero_si128();
@@ -82,6 +84,7 @@ unsafe fn write_qcoeff(qc0: *const __m128i, qc1: *const __m128i, qcoeff: *mut i3
 #[inline]
 #[target_feature(enable = "sse2")]
 unsafe fn write_zero(qcoeff: *mut i32, offset: isize) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`qcoeff`) are valid for the region and alignment accessed by `write_zero`.
     let zero: __m128i = _mm_setzero_si128();
     let mut addr: *mut i32 = qcoeff.offset(offset);
     if core::mem::size_of::<i32>() == 4 {
@@ -93,6 +96,65 @@ unsafe fn write_zero(qcoeff: *mut i32, offset: isize) {
         _mm_store_si128(addr as *mut __m128i, zero);
         _mm_store_si128((addr as *mut __m128i).offset(1), zero);
     }
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+fn quantize_simd_1(coeff0: __m128i, coeff1: __m128i, _esc128: &mut [__m128i; 4]) {
+    // Poor man's sign extract
+    let coeff0_sign: __m128i = _mm_srai_epi16::<{ 15 }>(coeff0);
+    let coeff1_sign: __m128i = _mm_srai_epi16::<{ 15 }>(coeff1);
+    let mut qcoeff0: __m128i = _mm_xor_si128(coeff0, coeff0_sign);
+    let mut qcoeff1: __m128i = _mm_xor_si128(coeff1, coeff1_sign);
+    qcoeff0 = _mm_sub_epi16(qcoeff0, coeff0_sign);
+    qcoeff1 = _mm_sub_epi16(qcoeff1, coeff1_sign);
+    *_esc128 = [coeff0_sign, coeff1_sign, qcoeff0, qcoeff1];
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+fn quantize_simd_2(qcoeff0_out: &mut __m128i, qcoeff1_out: &mut __m128i, _in128: [__m128i; 4]) {
+    let mut qcoeff0: __m128i = *qcoeff0_out;
+    let mut qcoeff1: __m128i = *qcoeff1_out;
+    let [coeff0_sign, coeff1_sign, qtmp0, qtmp1] = _in128;
+    // Reinsert signs
+    qcoeff0 = _mm_xor_si128(qtmp0, coeff0_sign);
+    qcoeff1 = _mm_xor_si128(qtmp1, coeff1_sign);
+    qcoeff0 = _mm_sub_epi16(qcoeff0, coeff0_sign);
+    qcoeff1 = _mm_sub_epi16(qcoeff1, coeff1_sign);
+    *qcoeff0_out = qcoeff0;
+    *qcoeff1_out = qcoeff1;
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+fn quantize_simd_3(
+    coeff0: __m128i,
+    coeff1: __m128i,
+    nzero_coeff0_out: &mut __m128i,
+    nzero_coeff1_out: &mut __m128i,
+) {
+    let zero: __m128i = _mm_setzero_si128();
+    // Scan for eob
+    let zero_coeff0: __m128i = _mm_cmpeq_epi16(coeff0, zero);
+    let zero_coeff1: __m128i = _mm_cmpeq_epi16(coeff1, zero);
+    let nzero_coeff0: __m128i = _mm_cmpeq_epi16(zero_coeff0, zero);
+    let nzero_coeff1: __m128i = _mm_cmpeq_epi16(zero_coeff1, zero);
+    *nzero_coeff0_out = nzero_coeff0;
+    *nzero_coeff1_out = nzero_coeff1;
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+fn quantize_simd_4(_in128: [__m128i; 4], eob2_out: &mut __m128i) {
+    let [iscan0, iscan1, nzero_coeff0, nzero_coeff1] = _in128;
+    // Add one to convert from indices to counts
+    let iscan0_nz: __m128i = _mm_sub_epi16(iscan0, nzero_coeff0);
+    let iscan1_nz: __m128i = _mm_sub_epi16(iscan1, nzero_coeff1);
+    let eob0: __m128i = _mm_and_si128(iscan0_nz, nzero_coeff0);
+    let eob1: __m128i = _mm_and_si128(iscan1_nz, nzero_coeff1);
+    let eob2: __m128i = _mm_max_epi16(eob0, eob1);
+    *eob2_out = eob2;
 }
 
 #[inline]
@@ -113,17 +175,14 @@ unsafe fn quantize(
     thr1: *const __m128i,
     eob: *mut __m128i,
 ) {
-    let mut coeff0: __m128i = core::mem::zeroed();
-    let mut coeff1: __m128i = core::mem::zeroed();
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`iscan_ptr`, `coeff_ptr`, `qcoeff_ptr`, `dqcoeff_ptr`, `round0`, `round1`, `quant0`, `quant1`, `dequant0`, `dequant1`, `thr0`, `thr1`, `eob`) are valid for the region and alignment accessed by `quantize`.
+    let mut coeff0: __m128i = _mm_setzero_si128();
+    let mut coeff1: __m128i = _mm_setzero_si128();
     // Do DC and first 15 AC
-    read_coeff(coeff_ptr, n_coeffs, &raw mut coeff0, &raw mut coeff1);
-    // Poor man's sign extract
-    let coeff0_sign: __m128i = _mm_srai_epi16::<{ 15 }>(coeff0);
-    let coeff1_sign: __m128i = _mm_srai_epi16::<{ 15 }>(coeff1);
-    let mut qcoeff0: __m128i = _mm_xor_si128(coeff0, coeff0_sign);
-    let mut qcoeff1: __m128i = _mm_xor_si128(coeff1, coeff1_sign);
-    qcoeff0 = _mm_sub_epi16(qcoeff0, coeff0_sign);
-    qcoeff1 = _mm_sub_epi16(qcoeff1, coeff1_sign);
+    read_coeff_ref(coeff_ptr, n_coeffs, &mut coeff0, &mut coeff1);
+    let mut _esc128 = [_mm_setzero_si128(); 4];
+    quantize_simd_1(coeff0, coeff1, &mut _esc128);
+    let [mut coeff0_sign, mut coeff1_sign, mut qcoeff0, mut qcoeff1] = _esc128;
     let mask0: __m128i = _mm_or_si128(
         _mm_cmpgt_epi16(qcoeff0, *thr0),
         _mm_cmpeq_epi16(qcoeff0, *thr0),
@@ -138,11 +197,11 @@ unsafe fn quantize(
         qcoeff1 = _mm_adds_epi16(qcoeff1, *round1);
         let qtmp0: __m128i = _mm_mulhi_epi16(qcoeff0, *quant0);
         let qtmp1: __m128i = _mm_mulhi_epi16(qcoeff1, *quant1);
-        // Reinsert signs
-        qcoeff0 = _mm_xor_si128(qtmp0, coeff0_sign);
-        qcoeff1 = _mm_xor_si128(qtmp1, coeff1_sign);
-        qcoeff0 = _mm_sub_epi16(qcoeff0, coeff0_sign);
-        qcoeff1 = _mm_sub_epi16(qcoeff1, coeff1_sign);
+        quantize_simd_2(
+            &mut qcoeff0,
+            &mut qcoeff1,
+            [coeff0_sign, coeff1_sign, qtmp0, qtmp1],
+        );
         write_qcoeff(
             &raw mut qcoeff0 as *const __m128i,
             &raw mut qcoeff1 as *const __m128i,
@@ -157,26 +216,34 @@ unsafe fn quantize(
             dqcoeff_ptr,
             n_coeffs,
         );
-        let zero: __m128i = _mm_setzero_si128();
-        // Scan for eob
-        let zero_coeff0: __m128i = _mm_cmpeq_epi16(coeff0, zero);
-        let zero_coeff1: __m128i = _mm_cmpeq_epi16(coeff1, zero);
-        let nzero_coeff0: __m128i = _mm_cmpeq_epi16(zero_coeff0, zero);
-        let nzero_coeff1: __m128i = _mm_cmpeq_epi16(zero_coeff1, zero);
+        let mut nzero_coeff0: __m128i = _mm_setzero_si128();
+        let mut nzero_coeff1: __m128i = _mm_setzero_si128();
+        quantize_simd_3(coeff0, coeff1, &mut nzero_coeff0, &mut nzero_coeff1);
         let iscan0: __m128i = _mm_load_si128(iscan_ptr.offset(n_coeffs) as *const __m128i);
         let iscan1: __m128i =
             _mm_load_si128((iscan_ptr.offset(n_coeffs) as *const __m128i).offset(1));
-        // Add one to convert from indices to counts
-        let iscan0_nz: __m128i = _mm_sub_epi16(iscan0, nzero_coeff0);
-        let iscan1_nz: __m128i = _mm_sub_epi16(iscan1, nzero_coeff1);
-        let eob0: __m128i = _mm_and_si128(iscan0_nz, nzero_coeff0);
-        let eob1: __m128i = _mm_and_si128(iscan1_nz, nzero_coeff1);
-        let eob2: __m128i = _mm_max_epi16(eob0, eob1);
+        let mut eob2: __m128i = _mm_setzero_si128();
+        quantize_simd_4([iscan0, iscan1, nzero_coeff0, nzero_coeff1], &mut eob2);
         *eob = _mm_max_epi16(*eob, eob2);
     } else {
         write_zero(qcoeff_ptr, n_coeffs);
         write_zero(dqcoeff_ptr, n_coeffs);
     }
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+fn av1_quantize_fp_sse2_simd_1(eob_out: &mut __m128i, eob_shuffled_out: &mut __m128i) {
+    let mut eob: __m128i = *eob_out;
+    let mut eob_shuffled: __m128i = *eob_shuffled_out;
+    eob_shuffled = _mm_shuffle_epi32::<0xe>(eob);
+    eob = _mm_max_epi16(eob, eob_shuffled);
+    eob_shuffled = _mm_shufflelo_epi16::<0xe>(eob);
+    eob = _mm_max_epi16(eob, eob_shuffled);
+    eob_shuffled = _mm_shufflelo_epi16::<0x1>(eob);
+    eob = _mm_max_epi16(eob, eob_shuffled);
+    *eob_out = eob;
+    *eob_shuffled_out = eob_shuffled;
 }
 
 #[target_feature(enable = "sse2")]
@@ -194,6 +261,7 @@ pub unsafe extern "C-unwind" fn av1_quantize_fp_sse2(
     scan_ptr: *const i16,
     mut iscan_ptr: *const i16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`coeff_ptr`, `zbin_ptr`, `round_ptr`, `quant_ptr`, `quant_shift_ptr`, `qcoeff_ptr`, `dqcoeff_ptr`, `dequant_ptr`, `eob_ptr`, `scan_ptr`, `iscan_ptr`) are valid for the region and alignment accessed by `av1_quantize_fp_sse2`.
     let _ = scan_ptr;
     let _ = zbin_ptr;
     let _ = quant_shift_ptr;
@@ -250,13 +318,8 @@ pub unsafe extern "C-unwind" fn av1_quantize_fp_sse2(
     }
     // Accumulate EOB
     {
-        let mut eob_shuffled: __m128i;
-        eob_shuffled = _mm_shuffle_epi32::<0xe>(eob);
-        eob = _mm_max_epi16(eob, eob_shuffled);
-        eob_shuffled = _mm_shufflelo_epi16::<0xe>(eob);
-        eob = _mm_max_epi16(eob, eob_shuffled);
-        eob_shuffled = _mm_shufflelo_epi16::<0x1>(eob);
-        eob = _mm_max_epi16(eob, eob_shuffled);
+        let mut eob_shuffled: __m128i = _mm_setzero_si128();
+        av1_quantize_fp_sse2_simd_1(&mut eob, &mut eob_shuffled);
         *eob_ptr = _mm_extract_epi16::<1>(eob) as u16;
     }
 }
@@ -277,25 +340,22 @@ unsafe fn quantize_lp(
     dequant1: *const __m128i,
     eob: *mut __m128i,
 ) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`iscan_ptr`, `coeff_ptr`, `qcoeff_ptr`, `dqcoeff_ptr`, `round0`, `round1`, `quant0`, `quant1`, `dequant0`, `dequant1`, `eob`) are valid for the region and alignment accessed by `quantize_lp`.
     let mut read: *const i16 = coeff_ptr.offset(n_coeffs);
     let mut coeff0: __m128i = _mm_load_si128(read as *const __m128i);
     let mut coeff1: __m128i = _mm_load_si128((read as *const __m128i).offset(1));
-    // Poor man's sign extract
-    let coeff0_sign: __m128i = _mm_srai_epi16::<{ 15 }>(coeff0);
-    let coeff1_sign: __m128i = _mm_srai_epi16::<{ 15 }>(coeff1);
-    let mut qcoeff0: __m128i = _mm_xor_si128(coeff0, coeff0_sign);
-    let mut qcoeff1: __m128i = _mm_xor_si128(coeff1, coeff1_sign);
-    qcoeff0 = _mm_sub_epi16(qcoeff0, coeff0_sign);
-    qcoeff1 = _mm_sub_epi16(qcoeff1, coeff1_sign);
+    let mut _esc128 = [_mm_setzero_si128(); 4];
+    quantize_simd_1(coeff0, coeff1, &mut _esc128);
+    let [mut coeff0_sign, mut coeff1_sign, mut qcoeff0, mut qcoeff1] = _esc128;
     qcoeff0 = _mm_adds_epi16(qcoeff0, *round0);
     qcoeff1 = _mm_adds_epi16(qcoeff1, *round1);
     let qtmp0: __m128i = _mm_mulhi_epi16(qcoeff0, *quant0);
     let qtmp1: __m128i = _mm_mulhi_epi16(qcoeff1, *quant1);
-    // Reinsert signs
-    qcoeff0 = _mm_xor_si128(qtmp0, coeff0_sign);
-    qcoeff1 = _mm_xor_si128(qtmp1, coeff1_sign);
-    qcoeff0 = _mm_sub_epi16(qcoeff0, coeff0_sign);
-    qcoeff1 = _mm_sub_epi16(qcoeff1, coeff1_sign);
+    quantize_simd_2(
+        &mut qcoeff0,
+        &mut qcoeff1,
+        [coeff0_sign, coeff1_sign, qtmp0, qtmp1],
+    );
     let mut addr: *mut i16 = qcoeff_ptr.offset(n_coeffs);
     _mm_store_si128(addr as *mut __m128i, qcoeff0);
     _mm_store_si128((addr as *mut __m128i).offset(1), qcoeff1);
@@ -304,20 +364,13 @@ unsafe fn quantize_lp(
     addr = dqcoeff_ptr.offset(n_coeffs);
     _mm_store_si128(addr as *mut __m128i, coeff0);
     _mm_store_si128((addr as *mut __m128i).offset(1), coeff1);
-    let zero: __m128i = _mm_setzero_si128();
-    // Scan for eob
-    let zero_coeff0: __m128i = _mm_cmpeq_epi16(coeff0, zero);
-    let zero_coeff1: __m128i = _mm_cmpeq_epi16(coeff1, zero);
-    let nzero_coeff0: __m128i = _mm_cmpeq_epi16(zero_coeff0, zero);
-    let nzero_coeff1: __m128i = _mm_cmpeq_epi16(zero_coeff1, zero);
+    let mut nzero_coeff0: __m128i = _mm_setzero_si128();
+    let mut nzero_coeff1: __m128i = _mm_setzero_si128();
+    quantize_simd_3(coeff0, coeff1, &mut nzero_coeff0, &mut nzero_coeff1);
     let iscan0: __m128i = _mm_load_si128(iscan_ptr.offset(n_coeffs) as *const __m128i);
     let iscan1: __m128i = _mm_load_si128((iscan_ptr.offset(n_coeffs) as *const __m128i).offset(1));
-    // Add one to convert from indices to counts
-    let iscan0_nz: __m128i = _mm_sub_epi16(iscan0, nzero_coeff0);
-    let iscan1_nz: __m128i = _mm_sub_epi16(iscan1, nzero_coeff1);
-    let eob0: __m128i = _mm_and_si128(iscan0_nz, nzero_coeff0);
-    let eob1: __m128i = _mm_and_si128(iscan1_nz, nzero_coeff1);
-    let eob2: __m128i = _mm_max_epi16(eob0, eob1);
+    let mut eob2: __m128i = _mm_setzero_si128();
+    quantize_simd_4([iscan0, iscan1, nzero_coeff0, nzero_coeff1], &mut eob2);
     *eob = _mm_max_epi16(*eob, eob2);
 }
 
@@ -334,6 +387,7 @@ pub unsafe extern "C-unwind" fn av1_quantize_lp_sse2(
     scan: *const i16,
     mut iscan: *const i16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`coeff_ptr`, `round_ptr`, `quant_ptr`, `qcoeff_ptr`, `dqcoeff_ptr`, `dequant_ptr`, `eob_ptr`, `scan`, `iscan`) are valid for the region and alignment accessed by `av1_quantize_lp_sse2`.
     let _ = scan;
     coeff_ptr = coeff_ptr.offset(n_coeffs);
     iscan = iscan.offset(n_coeffs);
