@@ -14,21 +14,14 @@
 // logic runs in safe Rust inside `mod core`; only narrow raw-pointer shims at
 // the `AV1_COMMON`/`MACROBLOCKD`/`MB_MODE_INFO` boundary cross `unsafe`.
 
-use crate::aom::aom_codec::{aom_internal_error, aom_merge_corrupted_flag};
+use crate::aom::aom_codec::aom_internal_error;
 use crate::aom_dsp::bitreader::reader_parts;
 use crate::av1::common::av1_common_int::{
     av1_num_planes, frame_is_intra_only, get_mi_grid_idx, get_ref_scale_factors_const,
     get_y_mode_cdf,
 };
-use crate::av1::common::blockd::{
-    av1_allow_palette, has_second_ref, have_nearmv_in_inter_mode, is_inter_block,
-    is_inter_compound_mode, is_interintra_allowed, is_intrabc_block,
-    is_motion_variation_allowed_bsize, motion_mode_allowed,
-};
+use crate::av1::common::blockd::{is_inter_block, motion_mode_allowed};
 use crate::av1::common::cfl::{is_cfl_allowed, store_cfl_required};
-use crate::av1::common::common_data::{mi_size_high, mi_size_wide, size_group_lookup};
-use crate::av1::common::filter::av1_broadcast_interp_filter;
-use crate::av1::common::mv::core::gm_get_motion_vector;
 use crate::av1::common::mvref_common::{
     av1_collect_neighbors_ref_counts, av1_copy_frame_mvs, av1_findSamples, av1_find_best_ref_mvs,
     av1_find_mv_refs, av1_find_ref_dv, av1_is_dv_valid, av1_mode_context_analyzer,
@@ -47,14 +40,12 @@ use crate::av1::common::pred_common::{
     get_comp_group_idx_context, get_comp_index_context,
 };
 use crate::av1::common::reconinter::{
-    av1_count_overlappable_neighbors, av1_is_interp_needed, is_any_masked_compound_used,
-    set_default_interp_filters,
+    av1_count_overlappable_neighbors, av1_is_interp_needed, set_default_interp_filters,
 };
 use crate::av1::common::reconintra::{av1_allow_intrabc, av1_filter_intra_allowed};
 use crate::av1::common::seg_common::set_segment_id;
 use crate::av1::common::warped_motion::av1_find_projection;
 use crate::av1::decoder::types::*;
-use crate::platform::c_assert;
 use crate::types::*;
 
 #[forbid(unsafe_code)]
@@ -64,17 +55,24 @@ mod core {
     use crate::aom_dsp::prob::update_cdf_slice;
     use crate::aom_ports::bitops::aom_ceil_log2;
     use crate::av1::common::blockd::{
-        av1_get_ext_tx_set_type, av1_num_ext_tx_set, compound_ref0_mode, compound_ref1_mode,
-        get_ext_tx_set, get_ext_tx_types, get_uv_mode, have_nearmv_in_inter_mode,
-        is_comp_ref_allowed, is_inter_compound_mode,
+        av1_allow_palette, av1_get_ext_tx_set_type, av1_num_ext_tx_set, compound_ref0_mode,
+        compound_ref1_mode, fimode_to_intradir, get_ext_tx_set, get_ext_tx_types, get_uv_mode,
+        have_nearmv_in_inter_mode, is_comp_ref_allowed, is_inter_compound_mode,
+        is_motion_variation_allowed_bsize, mbmi_has_second_ref, mbmi_is_interintra_allowed,
+        mbmi_is_intrabc,
     };
-    use crate::av1::common::common_data::txsize_sqr_map;
+    use crate::av1::common::common_data::{
+        mi_size_high, mi_size_wide, size_group_lookup, txsize_sqr_map,
+    };
     use crate::av1::common::entropymode::av1_ext_tx_inv;
     use crate::av1::common::entropymv::{mv_joint_horizontal, mv_joint_vertical};
+    use crate::av1::common::filter::av1_broadcast_interp_filter;
     use crate::av1::common::mv::core::integer_mv_precision;
     use crate::av1::common::mv::kZeroMv;
     use crate::av1::common::pred_common::av1_get_palette_bsize_ctx;
-    use crate::av1::common::reconinter::{av1_is_wedge_used, is_interinter_compound_used};
+    use crate::av1::common::reconinter::{
+        av1_is_wedge_used, is_any_masked_compound_used, is_interinter_compound_used,
+    };
     use crate::av1::common::reconintra::{av1_is_directional_mode, av1_use_angle_delta};
     use crate::platform::c_assert;
     use crate::types::*;
@@ -1279,6 +1277,1937 @@ mod core {
     ) -> i32 {
         reader.read_symbol(cdf, 2)
     }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn read_tx_type_for_block(
+        ec_ctx: &mut FRAME_CONTEXT,
+        reader: &mut SymbolReader<'_>,
+        seg: &segmentation,
+        mbmi: &MB_MODE_INFO,
+        qindex: i32,
+        inter_block: i32,
+        reduced_tx_set_used: i32,
+        tx_size: TX_SIZE,
+    ) -> u8 {
+        let seg_skip = seg_active(seg, mbmi.segment_id(), SEG_LVL_SKIP as SEG_LVL_FEATURES);
+        let skip_or_lossless = mbmi.skip_txfm != 0 || seg_skip || qindex == 0;
+        let intra_mode = if mbmi.filter_intra_mode_info.use_filter_intra != 0 {
+            fimode_to_intradir[mbmi.filter_intra_mode_info.filter_intra_mode as usize]
+        } else {
+            mbmi.mode
+        };
+        read_tx_type(
+            ec_ctx,
+            reader,
+            tx_size,
+            inter_block,
+            reduced_tx_set_used,
+            skip_or_lossless,
+            intra_mode,
+        )
+    }
+
+    #[derive(Clone)]
+    pub(super) struct MvFrameInfo {
+        pub(super) frame_is_intra_only: bool,
+        pub(super) num_planes: i32,
+        pub(super) monochrome: bool,
+        pub(super) bit_depth: i32,
+        pub(super) sb_size: BLOCK_SIZE,
+        pub(super) mib_size: i32,
+        pub(super) mib_size_log2: i32,
+        pub(super) mi_cols: i32,
+        pub(super) mi_rows: i32,
+        pub(super) seg: segmentation,
+        pub(super) delta_q_info: DeltaQInfo,
+        pub(super) cdef_bits: i32,
+        pub(super) coded_lossless: bool,
+        pub(super) features_allow_intrabc: bool,
+        pub(super) allow_intrabc_frame: bool,
+        pub(super) allow_screen_content_tools: i32,
+        pub(super) allow_high_precision_mv: i32,
+        pub(super) cur_frame_force_integer_mv: bool,
+        pub(super) switchable_motion_mode: bool,
+        pub(super) allow_warped_motion: i32,
+        pub(super) interp_filter: InterpFilter,
+        pub(super) enable_interintra_compound: bool,
+        pub(super) enable_masked_compound: bool,
+        pub(super) enable_dist_wtd_comp: bool,
+        pub(super) enable_dual_filter: bool,
+        pub(super) enable_ref_frame_mvs: bool,
+        pub(super) skip_mode_flag: i32,
+        pub(super) skip_mode_ref0: i32,
+        pub(super) skip_mode_ref1: i32,
+        pub(super) reference_mode: REFERENCE_MODE,
+    }
+
+    #[derive(Copy, Clone)]
+    pub(super) enum RefPredBin {
+        UniCompP,
+        UniCompP1,
+        UniCompP2,
+        CompRefP,
+        CompRefP1,
+        CompRefP2,
+        CompBwdRefP,
+        CompBwdRefP1,
+        SingleRefP1,
+        SingleRefP2,
+        SingleRefP3,
+        SingleRefP4,
+        SingleRefP5,
+        SingleRefP6,
+    }
+
+    #[derive(Copy, Clone)]
+    pub(super) enum SegMapOp {
+        Set {
+            mi_row: i32,
+            mi_col: i32,
+            x_mis: i32,
+            y_mis: i32,
+            segment_id: u8,
+        },
+        CopyFromLast {
+            mi_row: i32,
+            mi_col: i32,
+            x_mis: i32,
+            y_mis: i32,
+        },
+        MinFromLast {
+            mi_row: i32,
+            mi_col: i32,
+            x_mis: i32,
+            y_mis: i32,
+        },
+        ClearIntraMvs {
+            mi_row: i32,
+            mi_col: i32,
+            x_mis: i32,
+            y_mis: i32,
+        },
+    }
+
+    #[derive(Copy, Clone)]
+    pub(super) enum MvQuery {
+        PredContextSegId,
+        SkipTxfmContext,
+        SkipModeContext,
+        IntraInterContext,
+        RefModeContext,
+        CompRefTypeContext,
+        PaletteModeCtx,
+        IsCflAllowed,
+        StoreCflRequired,
+        FilterIntraAllowed,
+        CompGroupIdxCtx,
+        CompIndexCtx,
+        IsInterpNeeded,
+        SwitchableInterpCtx(i32),
+        MotionModeAllowed(i32),
+        RefFrameType,
+    }
+
+    pub(super) enum MvCmd<'a> {
+        SpatialSegPred(&'a mut i32, &'a mut u8),
+        PaletteCache(i32, &'a mut [u16; 16], &'a mut usize),
+        CollectNeighborsRefCounts,
+        FindMvRefs(MV_REFERENCE_FRAME, &'a mut [[int_mv; 2]], &'a mut [i16; 29]),
+        ModeContextAnalyzer(&'a mut [i16; 29], &'a mut i16),
+        FindBestRefMvs(i32, &'a mut [int_mv; 2], &'a mut MV, &'a mut MV, i32),
+        FindRefDv(&'a mut MV, i32),
+        ReadRefMvStack(usize, &'a mut [MV; 8], &'a mut [MV; 8]),
+        GmMotionVector(MV_REFERENCE_FRAME, i32, BLOCK_SIZE, i32, &'a mut MV),
+        IsDvValid(MV, BLOCK_SIZE, i32, &'a mut bool),
+        MergeCorrupted(bool),
+        SetRefScaleFactors(usize),
+        FindSamples(&'a mut [i32; 16], &'a mut [i32; 16], &'a mut u8),
+        CountOverlappableNeighbors,
+        SetDefaultInterpFilters(InterpFilter),
+        SelectAndProjectWarp(&'a mut [i32; 16], &'a mut [i32; 16], BLOCK_SIZE),
+        CopyFrameMvs(i32, i32),
+        RefMvCount(usize, &'a mut u8),
+        CorruptError(&'static [u8]),
+        InvalidModeError(i32, i32, i32),
+    }
+
+    #[inline]
+    pub(super) fn check_mi_rect(
+        mi_row: i32,
+        mi_col: i32,
+        x_mis: i32,
+        y_mis: i32,
+        mi_rows: i32,
+        mi_cols: i32,
+    ) {
+        assert!(
+            mi_row >= 0
+                && mi_col >= 0
+                && x_mis >= 0
+                && y_mis >= 0
+                && mi_rows >= 0
+                && mi_cols >= 0
+                && mi_rows.checked_mul(mi_cols).is_some()
+                && mi_row.checked_add(y_mis).is_some_and(|e| e <= mi_rows)
+                && mi_col.checked_add(x_mis).is_some_and(|e| e <= mi_cols)
+        );
+    }
+
+    #[inline]
+    pub(super) fn assert_distinct_seg_maps(same: bool) {
+        c_assert!(
+            !same,
+            c"last_segment_ids != current_segment_ids",
+            c"upstream/aom/av1/decoder/decodemv.c",
+            342,
+            c"copy_segment_id"
+        );
+    }
+
+    #[inline]
+    pub(super) fn min_seg_row(row: &[u8], mut best: i32) -> i32 {
+        for &v in row {
+            if (v as i32) < best {
+                best = v as i32;
+            }
+        }
+        best
+    }
+
+    #[inline]
+    pub(super) fn assert_valid_seg_id(segment_id: i32) {
+        c_assert!(
+            segment_id >= 0 && segment_id < 8,
+            c"segment_id >= 0 && segment_id < MAX_SEGMENTS",
+            c"upstream/aom/av1/decoder/decodemv.c",
+            310,
+            c"dec_get_segment_id"
+        );
+    }
+
+    #[inline]
+    pub(super) fn mv_rect(
+        mi_cols: i32,
+        mi_row: i32,
+        mi_col: i32,
+        x_mis: i32,
+        y_mis: i32,
+    ) -> (usize, usize, usize, usize, usize) {
+        (
+            ((mi_cols + 1) >> 1) as usize,
+            (mi_row >> 1) as usize,
+            (mi_col >> 1) as usize,
+            ((x_mis + 1) >> 1) as usize,
+            ((y_mis + 1) >> 1) as usize,
+        )
+    }
+
+    #[inline]
+    pub(super) fn clear_mv_row(row: &mut [MV_REF]) {
+        for entry in row {
+            entry.ref_frame = NONE_FRAME as MV_REFERENCE_FRAME;
+        }
+    }
+
+    pub(super) trait MvOps {
+        fn frame_info(&self) -> MvFrameInfo;
+        fn with_reader_ctx<R>(
+            &mut self,
+            f: impl FnOnce(&mut SymbolReader<'_>, &mut FRAME_CONTEXT) -> R,
+        ) -> R;
+        fn with_mbmi<R>(&mut self, f: impl FnOnce(&mut MB_MODE_INFO) -> R) -> R;
+        fn with_xd<R>(&mut self, f: impl FnOnce(&mut MACROBLOCKD) -> R) -> R;
+        fn read_pred_bin(&mut self, which: RefPredBin) -> i32;
+        fn read_y_mode_intra_frame(&mut self) -> PREDICTION_MODE;
+        fn seg_map_op(&mut self, op: SegMapOp) -> i32;
+        fn set_cdef_strength(&mut self, grid_row: i32, grid_col: i32, strength: i8);
+        fn set_txfm_contexts(&mut self);
+        fn query(&mut self, q: MvQuery) -> i32;
+        fn exec(&mut self, cmd: MvCmd<'_>);
+    }
+
+    fn read_cdef(ops: &mut impl MvOps, info: &MvFrameInfo) {
+        let skip_txfm = ops.with_mbmi(|m| m.skip_txfm);
+        let (mi_row, mi_col, mut cdef_transmitted) =
+            ops.with_xd(|xd| (xd.mi_row, xd.mi_col, xd.cdef_transmitted));
+        let res = ops.with_reader_ctx(|reader, _| {
+            read_cdef_step(
+                reader,
+                info.coded_lossless,
+                info.features_allow_intrabc,
+                info.cdef_bits,
+                info.mib_size,
+                info.sb_size,
+                mi_row,
+                mi_col,
+                skip_txfm,
+                &mut cdef_transmitted,
+            )
+        });
+        ops.with_xd(|xd| xd.cdef_transmitted = cdef_transmitted);
+        if let Some((grid_row, grid_col, strength)) = res {
+            ops.set_cdef_strength(grid_row, grid_col, strength);
+        }
+    }
+
+    fn read_segment_id(ops: &mut impl MvOps, info: &MvFrameInfo, skip: bool) -> i32 {
+        let mut cdf_num = 0i32;
+        let mut pred = 0u8;
+        ops.exec(MvCmd::SpatialSegPred(&mut cdf_num, &mut pred));
+        let res = ops.with_reader_ctx(|reader, ec_ctx| {
+            read_segment_id_from_pred(
+                ec_ctx,
+                reader,
+                info.seg.last_active_segid,
+                pred,
+                cdf_num,
+                skip,
+            )
+        });
+        match res {
+            Ok(id) => id,
+            Err(msg) => {
+                ops.exec(MvCmd::CorruptError(msg));
+                0
+            }
+        }
+    }
+
+    fn read_intra_segment_id(
+        ops: &mut impl MvOps,
+        info: &MvFrameInfo,
+        bsize: BLOCK_SIZE,
+        skip: bool,
+    ) -> i32 {
+        if info.seg.enabled == 0 {
+            return 0;
+        }
+        c_assert!(
+            info.seg.update_map != 0 && info.seg.temporal_update == 0,
+            c"seg->update_map && !seg->temporal_update",
+            c"upstream/aom/av1/decoder/decodemv.c",
+            319,
+            c"read_intra_segment_id"
+        );
+        let (mi_row, mi_col) = ops.with_xd(|xd| (xd.mi_row, xd.mi_col));
+        let x_mis = (info.mi_cols - mi_col).min(mi_size_wide[bsize as usize] as i32);
+        let y_mis = (info.mi_rows - mi_row).min(mi_size_high[bsize as usize] as i32);
+        let segment_id = read_segment_id(ops, info, skip);
+        ops.seg_map_op(SegMapOp::Set {
+            mi_row,
+            mi_col,
+            x_mis,
+            y_mis,
+            segment_id: segment_id as u8,
+        });
+        segment_id
+    }
+
+    pub(super) fn read_inter_segment_id(
+        ops: &mut impl MvOps,
+        info: &MvFrameInfo,
+        preskip: bool,
+    ) -> i32 {
+        let (bsize, skip_txfm) = ops.with_mbmi(|m| (m.bsize, m.skip_txfm));
+        let (mi_row, mi_col) = ops.with_xd(|xd| (xd.mi_row, xd.mi_col));
+        let x_mis = (info.mi_cols - mi_col).min(mi_size_wide[bsize as usize] as i32);
+        let y_mis = (info.mi_rows - mi_row).min(mi_size_high[bsize as usize] as i32);
+
+        if info.seg.enabled == 0 {
+            return 0;
+        }
+        if info.seg.update_map == 0 {
+            ops.seg_map_op(SegMapOp::CopyFromLast {
+                mi_row,
+                mi_col,
+                x_mis,
+                y_mis,
+            });
+            return ops.seg_map_op(SegMapOp::MinFromLast {
+                mi_row,
+                mi_col,
+                x_mis,
+                y_mis,
+            });
+        }
+
+        if preskip {
+            if info.seg.segid_preskip == 0 {
+                return 0;
+            }
+        } else if skip_txfm != 0 {
+            if info.seg.temporal_update != 0 {
+                ops.with_mbmi(|m| m.set_seg_id_predicted(0));
+            }
+            let segment_id = read_segment_id(ops, info, true) as u8;
+            ops.seg_map_op(SegMapOp::Set {
+                mi_row,
+                mi_col,
+                x_mis,
+                y_mis,
+                segment_id,
+            });
+            return segment_id as i32;
+        }
+
+        let segment_id = if info.seg.temporal_update != 0 {
+            let ctx = ops.query(MvQuery::PredContextSegId) as usize;
+            let predicted = ops.with_reader_ctx(|reader, ec_ctx| {
+                reader.read_symbol(&mut ec_ctx.seg.pred_cdf[ctx], 2)
+            }) as u8;
+            ops.with_mbmi(|m| m.set_seg_id_predicted(predicted));
+            if predicted != 0 {
+                ops.seg_map_op(SegMapOp::MinFromLast {
+                    mi_row,
+                    mi_col,
+                    x_mis,
+                    y_mis,
+                }) as u8
+            } else {
+                read_segment_id(ops, info, false) as u8
+            }
+        } else {
+            read_segment_id(ops, info, false) as u8
+        };
+        ops.seg_map_op(SegMapOp::Set {
+            mi_row,
+            mi_col,
+            x_mis,
+            y_mis,
+            segment_id,
+        });
+        segment_id as i32
+    }
+
+    fn read_delta_q_for_block(ops: &mut impl MvOps, info: &MvFrameInfo) {
+        if info.delta_q_info.delta_q_present_flag == 0 {
+            return;
+        }
+        let (bsize, skip_txfm, mut mbmi_dlf, mut mbmi_dlf_base) =
+            ops.with_mbmi(|m| (m.bsize, m.skip_txfm, m.delta_lf, m.delta_lf_from_base));
+        let (mi_row, mi_col, mut qindex, mut dlf, mut dlf_base) = ops.with_xd(|xd| {
+            (
+                xd.mi_row,
+                xd.mi_col,
+                xd.current_base_qindex,
+                xd.delta_lf,
+                xd.delta_lf_from_base,
+            )
+        });
+        ops.with_reader_ctx(|reader, ec_ctx| {
+            read_delta_q_params(
+                reader,
+                ec_ctx,
+                &info.delta_q_info,
+                info.num_planes,
+                bsize,
+                info.sb_size,
+                info.mib_size,
+                skip_txfm,
+                mi_row,
+                mi_col,
+                &mut qindex,
+                &mut dlf,
+                &mut dlf_base,
+                &mut mbmi_dlf,
+                &mut mbmi_dlf_base,
+            );
+        });
+        ops.with_xd(|xd| {
+            xd.current_base_qindex = qindex;
+            xd.delta_lf = dlf;
+            xd.delta_lf_from_base = dlf_base;
+        });
+        ops.with_mbmi(|m| {
+            m.delta_lf = mbmi_dlf;
+            m.delta_lf_from_base = mbmi_dlf_base;
+        });
+    }
+
+    fn read_palette_mode_info(ops: &mut impl MvOps, info: &MvFrameInfo) {
+        let (bsize, mode, uv_mode) = ops.with_mbmi(|m| (m.bsize, m.mode, m.uv_mode));
+        c_assert!(
+            av1_allow_palette(info.allow_screen_content_tools, bsize) != 0,
+            c"av1_allow_palette(cm->features.allow_screen_content_tools, bsize)",
+            c"upstream/aom/av1/decoder/decodemv.c",
+            572,
+            c"read_palette_mode_info"
+        );
+
+        if mode as i32 == DC_PRED as i32 {
+            let palette_mode_ctx = ops.query(MvQuery::PaletteModeCtx);
+            let y_size = ops.with_reader_ctx(|reader, ec_ctx| {
+                read_palette_size_y(ec_ctx, reader, bsize, palette_mode_ctx)
+            });
+            if y_size != 0 {
+                let mut color_cache = [0u16; 16];
+                let mut n_cache = 0usize;
+                ops.exec(MvCmd::PaletteCache(0, &mut color_cache, &mut n_cache));
+                let mut palette_colors = ops.with_mbmi(|m| {
+                    m.palette_mode_info.palette_size[0] = y_size;
+                    m.palette_mode_info.palette_colors
+                });
+                ops.with_reader_ctx(|reader, _| {
+                    read_palette_colors_y(
+                        reader,
+                        info.bit_depth,
+                        &color_cache,
+                        n_cache,
+                        &mut palette_colors,
+                        y_size as usize,
+                    );
+                });
+                ops.with_mbmi(|m| m.palette_mode_info.palette_colors = palette_colors);
+            }
+        }
+
+        let is_chroma_ref = ops.with_xd(|xd| xd.is_chroma_ref);
+        if info.num_planes > 1 && uv_mode as i32 == UV_DC_PRED as i32 && is_chroma_ref {
+            let y_size = ops.with_mbmi(|m| m.palette_mode_info.palette_size[0]);
+            let uv_size = ops.with_reader_ctx(|reader, ec_ctx| {
+                read_palette_size_uv(ec_ctx, reader, bsize, y_size)
+            });
+            if uv_size != 0 {
+                let mut color_cache = [0u16; 16];
+                let mut n_cache = 0usize;
+                ops.exec(MvCmd::PaletteCache(1, &mut color_cache, &mut n_cache));
+                let mut palette_colors = ops.with_mbmi(|m| {
+                    m.palette_mode_info.palette_size[1] = uv_size;
+                    m.palette_mode_info.palette_colors
+                });
+                ops.with_reader_ctx(|reader, _| {
+                    read_palette_colors_uv(
+                        reader,
+                        info.bit_depth,
+                        &color_cache,
+                        n_cache,
+                        &mut palette_colors,
+                        uv_size as usize,
+                    );
+                });
+                ops.with_mbmi(|m| m.palette_mode_info.palette_colors = palette_colors);
+            }
+        }
+    }
+
+    fn read_intrabc_info(ops: &mut impl MvOps, info: &MvFrameInfo) {
+        let use_intrabc = ops
+            .with_reader_ctx(|reader, ec_ctx| reader.read_symbol(&mut ec_ctx.intrabc_cdf, 2))
+            as u8;
+        ops.with_mbmi(|m| m.set_use_intrabc(use_intrabc));
+        if use_intrabc != 0 {
+            let bsize = ops.with_mbmi(|m| {
+                m.mode = DC_PRED as PREDICTION_MODE;
+                m.uv_mode = UV_DC_PRED as UV_PREDICTION_MODE;
+                m.interp_filters = av1_broadcast_interp_filter(BILINEAR);
+                m.motion_mode = SIMPLE_TRANSLATION as MOTION_MODE;
+                m.bsize
+            });
+            let mut inter_mode_ctx = [0i16; 29];
+            let mut ref_mvs = [[int_mv { as_int: 0 }; 2]; 1];
+            ops.exec(MvCmd::FindMvRefs(
+                INTRA_FRAME as MV_REFERENCE_FRAME,
+                &mut ref_mvs,
+                &mut inter_mode_ctx,
+            ));
+            let mut nearestmv = MV { row: 0, col: 0 };
+            let mut nearmv = MV { row: 0, col: 0 };
+            ops.exec(MvCmd::FindBestRefMvs(
+                0,
+                &mut ref_mvs[INTRA_FRAME as usize],
+                &mut nearestmv,
+                &mut nearmv,
+                0,
+            ));
+            let mut ref_mv = if nearestmv.row == 0 && nearestmv.col == 0 {
+                nearmv
+            } else {
+                nearestmv
+            };
+            if ref_mv.row == 0 && ref_mv.col == 0 {
+                ops.exec(MvCmd::FindRefDv(&mut ref_mv, info.mib_size));
+            }
+            let mut valid_dv = ((ref_mv.col as i32) & 7 == 0) && ((ref_mv.row as i32) & 7 == 0);
+            ref_mv.col = ((ref_mv.col as i32 >> 3) * 8) as i16;
+            ref_mv.row = ((ref_mv.row as i32 >> 3) * 8) as i16;
+            let decoded_mv = ops.with_reader_ctx(|reader, ec_ctx| {
+                read_dv_quantized(reader, ref_mv, &mut ec_ctx.ndvc)
+            });
+            ops.with_mbmi(|m| m.mv[0].as_mv = decoded_mv);
+            let mut dv_ok = false;
+            if valid_dv && is_mv_valid(decoded_mv) {
+                ops.exec(MvCmd::IsDvValid(
+                    decoded_mv,
+                    bsize,
+                    info.mib_size_log2,
+                    &mut dv_ok,
+                ));
+            }
+            valid_dv = valid_dv && is_mv_valid(decoded_mv) && dv_ok;
+            if !valid_dv {
+                ops.exec(MvCmd::CorruptError(b"Invalid intrabc dv\0"));
+            }
+        }
+    }
+
+    pub(super) fn read_ref_frames(
+        ops: &mut impl MvOps,
+        info: &MvFrameInfo,
+        segment_id: i32,
+    ) -> [MV_REFERENCE_FRAME; 2] {
+        let (skip_mode, bsize) = ops.with_mbmi(|m| (m.skip_mode(), m.bsize));
+        if skip_mode != 0 {
+            return [
+                (LAST_FRAME as i32 + info.skip_mode_ref0) as MV_REFERENCE_FRAME,
+                (LAST_FRAME as i32 + info.skip_mode_ref1) as MV_REFERENCE_FRAME,
+            ];
+        }
+        if seg_active(
+            &info.seg,
+            segment_id as u8,
+            SEG_LVL_REF_FRAME as SEG_LVL_FEATURES,
+        ) {
+            return [
+                seg_data(&info.seg, segment_id, SEG_LVL_REF_FRAME as SEG_LVL_FEATURES)
+                    as MV_REFERENCE_FRAME,
+                NONE_FRAME as MV_REFERENCE_FRAME,
+            ];
+        }
+        if seg_active(
+            &info.seg,
+            segment_id as u8,
+            SEG_LVL_SKIP as SEG_LVL_FEATURES,
+        ) || seg_active(
+            &info.seg,
+            segment_id as u8,
+            SEG_LVL_GLOBALMV as SEG_LVL_FEATURES,
+        ) {
+            return [
+                LAST_FRAME as MV_REFERENCE_FRAME,
+                NONE_FRAME as MV_REFERENCE_FRAME,
+            ];
+        }
+
+        let mut ref_frame = [NONE_FRAME as MV_REFERENCE_FRAME; 2];
+        let ref_mode_ctx = ops.query(MvQuery::RefModeContext);
+        let mode = ops.with_reader_ctx(|reader, ec_ctx| {
+            read_block_reference_mode(ec_ctx, reader, bsize, info.reference_mode, ref_mode_ctx)
+        });
+
+        if mode as i32 == COMPOUND_REFERENCE as i32 {
+            let comp_ctx = ops.query(MvQuery::CompRefTypeContext) as usize;
+            let comp_ref_type = ops.with_reader_ctx(|reader, ec_ctx| {
+                reader.read_symbol(&mut ec_ctx.comp_ref_type_cdf[comp_ctx], 2)
+                    as COMP_REFERENCE_TYPE
+            });
+            if comp_ref_type as i32 == UNIDIR_COMP_REFERENCE as i32 {
+                if ops.read_pred_bin(RefPredBin::UniCompP) != 0 {
+                    ref_frame[0] = BWDREF_FRAME as MV_REFERENCE_FRAME;
+                    ref_frame[1] = ALTREF_FRAME as MV_REFERENCE_FRAME;
+                } else if ops.read_pred_bin(RefPredBin::UniCompP1) != 0 {
+                    if ops.read_pred_bin(RefPredBin::UniCompP2) != 0 {
+                        ref_frame[0] = LAST_FRAME as MV_REFERENCE_FRAME;
+                        ref_frame[1] = GOLDEN_FRAME as MV_REFERENCE_FRAME;
+                    } else {
+                        ref_frame[0] = LAST_FRAME as MV_REFERENCE_FRAME;
+                        ref_frame[1] = LAST3_FRAME as MV_REFERENCE_FRAME;
+                    }
+                } else {
+                    ref_frame[0] = LAST_FRAME as MV_REFERENCE_FRAME;
+                    ref_frame[1] = LAST2_FRAME as MV_REFERENCE_FRAME;
+                }
+                return ref_frame;
+            }
+            c_assert!(
+                comp_ref_type as i32 == BIDIR_COMP_REFERENCE as i32,
+                c"comp_ref_type == BIDIR_COMP_REFERENCE",
+                c"upstream/aom/av1/decoder/decodemv.c",
+                985,
+                c"read_ref_frames"
+            );
+            if ops.read_pred_bin(RefPredBin::CompRefP) == 0 {
+                ref_frame[0] = if ops.read_pred_bin(RefPredBin::CompRefP1) != 0 {
+                    LAST2_FRAME as MV_REFERENCE_FRAME
+                } else {
+                    LAST_FRAME as MV_REFERENCE_FRAME
+                };
+            } else {
+                ref_frame[0] = if ops.read_pred_bin(RefPredBin::CompRefP2) != 0 {
+                    GOLDEN_FRAME as MV_REFERENCE_FRAME
+                } else {
+                    LAST3_FRAME as MV_REFERENCE_FRAME
+                };
+            }
+            if ops.read_pred_bin(RefPredBin::CompBwdRefP) == 0 {
+                ref_frame[1] = if ops.read_pred_bin(RefPredBin::CompBwdRefP1) != 0 {
+                    ALTREF2_FRAME as MV_REFERENCE_FRAME
+                } else {
+                    BWDREF_FRAME as MV_REFERENCE_FRAME
+                };
+            } else {
+                ref_frame[1] = ALTREF_FRAME as MV_REFERENCE_FRAME;
+            }
+        } else if mode as i32 == SINGLE_REFERENCE as i32 {
+            if ops.read_pred_bin(RefPredBin::SingleRefP1) != 0 {
+                if ops.read_pred_bin(RefPredBin::SingleRefP2) == 0 {
+                    ref_frame[0] = if ops.read_pred_bin(RefPredBin::SingleRefP6) != 0 {
+                        ALTREF2_FRAME as MV_REFERENCE_FRAME
+                    } else {
+                        BWDREF_FRAME as MV_REFERENCE_FRAME
+                    };
+                } else {
+                    ref_frame[0] = ALTREF_FRAME as MV_REFERENCE_FRAME;
+                }
+            } else if ops.read_pred_bin(RefPredBin::SingleRefP3) != 0 {
+                ref_frame[0] = if ops.read_pred_bin(RefPredBin::SingleRefP5) != 0 {
+                    GOLDEN_FRAME as MV_REFERENCE_FRAME
+                } else {
+                    LAST3_FRAME as MV_REFERENCE_FRAME
+                };
+            } else {
+                ref_frame[0] = if ops.read_pred_bin(RefPredBin::SingleRefP4) != 0 {
+                    LAST2_FRAME as MV_REFERENCE_FRAME
+                } else {
+                    LAST_FRAME as MV_REFERENCE_FRAME
+                };
+            }
+            ref_frame[1] = NONE_FRAME as MV_REFERENCE_FRAME;
+        } else {
+            c_assert!(
+                false,
+                c"0 && \"Invalid prediction mode.\"",
+                c"upstream/aom/av1/decoder/decodemv.c",
+                1029,
+                c"read_ref_frames"
+            );
+        }
+        ref_frame
+    }
+
+    fn finish_intra_mode_info(
+        ops: &mut impl MvOps,
+        info: &MvFrameInfo,
+        bsize: BLOCK_SIZE,
+        y_mode: PREDICTION_MODE,
+        reset_palette_sizes: bool,
+    ) {
+        let cfl_allowed = ops.query(MvQuery::IsCflAllowed) as CFL_ALLOWED_TYPE;
+        let is_chroma_ref = ops.with_xd(|xd| xd.is_chroma_ref);
+        let (angle_y, uv_mode, cfl_alpha_idx, cfl_alpha_signs, angle_uv) =
+            ops.with_reader_ctx(|reader, ec_ctx| {
+                read_intra_uv_and_angles(
+                    ec_ctx,
+                    reader,
+                    bsize,
+                    y_mode,
+                    info.monochrome,
+                    is_chroma_ref,
+                    cfl_allowed,
+                )
+            });
+        ops.with_mbmi(|m| {
+            m.angle_delta[PLANE_TYPE_Y as usize] = angle_y;
+            m.uv_mode = uv_mode;
+            if uv_mode as i32 == UV_CFL_PRED as i32 {
+                m.cfl_alpha_idx = cfl_alpha_idx;
+                m.cfl_alpha_signs = cfl_alpha_signs;
+            }
+            if !info.monochrome && is_chroma_ref {
+                m.angle_delta[PLANE_TYPE_UV as usize] = angle_uv;
+            }
+            if reset_palette_sizes {
+                m.palette_mode_info.palette_size[0] = 0;
+                m.palette_mode_info.palette_size[1] = 0;
+            }
+        });
+        let store_y = ops.query(MvQuery::StoreCflRequired);
+        ops.with_xd(|xd| xd.cfl.store_y = store_y);
+        if av1_allow_palette(info.allow_screen_content_tools, bsize) != 0 {
+            read_palette_mode_info(ops, info);
+        }
+        let filter_allowed = ops.query(MvQuery::FilterIntraAllowed) != 0;
+        let mut filter_info = ops.with_mbmi(|m| m.filter_intra_mode_info);
+        ops.with_reader_ctx(|reader, ec_ctx| {
+            read_filter_intra_mode_info(ec_ctx, reader, filter_allowed, bsize, &mut filter_info);
+        });
+        ops.with_mbmi(|m| m.filter_intra_mode_info = filter_info);
+    }
+
+    fn read_intra_frame_mode_info(ops: &mut impl MvOps, info: &MvFrameInfo) {
+        let bsize = ops.with_mbmi(|m| m.bsize);
+        if info.seg.segid_preskip != 0 {
+            let seg_id = read_intra_segment_id(ops, info, bsize, false) as u8;
+            ops.with_mbmi(|m| m.set_segment_id(seg_id));
+        }
+        let seg_id = ops.with_mbmi(|m| m.segment_id());
+        let skip_txfm = if seg_active(&info.seg, seg_id, SEG_LVL_SKIP as SEG_LVL_FEATURES) {
+            1u8
+        } else {
+            let ctx = ops.query(MvQuery::SkipTxfmContext) as usize;
+            ops.with_reader_ctx(|reader, ec_ctx| {
+                reader.read_symbol(&mut ec_ctx.skip_txfm_cdfs[ctx], 2)
+            }) as u8
+        };
+        ops.with_mbmi(|m| m.skip_txfm = skip_txfm);
+        if info.seg.segid_preskip == 0 {
+            let seg_id = read_intra_segment_id(ops, info, bsize, skip_txfm != 0) as u8;
+            ops.with_mbmi(|m| m.set_segment_id(seg_id));
+        }
+
+        read_cdef(ops, info);
+        read_delta_q_for_block(ops, info);
+        let qindex = ops.with_xd(|xd| xd.current_base_qindex);
+        ops.with_mbmi(|m| {
+            m.current_qindex = qindex;
+            m.ref_frame[0] = INTRA_FRAME as MV_REFERENCE_FRAME;
+            m.ref_frame[1] = NONE_FRAME as MV_REFERENCE_FRAME;
+            m.palette_mode_info.palette_size[0] = 0;
+            m.palette_mode_info.palette_size[1] = 0;
+            m.filter_intra_mode_info.use_filter_intra = 0;
+        });
+        ops.set_txfm_contexts();
+
+        if info.allow_intrabc_frame {
+            read_intrabc_info(ops, info);
+            if ops.with_mbmi(|m| mbmi_is_intrabc(m)) {
+                return;
+            }
+        }
+
+        let y_mode = ops.read_y_mode_intra_frame();
+        ops.with_mbmi(|m| m.mode = y_mode);
+        finish_intra_mode_info(ops, info, bsize, y_mode, false);
+    }
+
+    fn read_intra_block_mode_info(ops: &mut impl MvOps, info: &MvFrameInfo) {
+        let bsize = ops.with_mbmi(|m| {
+            m.ref_frame[0] = INTRA_FRAME as MV_REFERENCE_FRAME;
+            m.ref_frame[1] = NONE_FRAME as MV_REFERENCE_FRAME;
+            m.bsize
+        });
+        let y_mode = ops.with_reader_ctx(|reader, ec_ctx| {
+            read_intra_mode(
+                reader,
+                &mut ec_ctx.y_mode_cdf[size_group_lookup[bsize as usize] as usize],
+            )
+        });
+        ops.with_mbmi(|m| m.mode = y_mode);
+        finish_intra_mode_info(ops, info, bsize, y_mode, true);
+    }
+
+    fn read_inter_block_mode_info(ops: &mut impl MvOps, info: &MvFrameInfo) {
+        let (bsize, seg_id, skip_mode) = ops.with_mbmi(|m| {
+            m.uv_mode = UV_DC_PRED as UV_PREDICTION_MODE;
+            m.palette_mode_info.palette_size[0] = 0;
+            m.palette_mode_info.palette_size[1] = 0;
+            (m.bsize, m.segment_id(), m.skip_mode())
+        });
+        let allow_hp = info.allow_high_precision_mv;
+        let force_int_mv = info.cur_frame_force_integer_mv;
+
+        let mut ref_mvs = [[int_mv { as_int: 0 }; 2]; 29];
+        let mut inter_mode_ctx = [0i16; 29];
+        let mut pts = [0i32; 16];
+        let mut pts_inref = [0i32; 16];
+
+        ops.exec(MvCmd::CollectNeighborsRefCounts);
+        let ref_frames = read_ref_frames(ops, info, seg_id as i32);
+        let is_compound = ops.with_mbmi(|m| {
+            m.ref_frame = ref_frames;
+            mbmi_has_second_ref(m)
+        });
+        let ref_frame = ops.query(MvQuery::RefFrameType) as MV_REFERENCE_FRAME;
+
+        ops.exec(MvCmd::FindMvRefs(
+            ref_frame,
+            &mut ref_mvs,
+            &mut inter_mode_ctx,
+        ));
+
+        let mut ref_mv_count = 0u8;
+        ops.exec(MvCmd::RefMvCount(ref_frame as usize, &mut ref_mv_count));
+
+        ops.with_mbmi(|m| m.set_ref_mv_idx(0));
+        let mode = if skip_mode != 0 {
+            c_assert!(
+                is_compound,
+                c"is_compound",
+                c"upstream/aom/av1/decoder/decodemv.c",
+                1304,
+                c"read_inter_block_mode_info"
+            );
+            NEAREST_NEARESTMV as PREDICTION_MODE
+        } else if seg_active(&info.seg, seg_id, SEG_LVL_SKIP as SEG_LVL_FEATURES)
+            || seg_active(&info.seg, seg_id, SEG_LVL_GLOBALMV as SEG_LVL_FEATURES)
+        {
+            GLOBALMV as PREDICTION_MODE
+        } else {
+            let mut mode_ctx = 0i16;
+            ops.exec(MvCmd::ModeContextAnalyzer(
+                &mut inter_mode_ctx,
+                &mut mode_ctx,
+            ));
+            let weights = ops.with_xd(|xd| xd.weight[ref_frame as usize]);
+            let (m_val, drl_opt) = ops.with_reader_ctx(|reader, ec_ctx| {
+                let m_val = if is_compound {
+                    read_inter_compound_mode(ec_ctx, reader, mode_ctx)
+                } else {
+                    read_inter_mode(ec_ctx, reader, mode_ctx)
+                };
+                let drl = if m_val as i32 == NEWMV as i32
+                    || m_val as i32 == NEW_NEWMV as i32
+                    || have_nearmv_in_inter_mode(m_val) != 0
+                {
+                    Some(read_drl_idx(ec_ctx, reader, m_val, ref_mv_count, &weights))
+                } else {
+                    None
+                };
+                (m_val, drl)
+            });
+            if let Some(drl) = drl_opt {
+                ops.with_mbmi(|m| m.set_ref_mv_idx(drl));
+            }
+            m_val
+        };
+        ops.with_mbmi(|m| m.mode = mode);
+
+        if i32::from(is_compound) != is_inter_compound_mode(mode) {
+            ops.exec(MvCmd::InvalidModeError(
+                mode as i32,
+                ref_frames[0] as i32,
+                ref_frames[1] as i32,
+            ));
+        }
+
+        let mut nearestmv = [MV { row: 0, col: 0 }; 2];
+        let mut nearmv = [MV { row: 0, col: 0 }; 2];
+        if !is_compound && mode as i32 != GLOBALMV as i32 {
+            ops.exec(MvCmd::FindBestRefMvs(
+                allow_hp,
+                &mut ref_mvs[ref_frames[0] as usize],
+                &mut nearestmv[0],
+                &mut nearmv[0],
+                i32::from(force_int_mv),
+            ));
+        }
+
+        let stack_idx = if is_compound || mode as i32 == NEWMV as i32 {
+            ref_frame as usize
+        } else {
+            ref_frames[0] as usize
+        };
+        let mut stack_this = [MV { row: 0, col: 0 }; 8];
+        let mut stack_comp = [MV { row: 0, col: 0 }; 8];
+        ops.exec(MvCmd::ReadRefMvStack(
+            stack_idx,
+            &mut stack_this,
+            &mut stack_comp,
+        ));
+
+        let ref_mv_idx = ops.with_mbmi(|m| m.ref_mv_idx());
+        let ref_mv = select_compound_ref_mvs(
+            mode,
+            ref_mv_idx,
+            ref_mv_count,
+            is_compound,
+            allow_hp,
+            force_int_mv,
+            &stack_this,
+            &stack_comp,
+            &mut nearestmv,
+            &mut nearmv,
+        );
+
+        if skip_mode != 0 {
+            c_assert!(
+                mode as i32 == NEAREST_NEARESTMV as i32,
+                c"mbmi->mode == NEAREST_NEARESTMV",
+                c"upstream/aom/av1/decoder/decodemv.c",
+                1376,
+                c"read_inter_block_mode_info"
+            );
+        }
+
+        let mut gm_mv = [MV { row: 0, col: 0 }; 2];
+        if mode as i32 == GLOBALMV as i32 || mode as i32 == GLOBAL_GLOBALMV as i32 {
+            ops.exec(MvCmd::GmMotionVector(
+                ref_frames[0],
+                allow_hp,
+                bsize,
+                i32::from(force_int_mv),
+                &mut gm_mv[0],
+            ));
+            if mode as i32 == GLOBAL_GLOBALMV as i32 {
+                ops.exec(MvCmd::GmMotionVector(
+                    ref_frames[1],
+                    allow_hp,
+                    bsize,
+                    i32::from(force_int_mv),
+                    &mut gm_mv[1],
+                ));
+            }
+        }
+
+        let (assigned_mvs, mv_valid) = ops.with_reader_ctx(|reader, ec_ctx| {
+            assign_mv_values(
+                reader,
+                &mut ec_ctx.nmvc,
+                mode,
+                ref_mv,
+                nearestmv,
+                nearmv,
+                gm_mv,
+                is_compound,
+                allow_hp,
+                force_int_mv,
+            )
+        });
+        let interintra_allowed = ops.with_mbmi(|m| {
+            m.mv[0].as_mv = assigned_mvs[0];
+            if is_compound {
+                m.mv[1].as_mv = assigned_mvs[1];
+            }
+            m.set_use_wedge_interintra(0);
+            mbmi_is_interintra_allowed(m)
+        });
+        ops.exec(MvCmd::MergeCorrupted(!mv_valid));
+
+        if info.enable_interintra_compound && skip_mode == 0 && interintra_allowed {
+            let bsize_group = size_group_lookup[bsize as usize] as usize;
+            let rf1 = ops.with_mbmi(|m| m.ref_frame[1]);
+            c_assert!(
+                rf1 as i32 == NONE_FRAME as i32,
+                c"mbmi->ref_frame[1] == NONE_FRAME",
+                c"upstream/aom/av1/decoder/decodemv.c",
+                1389,
+                c"read_inter_block_mode_info"
+            );
+            let interintra = ops.with_reader_ctx(|reader, ec_ctx| {
+                read_interintra_mode_and_wedge(ec_ctx, reader, bsize, bsize_group)
+            });
+            if let Some((ii_mode, use_wedge, wedge_idx)) = interintra {
+                ops.with_mbmi(|m| {
+                    m.ref_frame[1] = INTRA_FRAME as MV_REFERENCE_FRAME;
+                    m.interintra_mode = ii_mode;
+                    m.angle_delta[PLANE_TYPE_Y as usize] = 0;
+                    m.angle_delta[PLANE_TYPE_UV as usize] = 0;
+                    m.filter_intra_mode_info.use_filter_intra = 0;
+                    m.set_use_wedge_interintra(use_wedge);
+                    if use_wedge != 0 {
+                        m.interintra_wedge_index = wedge_idx;
+                    }
+                });
+            }
+        }
+
+        let has_second = ops.with_mbmi(|m| mbmi_has_second_ref(m));
+        ops.exec(MvCmd::SetRefScaleFactors(1 + usize::from(has_second)));
+
+        ops.with_mbmi(|m| m.motion_mode = SIMPLE_TRANSLATION as MOTION_MODE);
+        if is_motion_variation_allowed_bsize(bsize) != 0 && skip_mode == 0 && !has_second {
+            let mut n_proj = 0u8;
+            ops.exec(MvCmd::FindSamples(&mut pts, &mut pts_inref, &mut n_proj));
+            ops.with_mbmi(|m| m.num_proj_ref = n_proj);
+        }
+        ops.exec(MvCmd::CountOverlappableNeighbors);
+        let rf1 = ops.with_mbmi(|m| m.ref_frame[1]);
+        if rf1 as i32 != INTRA_FRAME as i32 && info.switchable_motion_mode && skip_mode == 0 {
+            let last_allowed =
+                ops.query(MvQuery::MotionModeAllowed(info.allow_warped_motion)) as MOTION_MODE;
+            let mm = ops.with_reader_ctx(|reader, ec_ctx| {
+                read_motion_mode_from_allowed(ec_ctx, reader, bsize, last_allowed)
+            });
+            ops.with_mbmi(|m| m.motion_mode = mm);
+        }
+
+        let motion_mode = ops.with_mbmi(|m| {
+            m.set_comp_group_idx(0);
+            m.set_compound_idx(1);
+            m.interinter_comp.type_0 = COMPOUND_AVERAGE as COMPOUND_TYPE;
+            m.motion_mode
+        });
+        if has_second && skip_mode == 0 {
+            let masked_compound_used =
+                is_any_masked_compound_used(bsize) != 0 && info.enable_masked_compound;
+            let ctx_comp_group_idx = if masked_compound_used {
+                ops.query(MvQuery::CompGroupIdxCtx) as usize
+            } else {
+                0
+            };
+            let comp_index_ctx = if info.enable_dist_wtd_comp {
+                ops.query(MvQuery::CompIndexCtx) as usize
+            } else {
+                0
+            };
+            let cp = ops.with_reader_ctx(|reader, ec_ctx| {
+                read_compound_params(
+                    ec_ctx,
+                    reader,
+                    bsize,
+                    mode,
+                    motion_mode,
+                    info.reference_mode,
+                    masked_compound_used,
+                    info.enable_dist_wtd_comp,
+                    ctx_comp_group_idx,
+                    comp_index_ctx,
+                )
+            });
+            ops.with_mbmi(|m| {
+                m.set_comp_group_idx(cp.comp_group_idx);
+                m.set_compound_idx(cp.compound_idx);
+                m.interinter_comp.type_0 = cp.comp_type;
+                if cp.comp_group_idx != 0 {
+                    if cp.comp_type as i32 == COMPOUND_WEDGE as i32 {
+                        m.interinter_comp.wedge_index = cp.wedge_index;
+                        m.interinter_comp.wedge_sign = cp.wedge_sign;
+                    } else {
+                        m.interinter_comp.mask_type = cp.mask_type;
+                    }
+                }
+            });
+        }
+
+        let interp_filter = info.interp_filter;
+        if ops.query(MvQuery::IsInterpNeeded) == 0 {
+            ops.exec(MvCmd::SetDefaultInterpFilters(interp_filter));
+        } else if interp_filter as i32 != SWITCHABLE as i32 {
+            let broadcast = av1_broadcast_interp_filter(interp_filter);
+            ops.with_mbmi(|m| m.interp_filters = broadcast);
+        } else {
+            let ctx0 = ops.query(MvQuery::SwitchableInterpCtx(0)) as usize;
+            let ctx1 = if info.enable_dual_filter {
+                ops.query(MvQuery::SwitchableInterpCtx(1)) as usize
+            } else {
+                0
+            };
+            let (x_filter, y_filter) = ops.with_reader_ctx(|reader, ec_ctx| {
+                read_switchable_interp_filters(ec_ctx, reader, info.enable_dual_filter, ctx0, ctx1)
+            });
+            ops.with_mbmi(|m| {
+                m.interp_filters.as_filters.x_filter = x_filter;
+                m.interp_filters.as_filters.y_filter = y_filter;
+            });
+        }
+
+        if motion_mode as i32 == WARPED_CAUSAL as i32 {
+            ops.with_mbmi(|m| {
+                m.wm_params.wmtype = AFFINE as TransformationType;
+                m.wm_params.invalid = 0;
+            });
+            ops.exec(MvCmd::SelectAndProjectWarp(&mut pts, &mut pts_inref, bsize));
+        }
+        let store_y = ops.query(MvQuery::StoreCflRequired);
+        ops.with_xd(|xd| xd.cfl.store_y = store_y);
+    }
+
+    fn read_inter_frame_mode_info(ops: &mut impl MvOps, info: &MvFrameInfo) {
+        ops.with_mbmi(|m| {
+            m.mv[0].as_int = 0;
+            m.mv[1].as_int = 0;
+        });
+        let preskip_seg_id = read_inter_segment_id(ops, info, true) as u8;
+        let bsize = ops.with_mbmi(|m| {
+            m.set_segment_id(preskip_seg_id);
+            m.bsize
+        });
+
+        let skip_mode = if info.skip_mode_flag == 0
+            || seg_active(&info.seg, preskip_seg_id, SEG_LVL_SKIP as SEG_LVL_FEATURES)
+            || is_comp_ref_allowed(bsize) == 0
+            || seg_active(
+                &info.seg,
+                preskip_seg_id,
+                SEG_LVL_REF_FRAME as SEG_LVL_FEATURES,
+            )
+            || seg_active(
+                &info.seg,
+                preskip_seg_id,
+                SEG_LVL_GLOBALMV as SEG_LVL_FEATURES,
+            ) {
+            0u8
+        } else {
+            let ctx = ops.query(MvQuery::SkipModeContext) as usize;
+            ops.with_reader_ctx(|reader, ec_ctx| {
+                reader.read_symbol(&mut ec_ctx.skip_mode_cdfs[ctx], 2)
+            }) as u8
+        };
+        ops.with_mbmi(|m| m.set_skip_mode(skip_mode));
+
+        let skip_txfm = if skip_mode != 0
+            || seg_active(&info.seg, preskip_seg_id, SEG_LVL_SKIP as SEG_LVL_FEATURES)
+        {
+            1u8
+        } else {
+            let ctx = ops.query(MvQuery::SkipTxfmContext) as usize;
+            ops.with_reader_ctx(|reader, ec_ctx| {
+                reader.read_symbol(&mut ec_ctx.skip_txfm_cdfs[ctx], 2)
+            }) as u8
+        };
+        ops.with_mbmi(|m| m.skip_txfm = skip_txfm);
+
+        if info.seg.segid_preskip == 0 {
+            let postskip_seg_id = read_inter_segment_id(ops, info, false) as u8;
+            ops.with_mbmi(|m| m.set_segment_id(postskip_seg_id));
+        }
+        read_cdef(ops, info);
+        read_delta_q_for_block(ops, info);
+
+        let inter_block = if skip_mode != 0 {
+            true
+        } else {
+            let seg_id = ops.with_mbmi(|m| m.segment_id());
+            if seg_active(&info.seg, seg_id, SEG_LVL_REF_FRAME as SEG_LVL_FEATURES) {
+                let frame = seg_data(
+                    &info.seg,
+                    seg_id as i32,
+                    SEG_LVL_REF_FRAME as SEG_LVL_FEATURES,
+                );
+                frame >= LAST_FRAME as i32 && frame != INTRA_FRAME as i32
+            } else if seg_active(&info.seg, seg_id, SEG_LVL_GLOBALMV as SEG_LVL_FEATURES) {
+                true
+            } else {
+                let ctx = ops.query(MvQuery::IntraInterContext) as usize;
+                ops.with_reader_ctx(|reader, ec_ctx| {
+                    reader.read_symbol(&mut ec_ctx.intra_inter_cdf[ctx], 2) != 0
+                })
+            }
+        };
+
+        let qindex = ops.with_xd(|xd| xd.current_base_qindex);
+        ops.with_mbmi(|m| m.current_qindex = qindex);
+        ops.set_txfm_contexts();
+
+        if inter_block {
+            read_inter_block_mode_info(ops, info);
+        } else {
+            read_intra_block_mode_info(ops, info);
+        }
+    }
+
+    pub(super) fn read_mode_info(ops: &mut impl MvOps, x_mis: i32, y_mis: i32) {
+        let info = ops.frame_info();
+        ops.with_mbmi(|m| m.set_use_intrabc(0));
+        if info.frame_is_intra_only {
+            read_intra_frame_mode_info(ops, &info);
+            if info.enable_ref_frame_mvs {
+                let (mi_row, mi_col) = ops.with_xd(|xd| (xd.mi_row, xd.mi_col));
+                ops.seg_map_op(SegMapOp::ClearIntraMvs {
+                    mi_row,
+                    mi_col,
+                    x_mis,
+                    y_mis,
+                });
+            }
+        } else {
+            read_inter_frame_mode_info(ops, &info);
+            if info.enable_ref_frame_mvs {
+                ops.exec(MvCmd::CopyFrameMvs(x_mis, y_mis));
+            }
+        }
+    }
+}
+
+mod env {
+    use super::core;
+    use super::*;
+
+    pub(super) struct MvEnv {
+        cm: *mut AV1_COMMON,
+        dcb: *mut DecoderCodingBlock,
+        xd: *mut MACROBLOCKD,
+        r: *mut aom_reader,
+    }
+
+    enum MvFfi<'a> {
+        SpatialSegPred(&'a mut i32, &'a mut u8),
+        PaletteCache(i32, &'a mut [u16; 16], &'a mut usize),
+        CollectNeighborsRefCounts,
+        FindMvRefs(MV_REFERENCE_FRAME, &'a mut [[int_mv; 2]], &'a mut [i16; 29]),
+        ModeContextAnalyzer(&'a mut [i16; 29], &'a mut i16),
+        FindBestRefMvs(i32, &'a mut [int_mv; 2], &'a mut MV, &'a mut MV, i32),
+        FindRefDv(&'a mut MV, i32),
+        ReadRefMvStack(usize, &'a mut [MV; 8], &'a mut [MV; 8]),
+        GmMotionVector(usize, i32, BLOCK_SIZE, i32, &'a mut MV),
+        IsDvValid(MV, BLOCK_SIZE, i32, &'a mut bool),
+        MergeCorrupted(bool),
+        SetRefScaleFactor(usize),
+        FindSamples(&'a mut [i32; 16], &'a mut [i32; 16], &'a mut u8),
+        CountOverlappableNeighbors,
+        SetDefaultInterpFilters(InterpFilter),
+        SelectSamples(&'a mut [i32; 16], &'a mut [i32; 16], BLOCK_SIZE, &'a mut u8),
+        FindProjection(
+            &'a mut [i32; 16],
+            &'a mut [i32; 16],
+            BLOCK_SIZE,
+            &'a mut bool,
+        ),
+        CopyFrameMvs(i32, i32),
+        RefMvCount(usize, &'a mut u8),
+        CorruptError(&'a [u8]),
+        InvalidModeError(i32, i32, i32),
+    }
+
+    fn mv_ffi(
+        cm: *mut AV1_COMMON,
+        dcb: *mut DecoderCodingBlock,
+        xd: *mut MACROBLOCKD,
+        mi_row: i32,
+        mi_col: i32,
+        err_p: *mut aom_internal_error_info,
+        op: MvFfi<'_>,
+    ) {
+        use super::{
+            aom_internal_error as f_err, av1_collect_neighbors_ref_counts as f_cnr,
+            av1_copy_frame_mvs as f_cfm, av1_count_overlappable_neighbors as f_con,
+            av1_findSamples as f_fs, av1_find_best_ref_mvs as f_brm, av1_find_mv_refs as f_fmr,
+            av1_find_projection as f_fp, av1_find_ref_dv as f_fdv, av1_get_palette_cache as f_gpc,
+            av1_get_spatial_seg_pred as f_ssp, av1_is_dv_valid as f_dvv,
+            av1_mode_context_analyzer as f_mca, av1_selectSamples as f_ss,
+            get_ref_scale_factors_const as f_rsf, set_default_interp_filters as f_sdf,
+        };
+        use crate::av1::common::mv::core::gm_get_motion_vector as f_gm;
+        use MvFfi as F;
+        let rmc = dcb
+            .wrapping_byte_add(::core::mem::offset_of!(DecoderCodingBlock, ref_mv_count))
+            .cast();
+        let rms = xd
+            .wrapping_byte_add(::core::mem::offset_of!(MACROBLOCKD, ref_mv_stack))
+            .cast();
+        let wt = xd
+            .wrapping_byte_add(::core::mem::offset_of!(MACROBLOCKD, weight))
+            .cast();
+        let tile_p = xd
+            .wrapping_byte_add(::core::mem::offset_of!(MACROBLOCKD, tile))
+            .cast();
+        let inv_fmt = c"Prediction mode %d invalid with ref frame %d %d".as_ptr();
+        let (mut nr, mut ne, null, ec) = (
+            int_mv { as_int: 0 },
+            int_mv { as_int: 0 },
+            ::core::ptr::null_mut(),
+            AOM_CODEC_CORRUPT_FRAME,
+        );
+        // SAFETY: passes raw pointers directly to libaom helpers with exclusive worker ownership of `dcb`/`xd`/`*(*xd).mi`.
+        unsafe {
+            let m = *(*xd).mi;
+            match op {
+                F::SpatialSegPred(c, p) => *p = f_ssp(cm, xd, c, 0) as u8,
+                F::PaletteCache(pl, c, n) => *n = f_gpc(xd, pl, c.as_mut_ptr()) as usize,
+                F::CollectNeighborsRefCounts => f_cnr(xd),
+                F::FindMvRefs(rf, mv, cx) => f_fmr(
+                    cm,
+                    xd,
+                    m,
+                    rf,
+                    rmc,
+                    rms,
+                    wt,
+                    mv.as_mut_ptr(),
+                    null,
+                    cx.as_mut_ptr(),
+                ),
+                F::ModeContextAnalyzer(cx, o) => {
+                    *o = f_mca(cx.as_mut_ptr(), (*m).ref_frame.as_mut_ptr())
+                }
+                F::FindBestRefMvs(hp, mv, no, eo, fi) => {
+                    f_brm(hp, mv.as_mut_ptr(), &raw mut nr, &raw mut ne, fi);
+                    (*no, *eo) = (nr.as_mv, ne.as_mv);
+                }
+                F::FindRefDv(dv, mib) => {
+                    let mut t = int_mv { as_mv: *dv };
+                    f_fdv(&raw mut t, tile_p, mib, mi_row);
+                    *dv = t.as_mv;
+                }
+                F::ReadRefMvStack(i, st, sc) => {
+                    for k in 0..8 {
+                        let e = (*xd).ref_mv_stack[i][k];
+                        (st[k], sc[k]) = (e.this_mv.as_mv, e.comp_mv.as_mv);
+                    }
+                }
+                F::GmMotionVector(rf, hp, bs, fi, o) => {
+                    let gm = ::core::ptr::read(&raw const (*cm).global_motion[rf]);
+                    *o = f_gm(&gm, hp, bs, mi_col, mi_row, fi).as_mv;
+                }
+                F::IsDvValid(mv, bs, ml, ok) => {
+                    *ok = f_dvv(mv, cm, xd, mi_row, mi_col, bs, ml) != 0
+                }
+                F::MergeCorrupted(c) => (*dcb).corrupted |= i32::from(c),
+                F::SetRefScaleFactor(i) => {
+                    (*xd).block_ref_scale_factors[i] = f_rsf(cm, (*m).ref_frame[i])
+                }
+                F::FindSamples(p, pr, n) => *n = f_fs(cm, xd, p.as_mut_ptr(), pr.as_mut_ptr()),
+                F::CountOverlappableNeighbors => f_con(cm, xd),
+                F::SetDefaultInterpFilters(f) => f_sdf(m, f),
+                F::SelectSamples(p, pr, bs, o) => {
+                    *o = f_ss(
+                        &raw mut (*m).mv[0].as_mv,
+                        p.as_mut_ptr(),
+                        pr.as_mut_ptr(),
+                        (*m).num_proj_ref as i32,
+                        bs,
+                    )
+                }
+                F::FindProjection(p, pr, bs, b) => {
+                    let (v, n) = ((*m).mv[0].as_mv, (*m).num_proj_ref as i32);
+                    *b = f_fp(
+                        n,
+                        p.as_mut_ptr(),
+                        pr.as_mut_ptr(),
+                        bs,
+                        v.row as i32,
+                        v.col as i32,
+                        &raw mut (*m).wm_params,
+                        mi_row,
+                        mi_col,
+                    ) != 0;
+                }
+                F::CopyFrameMvs(xm, ym) => f_cfm(cm, m, mi_row, mi_col, xm, ym),
+                F::RefMvCount(i, o) => *o = (*dcb).ref_mv_count[i],
+                F::CorruptError(msg) => f_err(err_p, ec, msg.as_ptr().cast()),
+                F::InvalidModeError(mo, r0, r1) => f_err(err_p, ec, inv_fmt, mo, r0, r1),
+            }
+        }
+    }
+
+    enum SegRow<'a> {
+        Set(*mut u8, i32, i32, i32, i32, u8),
+        Copy(*mut u8, *const u8, usize),
+        Zero(*mut u8, usize),
+        Min(*const u8, usize, &'a mut i32),
+        ClearMvs(*mut MV_REF, usize),
+    }
+
+    fn seg_row_op(op: SegRow<'_>) {
+        // SAFETY: callers in `MvEnv::seg_map_op` bounds-check every row against `mi_rows`/`mi_cols` and verify non-null/distinct pointers.
+        unsafe {
+            match op {
+                SegRow::Set(cur, base, xm, ym, mc, sid) => {
+                    set_segment_id(cur, base, xm, ym, mc, sid)
+                }
+                SegRow::Copy(d, s, n) => ::core::slice::from_raw_parts_mut(d, n)
+                    .copy_from_slice(::core::slice::from_raw_parts(s, n)),
+                SegRow::Zero(d, n) => ::core::slice::from_raw_parts_mut(d, n).fill(0),
+                SegRow::Min(s, n, best) => {
+                    *best = core::min_seg_row(::core::slice::from_raw_parts(s, n), *best)
+                }
+                SegRow::ClearMvs(d, n) => {
+                    core::clear_mv_row(::core::slice::from_raw_parts_mut(d, n))
+                }
+            }
+        }
+    }
+
+    impl MvEnv {
+        // SAFETY: caller guarantees `cm` is valid for concurrent read access across
+        // tile workers (with disjoint per-tile writes to `mi_grid_base`, `cur_frame.seg_map`,
+        // and `cur_frame.mvs`), `dcb` (and `xd = &raw mut (*dcb).xd`), `*(*xd).mi`,
+        // `(*xd).tile_ctx`, `(*xd).error_info`, and `r` are exclusively owned by this worker.
+        #[inline]
+        pub(super) unsafe fn new(
+            cm: *mut AV1_COMMON,
+            dcb: *mut DecoderCodingBlock,
+            r: *mut aom_reader,
+        ) -> Self {
+            assert!(!cm.is_null() && !dcb.is_null() && !r.is_null());
+            let xd = &raw mut (*dcb).xd;
+            Self { cm, dcb, xd, r }
+        }
+    }
+
+    impl core::MvOps for MvEnv {
+        fn frame_info(&self) -> core::MvFrameInfo {
+            // SAFETY: reads only immutable frame-header leaf fields via raw pointers
+            // without forming a whole-struct `&AV1_COMMON` shared reference.
+            let (intra, np, seq, mp, seg, dqi, cb, f, aib, sm, rm) = unsafe {
+                let cm = self.cm;
+                let s = *(&raw const (*cm).seq_params);
+                assert!(!s.is_null());
+                (
+                    frame_is_intra_only(cm) != 0,
+                    av1_num_planes(cm),
+                    (*s).clone(),
+                    (
+                        *(&raw const (*cm).mi_params.mi_cols),
+                        *(&raw const (*cm).mi_params.mi_rows),
+                    ),
+                    ::core::ptr::read(&raw const (*cm).seg),
+                    ::core::ptr::read(&raw const (*cm).delta_q_info),
+                    *(&raw const (*cm).cdef_info.cdef_bits),
+                    ::core::ptr::read(&raw const (*cm).features),
+                    av1_allow_intrabc(cm) != 0,
+                    ::core::ptr::read(&raw const (*cm).current_frame.skip_mode_info),
+                    *(&raw const (*cm).current_frame.reference_mode),
+                )
+            };
+            core::MvFrameInfo {
+                frame_is_intra_only: intra,
+                num_planes: np,
+                monochrome: seq.monochrome != 0,
+                bit_depth: seq.bit_depth as i32,
+                sb_size: seq.sb_size,
+                mib_size: seq.mib_size,
+                mib_size_log2: seq.mib_size_log2,
+                mi_cols: mp.0,
+                mi_rows: mp.1,
+                seg,
+                delta_q_info: dqi,
+                cdef_bits: cb,
+                coded_lossless: f.coded_lossless,
+                features_allow_intrabc: f.allow_intrabc,
+                allow_intrabc_frame: aib,
+                allow_screen_content_tools: f.allow_screen_content_tools as i32,
+                allow_high_precision_mv: f.allow_high_precision_mv as i32,
+                cur_frame_force_integer_mv: f.cur_frame_force_integer_mv,
+                switchable_motion_mode: f.switchable_motion_mode,
+                allow_warped_motion: f.allow_warped_motion as i32,
+                interp_filter: f.interp_filter,
+                enable_interintra_compound: seq.enable_interintra_compound != 0,
+                enable_masked_compound: seq.enable_masked_compound != 0,
+                enable_dist_wtd_comp: seq.order_hint_info.enable_dist_wtd_comp != 0,
+                enable_dual_filter: seq.enable_dual_filter != 0,
+                enable_ref_frame_mvs: seq.order_hint_info.enable_ref_frame_mvs != 0,
+                skip_mode_flag: sm.skip_mode_flag,
+                skip_mode_ref0: sm.ref_frame_idx_0,
+                skip_mode_ref1: sm.ref_frame_idx_1,
+                reference_mode: rm,
+            }
+        }
+
+        #[inline]
+        fn with_reader_ctx<R>(
+            &mut self,
+            f: impl FnOnce(&mut core::SymbolReader<'_>, &mut FRAME_CONTEXT) -> R,
+        ) -> R {
+            // SAFETY: `self.r` and `(*self.xd).tile_ctx` are exclusively owned by this worker and disjoint.
+            unsafe {
+                let (upd, (ec, buf), ctx) = (
+                    (*self.r).allow_update_cdf != 0,
+                    reader_parts(self.r),
+                    *(&raw const (*self.xd).tile_ctx),
+                );
+                assert!(!ctx.is_null());
+                f(&mut core::SymbolReader::new(ec, buf, upd), &mut *ctx)
+            }
+        }
+
+        #[inline]
+        fn with_mbmi<R>(&mut self, f: impl FnOnce(&mut MB_MODE_INFO) -> R) -> R {
+            // SAFETY: `*(*self.xd).mi` is exclusively owned by this worker for the current block.
+            unsafe {
+                let s = *(&raw const (*self.xd).mi);
+                assert!(!s.is_null() && !(*s).is_null());
+                f(&mut **s)
+            }
+        }
+
+        #[inline]
+        fn with_xd<R>(&mut self, f: impl FnOnce(&mut MACROBLOCKD) -> R) -> R {
+            // SAFETY: `self.xd` is exclusively owned by this worker and no alias is live while `f` runs.
+            unsafe { f(&mut *self.xd) }
+        }
+
+        fn read_pred_bin(&mut self, which: core::RefPredBin) -> i32 {
+            const FNS: [unsafe extern "C-unwind" fn(*const MACROBLOCKD) -> *mut aom_cdf_prob; 14] = [
+                av1_get_pred_cdf_uni_comp_ref_p,
+                av1_get_pred_cdf_uni_comp_ref_p1,
+                av1_get_pred_cdf_uni_comp_ref_p2,
+                av1_get_pred_cdf_comp_ref_p,
+                av1_get_pred_cdf_comp_ref_p1,
+                av1_get_pred_cdf_comp_ref_p2,
+                av1_get_pred_cdf_comp_bwdref_p,
+                av1_get_pred_cdf_comp_bwdref_p1,
+                av1_get_pred_cdf_single_ref_p1,
+                av1_get_pred_cdf_single_ref_p2,
+                av1_get_pred_cdf_single_ref_p3,
+                av1_get_pred_cdf_single_ref_p4,
+                av1_get_pred_cdf_single_ref_p5,
+                av1_get_pred_cdf_single_ref_p6,
+            ];
+            let f = FNS[which as usize];
+            // SAFETY: each `av1_get_pred_cdf_*` returns a valid 3-entry CDF pointer in `tile_ctx`, disjoint from `self.r`.
+            let (cdf, upd, ec, buf) = unsafe {
+                let (ec, buf) = reader_parts(self.r);
+                (
+                    &mut *f(self.xd).cast::<[aom_cdf_prob; 3]>(),
+                    (*self.r).allow_update_cdf != 0,
+                    ec,
+                    buf,
+                )
+            };
+            core::read_binary_cdf(&mut core::SymbolReader::new(ec, buf, upd), cdf)
+        }
+
+        fn read_y_mode_intra_frame(&mut self) -> PREDICTION_MODE {
+            // SAFETY: `get_y_mode_cdf` returns an `(INTRA_MODES + 1)`-entry CDF pointer in `tile_ctx`, disjoint from `self.r`.
+            let (y_cdf, upd, ec, buf) = unsafe {
+                let p = get_y_mode_cdf(
+                    (*self.xd).tile_ctx,
+                    (*self.xd).above_mbmi,
+                    (*self.xd).left_mbmi,
+                );
+                let (ec, buf) = reader_parts(self.r);
+                (
+                    ::core::slice::from_raw_parts_mut(p, INTRA_MODES as usize + 1),
+                    (*self.r).allow_update_cdf != 0,
+                    ec,
+                    buf,
+                )
+            };
+            core::read_intra_mode(&mut core::SymbolReader::new(ec, buf, upd), y_cdf)
+        }
+
+        fn seg_map_op(&mut self, op: core::SegMapOp) -> i32 {
+            // SAFETY: reads immutable frame dimensions and buffer base pointers via leaf raw pointers.
+            let (mi_cols, mi_rows, cur, mvs, last) = unsafe {
+                let cf = *(&raw const (*self.cm).cur_frame);
+                let (seg, mv) = if cf.is_null() {
+                    (::core::ptr::null_mut(), ::core::ptr::null_mut())
+                } else {
+                    (*(&raw const (*cf).seg_map), *(&raw const (*cf).mvs))
+                };
+                (
+                    *(&raw const (*self.cm).mi_params.mi_cols),
+                    *(&raw const (*self.cm).mi_params.mi_rows),
+                    seg,
+                    mv,
+                    *(&raw const (*self.cm).last_frame_seg_map),
+                )
+            };
+            let (mi_row, mi_col, x_mis, y_mis) = match op {
+                core::SegMapOp::Set {
+                    mi_row,
+                    mi_col,
+                    x_mis,
+                    y_mis,
+                    ..
+                }
+                | core::SegMapOp::CopyFromLast {
+                    mi_row,
+                    mi_col,
+                    x_mis,
+                    y_mis,
+                }
+                | core::SegMapOp::MinFromLast {
+                    mi_row,
+                    mi_col,
+                    x_mis,
+                    y_mis,
+                }
+                | core::SegMapOp::ClearIntraMvs {
+                    mi_row,
+                    mi_col,
+                    x_mis,
+                    y_mis,
+                } => (mi_row, mi_col, x_mis, y_mis),
+            };
+            if matches!(op, core::SegMapOp::MinFromLast { .. }) && last.is_null() {
+                return 0;
+            }
+            core::check_mi_rect(mi_row, mi_col, x_mis, y_mis, mi_rows, mi_cols);
+            let base = mi_row * mi_cols + mi_col;
+            let (stride, r0, c0, xc, yc) = core::mv_rect(mi_cols, mi_row, mi_col, x_mis, y_mis);
+            match op {
+                core::SegMapOp::Set { segment_id, .. } => {
+                    assert!(!cur.is_null());
+                    seg_row_op(SegRow::Set(cur, base, x_mis, y_mis, mi_cols, segment_id));
+                    0
+                }
+                core::SegMapOp::CopyFromLast { .. } => {
+                    assert!(!cur.is_null());
+                    if !last.is_null() {
+                        core::assert_distinct_seg_maps(last as *const u8 == cur as *const u8);
+                    }
+                    for y in 0..y_mis {
+                        let o = (base + y * mi_cols) as isize;
+                        seg_row_op(if !last.is_null() {
+                            SegRow::Copy(
+                                cur.wrapping_offset(o),
+                                last.wrapping_offset(o),
+                                x_mis as usize,
+                            )
+                        } else {
+                            SegRow::Zero(cur.wrapping_offset(o), x_mis as usize)
+                        });
+                    }
+                    0
+                }
+                core::SegMapOp::MinFromLast { .. } => {
+                    let mut best = i32::MAX;
+                    for y in 0..y_mis {
+                        let o = (base + y * mi_cols) as isize;
+                        seg_row_op(SegRow::Min(
+                            last.wrapping_offset(o),
+                            x_mis as usize,
+                            &mut best,
+                        ));
+                    }
+                    core::assert_valid_seg_id(best);
+                    best
+                }
+                core::SegMapOp::ClearIntraMvs { .. } => {
+                    assert!(!mvs.is_null());
+                    for h in 0..yc {
+                        seg_row_op(SegRow::ClearMvs(
+                            mvs.wrapping_add((r0 + h) * stride + c0),
+                            xc,
+                        ));
+                    }
+                    0
+                }
+            }
+        }
+
+        fn set_cdef_strength(&mut self, grid_row: i32, grid_col: i32, strength: i8) {
+            // SAFETY: `grid_idx` is checked against `mi_grid_size` and this tile worker owns the CDEF unit origin exclusively.
+            unsafe {
+                let mp = &raw mut (*self.cm).mi_params;
+                let idx = get_mi_grid_idx(mp, grid_row, grid_col);
+                assert!(idx >= 0 && idx < *(&raw const (*mp).mi_grid_size));
+                let m = *(*(&raw const (*mp).mi_grid_base)).offset(idx as isize);
+                assert!(!m.is_null());
+                (*m).set_cdef_strength(strength);
+            }
+        }
+
+        fn set_txfm_contexts(&mut self) {
+            // SAFETY: `above_contexts.txfm[tile_row]` covers `0..mi_cols` for this tile row and `left_txfm_context_buffer` is worker-owned.
+            unsafe {
+                let xd = self.xd;
+                let rows = *(&raw const (*self.cm).above_contexts.txfm);
+                (*xd).above_txfm_context =
+                    (*rows.offset((*xd).tile.tile_row as isize)).offset((*xd).mi_col as isize);
+                (*xd).left_txfm_context = (*xd)
+                    .left_txfm_context_buffer
+                    .as_mut_ptr()
+                    .offset(((*xd).mi_row & MAX_MIB_MASK) as isize);
+            }
+        }
+
+        fn query(&mut self, q: core::MvQuery) -> i32 {
+            use core::MvQuery as Q;
+            const XD_I32: [unsafe extern "C-unwind" fn(*const MACROBLOCKD) -> i32; 8] = [
+                av1_get_skip_txfm_context,
+                av1_get_skip_mode_context,
+                av1_get_intra_inter_context,
+                av1_get_reference_mode_context,
+                av1_get_comp_reference_type_context,
+                av1_get_palette_mode_ctx,
+                get_comp_group_idx_context,
+                av1_is_interp_needed,
+            ];
+            let xd_idx = match q {
+                Q::SkipTxfmContext => Some(0),
+                Q::SkipModeContext => Some(1),
+                Q::IntraInterContext => Some(2),
+                Q::RefModeContext => Some(3),
+                Q::CompRefTypeContext => Some(4),
+                Q::PaletteModeCtx => Some(5),
+                Q::CompGroupIdxCtx => Some(6),
+                Q::IsInterpNeeded => Some(7),
+                _ => None,
+            };
+            let (cm, xd) = (self.cm, self.xd);
+            use super::{
+                av1_filter_intra_allowed as f_fi, av1_get_pred_context_seg_id as f_sg,
+                av1_get_pred_context_switchable_interp as f_si, av1_ref_frame_type as f_rt,
+                get_comp_index_context as f_ci, is_cfl_allowed as f_ca,
+                motion_mode_allowed as f_mm, store_cfl_required as f_sc,
+            };
+            // SAFETY: passes raw pointers directly to libaom query helpers with no live `&mut` borrows.
+            unsafe {
+                if let Some(i) = xd_idx {
+                    return XD_I32[i](xd);
+                }
+                match q {
+                    Q::PredContextSegId => f_sg(xd) as i32,
+                    Q::IsCflAllowed => f_ca(xd) as i32,
+                    Q::StoreCflRequired => f_sc(cm, xd) as i32,
+                    Q::FilterIntraAllowed => f_fi(cm, *(*xd).mi),
+                    Q::CompIndexCtx => f_ci(cm, xd),
+                    Q::SwitchableInterpCtx(d) => f_si(xd, d),
+                    Q::MotionModeAllowed(a) => f_mm((*xd).global_motion, xd, *(*xd).mi, a) as i32,
+                    Q::RefFrameType => f_rt((**(*xd).mi).ref_frame.as_mut_ptr()) as i32,
+                    _ => unreachable!(),
+                }
+            }
+        }
+
+        fn exec(&mut self, cmd: core::MvCmd<'_>) {
+            use core::MvCmd as C;
+            use MvFfi as F;
+            let (cm, dcb, xd) = (self.cm, self.dcb, self.xd);
+            let (mi_row, mi_col, err_p) = self.with_xd(|x| {
+                (
+                    x.mi_row,
+                    x.mi_col,
+                    x.error_info as *mut aom_internal_error_info,
+                )
+            });
+            match cmd {
+                C::SpatialSegPred(c, p) => {
+                    mv_ffi(cm, dcb, xd, mi_row, mi_col, err_p, F::SpatialSegPred(c, p))
+                }
+                C::PaletteCache(pl, c, n) => mv_ffi(
+                    cm,
+                    dcb,
+                    xd,
+                    mi_row,
+                    mi_col,
+                    err_p,
+                    F::PaletteCache(pl, c, n),
+                ),
+                C::CollectNeighborsRefCounts => mv_ffi(
+                    cm,
+                    dcb,
+                    xd,
+                    mi_row,
+                    mi_col,
+                    err_p,
+                    F::CollectNeighborsRefCounts,
+                ),
+                C::FindMvRefs(rf, mv, cx) => mv_ffi(
+                    cm,
+                    dcb,
+                    xd,
+                    mi_row,
+                    mi_col,
+                    err_p,
+                    F::FindMvRefs(rf, mv, cx),
+                ),
+                C::ModeContextAnalyzer(cx, o) => mv_ffi(
+                    cm,
+                    dcb,
+                    xd,
+                    mi_row,
+                    mi_col,
+                    err_p,
+                    F::ModeContextAnalyzer(cx, o),
+                ),
+                C::FindBestRefMvs(hp, mv, no, eo, fi) => mv_ffi(
+                    cm,
+                    dcb,
+                    xd,
+                    mi_row,
+                    mi_col,
+                    err_p,
+                    F::FindBestRefMvs(hp, mv, no, eo, fi),
+                ),
+                C::FindRefDv(dv, mib) => {
+                    mv_ffi(cm, dcb, xd, mi_row, mi_col, err_p, F::FindRefDv(dv, mib))
+                }
+                C::ReadRefMvStack(i, st, sc) => {
+                    assert!(i < 29);
+                    mv_ffi(
+                        cm,
+                        dcb,
+                        xd,
+                        mi_row,
+                        mi_col,
+                        err_p,
+                        F::ReadRefMvStack(i, st, sc),
+                    );
+                }
+                C::GmMotionVector(rf, hp, bs, fi, o) => {
+                    assert!((0..8).contains(&(rf as usize)));
+                    mv_ffi(
+                        cm,
+                        dcb,
+                        xd,
+                        mi_row,
+                        mi_col,
+                        err_p,
+                        F::GmMotionVector(rf as usize, hp, bs, fi, o),
+                    );
+                }
+                C::IsDvValid(mv, bs, ml, ok) => mv_ffi(
+                    cm,
+                    dcb,
+                    xd,
+                    mi_row,
+                    mi_col,
+                    err_p,
+                    F::IsDvValid(mv, bs, ml, ok),
+                ),
+                C::MergeCorrupted(c) => {
+                    mv_ffi(cm, dcb, xd, mi_row, mi_col, err_p, F::MergeCorrupted(c))
+                }
+                C::SetRefScaleFactors(n) => {
+                    assert!(n <= 2);
+                    for i in 0..n {
+                        mv_ffi(cm, dcb, xd, mi_row, mi_col, err_p, F::SetRefScaleFactor(i));
+                    }
+                }
+                C::FindSamples(p, pr, n) => {
+                    mv_ffi(cm, dcb, xd, mi_row, mi_col, err_p, F::FindSamples(p, pr, n))
+                }
+                C::CountOverlappableNeighbors => mv_ffi(
+                    cm,
+                    dcb,
+                    xd,
+                    mi_row,
+                    mi_col,
+                    err_p,
+                    F::CountOverlappableNeighbors,
+                ),
+                C::SetDefaultInterpFilters(f) => mv_ffi(
+                    cm,
+                    dcb,
+                    xd,
+                    mi_row,
+                    mi_col,
+                    err_p,
+                    F::SetDefaultInterpFilters(f),
+                ),
+                C::SelectAndProjectWarp(p, pr, bs) => {
+                    if self.with_mbmi(|m| m.num_proj_ref > 1) {
+                        let mut n = 0;
+                        mv_ffi(
+                            cm,
+                            dcb,
+                            xd,
+                            mi_row,
+                            mi_col,
+                            err_p,
+                            F::SelectSamples(p, pr, bs, &mut n),
+                        );
+                        self.with_mbmi(|m| m.num_proj_ref = n);
+                    }
+                    let mut bad = false;
+                    mv_ffi(
+                        cm,
+                        dcb,
+                        xd,
+                        mi_row,
+                        mi_col,
+                        err_p,
+                        F::FindProjection(p, pr, bs, &mut bad),
+                    );
+                    if bad {
+                        self.with_mbmi(|m| m.wm_params.invalid = 1);
+                    }
+                }
+                C::CopyFrameMvs(xm, ym) => {
+                    mv_ffi(cm, dcb, xd, mi_row, mi_col, err_p, F::CopyFrameMvs(xm, ym))
+                }
+                C::RefMvCount(i, o) => {
+                    assert!(i < 29);
+                    mv_ffi(cm, dcb, xd, mi_row, mi_col, err_p, F::RefMvCount(i, o));
+                }
+                C::CorruptError(msg) => {
+                    mv_ffi(cm, dcb, xd, mi_row, mi_col, err_p, F::CorruptError(msg))
+                }
+                C::InvalidModeError(mo, r0, r1) => mv_ffi(
+                    cm,
+                    dcb,
+                    xd,
+                    mi_row,
+                    mi_col,
+                    err_p,
+                    F::InvalidModeError(mo, r0, r1),
+                ),
+            }
+        }
+    }
 }
 
 pub extern "C-unwind" fn av1_neg_deinterleave(diff: i32, ref_0: i32, max: i32) -> i32 {
@@ -1296,1288 +3225,30 @@ pub unsafe extern "C-unwind" fn av1_read_tx_type(
     tx_size: TX_SIZE,
     r: *mut aom_reader,
 ) {
-    let mbmi = *(*xd).mi;
-    let tx_type_ptr = (*xd)
-        .tx_type_map
-        .offset((blk_row * (*xd).tx_type_map_stride + blk_col) as isize);
-    let seg_skip = core::seg_active(
-        &(*cm).seg,
-        (*mbmi).segment_id(),
-        SEG_LVL_SKIP as SEG_LVL_FEATURES,
+    let m = *(*xd).mi;
+    let seg = ::core::ptr::read(&raw const (*cm).seg);
+    let red = *(&raw const (*cm).features.reduced_tx_set_used) as i32;
+    let (qi, ib, upd, (ec, b)) = (
+        (*xd).qindex[(*m).segment_id() as usize],
+        is_inter_block(m),
+        (*r).allow_update_cdf != 0,
+        reader_parts(r),
     );
-    let qindex = (*xd).qindex[(*mbmi).segment_id() as usize];
-    let skip_or_lossless = (*mbmi).skip_txfm != 0 || seg_skip || qindex == 0;
-    let inter_block = is_inter_block(mbmi);
-    let intra_mode = if (*mbmi).filter_intra_mode_info.use_filter_intra != 0 {
-        crate::av1::common::blockd::fimode_to_intradir
-            [(*mbmi).filter_intra_mode_info.filter_intra_mode as usize]
-    } else {
-        (*mbmi).mode
-    };
-    let allow_update_cdf = (*r).allow_update_cdf != 0;
-    let (ec, buf) = reader_parts(r);
-    let mut reader = core::SymbolReader::new(ec, buf, allow_update_cdf);
-    let ec_ctx = &mut *(*xd).tile_ctx;
-    let val = core::read_tx_type(
-        ec_ctx,
-        &mut reader,
+    let mut rd = core::SymbolReader::new(ec, b, upd);
+    let v = core::read_tx_type_for_block(
+        &mut *(*xd).tile_ctx,
+        &mut rd,
+        &seg,
+        &*m,
+        qi,
+        ib,
+        red,
         tx_size,
-        inter_block,
-        (*cm).features.reduced_tx_set_used as i32,
-        skip_or_lossless,
-        intra_mode,
     );
-    tx_type_ptr.write(val);
-}
-
-// SAFETY: caller guarantees `cm`, `r`, and `xd` are valid; `cm.mi_params.mi_grid_base`
-// covers the current superblock's CDEF unit origin exclusively for this tile worker.
-unsafe fn read_cdef_shim(cm: *mut AV1_COMMON, r: *mut aom_reader, xd: *mut MACROBLOCKD) {
-    let skip_txfm = (**(*xd).mi).skip_txfm;
-    let allow_update_cdf = (*r).allow_update_cdf != 0;
-    let (ec, buf) = reader_parts(r);
-    let mut reader = core::SymbolReader::new(ec, buf, allow_update_cdf);
-    let seq = &*(*cm).seq_params;
-    if let Some((grid_row, grid_col, strength)) = core::read_cdef_step(
-        &mut reader,
-        (*cm).features.coded_lossless,
-        (*cm).features.allow_intrabc,
-        (*cm).cdef_info.cdef_bits,
-        seq.mib_size,
-        seq.sb_size,
-        (*xd).mi_row,
-        (*xd).mi_col,
-        skip_txfm,
-        &mut (*xd).cdef_transmitted,
-    ) {
-        let mi_params = &raw mut (*cm).mi_params;
-        let grid_idx = get_mi_grid_idx(mi_params, grid_row, grid_col);
-        let grid_mbmi = *(*mi_params).mi_grid_base.offset(grid_idx as isize);
-        (*grid_mbmi).set_cdef_strength(strength);
-    }
-}
-
-// SAFETY: caller guarantees `cm`, `xd`, and `r` are valid and `(*xd).error_info`
-// has an active `setjmp` target.
-unsafe fn read_segment_id_shim(
-    cm: *mut AV1_COMMON,
-    xd: *const MACROBLOCKD,
-    r: *mut aom_reader,
-    skip: bool,
-) -> i32 {
-    let mut cdf_num = 0i32;
-    let pred = av1_get_spatial_seg_pred(cm, xd, &raw mut cdf_num, 0) as u8;
-    let allow_update_cdf = (*r).allow_update_cdf != 0;
-    let (ec, buf) = reader_parts(r);
-    let mut reader = core::SymbolReader::new(ec, buf, allow_update_cdf);
-    let ec_ctx = &mut *(*xd).tile_ctx;
-    match core::read_segment_id_from_pred(
-        ec_ctx,
-        &mut reader,
-        (*cm).seg.last_active_segid,
-        pred,
-        cdf_num,
-        skip,
-    ) {
-        Ok(id) => id,
-        Err(msg) => {
-            aom_internal_error(
-                (*xd).error_info as *mut aom_internal_error_info,
-                AOM_CODEC_CORRUPT_FRAME,
-                msg.as_ptr().cast::<::core::ffi::c_char>(),
-            );
-            0
-        }
-    }
-}
-
-// SAFETY: caller guarantees `segment_ids` is readable over `y in 0..y_mis`,
-// `x in 0..x_mis` at stride `mi_cols` from `mi_offset`.
-unsafe fn dec_get_segment_id_shim(
-    mi_cols: i32,
-    segment_ids: *const u8,
-    mi_offset: i32,
-    x_mis: i32,
-    y_mis: i32,
-) -> i32 {
-    let mut segment_id = i32::MAX;
-    for y in 0..y_mis {
-        let row = segment_ids.offset((mi_offset + y * mi_cols) as isize);
-        for x in 0..x_mis {
-            let v = *row.offset(x as isize) as i32;
-            if v < segment_id {
-                segment_id = v;
-            }
-        }
-    }
-    c_assert!(
-        segment_id >= 0 && segment_id < 8,
-        c"segment_id >= 0 && segment_id < MAX_SEGMENTS",
-        c"upstream/aom/av1/decoder/decodemv.c",
-        310,
-        c"dec_get_segment_id"
-    );
-    segment_id
-}
-
-// SAFETY: caller guarantees `current_segment_ids` is writable (and disjoint from
-// `last_segment_ids` when non-null) over this block's `y_mis x x_mis` region.
-unsafe fn copy_segment_id_shim(
-    mi_cols: i32,
-    last_segment_ids: *const u8,
-    current_segment_ids: *mut u8,
-    mi_offset: i32,
-    x_mis: i32,
-    y_mis: i32,
-) {
-    if !last_segment_ids.is_null() {
-        c_assert!(
-            last_segment_ids != current_segment_ids as *const u8,
-            c"last_segment_ids != current_segment_ids",
-            c"upstream/aom/av1/decoder/decodemv.c",
-            342,
-            c"copy_segment_id"
-        );
-        for y in 0..y_mis {
-            let off = (mi_offset + y * mi_cols) as isize;
-            ::core::ptr::copy_nonoverlapping(
-                last_segment_ids.offset(off),
-                current_segment_ids.offset(off),
-                x_mis as usize,
-            );
-        }
-    } else {
-        for y in 0..y_mis {
-            let off = (mi_offset + y * mi_cols) as isize;
-            ::core::ptr::write_bytes(current_segment_ids.offset(off), 0, x_mis as usize);
-        }
-    }
-}
-
-// SAFETY: caller guarantees `cm`, `xd`, and `r` are valid and `(*cm).cur_frame`
-// owns a `seg_map` covering the current block's MI extent.
-unsafe fn read_intra_segment_id_shim(
-    cm: *mut AV1_COMMON,
-    xd: *const MACROBLOCKD,
-    bsize: BLOCK_SIZE,
-    r: *mut aom_reader,
-    skip: bool,
-) -> i32 {
-    if (*cm).seg.enabled == 0 {
-        return 0;
-    }
-    c_assert!(
-        (*cm).seg.update_map != 0 && (*cm).seg.temporal_update == 0,
-        c"seg->update_map && !seg->temporal_update",
-        c"upstream/aom/av1/decoder/decodemv.c",
-        319,
-        c"read_intra_segment_id"
-    );
-    let mi_cols = (*cm).mi_params.mi_cols;
-    let mi_rows = (*cm).mi_params.mi_rows;
-    let mi_row = (*xd).mi_row;
-    let mi_col = (*xd).mi_col;
-    let mi_offset = mi_row * mi_cols + mi_col;
-    let x_mis = (mi_cols - mi_col).min(mi_size_wide[bsize as usize] as i32);
-    let y_mis = (mi_rows - mi_row).min(mi_size_high[bsize as usize] as i32);
-    let segment_id = read_segment_id_shim(cm, xd, r, skip);
-    set_segment_id(
-        (*(*cm).cur_frame).seg_map,
-        mi_offset,
-        x_mis,
-        y_mis,
-        mi_cols,
-        segment_id as u8,
-    );
-    segment_id
-}
-
-// SAFETY: caller guarantees `cm`, `xd`, and `r` are valid and `(*cm).cur_frame`
-// owns a `seg_map` covering the current block's MI extent.
-unsafe fn read_inter_segment_id_shim(
-    cm: *mut AV1_COMMON,
-    xd: *mut MACROBLOCKD,
-    preskip: bool,
-    r: *mut aom_reader,
-) -> i32 {
-    let mbmi = *(*xd).mi;
-    let mi_cols = (*cm).mi_params.mi_cols;
-    let mi_rows = (*cm).mi_params.mi_rows;
-    let mi_row = (*xd).mi_row;
-    let mi_col = (*xd).mi_col;
-    let mi_offset = mi_row * mi_cols + mi_col;
-    let x_mis = (mi_cols - mi_col).min(mi_size_wide[(*mbmi).bsize as usize] as i32);
-    let y_mis = (mi_rows - mi_row).min(mi_size_high[(*mbmi).bsize as usize] as i32);
-
-    if (*cm).seg.enabled == 0 {
-        return 0;
-    }
-    if (*cm).seg.update_map == 0 {
-        copy_segment_id_shim(
-            mi_cols,
-            (*cm).last_frame_seg_map,
-            (*(*cm).cur_frame).seg_map,
-            mi_offset,
-            x_mis,
-            y_mis,
-        );
-        return if !(*cm).last_frame_seg_map.is_null() {
-            dec_get_segment_id_shim(mi_cols, (*cm).last_frame_seg_map, mi_offset, x_mis, y_mis)
-        } else {
-            0
-        };
-    }
-
-    if preskip {
-        if (*cm).seg.segid_preskip == 0 {
-            return 0;
-        }
-    } else if (*mbmi).skip_txfm != 0 {
-        if (*cm).seg.temporal_update != 0 {
-            (*mbmi).set_seg_id_predicted(0);
-        }
-        let segment_id = read_segment_id_shim(cm, xd, r, true) as u8;
-        set_segment_id(
-            (*(*cm).cur_frame).seg_map,
-            mi_offset,
-            x_mis,
-            y_mis,
-            mi_cols,
-            segment_id,
-        );
-        return segment_id as i32;
-    }
-
-    let segment_id = if (*cm).seg.temporal_update != 0 {
-        let ctx = av1_get_pred_context_seg_id(xd) as usize;
-        let predicted = {
-            let allow_update_cdf = (*r).allow_update_cdf != 0;
-            let (ec, buf) = reader_parts(r);
-            let mut reader = core::SymbolReader::new(ec, buf, allow_update_cdf);
-            let ec_ctx = &mut *(*xd).tile_ctx;
-            reader.read_symbol(&mut ec_ctx.seg.pred_cdf[ctx], 2) as u8
-        };
-        (*mbmi).set_seg_id_predicted(predicted);
-        if predicted != 0 {
-            if !(*cm).last_frame_seg_map.is_null() {
-                dec_get_segment_id_shim(mi_cols, (*cm).last_frame_seg_map, mi_offset, x_mis, y_mis)
-                    as u8
-            } else {
-                0
-            }
-        } else {
-            read_segment_id_shim(cm, xd, r, false) as u8
-        }
-    } else {
-        read_segment_id_shim(cm, xd, r, false) as u8
-    };
-    set_segment_id(
-        (*(*cm).cur_frame).seg_map,
-        mi_offset,
-        x_mis,
-        y_mis,
-        mi_cols,
-        segment_id,
-    );
-    segment_id as i32
-}
-
-// SAFETY: caller guarantees `cm`, `xd`, and `r` are valid initialized decoder pointers.
-unsafe fn read_delta_q_params_shim(cm: *mut AV1_COMMON, xd: *mut MACROBLOCKD, r: *mut aom_reader) {
-    if (*cm).delta_q_info.delta_q_present_flag == 0 {
-        return;
-    }
-    let mbmi = *(*xd).mi;
-    let num_planes = av1_num_planes(cm);
-    let seq = &*(*cm).seq_params;
-    let allow_update_cdf = (*r).allow_update_cdf != 0;
-    let (ec, buf) = reader_parts(r);
-    let mut reader = core::SymbolReader::new(ec, buf, allow_update_cdf);
-    let ec_ctx = &mut *(*xd).tile_ctx;
-    core::read_delta_q_params(
-        &mut reader,
-        ec_ctx,
-        &(*cm).delta_q_info,
-        num_planes,
-        (*mbmi).bsize,
-        seq.sb_size,
-        seq.mib_size,
-        (*mbmi).skip_txfm,
-        (*xd).mi_row,
-        (*xd).mi_col,
-        &mut (*xd).current_base_qindex,
-        &mut (*xd).delta_lf,
-        &mut (*xd).delta_lf_from_base,
-        &mut (*mbmi).delta_lf,
-        &mut (*mbmi).delta_lf_from_base,
-    );
-}
-
-// SAFETY: caller guarantees `cm`, `xd`, and `r` are valid initialized decoder pointers.
-unsafe fn read_palette_mode_info_shim(
-    cm: *mut AV1_COMMON,
-    xd: *mut MACROBLOCKD,
-    r: *mut aom_reader,
-) {
-    let num_planes = av1_num_planes(cm);
-    let mbmi = *(*xd).mi;
-    let bsize = (*mbmi).bsize;
-    c_assert!(
-        av1_allow_palette((*cm).features.allow_screen_content_tools as i32, bsize) != 0,
-        c"av1_allow_palette(cm->features.allow_screen_content_tools, bsize)",
-        c"upstream/aom/av1/decoder/decodemv.c",
-        572,
-        c"read_palette_mode_info"
-    );
-    let bit_depth = (*(*cm).seq_params).bit_depth as i32;
-    let allow_update_cdf = (*r).allow_update_cdf != 0;
-
-    if (*mbmi).mode as i32 == DC_PRED as i32 {
-        let palette_mode_ctx = av1_get_palette_mode_ctx(xd);
-        let y_size = {
-            let (ec, buf) = reader_parts(r);
-            let mut reader = core::SymbolReader::new(ec, buf, allow_update_cdf);
-            let ec_ctx = &mut *(*xd).tile_ctx;
-            core::read_palette_size_y(ec_ctx, &mut reader, bsize, palette_mode_ctx)
-        };
-        if y_size != 0 {
-            (*mbmi).palette_mode_info.palette_size[0] = y_size;
-            let mut color_cache = [0u16; 16];
-            let n_cache = av1_get_palette_cache(xd, 0, color_cache.as_mut_ptr()) as usize;
-            let (ec, buf) = reader_parts(r);
-            let mut reader = core::SymbolReader::new(ec, buf, allow_update_cdf);
-            core::read_palette_colors_y(
-                &mut reader,
-                bit_depth,
-                &color_cache,
-                n_cache,
-                &mut (*mbmi).palette_mode_info.palette_colors,
-                y_size as usize,
-            );
-        }
-    }
-
-    if num_planes > 1 && (*mbmi).uv_mode as i32 == UV_DC_PRED as i32 && (*xd).is_chroma_ref {
-        let y_size = (*mbmi).palette_mode_info.palette_size[0];
-        let uv_size = {
-            let (ec, buf) = reader_parts(r);
-            let mut reader = core::SymbolReader::new(ec, buf, allow_update_cdf);
-            let ec_ctx = &mut *(*xd).tile_ctx;
-            core::read_palette_size_uv(ec_ctx, &mut reader, bsize, y_size)
-        };
-        if uv_size != 0 {
-            (*mbmi).palette_mode_info.palette_size[1] = uv_size;
-            let mut color_cache = [0u16; 16];
-            let n_cache = av1_get_palette_cache(xd, 1, color_cache.as_mut_ptr()) as usize;
-            let (ec, buf) = reader_parts(r);
-            let mut reader = core::SymbolReader::new(ec, buf, allow_update_cdf);
-            core::read_palette_colors_uv(
-                &mut reader,
-                bit_depth,
-                &color_cache,
-                n_cache,
-                &mut (*mbmi).palette_mode_info.palette_colors,
-                uv_size as usize,
-            );
-        }
-    }
-}
-
-// SAFETY: caller guarantees `cm`, `dcb`, and `r` are valid and `(*dcb).xd.error_info`
-// has an active `setjmp` target.
-unsafe fn read_intrabc_info_shim(
-    cm: *mut AV1_COMMON,
-    dcb: *mut DecoderCodingBlock,
-    r: *mut aom_reader,
-) {
-    let xd = &raw mut (*dcb).xd;
-    let mbmi = *(*xd).mi;
-    let allow_update_cdf = (*r).allow_update_cdf != 0;
-    let use_intrabc = {
-        let (ec, buf) = reader_parts(r);
-        let mut reader = core::SymbolReader::new(ec, buf, allow_update_cdf);
-        let ec_ctx = &mut *(*xd).tile_ctx;
-        reader.read_symbol(&mut ec_ctx.intrabc_cdf, 2) as u8
-    };
-    (*mbmi).set_use_intrabc(use_intrabc);
-    if use_intrabc != 0 {
-        let bsize = (*mbmi).bsize;
-        (*mbmi).mode = DC_PRED as PREDICTION_MODE;
-        (*mbmi).uv_mode = UV_DC_PRED as UV_PREDICTION_MODE;
-        (*mbmi).interp_filters = av1_broadcast_interp_filter(BILINEAR);
-        (*mbmi).motion_mode = SIMPLE_TRANSLATION as MOTION_MODE;
-        let mut inter_mode_ctx = [0i16; 29];
-        let mut ref_mvs = [[int_mv { as_int: 0 }; 2]; 1];
-        av1_find_mv_refs(
-            cm,
-            xd,
-            mbmi,
-            INTRA_FRAME as MV_REFERENCE_FRAME,
-            (*dcb).ref_mv_count.as_mut_ptr(),
-            (*xd).ref_mv_stack.as_mut_ptr(),
-            (*xd).weight.as_mut_ptr(),
-            ref_mvs.as_mut_ptr(),
-            ::core::ptr::null_mut(),
-            inter_mode_ctx.as_mut_ptr(),
-        );
-        let mut nearestmv = int_mv { as_int: 0 };
-        let mut nearmv = int_mv { as_int: 0 };
-        av1_find_best_ref_mvs(
-            0,
-            ref_mvs[INTRA_FRAME as usize].as_mut_ptr(),
-            &raw mut nearestmv,
-            &raw mut nearmv,
-            0,
-        );
-        let mut dv_ref = if nearestmv.as_int == 0 {
-            nearmv
-        } else {
-            nearestmv
-        };
-        if dv_ref.as_int == 0 {
-            av1_find_ref_dv(
-                &raw mut dv_ref,
-                &raw mut (*xd).tile,
-                (*(*cm).seq_params).mib_size,
-                (*xd).mi_row,
-            );
-        }
-        let mut ref_mv = dv_ref.as_mv;
-        let mut valid_dv = ((ref_mv.col as i32) & 7 == 0) && ((ref_mv.row as i32) & 7 == 0);
-        ref_mv.col = ((ref_mv.col as i32 >> 3) * 8) as i16;
-        ref_mv.row = ((ref_mv.row as i32 >> 3) * 8) as i16;
-        let decoded_mv = {
-            let (ec, buf) = reader_parts(r);
-            let mut reader = core::SymbolReader::new(ec, buf, allow_update_cdf);
-            let ec_ctx = &mut *(*xd).tile_ctx;
-            core::read_dv_quantized(&mut reader, ref_mv, &mut ec_ctx.ndvc)
-        };
-        (*mbmi).mv[0].as_mv = decoded_mv;
-        valid_dv = valid_dv
-            && core::is_mv_valid(decoded_mv)
-            && av1_is_dv_valid(
-                decoded_mv,
-                cm,
-                xd,
-                (*xd).mi_row,
-                (*xd).mi_col,
-                bsize,
-                (*(*cm).seq_params).mib_size_log2,
-            ) != 0;
-        if !valid_dv {
-            aom_internal_error(
-                (*xd).error_info as *mut aom_internal_error_info,
-                AOM_CODEC_CORRUPT_FRAME,
-                b"Invalid intrabc dv\0"
-                    .as_ptr()
-                    .cast::<::core::ffi::c_char>(),
-            );
-        }
-    }
-}
-
-// SAFETY: caller guarantees `cm`, `xd`, and `r` are valid initialized decoder pointers.
-unsafe fn read_ref_frames_shim(
-    cm: *mut AV1_COMMON,
-    xd: *mut MACROBLOCKD,
-    r: *mut aom_reader,
-    segment_id: i32,
-) -> [MV_REFERENCE_FRAME; 2] {
-    let mbmi = *(*xd).mi;
-    if (*mbmi).skip_mode() != 0 {
-        return [
-            (LAST_FRAME as i32 + (*cm).current_frame.skip_mode_info.ref_frame_idx_0)
-                as MV_REFERENCE_FRAME,
-            (LAST_FRAME as i32 + (*cm).current_frame.skip_mode_info.ref_frame_idx_1)
-                as MV_REFERENCE_FRAME,
-        ];
-    }
-    let seg = &(*cm).seg;
-    if core::seg_active(seg, segment_id as u8, SEG_LVL_REF_FRAME as SEG_LVL_FEATURES) {
-        return [
-            core::seg_data(seg, segment_id, SEG_LVL_REF_FRAME as SEG_LVL_FEATURES)
-                as MV_REFERENCE_FRAME,
-            NONE_FRAME as MV_REFERENCE_FRAME,
-        ];
-    }
-    if core::seg_active(seg, segment_id as u8, SEG_LVL_SKIP as SEG_LVL_FEATURES)
-        || core::seg_active(seg, segment_id as u8, SEG_LVL_GLOBALMV as SEG_LVL_FEATURES)
-    {
-        return [
-            LAST_FRAME as MV_REFERENCE_FRAME,
-            NONE_FRAME as MV_REFERENCE_FRAME,
-        ];
-    }
-
-    let mut ref_frame = [NONE_FRAME as MV_REFERENCE_FRAME; 2];
-    let allow_update_cdf = (*r).allow_update_cdf != 0;
-    let ref_mode_ctx = av1_get_reference_mode_context(xd);
-    let mode = {
-        let (ec, buf) = reader_parts(r);
-        let mut reader = core::SymbolReader::new(ec, buf, allow_update_cdf);
-        let ec_ctx = &mut *(*xd).tile_ctx;
-        core::read_block_reference_mode(
-            ec_ctx,
-            &mut reader,
-            (*mbmi).bsize,
-            (*cm).current_frame.reference_mode,
-            ref_mode_ctx,
-        )
-    };
-
-    let read_bin = |cdf_ptr: *mut aom_cdf_prob| -> i32 {
-        let (ec, buf) = reader_parts(r);
-        let mut reader = core::SymbolReader::new(ec, buf, allow_update_cdf);
-        let cdf = &mut *(cdf_ptr.cast::<[aom_cdf_prob; 3]>());
-        core::read_binary_cdf(&mut reader, cdf)
-    };
-
-    if mode as i32 == COMPOUND_REFERENCE as i32 {
-        let comp_ctx = av1_get_comp_reference_type_context(xd) as usize;
-        let comp_ref_type = {
-            let (ec, buf) = reader_parts(r);
-            let mut reader = core::SymbolReader::new(ec, buf, allow_update_cdf);
-            let ec_ctx = &mut *(*xd).tile_ctx;
-            reader.read_symbol(&mut ec_ctx.comp_ref_type_cdf[comp_ctx], 2) as COMP_REFERENCE_TYPE
-        };
-        if comp_ref_type as i32 == UNIDIR_COMP_REFERENCE as i32 {
-            if read_bin(av1_get_pred_cdf_uni_comp_ref_p(xd)) != 0 {
-                ref_frame[0] = BWDREF_FRAME as MV_REFERENCE_FRAME;
-                ref_frame[1] = ALTREF_FRAME as MV_REFERENCE_FRAME;
-            } else if read_bin(av1_get_pred_cdf_uni_comp_ref_p1(xd)) != 0 {
-                if read_bin(av1_get_pred_cdf_uni_comp_ref_p2(xd)) != 0 {
-                    ref_frame[0] = LAST_FRAME as MV_REFERENCE_FRAME;
-                    ref_frame[1] = GOLDEN_FRAME as MV_REFERENCE_FRAME;
-                } else {
-                    ref_frame[0] = LAST_FRAME as MV_REFERENCE_FRAME;
-                    ref_frame[1] = LAST3_FRAME as MV_REFERENCE_FRAME;
-                }
-            } else {
-                ref_frame[0] = LAST_FRAME as MV_REFERENCE_FRAME;
-                ref_frame[1] = LAST2_FRAME as MV_REFERENCE_FRAME;
-            }
-            return ref_frame;
-        }
-        c_assert!(
-            comp_ref_type as i32 == BIDIR_COMP_REFERENCE as i32,
-            c"comp_ref_type == BIDIR_COMP_REFERENCE",
-            c"upstream/aom/av1/decoder/decodemv.c",
-            985,
-            c"read_ref_frames"
-        );
-        if read_bin(av1_get_pred_cdf_comp_ref_p(xd)) == 0 {
-            ref_frame[0] = if read_bin(av1_get_pred_cdf_comp_ref_p1(xd)) != 0 {
-                LAST2_FRAME as MV_REFERENCE_FRAME
-            } else {
-                LAST_FRAME as MV_REFERENCE_FRAME
-            };
-        } else {
-            ref_frame[0] = if read_bin(av1_get_pred_cdf_comp_ref_p2(xd)) != 0 {
-                GOLDEN_FRAME as MV_REFERENCE_FRAME
-            } else {
-                LAST3_FRAME as MV_REFERENCE_FRAME
-            };
-        }
-        if read_bin(av1_get_pred_cdf_comp_bwdref_p(xd)) == 0 {
-            ref_frame[1] = if read_bin(av1_get_pred_cdf_comp_bwdref_p1(xd)) != 0 {
-                ALTREF2_FRAME as MV_REFERENCE_FRAME
-            } else {
-                BWDREF_FRAME as MV_REFERENCE_FRAME
-            };
-        } else {
-            ref_frame[1] = ALTREF_FRAME as MV_REFERENCE_FRAME;
-        }
-    } else if mode as i32 == SINGLE_REFERENCE as i32 {
-        if read_bin(av1_get_pred_cdf_single_ref_p1(xd)) != 0 {
-            if read_bin(av1_get_pred_cdf_single_ref_p2(xd)) == 0 {
-                ref_frame[0] = if read_bin(av1_get_pred_cdf_single_ref_p6(xd)) != 0 {
-                    ALTREF2_FRAME as MV_REFERENCE_FRAME
-                } else {
-                    BWDREF_FRAME as MV_REFERENCE_FRAME
-                };
-            } else {
-                ref_frame[0] = ALTREF_FRAME as MV_REFERENCE_FRAME;
-            }
-        } else if read_bin(av1_get_pred_cdf_single_ref_p3(xd)) != 0 {
-            ref_frame[0] = if read_bin(av1_get_pred_cdf_single_ref_p5(xd)) != 0 {
-                GOLDEN_FRAME as MV_REFERENCE_FRAME
-            } else {
-                LAST3_FRAME as MV_REFERENCE_FRAME
-            };
-        } else {
-            ref_frame[0] = if read_bin(av1_get_pred_cdf_single_ref_p4(xd)) != 0 {
-                LAST2_FRAME as MV_REFERENCE_FRAME
-            } else {
-                LAST_FRAME as MV_REFERENCE_FRAME
-            };
-        }
-        ref_frame[1] = NONE_FRAME as MV_REFERENCE_FRAME;
-    } else {
-        c_assert!(
-            false,
-            c"0 && \"Invalid prediction mode.\"",
-            c"upstream/aom/av1/decoder/decodemv.c",
-            1029,
-            c"read_ref_frames"
-        );
-    }
-    ref_frame
-}
-
-// SAFETY: caller guarantees `cm`, `dcb`, and `r` are valid initialized decoder pointers.
-unsafe fn read_intra_frame_mode_info_shim(
-    cm: *mut AV1_COMMON,
-    dcb: *mut DecoderCodingBlock,
-    r: *mut aom_reader,
-) {
-    let xd = &raw mut (*dcb).xd;
-    let mbmi = *(*xd).mi;
-    let bsize = (*mbmi).bsize;
-    let allow_update_cdf = (*r).allow_update_cdf != 0;
-
-    if (*cm).seg.segid_preskip != 0 {
-        let seg_id = read_intra_segment_id_shim(cm, xd, bsize, r, false) as u8;
-        (*mbmi).set_segment_id(seg_id);
-    }
-    (*mbmi).skip_txfm = if core::seg_active(
-        &(*cm).seg,
-        (*mbmi).segment_id(),
-        SEG_LVL_SKIP as SEG_LVL_FEATURES,
-    ) {
-        1
-    } else {
-        let ctx = av1_get_skip_txfm_context(xd) as usize;
-        let (ec, buf) = reader_parts(r);
-        let mut reader = core::SymbolReader::new(ec, buf, allow_update_cdf);
-        let ec_ctx = &mut *(*xd).tile_ctx;
-        reader.read_symbol(&mut ec_ctx.skip_txfm_cdfs[ctx], 2) as u8
-    };
-    if (*cm).seg.segid_preskip == 0 {
-        let seg_id = read_intra_segment_id_shim(cm, xd, bsize, r, (*mbmi).skip_txfm != 0) as u8;
-        (*mbmi).set_segment_id(seg_id);
-    }
-
-    read_cdef_shim(cm, r, xd);
-    read_delta_q_params_shim(cm, xd, r);
-    (*mbmi).current_qindex = (*xd).current_base_qindex;
-    (*mbmi).ref_frame[0] = INTRA_FRAME as MV_REFERENCE_FRAME;
-    (*mbmi).ref_frame[1] = NONE_FRAME as MV_REFERENCE_FRAME;
-    (*mbmi).palette_mode_info.palette_size[0] = 0;
-    (*mbmi).palette_mode_info.palette_size[1] = 0;
-    (*mbmi).filter_intra_mode_info.use_filter_intra = 0;
-
-    let mi_row = (*xd).mi_row;
-    let mi_col = (*xd).mi_col;
-    (*xd).above_txfm_context = (*(*cm)
-        .above_contexts
-        .txfm
-        .offset((*xd).tile.tile_row as isize))
-    .offset(mi_col as isize);
-    (*xd).left_txfm_context = (*xd)
-        .left_txfm_context_buffer
-        .as_mut_ptr()
-        .offset((mi_row & MAX_MIB_MASK) as isize);
-
-    if av1_allow_intrabc(cm) != 0 {
-        read_intrabc_info_shim(cm, dcb, r);
-        if is_intrabc_block(mbmi) != 0 {
-            return;
-        }
-    }
-
-    let y_cdf_ptr = get_y_mode_cdf((*xd).tile_ctx, (*xd).above_mbmi, (*xd).left_mbmi);
-    let y_mode = {
-        let (ec, buf) = reader_parts(r);
-        let mut reader = core::SymbolReader::new(ec, buf, allow_update_cdf);
-        let y_cdf = ::core::slice::from_raw_parts_mut(y_cdf_ptr, INTRA_MODES as usize + 1);
-        core::read_intra_mode(&mut reader, y_cdf)
-    };
-    (*mbmi).mode = y_mode;
-
-    let cfl_allowed = is_cfl_allowed(xd);
-    let (angle_y, uv_mode, cfl_alpha_idx, cfl_alpha_signs, angle_uv) = {
-        let (ec, buf) = reader_parts(r);
-        let mut reader = core::SymbolReader::new(ec, buf, allow_update_cdf);
-        let ec_ctx = &mut *(*xd).tile_ctx;
-        core::read_intra_uv_and_angles(
-            ec_ctx,
-            &mut reader,
-            bsize,
-            y_mode,
-            (*(*cm).seq_params).monochrome != 0,
-            (*xd).is_chroma_ref,
-            cfl_allowed,
-        )
-    };
-    (*mbmi).angle_delta[PLANE_TYPE_Y as usize] = angle_y;
-    (*mbmi).uv_mode = uv_mode;
-    if uv_mode as i32 == UV_CFL_PRED as i32 {
-        (*mbmi).cfl_alpha_idx = cfl_alpha_idx;
-        (*mbmi).cfl_alpha_signs = cfl_alpha_signs;
-    }
-    if (*(*cm).seq_params).monochrome == 0 && (*xd).is_chroma_ref {
-        (*mbmi).angle_delta[PLANE_TYPE_UV as usize] = angle_uv;
-    }
-    (*xd).cfl.store_y = store_cfl_required(cm, xd) as i32;
-    if av1_allow_palette((*cm).features.allow_screen_content_tools as i32, bsize) != 0 {
-        read_palette_mode_info_shim(cm, xd, r);
-    }
-    let filter_allowed = av1_filter_intra_allowed(cm, mbmi) != 0;
-    {
-        let (ec, buf) = reader_parts(r);
-        let mut reader = core::SymbolReader::new(ec, buf, allow_update_cdf);
-        let ec_ctx = &mut *(*xd).tile_ctx;
-        core::read_filter_intra_mode_info(
-            ec_ctx,
-            &mut reader,
-            filter_allowed,
-            bsize,
-            &mut (*mbmi).filter_intra_mode_info,
-        );
-    }
-}
-
-// SAFETY: caller guarantees `cm`, `xd`, `mbmi`, and `r` are valid initialized decoder pointers.
-unsafe fn read_intra_block_mode_info_shim(
-    cm: *mut AV1_COMMON,
-    xd: *mut MACROBLOCKD,
-    mbmi: *mut MB_MODE_INFO,
-    r: *mut aom_reader,
-) {
-    let bsize = (*mbmi).bsize;
-    let allow_update_cdf = (*r).allow_update_cdf != 0;
-    (*mbmi).ref_frame[0] = INTRA_FRAME as MV_REFERENCE_FRAME;
-    (*mbmi).ref_frame[1] = NONE_FRAME as MV_REFERENCE_FRAME;
-
-    let y_mode = {
-        let (ec, buf) = reader_parts(r);
-        let mut reader = core::SymbolReader::new(ec, buf, allow_update_cdf);
-        let ec_ctx = &mut *(*xd).tile_ctx;
-        core::read_intra_mode(
-            &mut reader,
-            &mut ec_ctx.y_mode_cdf[size_group_lookup[bsize as usize] as usize],
-        )
-    };
-    (*mbmi).mode = y_mode;
-
-    let cfl_allowed = is_cfl_allowed(xd);
-    let (angle_y, uv_mode, cfl_alpha_idx, cfl_alpha_signs, angle_uv) = {
-        let (ec, buf) = reader_parts(r);
-        let mut reader = core::SymbolReader::new(ec, buf, allow_update_cdf);
-        let ec_ctx = &mut *(*xd).tile_ctx;
-        core::read_intra_uv_and_angles(
-            ec_ctx,
-            &mut reader,
-            bsize,
-            y_mode,
-            (*(*cm).seq_params).monochrome != 0,
-            (*xd).is_chroma_ref,
-            cfl_allowed,
-        )
-    };
-    (*mbmi).angle_delta[PLANE_TYPE_Y as usize] = angle_y;
-    (*mbmi).uv_mode = uv_mode;
-    if uv_mode as i32 == UV_CFL_PRED as i32 {
-        (*mbmi).cfl_alpha_idx = cfl_alpha_idx;
-        (*mbmi).cfl_alpha_signs = cfl_alpha_signs;
-    }
-    if (*(*cm).seq_params).monochrome == 0 && (*xd).is_chroma_ref {
-        (*mbmi).angle_delta[PLANE_TYPE_UV as usize] = angle_uv;
-    }
-    (*xd).cfl.store_y = store_cfl_required(cm, xd) as i32;
-    (*mbmi).palette_mode_info.palette_size[0] = 0;
-    (*mbmi).palette_mode_info.palette_size[1] = 0;
-    if av1_allow_palette((*cm).features.allow_screen_content_tools as i32, bsize) != 0 {
-        read_palette_mode_info_shim(cm, xd, r);
-    }
-    let filter_allowed = av1_filter_intra_allowed(cm, mbmi) != 0;
-    {
-        let (ec, buf) = reader_parts(r);
-        let mut reader = core::SymbolReader::new(ec, buf, allow_update_cdf);
-        let ec_ctx = &mut *(*xd).tile_ctx;
-        core::read_filter_intra_mode_info(
-            ec_ctx,
-            &mut reader,
-            filter_allowed,
-            bsize,
-            &mut (*mbmi).filter_intra_mode_info,
-        );
-    }
-}
-
-// SAFETY: caller guarantees `pbi`, `dcb`, `mbmi`, and `r` are valid initialized
-// decoder pointers and `(*dcb).xd.error_info` has an active `setjmp` target.
-unsafe fn read_inter_block_mode_info_shim(
-    pbi: *mut AV1Decoder,
-    dcb: *mut DecoderCodingBlock,
-    mbmi: *mut MB_MODE_INFO,
-    r: *mut aom_reader,
-) {
-    let cm = &raw mut (*pbi).common;
-    let bsize = (*mbmi).bsize;
-    let allow_hp = (*cm).features.allow_high_precision_mv as i32;
-    let force_int_mv = (*cm).features.cur_frame_force_integer_mv;
-    let allow_update_cdf = (*r).allow_update_cdf != 0;
-    let xd = &raw mut (*dcb).xd;
-
-    let mut ref_mvs = [[int_mv { as_int: 0 }; 2]; 29];
-    let mut inter_mode_ctx = [0i16; 29];
-    let mut pts = [0i32; 16];
-    let mut pts_inref = [0i32; 16];
-
-    (*mbmi).uv_mode = UV_DC_PRED as UV_PREDICTION_MODE;
-    (*mbmi).palette_mode_info.palette_size[0] = 0;
-    (*mbmi).palette_mode_info.palette_size[1] = 0;
-
-    av1_collect_neighbors_ref_counts(xd);
-    (*mbmi).ref_frame = read_ref_frames_shim(cm, xd, r, (*mbmi).segment_id() as i32);
-    let is_compound = has_second_ref(mbmi) != 0;
-    let ref_frame = av1_ref_frame_type((*mbmi).ref_frame.as_mut_ptr()) as MV_REFERENCE_FRAME;
-
-    av1_find_mv_refs(
-        cm,
-        xd,
-        mbmi,
-        ref_frame,
-        (*dcb).ref_mv_count.as_mut_ptr(),
-        (*xd).ref_mv_stack.as_mut_ptr(),
-        (*xd).weight.as_mut_ptr(),
-        ref_mvs.as_mut_ptr(),
-        ::core::ptr::null_mut(),
-        inter_mode_ctx.as_mut_ptr(),
-    );
-
-    (*mbmi).set_ref_mv_idx(0);
-    if (*mbmi).skip_mode() != 0 {
-        c_assert!(
-            is_compound,
-            c"is_compound",
-            c"upstream/aom/av1/decoder/decodemv.c",
-            1304,
-            c"read_inter_block_mode_info"
-        );
-        (*mbmi).mode = NEAREST_NEARESTMV as PREDICTION_MODE;
-    } else if core::seg_active(
-        &(*cm).seg,
-        (*mbmi).segment_id(),
-        SEG_LVL_SKIP as SEG_LVL_FEATURES,
-    ) || core::seg_active(
-        &(*cm).seg,
-        (*mbmi).segment_id(),
-        SEG_LVL_GLOBALMV as SEG_LVL_FEATURES,
-    ) {
-        (*mbmi).mode = GLOBALMV as PREDICTION_MODE;
-    } else {
-        let mode_ctx =
-            av1_mode_context_analyzer(inter_mode_ctx.as_mut_ptr(), (*mbmi).ref_frame.as_mut_ptr());
-        let (ec, buf) = reader_parts(r);
-        let mut reader = core::SymbolReader::new(ec, buf, allow_update_cdf);
-        let ec_ctx = &mut *(*xd).tile_ctx;
-        (*mbmi).mode = if is_compound {
-            core::read_inter_compound_mode(ec_ctx, &mut reader, mode_ctx)
-        } else {
-            core::read_inter_mode(ec_ctx, &mut reader, mode_ctx)
-        };
-        if (*mbmi).mode as i32 == NEWMV as i32
-            || (*mbmi).mode as i32 == NEW_NEWMV as i32
-            || have_nearmv_in_inter_mode((*mbmi).mode) != 0
-        {
-            let drl_idx = core::read_drl_idx(
-                ec_ctx,
-                &mut reader,
-                (*mbmi).mode,
-                (*dcb).ref_mv_count[ref_frame as usize],
-                &(*xd).weight[ref_frame as usize],
-            );
-            (*mbmi).set_ref_mv_idx(drl_idx);
-        }
-    }
-
-    if i32::from(is_compound) != is_inter_compound_mode((*mbmi).mode) {
-        aom_internal_error(
-            (*xd).error_info as *mut aom_internal_error_info,
-            AOM_CODEC_CORRUPT_FRAME,
-            b"Prediction mode %d invalid with ref frame %d %d\0"
-                .as_ptr()
-                .cast::<::core::ffi::c_char>(),
-            (*mbmi).mode as i32,
-            (*mbmi).ref_frame[0] as i32,
-            (*mbmi).ref_frame[1] as i32,
-        );
-    }
-
-    let mut nearest_raw = [int_mv { as_int: 0 }; 2];
-    let mut near_raw = [int_mv { as_int: 0 }; 2];
-    if !is_compound && (*mbmi).mode as i32 != GLOBALMV as i32 {
-        av1_find_best_ref_mvs(
-            allow_hp,
-            ref_mvs[(*mbmi).ref_frame[0] as usize].as_mut_ptr(),
-            &raw mut nearest_raw[0],
-            &raw mut near_raw[0],
-            i32::from(force_int_mv),
-        );
-    }
-
-    let mut nearestmv = [nearest_raw[0].as_mv, nearest_raw[1].as_mv];
-    let mut nearmv = [near_raw[0].as_mv, near_raw[1].as_mv];
-    let stack_idx = if is_compound || (*mbmi).mode as i32 == NEWMV as i32 {
-        ref_frame as usize
-    } else {
-        (*mbmi).ref_frame[0] as usize
-    };
-    let mut stack_this = [MV { row: 0, col: 0 }; 8];
-    let mut stack_comp = [MV { row: 0, col: 0 }; 8];
-    for i in 0..8 {
-        stack_this[i] = (*xd).ref_mv_stack[stack_idx][i].this_mv.as_mv;
-        stack_comp[i] = (*xd).ref_mv_stack[stack_idx][i].comp_mv.as_mv;
-    }
-
-    let ref_mv = core::select_compound_ref_mvs(
-        (*mbmi).mode,
-        (*mbmi).ref_mv_idx(),
-        (*dcb).ref_mv_count[ref_frame as usize],
-        is_compound,
-        allow_hp,
-        force_int_mv,
-        &stack_this,
-        &stack_comp,
-        &mut nearestmv,
-        &mut nearmv,
-    );
-
-    if (*mbmi).skip_mode() != 0 {
-        c_assert!(
-            (*mbmi).mode as i32 == NEAREST_NEARESTMV as i32,
-            c"mbmi->mode == NEAREST_NEARESTMV",
-            c"upstream/aom/av1/decoder/decodemv.c",
-            1376,
-            c"read_inter_block_mode_info"
-        );
-    }
-
-    let mut gm_mv = [MV { row: 0, col: 0 }; 2];
-    if (*mbmi).mode as i32 == GLOBALMV as i32 || (*mbmi).mode as i32 == GLOBAL_GLOBALMV as i32 {
-        gm_mv[0] = gm_get_motion_vector(
-            &(*cm).global_motion[(*mbmi).ref_frame[0] as usize],
-            allow_hp,
-            bsize,
-            (*xd).mi_col,
-            (*xd).mi_row,
-            i32::from(force_int_mv),
-        )
-        .as_mv;
-        if (*mbmi).mode as i32 == GLOBAL_GLOBALMV as i32 {
-            gm_mv[1] = gm_get_motion_vector(
-                &(*cm).global_motion[(*mbmi).ref_frame[1] as usize],
-                allow_hp,
-                bsize,
-                (*xd).mi_col,
-                (*xd).mi_row,
-                i32::from(force_int_mv),
-            )
-            .as_mv;
-        }
-    }
-
-    let (assigned_mvs, mv_valid) = {
-        let (ec, buf) = reader_parts(r);
-        let mut reader = core::SymbolReader::new(ec, buf, allow_update_cdf);
-        let ec_ctx = &mut *(*xd).tile_ctx;
-        core::assign_mv_values(
-            &mut reader,
-            &mut ec_ctx.nmvc,
-            (*mbmi).mode,
-            ref_mv,
-            nearestmv,
-            nearmv,
-            gm_mv,
-            is_compound,
-            allow_hp,
-            force_int_mv,
-        )
-    };
-    (*mbmi).mv[0].as_mv = assigned_mvs[0];
-    if is_compound {
-        (*mbmi).mv[1].as_mv = assigned_mvs[1];
-    }
-    aom_merge_corrupted_flag(&raw mut (*dcb).corrupted, i32::from(!mv_valid));
-
-    (*mbmi).set_use_wedge_interintra(0);
-    if (*(*cm).seq_params).enable_interintra_compound != 0
-        && (*mbmi).skip_mode() == 0
-        && is_interintra_allowed(mbmi) != 0
-    {
-        let bsize_group = size_group_lookup[bsize as usize] as usize;
-        c_assert!(
-            (*mbmi).ref_frame[1] as i32 == NONE_FRAME as i32,
-            c"mbmi->ref_frame[1] == NONE_FRAME",
-            c"upstream/aom/av1/decoder/decodemv.c",
-            1389,
-            c"read_inter_block_mode_info"
-        );
-        let interintra = {
-            let (ec, buf) = reader_parts(r);
-            let mut reader = core::SymbolReader::new(ec, buf, allow_update_cdf);
-            let ec_ctx = &mut *(*xd).tile_ctx;
-            core::read_interintra_mode_and_wedge(ec_ctx, &mut reader, bsize, bsize_group)
-        };
-        if let Some((ii_mode, use_wedge, wedge_idx)) = interintra {
-            (*mbmi).ref_frame[1] = INTRA_FRAME as MV_REFERENCE_FRAME;
-            (*mbmi).interintra_mode = ii_mode;
-            (*mbmi).angle_delta[PLANE_TYPE_Y as usize] = 0;
-            (*mbmi).angle_delta[PLANE_TYPE_UV as usize] = 0;
-            (*mbmi).filter_intra_mode_info.use_filter_intra = 0;
-            (*mbmi).set_use_wedge_interintra(use_wedge);
-            if use_wedge != 0 {
-                (*mbmi).interintra_wedge_index = wedge_idx;
-            }
-        }
-    }
-
-    for ref_idx in 0..(1 + has_second_ref(mbmi) as usize) {
-        let frame = (*mbmi).ref_frame[ref_idx];
-        (*xd).block_ref_scale_factors[ref_idx] = get_ref_scale_factors_const(cm, frame);
-    }
-
-    (*mbmi).motion_mode = SIMPLE_TRANSLATION as MOTION_MODE;
-    if is_motion_variation_allowed_bsize((*mbmi).bsize) != 0
-        && (*mbmi).skip_mode() == 0
-        && has_second_ref(mbmi) == 0
-    {
-        (*mbmi).num_proj_ref = av1_findSamples(cm, xd, pts.as_mut_ptr(), pts_inref.as_mut_ptr());
-    }
-    av1_count_overlappable_neighbors(cm, xd);
-    if (*mbmi).ref_frame[1] as i32 != INTRA_FRAME as i32
-        && (*cm).features.switchable_motion_mode
-        && (*mbmi).skip_mode() == 0
-    {
-        let last_allowed = motion_mode_allowed(
-            (*xd).global_motion,
-            xd,
-            mbmi,
-            (*cm).features.allow_warped_motion as i32,
-        );
-        let (ec, buf) = reader_parts(r);
-        let mut reader = core::SymbolReader::new(ec, buf, allow_update_cdf);
-        let ec_ctx = &mut *(*xd).tile_ctx;
-        (*mbmi).motion_mode =
-            core::read_motion_mode_from_allowed(ec_ctx, &mut reader, bsize, last_allowed);
-    }
-
-    (*mbmi).set_comp_group_idx(0);
-    (*mbmi).set_compound_idx(1);
-    (*mbmi).interinter_comp.type_0 = COMPOUND_AVERAGE as COMPOUND_TYPE;
-    if has_second_ref(mbmi) != 0 && (*mbmi).skip_mode() == 0 {
-        let masked_compound_used = is_any_masked_compound_used(bsize) != 0
-            && (*(*cm).seq_params).enable_masked_compound != 0;
-        let ctx_comp_group_idx = if masked_compound_used {
-            get_comp_group_idx_context(xd) as usize
-        } else {
-            0
-        };
-        let enable_dist_wtd_comp = (*(*cm).seq_params).order_hint_info.enable_dist_wtd_comp != 0;
-        let comp_index_ctx = if enable_dist_wtd_comp {
-            get_comp_index_context(cm, xd) as usize
-        } else {
-            0
-        };
-        let cp = {
-            let (ec, buf) = reader_parts(r);
-            let mut reader = core::SymbolReader::new(ec, buf, allow_update_cdf);
-            let ec_ctx = &mut *(*xd).tile_ctx;
-            core::read_compound_params(
-                ec_ctx,
-                &mut reader,
-                bsize,
-                (*mbmi).mode,
-                (*mbmi).motion_mode,
-                (*cm).current_frame.reference_mode,
-                masked_compound_used,
-                enable_dist_wtd_comp,
-                ctx_comp_group_idx,
-                comp_index_ctx,
-            )
-        };
-        (*mbmi).set_comp_group_idx(cp.comp_group_idx);
-        (*mbmi).set_compound_idx(cp.compound_idx);
-        (*mbmi).interinter_comp.type_0 = cp.comp_type;
-        if cp.comp_group_idx != 0 {
-            if cp.comp_type as i32 == COMPOUND_WEDGE as i32 {
-                (*mbmi).interinter_comp.wedge_index = cp.wedge_index;
-                (*mbmi).interinter_comp.wedge_sign = cp.wedge_sign;
-            } else {
-                (*mbmi).interinter_comp.mask_type = cp.mask_type;
-            }
-        }
-    }
-
-    let interp_filter = (*cm).features.interp_filter;
-    if av1_is_interp_needed(xd) == 0 {
-        set_default_interp_filters(mbmi, interp_filter);
-    } else if interp_filter as i32 != SWITCHABLE as i32 {
-        (*mbmi).interp_filters = av1_broadcast_interp_filter(interp_filter);
-    } else {
-        let enable_dual = (*(*cm).seq_params).enable_dual_filter != 0;
-        let ctx0 = av1_get_pred_context_switchable_interp(xd, 0) as usize;
-        let ctx1 = if enable_dual {
-            av1_get_pred_context_switchable_interp(xd, 1) as usize
-        } else {
-            0
-        };
-        let (x_filter, y_filter) = {
-            let (ec, buf) = reader_parts(r);
-            let mut reader = core::SymbolReader::new(ec, buf, allow_update_cdf);
-            let ec_ctx = &mut *(*xd).tile_ctx;
-            core::read_switchable_interp_filters(ec_ctx, &mut reader, enable_dual, ctx0, ctx1)
-        };
-        (*mbmi).interp_filters.as_filters.x_filter = x_filter;
-        (*mbmi).interp_filters.as_filters.y_filter = y_filter;
-    }
-
-    if (*mbmi).motion_mode as i32 == WARPED_CAUSAL as i32 {
-        (*mbmi).wm_params.wmtype = AFFINE as TransformationType;
-        (*mbmi).wm_params.invalid = 0;
-        if (*mbmi).num_proj_ref > 1 {
-            (*mbmi).num_proj_ref = av1_selectSamples(
-                &raw mut (*mbmi).mv[0].as_mv,
-                pts.as_mut_ptr(),
-                pts_inref.as_mut_ptr(),
-                (*mbmi).num_proj_ref as i32,
-                bsize,
-            );
-        }
-        if av1_find_projection(
-            (*mbmi).num_proj_ref as i32,
-            pts.as_mut_ptr(),
-            pts_inref.as_mut_ptr(),
-            bsize,
-            (*mbmi).mv[0].as_mv.row as i32,
-            (*mbmi).mv[0].as_mv.col as i32,
-            &raw mut (*mbmi).wm_params,
-            (*xd).mi_row,
-            (*xd).mi_col,
-        ) != 0
-        {
-            (*mbmi).wm_params.invalid = 1;
-        }
-    }
-    (*xd).cfl.store_y = store_cfl_required(cm, xd) as i32;
-}
-
-// SAFETY: caller guarantees `pbi`, `dcb`, and `r` are valid initialized decoder pointers.
-unsafe fn read_inter_frame_mode_info_shim(
-    pbi: *mut AV1Decoder,
-    dcb: *mut DecoderCodingBlock,
-    r: *mut aom_reader,
-) {
-    let cm = &raw mut (*pbi).common;
-    let xd = &raw mut (*dcb).xd;
-    let mbmi = *(*xd).mi;
-    let allow_update_cdf = (*r).allow_update_cdf != 0;
-
-    (*mbmi).mv[0].as_int = 0;
-    (*mbmi).mv[1].as_int = 0;
-    let preskip_seg_id = read_inter_segment_id_shim(cm, xd, true, r) as u8;
-    (*mbmi).set_segment_id(preskip_seg_id);
-
-    let seg_id = (*mbmi).segment_id();
-    let skip_mode = if (*cm).current_frame.skip_mode_info.skip_mode_flag == 0
-        || core::seg_active(&(*cm).seg, seg_id, SEG_LVL_SKIP as SEG_LVL_FEATURES)
-        || crate::av1::common::blockd::is_comp_ref_allowed((*mbmi).bsize) == 0
-        || core::seg_active(&(*cm).seg, seg_id, SEG_LVL_REF_FRAME as SEG_LVL_FEATURES)
-        || core::seg_active(&(*cm).seg, seg_id, SEG_LVL_GLOBALMV as SEG_LVL_FEATURES)
-    {
-        0u8
-    } else {
-        let ctx = av1_get_skip_mode_context(xd) as usize;
-        let (ec, buf) = reader_parts(r);
-        let mut reader = core::SymbolReader::new(ec, buf, allow_update_cdf);
-        let ec_ctx = &mut *(*xd).tile_ctx;
-        reader.read_symbol(&mut ec_ctx.skip_mode_cdfs[ctx], 2) as u8
-    };
-    (*mbmi).set_skip_mode(skip_mode);
-
-    (*mbmi).skip_txfm = if skip_mode != 0 {
-        1
-    } else if core::seg_active(&(*cm).seg, seg_id, SEG_LVL_SKIP as SEG_LVL_FEATURES) {
-        1
-    } else {
-        let ctx = av1_get_skip_txfm_context(xd) as usize;
-        let (ec, buf) = reader_parts(r);
-        let mut reader = core::SymbolReader::new(ec, buf, allow_update_cdf);
-        let ec_ctx = &mut *(*xd).tile_ctx;
-        reader.read_symbol(&mut ec_ctx.skip_txfm_cdfs[ctx], 2) as u8
-    };
-
-    if (*cm).seg.segid_preskip == 0 {
-        let postskip_seg_id = read_inter_segment_id_shim(cm, xd, false, r) as u8;
-        (*mbmi).set_segment_id(postskip_seg_id);
-    }
-    read_cdef_shim(cm, r, xd);
-    read_delta_q_params_shim(cm, xd, r);
-
-    let inter_block = if (*mbmi).skip_mode() != 0 {
-        true
-    } else {
-        let seg_id = (*mbmi).segment_id();
-        if core::seg_active(&(*cm).seg, seg_id, SEG_LVL_REF_FRAME as SEG_LVL_FEATURES) {
-            let frame = core::seg_data(
-                &(*cm).seg,
-                seg_id as i32,
-                SEG_LVL_REF_FRAME as SEG_LVL_FEATURES,
-            );
-            frame >= LAST_FRAME as i32 && frame != INTRA_FRAME as i32
-        } else if core::seg_active(&(*cm).seg, seg_id, SEG_LVL_GLOBALMV as SEG_LVL_FEATURES) {
-            true
-        } else {
-            let ctx = av1_get_intra_inter_context(xd) as usize;
-            let (ec, buf) = reader_parts(r);
-            let mut reader = core::SymbolReader::new(ec, buf, allow_update_cdf);
-            let ec_ctx = &mut *(*xd).tile_ctx;
-            reader.read_symbol(&mut ec_ctx.intra_inter_cdf[ctx], 2) != 0
-        }
-    };
-
-    (*mbmi).current_qindex = (*xd).current_base_qindex;
-    (*xd).above_txfm_context = (*(*cm)
-        .above_contexts
-        .txfm
-        .offset((*xd).tile.tile_row as isize))
-    .offset((*xd).mi_col as isize);
-    (*xd).left_txfm_context = (*xd)
-        .left_txfm_context_buffer
-        .as_mut_ptr()
-        .offset(((*xd).mi_row & MAX_MIB_MASK) as isize);
-
-    if inter_block {
-        read_inter_block_mode_info_shim(pbi, dcb, mbmi, r);
-    } else {
-        read_intra_block_mode_info_shim(cm, xd, mbmi, r);
-    }
-}
-
-// SAFETY: caller guarantees `(*(*cm).cur_frame).mvs` has exclusive writable
-// space for this block's `(mi_row >> 1, mi_col >> 1)` region of size
-// `(y_mis >> 1) x (x_mis >> 1)` at stride `((mi_cols + 1) >> 1)`.
-unsafe fn intra_copy_frame_mvs_shim(
-    cm: *mut AV1_COMMON,
-    mi_row: i32,
-    mi_col: i32,
-    x_mis: i32,
-    y_mis: i32,
-) {
-    let frame_mvs_stride = (((*cm).mi_params.mi_cols + 1) >> 1) as usize;
-    let base = (*(*cm).cur_frame)
-        .mvs
-        .add((mi_row >> 1) as usize * frame_mvs_stride + (mi_col >> 1) as usize);
-    let x_cnt = ((x_mis + 1) >> 1) as usize;
-    let y_cnt = ((y_mis + 1) >> 1) as usize;
-    for h in 0..y_cnt {
-        let row_ptr = base.add(h * frame_mvs_stride);
-        for w in 0..x_cnt {
-            (*row_ptr.add(w)).ref_frame = NONE_FRAME as MV_REFERENCE_FRAME;
-        }
-    }
+    (*xd)
+        .tx_type_map
+        .offset((blk_row * (*xd).tx_type_map_stride + blk_col) as isize)
+        .write(v);
 }
 
 // SAFETY: caller guarantees `pbi`, `dcb`, and `r` point to valid initialized
@@ -2590,21 +3261,8 @@ pub unsafe extern "C-unwind" fn av1_read_mode_info(
     x_mis: i32,
     y_mis: i32,
 ) {
-    let cm = &raw mut (*pbi).common;
-    let xd = &raw mut (*dcb).xd;
-    let mi = *(*xd).mi;
-    (*mi).set_use_intrabc(0);
-    if frame_is_intra_only(cm) != 0 {
-        read_intra_frame_mode_info_shim(cm, dcb, r);
-        if (*(*cm).seq_params).order_hint_info.enable_ref_frame_mvs != 0 {
-            intra_copy_frame_mvs_shim(cm, (*xd).mi_row, (*xd).mi_col, x_mis, y_mis);
-        }
-    } else {
-        read_inter_frame_mode_info_shim(pbi, dcb, r);
-        if (*(*cm).seq_params).order_hint_info.enable_ref_frame_mvs != 0 {
-            av1_copy_frame_mvs(cm, mi, (*xd).mi_row, (*xd).mi_col, x_mis, y_mis);
-        }
-    }
+    let mut env = env::MvEnv::new(&raw mut (*pbi).common, dcb, r);
+    core::read_mode_info(&mut env, x_mis, y_mis);
 }
 
 #[cfg(test)]
@@ -2838,10 +3496,13 @@ mod tests {
 
     #[test]
     fn read_ref_frames_shim_avoids_mbmi_aliasing_under_miri() {
+        use super::core::MvOps;
+        let mut seq: Box<SequenceHeader> = Box::new(unsafe { ::core::mem::zeroed() });
         let mut cm: Box<AV1_COMMON> = Box::new(unsafe { ::core::mem::zeroed() });
-        let mut xd: Box<MACROBLOCKD> = Box::new(unsafe { ::core::mem::zeroed() });
+        let mut dcb: Box<DecoderCodingBlock> = Box::new(unsafe { ::core::mem::zeroed() });
         let mut mbmi: Box<MB_MODE_INFO> = Box::new(unsafe { ::core::mem::zeroed() });
         let mut enc_ctx: Box<FRAME_CONTEXT> = Box::new(unsafe { ::core::mem::zeroed() });
+        cm.seq_params = &raw mut *seq;
 
         for cdf in &mut enc_ctx.comp_inter_cdf {
             *cdf = uniform_cdf(2);
@@ -2901,66 +3562,54 @@ mod tests {
         mbmi.bsize = BLOCK_16X16 as BLOCK_SIZE;
 
         let mut mi_slot: *mut MB_MODE_INFO = &raw mut *mbmi;
-        xd.mi = &raw mut mi_slot;
-        xd.tile_ctx = &raw mut *dec_ctx;
+        dcb.xd.mi = &raw mut mi_slot;
+        dcb.xd.tile_ctx = &raw mut *dec_ctx;
 
-        // Exercise the exact caller shape from `read_inter_block_mode_info_shim`:
+        let mut env = unsafe { env::MvEnv::new(&raw mut *cm, &raw mut *dcb, &raw mut reader_raw) };
+        let info = env.frame_info();
+
         // 1) skip_mode = 1
-        unsafe {
-            let mbmi_ptr = *xd.mi;
-            (*mbmi_ptr).set_skip_mode(1);
-            (*mbmi_ptr).ref_frame = read_ref_frames_shim(
-                &raw mut *cm,
-                &raw mut *xd,
-                &raw mut reader_raw,
-                (*mbmi_ptr).segment_id() as i32,
-            );
-            assert_eq!(
-                (*mbmi_ptr).ref_frame,
-                [
-                    LAST2_FRAME as MV_REFERENCE_FRAME,
-                    GOLDEN_FRAME as MV_REFERENCE_FRAME
-                ]
-            );
+        env.with_mbmi(|m| m.set_skip_mode(1));
+        let seg_id = env.with_mbmi(|m| m.segment_id() as i32);
+        let rf = core::read_ref_frames(&mut env, &info, seg_id);
+        assert_eq!(
+            rf,
+            [
+                LAST2_FRAME as MV_REFERENCE_FRAME,
+                GOLDEN_FRAME as MV_REFERENCE_FRAME
+            ]
+        );
 
-            // 2) skip_mode = 0, single reference
-            (*mbmi_ptr).set_skip_mode(0);
-            (*mbmi_ptr).ref_frame = read_ref_frames_shim(
-                &raw mut *cm,
-                &raw mut *xd,
-                &raw mut reader_raw,
-                (*mbmi_ptr).segment_id() as i32,
-            );
-            assert_eq!(
-                (*mbmi_ptr).ref_frame,
-                [
-                    GOLDEN_FRAME as MV_REFERENCE_FRAME,
-                    NONE_FRAME as MV_REFERENCE_FRAME
-                ]
-            );
+        // 2) skip_mode = 0, single reference
+        env.with_mbmi(|m| m.set_skip_mode(0));
+        let rf2 = core::read_ref_frames(&mut env, &info, seg_id);
+        assert_eq!(
+            rf2,
+            [
+                GOLDEN_FRAME as MV_REFERENCE_FRAME,
+                NONE_FRAME as MV_REFERENCE_FRAME
+            ]
+        );
 
-            // 3) skip_mode = 0, unidirectional compound reference
-            (*mbmi_ptr).ref_frame = read_ref_frames_shim(
-                &raw mut *cm,
-                &raw mut *xd,
-                &raw mut reader_raw,
-                (*mbmi_ptr).segment_id() as i32,
-            );
-            assert_eq!(
-                (*mbmi_ptr).ref_frame,
-                [
-                    LAST_FRAME as MV_REFERENCE_FRAME,
-                    GOLDEN_FRAME as MV_REFERENCE_FRAME
-                ]
-            );
-        }
+        // 3) skip_mode = 0, unidirectional compound reference
+        let rf3 = core::read_ref_frames(&mut env, &info, seg_id);
+        assert_eq!(
+            rf3,
+            [
+                LAST_FRAME as MV_REFERENCE_FRAME,
+                GOLDEN_FRAME as MV_REFERENCE_FRAME
+            ]
+        );
     }
 
     #[test]
     fn intra_copy_frame_mvs_shim_bottom_edge_with_nonzero_mi_col_miri_clean() {
+        use super::core::MvOps;
         // 24x24 keyframe: mi_cols = 6, mi_rows = 6 -> 8x8 MV grid is 3x3 = 9 entries.
         let mut cm: Box<AV1_COMMON> = Box::new(unsafe { ::core::mem::zeroed() });
         let mut cur_frame: Box<RefCntBuffer> = Box::new(unsafe { ::core::mem::zeroed() });
+        let mut dcb: Box<DecoderCodingBlock> = Box::new(unsafe { ::core::mem::zeroed() });
+        let mut reader_raw: aom_reader = unsafe { ::core::mem::zeroed() };
         let mut mvs = vec![
             MV_REF {
                 mv: int_mv { as_int: 0 },
@@ -2973,11 +3622,14 @@ mod tests {
         cur_frame.mvs = mvs.as_mut_ptr();
         cm.cur_frame = &raw mut *cur_frame;
 
-        // Bottom-edge block with mi_col > 0 (row 2 of 3, cols 1..3):
-        // previously stepped past end of `mvs` after the final row.
-        unsafe {
-            intra_copy_frame_mvs_shim(&raw mut *cm, 4, 2, 4, 2);
-        }
+        // Bottom-edge block with mi_col > 0 (row 2 of 3, cols 1..3).
+        let mut env = unsafe { env::MvEnv::new(&raw mut *cm, &raw mut *dcb, &raw mut reader_raw) };
+        env.seg_map_op(core::SegMapOp::ClearIntraMvs {
+            mi_row: 4,
+            mi_col: 2,
+            x_mis: 4,
+            y_mis: 2,
+        });
         for idx in 0..9 {
             let expected = if idx == 7 || idx == 8 {
                 NONE_FRAME as MV_REFERENCE_FRAME
@@ -2990,11 +3642,14 @@ mod tests {
 
     #[test]
     fn inter_segment_id_temporal_update_avoids_mbmi_aliasing_under_miri() {
+        use super::core::MvOps;
+        let mut seq: Box<SequenceHeader> = Box::new(unsafe { ::core::mem::zeroed() });
         let mut cm: Box<AV1_COMMON> = Box::new(unsafe { ::core::mem::zeroed() });
         let mut cur_frame: Box<RefCntBuffer> = Box::new(unsafe { ::core::mem::zeroed() });
-        let mut xd: Box<MACROBLOCKD> = Box::new(unsafe { ::core::mem::zeroed() });
+        let mut dcb: Box<DecoderCodingBlock> = Box::new(unsafe { ::core::mem::zeroed() });
         let mut mbmi: Box<MB_MODE_INFO> = Box::new(unsafe { ::core::mem::zeroed() });
         let mut enc_ctx: Box<FRAME_CONTEXT> = Box::new(unsafe { ::core::mem::zeroed() });
+        cm.seq_params = &raw mut *seq;
         for cdf in &mut enc_ctx.seg.pred_cdf {
             *cdf = uniform_cdf(2);
         }
@@ -3016,7 +3671,6 @@ mod tests {
         unsafe {
             // Preskip call: temporal predicted = 1 -> copies segment id 3 from last_frame_seg_map.
             aom_write_symbol(&raw mut writer, 1, bin_cdf.as_ptr().cast_mut(), 2);
-            // Postskip call with skip_txfm = 1: reads spatial seg_id without pred_cdf, sets seg_id_predicted = 0.
             aom_stop_encode(&raw mut writer);
         }
 
@@ -3041,27 +3695,178 @@ mod tests {
 
         mbmi.bsize = BLOCK_8X8 as BLOCK_SIZE;
         let mut mi_slot: *mut MB_MODE_INFO = &raw mut *mbmi;
-        xd.mi = &raw mut mi_slot;
-        xd.tile_ctx = &raw mut *dec_ctx;
+        dcb.xd.mi = &raw mut mi_slot;
+        dcb.xd.tile_ctx = &raw mut *dec_ctx;
 
-        unsafe {
-            let mbmi_ptr = *xd.mi;
-            // Preskip path: temporal_update = 1 writes `set_seg_id_predicted(1)` inside shim.
-            let seg_id =
-                read_inter_segment_id_shim(&raw mut *cm, &raw mut *xd, true, &raw mut reader_raw)
-                    as u8;
-            (*mbmi_ptr).set_segment_id(seg_id);
-            assert_eq!((*mbmi_ptr).segment_id(), 3);
-            assert_eq!((*mbmi_ptr).seg_id_predicted(), 1);
+        let mut env = unsafe { env::MvEnv::new(&raw mut *cm, &raw mut *dcb, &raw mut reader_raw) };
+        let mut info = env.frame_info();
 
-            // Postskip path with skip_txfm = 1: writes `set_seg_id_predicted(0)` inside shim.
-            cm.seg.segid_preskip = 0;
-            (*mbmi_ptr).skip_txfm = 1;
-            let seg_id2 =
-                read_inter_segment_id_shim(&raw mut *cm, &raw mut *xd, false, &raw mut reader_raw)
-                    as u8;
-            (*mbmi_ptr).set_segment_id(seg_id2);
-            assert_eq!((*mbmi_ptr).seg_id_predicted(), 0);
+        // Preskip path: temporal_update = 1 writes `set_seg_id_predicted(1)`.
+        let seg_id = core::read_inter_segment_id(&mut env, &info, true) as u8;
+        env.with_mbmi(|m| m.set_segment_id(seg_id));
+        assert_eq!(env.with_mbmi(|m| m.segment_id()), 3);
+        assert_eq!(env.with_mbmi(|m| m.seg_id_predicted()), 1);
+
+        // Postskip path with skip_txfm = 1: writes `set_seg_id_predicted(0)`.
+        info.seg.segid_preskip = 0;
+        env.with_mbmi(|m| m.skip_txfm = 1);
+        let _seg_id2 = core::read_inter_segment_id(&mut env, &info, false) as u8;
+        assert_eq!(env.with_mbmi(|m| m.seg_id_predicted()), 0);
+    }
+
+    #[test]
+    fn mv_env_concurrent_threads_disjoint_seg_and_mvs_miri_clean() {
+        #[derive(Copy, Clone)]
+        struct SendPtr<T>(*mut T);
+        // SAFETY: test shares `AV1_COMMON` across worker threads touching strictly disjoint
+        // tile columns of `seg_map`, `mvs`, and `mi_grid_base`, matching AV1 multi-threaded decode.
+        unsafe impl<T> Send for SendPtr<T> {}
+        unsafe impl<T> Sync for SendPtr<T> {}
+
+        use super::core::MvOps;
+        let mut cm: Box<AV1_COMMON> = Box::new(unsafe { ::core::mem::zeroed() });
+        let mut seq: Box<SequenceHeader> = Box::new(unsafe { ::core::mem::zeroed() });
+        let mut cur_frame: Box<RefCntBuffer> = Box::new(unsafe { ::core::mem::zeroed() });
+        seq.sb_size = BLOCK_64X64 as BLOCK_SIZE;
+        seq.mib_size = 16;
+        seq.mib_size_log2 = 4;
+        seq.bit_depth = AOM_BITS_8;
+        cm.seq_params = &raw mut *seq;
+
+        // 8x8 MI frame (2 side-by-side 4-col tiles: cols 0..4 and cols 4..8).
+        cm.mi_params.mi_rows = 8;
+        cm.mi_params.mi_cols = 8;
+        cm.mi_params.mi_stride = 8;
+        cm.mi_params.mi_grid_size = 64;
+
+        let mut cur_seg = [0u8; 64];
+        let mut last_seg = [0u8; 64];
+        for r in 0..8 {
+            for c in 0..8 {
+                last_seg[r * 8 + c] = if c < 4 { 2 } else { 5 };
+            }
         }
+        let mut mvs: Vec<MV_REF> = vec![
+            MV_REF {
+                ref_frame: 1,
+                mv: int_mv {
+                    as_int: 0x0010_0020
+                },
+            };
+            16
+        ];
+        let mut mbmis: Vec<MB_MODE_INFO> = (0..64)
+            .map(|_| unsafe { ::core::mem::zeroed::<MB_MODE_INFO>() })
+            .collect();
+        let mut grid: Vec<*mut MB_MODE_INFO> = mbmis.iter_mut().map(|m| m as *mut _).collect();
+
+        cur_frame.seg_map = cur_seg.as_mut_ptr();
+        cur_frame.mvs = mvs.as_mut_ptr();
+        cm.cur_frame = &raw mut *cur_frame;
+        cm.last_frame_seg_map = last_seg.as_mut_ptr();
+        cm.mi_params.mi_grid_base = grid.as_mut_ptr();
+
+        let cm_ptr = SendPtr(&raw mut *cm);
+        let mut dcb0: Box<DecoderCodingBlock> = Box::new(unsafe { ::core::mem::zeroed() });
+        let mut dcb1: Box<DecoderCodingBlock> = Box::new(unsafe { ::core::mem::zeroed() });
+        let mut r0: aom_reader = unsafe { ::core::mem::zeroed() };
+        let mut r1: aom_reader = unsafe { ::core::mem::zeroed() };
+        let workers = [
+            (0i32, SendPtr(&raw mut *dcb0), SendPtr(&raw mut r0)),
+            (4i32, SendPtr(&raw mut *dcb1), SendPtr(&raw mut r1)),
+        ];
+
+        ::std::thread::scope(|s| {
+            for &(col_start, dcb_p, r_p) in &workers {
+                s.spawn(move || {
+                    let (SendPtr(cm_raw), SendPtr(dcb_raw), SendPtr(r_raw)) = (cm_ptr, dcb_p, r_p);
+                    let mut env = unsafe { env::MvEnv::new(cm_raw, dcb_raw, r_raw) };
+                    let info = env.frame_info();
+                    assert_eq!(info.mi_rows, 8);
+                    assert_eq!(info.mi_cols, 8);
+                    let mn = env.seg_map_op(core::SegMapOp::MinFromLast {
+                        mi_row: 0,
+                        mi_col: col_start,
+                        x_mis: 4,
+                        y_mis: 4,
+                    });
+                    assert_eq!(mn, if col_start == 0 { 2 } else { 5 });
+                    env.seg_map_op(core::SegMapOp::CopyFromLast {
+                        mi_row: 0,
+                        mi_col: col_start,
+                        x_mis: 4,
+                        y_mis: 4,
+                    });
+                    env.seg_map_op(core::SegMapOp::Set {
+                        mi_row: 4,
+                        mi_col: col_start,
+                        x_mis: 4,
+                        y_mis: 4,
+                        segment_id: if col_start == 0 { 1 } else { 6 },
+                    });
+                    env.seg_map_op(core::SegMapOp::ClearIntraMvs {
+                        mi_row: 0,
+                        mi_col: col_start,
+                        x_mis: 4,
+                        y_mis: 8,
+                    });
+                    env.set_cdef_strength(0, col_start, if col_start == 0 { 3 } else { 7 });
+                });
+            }
+        });
+
+        assert_eq!(cur_seg[0], 2);
+        assert_eq!(cur_seg[4], 5);
+        assert_eq!(cur_seg[4 * 8], 1);
+        assert_eq!(cur_seg[4 * 8 + 4], 6);
+        assert_eq!(mbmis[0].cdef_strength(), 3);
+        assert_eq!(mbmis[4].cdef_strength(), 7);
+        for mv in &mvs {
+            assert_eq!(mv.ref_frame, NONE_FRAME as i8);
+        }
+    }
+
+    #[test]
+    #[should_panic]
+    fn mv_env_rejects_null_pointers() {
+        let _ = unsafe {
+            env::MvEnv::new(
+                ::core::ptr::null_mut(),
+                ::core::ptr::null_mut(),
+                ::core::ptr::null_mut(),
+            )
+        };
+    }
+
+    #[test]
+    #[should_panic]
+    fn mv_env_rejects_overflow_seg_map_rect() {
+        use super::core::MvOps;
+        let mut cm: Box<AV1_COMMON> = Box::new(unsafe { ::core::mem::zeroed() });
+        let mut dcb: Box<DecoderCodingBlock> = Box::new(unsafe { ::core::mem::zeroed() });
+        let mut r: aom_reader = unsafe { ::core::mem::zeroed() };
+        cm.mi_params.mi_rows = 4;
+        cm.mi_params.mi_cols = 4;
+        let mut env = unsafe { env::MvEnv::new(&raw mut *cm, &raw mut *dcb, &raw mut r) };
+        env.seg_map_op(core::SegMapOp::Set {
+            mi_row: i32::MAX,
+            mi_col: 0,
+            x_mis: 1,
+            y_mis: 1,
+            segment_id: 0,
+        });
+    }
+
+    #[test]
+    #[should_panic]
+    fn mv_env_rejects_oob_cdef_grid() {
+        use super::core::MvOps;
+        let mut cm: Box<AV1_COMMON> = Box::new(unsafe { ::core::mem::zeroed() });
+        let mut dcb: Box<DecoderCodingBlock> = Box::new(unsafe { ::core::mem::zeroed() });
+        let mut r: aom_reader = unsafe { ::core::mem::zeroed() };
+        cm.mi_params.mi_stride = 4;
+        cm.mi_params.mi_grid_size = 16;
+        let mut env = unsafe { env::MvEnv::new(&raw mut *cm, &raw mut *dcb, &raw mut r) };
+        env.set_cdef_strength(10, 0, 1);
     }
 }
