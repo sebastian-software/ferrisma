@@ -73,76 +73,108 @@ fn transpose_4x4_vals(x: [__m128i; 4]) -> [__m128i; 4] {
 
 #[inline]
 #[target_feature(enable = "sse2")]
+fn transpose_8x8_arr(in_: &[__m128i; 16]) -> [__m128i; 16] {
+    let mut out = [_mm_setzero_si128(); 16];
+    let d0 = transpose_4x4_vals([in_[0], in_[2], in_[4], in_[6]]);
+    out[0] = d0[0];
+    out[2] = d0[1];
+    out[4] = d0[2];
+    out[6] = d0[3];
+
+    let a = transpose_4x4_vals([in_[1], in_[3], in_[5], in_[7]]);
+    out[8] = a[0];
+    out[10] = a[1];
+    out[12] = a[2];
+    out[14] = a[3];
+
+    let b = transpose_4x4_vals([in_[8], in_[10], in_[12], in_[14]]);
+    out[1] = b[0];
+    out[3] = b[1];
+    out[5] = b[2];
+    out[7] = b[3];
+
+    let d1 = transpose_4x4_vals([in_[9], in_[11], in_[13], in_[15]]);
+    out[9] = d1[0];
+    out[11] = d1[1];
+    out[13] = d1[2];
+    out[15] = d1[3];
+    out
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
 pub unsafe fn transpose_8x8(in_: *const __m128i, out: *mut __m128i) {
-    // SAFETY: caller guarantees `in_` points to 16 initialized `__m128i` values and `out`
-    // points to 16 writable `__m128i` slots (may alias `in_`). Diagonal 4x4 blocks are read
-    // before written; the off-diagonal pair is read from both slots before either is written.
-    let d0 = transpose_4x4_vals([*in_.add(0), *in_.add(2), *in_.add(4), *in_.add(6)]);
-    *out.add(0) = d0[0];
-    *out.add(2) = d0[1];
-    *out.add(4) = d0[2];
-    *out.add(6) = d0[3];
+    // SAFETY: caller guarantees `in_` points to 16 initialized, 16-byte-aligned `__m128i` values
+    // and `out` points to 16 writable, 16-byte-aligned `__m128i` slots (may alias `in_`).
+    let src = (in_ as *const [__m128i; 16]).read();
+    (out as *mut [__m128i; 16]).write(transpose_8x8_arr(&src));
+}
 
-    let a = transpose_4x4_vals([*in_.add(1), *in_.add(3), *in_.add(5), *in_.add(7)]);
-    let b = transpose_4x4_vals([*in_.add(8), *in_.add(10), *in_.add(12), *in_.add(14)]);
-    *out.add(8) = a[0];
-    *out.add(10) = a[1];
-    *out.add(12) = a[2];
-    *out.add(14) = a[3];
-    *out.add(1) = b[0];
-    *out.add(3) = b[1];
-    *out.add(5) = b[2];
-    *out.add(7) = b[3];
+#[inline]
+#[target_feature(enable = "sse2")]
+fn transpose_16x16_arr(in_: &[__m128i; 64]) -> [__m128i; 64] {
+    let mut out = [_mm_setzero_si128(); 64];
+    for r in 0..4usize {
+        let diag = r * 16 + r;
+        let d = transpose_4x4_vals([in_[diag], in_[diag + 4], in_[diag + 8], in_[diag + 12]]);
+        out[diag] = d[0];
+        out[diag + 4] = d[1];
+        out[diag + 8] = d[2];
+        out[diag + 12] = d[3];
 
-    let d1 = transpose_4x4_vals([*in_.add(9), *in_.add(11), *in_.add(13), *in_.add(15)]);
-    *out.add(9) = d1[0];
-    *out.add(11) = d1[1];
-    *out.add(13) = d1[2];
-    *out.add(15) = d1[3];
+        for c in (r + 1)..4usize {
+            let rc = r * 16 + c;
+            let cr = c * 16 + r;
+            let a = transpose_4x4_vals([in_[rc], in_[rc + 4], in_[rc + 8], in_[rc + 12]]);
+            let b = transpose_4x4_vals([in_[cr], in_[cr + 4], in_[cr + 8], in_[cr + 12]]);
+            out[cr] = a[0];
+            out[cr + 4] = a[1];
+            out[cr + 8] = a[2];
+            out[cr + 12] = a[3];
+            out[rc] = b[0];
+            out[rc + 4] = b[1];
+            out[rc + 8] = b[2];
+            out[rc + 12] = b[3];
+        }
+    }
+    out
 }
 
 #[inline]
 #[target_feature(enable = "sse2")]
 pub unsafe fn transpose_16x16(in_: *const __m128i, out: *mut __m128i) {
-    // SAFETY: caller guarantees `in_` points to 64 initialized `__m128i` values and `out`
-    // points to 64 writable `__m128i` slots (may alias `in_`). Diagonal 4x4 blocks are read
-    // before written; each symmetric off-diagonal pair is read from both slots before writing.
-    for r in 0..4usize {
-        let diag = r * 16 + r;
-        let d = transpose_4x4_vals([
-            *in_.add(diag),
-            *in_.add(diag + 4),
-            *in_.add(diag + 8),
-            *in_.add(diag + 12),
-        ]);
-        *out.add(diag) = d[0];
-        *out.add(diag + 4) = d[1];
-        *out.add(diag + 8) = d[2];
-        *out.add(diag + 12) = d[3];
+    // SAFETY: caller guarantees `in_` points to 64 initialized, 16-byte-aligned `__m128i` values
+    // and `out` points to 64 writable, 16-byte-aligned `__m128i` slots (may alias `in_`).
+    let src = (in_ as *const [__m128i; 64]).read();
+    (out as *mut [__m128i; 64]).write(transpose_16x16_arr(&src));
+}
 
-        for c in (r + 1)..4usize {
-            let rc = r * 16 + c;
-            let cr = c * 16 + r;
-            let a = transpose_4x4_vals([
-                *in_.add(rc),
-                *in_.add(rc + 4),
-                *in_.add(rc + 8),
-                *in_.add(rc + 12),
+#[inline]
+#[target_feature(enable = "sse2")]
+fn transpose_8nx8n_core(
+    width: i32,
+    height: i32,
+    mut load: impl FnMut(isize) -> __m128i,
+    mut store: impl FnMut(isize, __m128i),
+) {
+    let numcol = height >> 2;
+    let numrow = width >> 2;
+    for j in 0..numrow {
+        for i in 0..numcol {
+            let in_base = (i * width + j) as isize;
+            let nr = numrow as isize;
+            let y = transpose_4x4_vals([
+                load(in_base),
+                load(in_base + nr),
+                load(in_base + 2 * nr),
+                load(in_base + 3 * nr),
             ]);
-            let b = transpose_4x4_vals([
-                *in_.add(cr),
-                *in_.add(cr + 4),
-                *in_.add(cr + 8),
-                *in_.add(cr + 12),
-            ]);
-            *out.add(cr) = a[0];
-            *out.add(cr + 4) = a[1];
-            *out.add(cr + 8) = a[2];
-            *out.add(cr + 12) = a[3];
-            *out.add(rc) = b[0];
-            *out.add(rc + 4) = b[1];
-            *out.add(rc + 8) = b[2];
-            *out.add(rc + 12) = b[3];
+            let out_base = (j * height + i) as isize;
+            let nc = numcol as isize;
+            store(out_base, y[0]);
+            store(out_base + nc, y[1]);
+            store(out_base + 2 * nc, y[2]);
+            store(out_base + 3 * nc, y[3]);
         }
     }
 }
@@ -158,26 +190,12 @@ pub unsafe fn transpose_8nx8n(
     // SAFETY: caller guarantees `width >= 0` and `height >= 0` are multiples of 4, `input` points
     // to `(height / 4) * width` initialized `__m128i` values, and `output` points to
     // `(width / 4) * height` writable `__m128i` slots not overlapping `input`.
-    let numcol = height >> 2;
-    let numrow = width >> 2;
-    for j in 0..numrow {
-        for i in 0..numcol {
-            let in_base = (i * width + j) as isize;
-            let nr = numrow as isize;
-            let y = transpose_4x4_vals([
-                *input.offset(in_base),
-                *input.offset(in_base + nr),
-                *input.offset(in_base + 2 * nr),
-                *input.offset(in_base + 3 * nr),
-            ]);
-            let out_base = (j * height + i) as isize;
-            let nc = numcol as isize;
-            *output.offset(out_base) = y[0];
-            *output.offset(out_base + nc) = y[1];
-            *output.offset(out_base + 2 * nc) = y[2];
-            *output.offset(out_base + 3 * nc) = y[3];
-        }
-    }
+    transpose_8nx8n_core(
+        width,
+        height,
+        |off| *input.offset(off),
+        |off, v| *output.offset(off) = v,
+    );
 }
 
 // Note:
