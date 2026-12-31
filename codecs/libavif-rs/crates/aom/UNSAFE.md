@@ -25,8 +25,8 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 | Measure | Value |
 | --- | ---: |
 | Safe share of function-body lines | 75.66 % |
-| Function-body lines | 272,730 |
-| Safe function-body lines | 206,360 |
+| Function-body lines | 272,733 |
+| Safe function-body lines | 206,363 |
 | `unsafe` function-body lines | 66,370 |
 | `unsafe` regions | 4,218 |
 | Regions without a `SAFETY:` comment | 0 |
@@ -4323,7 +4323,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_scale/generic/yv12extend.rs` | 16 | 0 | 61 | 255 | translated C |
 | `libaom/aom_util/aom_thread.rs` | 8 | 0 | 162 | 164 | translated C |
 | `libaom/av1/av1_cx_iface.rs` | 44 | 0 | 3,489 | 1,107 | translated C |
-| `libaom/av1/av1_dx_iface.rs` | 31 | 0 | 917 | 554 | translated C |
+| `libaom/av1/av1_dx_iface.rs` | 31 | 0 | 920 | 554 | translated C |
 | `libaom/av1/av1_iface_common.rs` | 2 | 0 | 126 | 14 | translated C |
 | `libaom/av1/common/alloccommon.rs` | 19 | 0 | 49 | 557 | translated C |
 | `libaom/av1/common/av1_common_int.rs` | 41 | 0 | 319 | 454 | translated C |

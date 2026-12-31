@@ -1529,8 +1529,11 @@ mod env {
                             && offset.checked_add(*size).is_some_and(|e| e <= self.data_sz)
                     );
                 }
-                O::ReleaseOutputFrame(j) | O::ReleaseGrainFb(j) | O::FetchRawFrame(j) => {
+                O::ReleaseOutputFrame(j) | O::ReleaseGrainFb(j) => {
                     assert!(*j < MAX_NUM_SPATIAL_LAYERS as usize);
+                }
+                O::FetchRawFrame(j) if *j >= MAX_NUM_SPATIAL_LAYERS as usize => {
+                    return R::Bool(false);
                 }
                 O::SynthesizeFilmGrain {
                     grain_idx,
@@ -2809,13 +2812,19 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
-    fn dx_env_rejects_out_of_bounds_fetch_raw_frame() {
+    fn dx_env_fetch_raw_frame_returns_false_past_spatial_layer_limit() {
         let mut priv_box: Box<aom_codec_alg_priv> = boxed_zeroed();
         // SAFETY: `priv_box` is a valid local allocation.
         let mut env =
             unsafe { env::DxEnv::new(&raw mut *priv_box, ptr::null(), 0, ptr::null_mut()) };
-        let _ = env.op(env::DxOp::FetchRawFrame(usize::MAX));
+        assert!(matches!(
+            env.op(env::DxOp::FetchRawFrame(MAX_NUM_SPATIAL_LAYERS as usize)),
+            env::DxOut::Bool(false)
+        ));
+        assert!(matches!(
+            env.op(env::DxOp::FetchRawFrame(usize::MAX)),
+            env::DxOut::Bool(false)
+        ));
     }
 
     #[test]

@@ -1510,7 +1510,7 @@ pub(crate) mod core {
         let mut offset = TILE_LIST_INFO_BYTES;
 
         for tile_idx in 0..=tile_count_minus_1 {
-            env.op(ObuOp::SetRbBufferAt(payload_pos + offset));
+            env.op(ObuOp::SetRbBufferAt(payload_pos + offset.min(payload_len)));
             let rem = env.input()[payload_pos..payload_pos + payload_len]
                 .get(offset..)
                 .unwrap_or(&[]);
