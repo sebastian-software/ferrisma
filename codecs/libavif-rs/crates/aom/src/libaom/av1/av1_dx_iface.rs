@@ -1499,6 +1499,16 @@ mod env {
             }
         }
 
+        #[inline]
+        fn clear_cached_frame(&mut self) {
+            self.sd = ptr::null_mut();
+            self.grain_params = ptr::null_mut();
+            self.output_frame_buf = ptr::null_mut();
+            self.main_img_populated = false;
+            self.tile_row_cropped = false;
+            self.tile_col_cropped = false;
+        }
+
         pub(super) fn op(&mut self, op: DxOp<'_>) -> DxOut {
             use DxOp as O;
             use DxOut as R;
@@ -1514,35 +1524,18 @@ mod env {
                         !self.data.is_null()
                             && offset.checked_add(*size).is_some_and(|e| e <= self.data_sz)
                     );
+                    self.clear_cached_frame();
                 }
                 O::CreateDecoder | O::InitFrameBufferCallbacks(_) | O::SyncWorker => {
                     assert!(self.pool_alive, "pool must be alive");
                 }
-                O::DestroyWorker => {
-                    self.sd = ptr::null_mut();
-                    self.grain_params = ptr::null_mut();
-                    self.output_frame_buf = ptr::null_mut();
-                    self.main_img_populated = false;
-                    self.tile_row_cropped = false;
-                    self.tile_col_cropped = false;
+                O::DestroyWorker | O::ResetOutputFrames => {
+                    self.clear_cached_frame();
                 }
-                O::DestroyPool => {
+                O::DestroyPool | O::FreeImgAndCtx => {
                     assert!(!self.pool_locked, "pool must not be locked");
                     self.pool_alive = false;
-                    self.sd = ptr::null_mut();
-                    self.grain_params = ptr::null_mut();
-                    self.output_frame_buf = ptr::null_mut();
-                    self.main_img_populated = false;
-                    self.tile_row_cropped = false;
-                    self.tile_col_cropped = false;
-                }
-                O::FreeImgAndCtx => {
-                    assert!(!self.pool_locked, "pool must not be locked");
-                    self.pool_alive = false;
-                    self.sd = ptr::null_mut();
-                    self.grain_params = ptr::null_mut();
-                    self.output_frame_buf = ptr::null_mut();
-                    self.main_img_populated = false;
+                    self.clear_cached_frame();
                 }
                 O::LockPool(true) => {
                     assert!(self.pool_alive, "pool must be alive");
@@ -1554,7 +1547,12 @@ mod env {
                     assert!(self.pool_locked, "pool must be locked");
                     self.pool_locked = false;
                 }
-                O::ReleaseOutputFrame(j) | O::ReleaseGrainFb(j) => {
+                O::ReleaseOutputFrame(j) => {
+                    assert!(self.pool_alive, "pool must be alive");
+                    assert!(*j < MAX_NUM_SPATIAL_LAYERS as usize);
+                    self.clear_cached_frame();
+                }
+                O::ReleaseGrainFb(j) => {
                     assert!(self.pool_alive, "pool must be alive");
                     assert!(*j < MAX_NUM_SPATIAL_LAYERS as usize);
                 }
@@ -1592,12 +1590,17 @@ mod env {
                 }
                 O::PopulateMainImage => {
                     assert!(self.pool_alive, "pool must be alive");
+                    assert!(!self.sd.is_null(), "frame must be fetched");
                     self.main_img_populated = true;
                     self.tile_row_cropped = false;
                     self.tile_col_cropped = false;
                 }
                 O::FinalizeMainImageAndCheckGrain => {
                     assert!(self.pool_alive, "pool must be alive");
+                    assert!(
+                        !self.output_frame_buf.is_null() && !self.grain_params.is_null(),
+                        "frame must be fetched"
+                    );
                 }
                 O::PopulateTileListImage => {
                     self.main_img_populated = false;
@@ -1872,7 +1875,6 @@ mod env {
                         let pbi = pbi_of_ctx(c).expect("pbi");
                         aom_img_remove_metadata(&raw mut (*c).img);
                         let (src, up) = if matches!(op, O::PopulateMainImage) {
-                            assert!(!self.sd.is_null());
                             (
                                 self.sd,
                                 (*(*(*c).frame_worker).data1.cast::<FrameWorkerData>()).user_priv,
@@ -1901,15 +1903,18 @@ mod env {
                     O::FinalizeMainImageAndCheckGrain => {
                         let (pbi, fb, gp) = (
                             pbi_of_ctx(c).expect("pbi"),
-                            self.output_frame_buf.as_ref().expect("fb"),
-                            self.grain_params.as_mut().expect("gp"),
+                            self.output_frame_buf,
+                            self.grain_params,
                         );
-                        ((*c).img.fb_priv, (*c).img.temporal_id, (*c).img.spatial_id) =
-                            (fb.raw_frame_buffer.priv_0, fb.temporal_id, fb.spatial_id);
+                        ((*c).img.fb_priv, (*c).img.temporal_id, (*c).img.spatial_id) = (
+                            (*fb).raw_frame_buffer.priv_0,
+                            (*fb).temporal_id,
+                            (*fb).spatial_id,
+                        );
                         if (*pbi).skip_film_grain != 0 {
-                            gp.apply_grain = 0;
+                            (*gp).apply_grain = 0;
                         }
-                        R::Bool(gp.apply_grain != 0)
+                        R::Bool((*gp).apply_grain != 0)
                     }
                     O::RecordGrainError(err) => {
                         let pbi = pbi_of_ctx(c).expect("pbi");
@@ -3145,5 +3150,235 @@ mod tests {
         env.op(env::DxOp::DestroyPool);
         assert!(priv_box.frame_worker.is_null());
         assert!(priv_box.buffer_pool.is_null());
+    }
+
+    struct DxFixtureCleanup(*mut aom_codec_alg_priv);
+    impl Drop for DxFixtureCleanup {
+        fn drop(&mut self) {
+            // SAFETY: `self.0` points to the live test `priv_box`; detach the
+            // test-owned `pbi` before tearing down worker and pool so Miri
+            // stays leak-free without mismatched frees.
+            unsafe {
+                let w = (*self.0).frame_worker;
+                if !w.is_null() && !(*w).data1.is_null() {
+                    (*(*w).data1.cast::<FrameWorkerData>()).pbi = ptr::null_mut();
+                }
+                let mut env = env::DxEnv::new(self.0, ptr::null(), 0, ptr::null_mut());
+                env.op(env::DxOp::DestroyWorker);
+                env.op(env::DxOp::DestroyPool);
+            }
+        }
+    }
+
+    unsafe extern "C-unwind" fn dx_test_noop_hook(arg1: *mut c_void, _arg2: *mut c_void) -> i32 {
+        let fwd = arg1.cast::<FrameWorkerData>();
+        (*fwd).data_end = (*fwd).data.add((*fwd).data_size);
+        1
+    }
+
+    fn init_dx_fixture(
+        priv_ptr: *mut aom_codec_alg_priv,
+        pbi_ptr: *mut AV1Decoder,
+        ref_ptr: *mut RefCntBuffer,
+        data: &[u8],
+    ) -> env::DxEnv<'static> {
+        // SAFETY: callers own `priv_ptr`, `pbi_ptr`, `ref_ptr`, and `data`
+        // for the full duration of the returned `DxEnv` and clean up via
+        // `DxFixtureCleanup`.
+        unsafe {
+            let mut env = env::DxEnv::new(priv_ptr, data.as_ptr(), data.len(), ptr::null_mut());
+            assert_eq!(env.init_pool(4), 0);
+            assert!(env.alloc_worker());
+            assert!(env.alloc_worker_data());
+            (*ref_ptr).ref_count = 2;
+            (*ref_ptr).temporal_id = 3;
+            (*ref_ptr).spatial_id = 2;
+            (*ref_ptr).film_grain_params.apply_grain = 1;
+            (*ref_ptr).buf.c2rust_unnamed.c2rust_unnamed.y_width = 64;
+            (*ref_ptr).buf.c2rust_unnamed_0.c2rust_unnamed.y_height = 64;
+            (*ref_ptr).buf.c2rust_unnamed_1.c2rust_unnamed.y_crop_width = 64;
+            (*ref_ptr).buf.c2rust_unnamed_2.c2rust_unnamed.y_crop_height = 64;
+            (*ref_ptr).buf.subsampling_x = 1;
+            (*ref_ptr).buf.subsampling_y = 1;
+            (*ref_ptr).buf.bit_depth = 8;
+            (*pbi_ptr).common.buffer_pool = (*priv_ptr).buffer_pool;
+            (*pbi_ptr).output_frames[0] = ref_ptr;
+            (*pbi_ptr).num_output_frames = 1;
+            let w = (*priv_ptr).frame_worker;
+            (*w).hook = Some(dx_test_noop_hook);
+            (*(*w).data1.cast::<FrameWorkerData>()).pbi = pbi_ptr;
+            env
+        }
+    }
+
+    #[test]
+    fn dx_env_finalize_main_image_aliased_grain_params_under_miri() {
+        let data = [1u8, 2, 3, 4];
+        let mut ref_box: Box<RefCntBuffer> = boxed_zeroed();
+        let mut pbi_box: Box<AV1Decoder> = boxed_zeroed();
+        let mut priv_box: Box<aom_codec_alg_priv> = boxed_zeroed();
+        let priv_ptr = &raw mut *priv_box;
+        let pbi_ptr = &raw mut *pbi_box;
+        let ref_ptr = &raw mut *ref_box;
+        let _guard = DxFixtureCleanup(priv_ptr);
+        let mut env = init_dx_fixture(priv_ptr, pbi_ptr, ref_ptr, &data);
+
+        assert!(matches!(
+            env.op(env::DxOp::FetchRawFrame(0)),
+            env::DxOut::Bool(true)
+        ));
+        env.op(env::DxOp::PopulateMainImage);
+        assert!(matches!(
+            env.op(env::DxOp::FinalizeMainImageAndCheckGrain),
+            env::DxOut::Bool(true)
+        ));
+        // SAFETY: `priv_ptr` and `pbi_ptr` are exclusively owned for this test.
+        unsafe {
+            assert_eq!((*priv_ptr).img.temporal_id, 3);
+            assert_eq!((*priv_ptr).img.spatial_id, 2);
+            (*pbi_ptr).skip_film_grain = 1;
+        }
+        assert!(matches!(
+            env.op(env::DxOp::FinalizeMainImageAndCheckGrain),
+            env::DxOut::Bool(false)
+        ));
+        // SAFETY: `ref_ptr` is exclusively owned for this test.
+        unsafe {
+            assert_eq!((*ref_ptr).film_grain_params.apply_grain, 0);
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "main image must be populated")]
+    fn dx_env_rejects_synthesize_grain_after_execute_frame_worker() {
+        let data = [1u8, 2, 3, 4];
+        let mut ref_box: Box<RefCntBuffer> = boxed_zeroed();
+        let mut pbi_box: Box<AV1Decoder> = boxed_zeroed();
+        let mut priv_box: Box<aom_codec_alg_priv> = boxed_zeroed();
+        let priv_ptr = &raw mut *priv_box;
+        let _guard = DxFixtureCleanup(priv_ptr);
+        let mut env = init_dx_fixture(priv_ptr, &raw mut *pbi_box, &raw mut *ref_box, &data);
+
+        assert!(matches!(
+            env.op(env::DxOp::FetchRawFrame(0)),
+            env::DxOut::Bool(true)
+        ));
+        env.op(env::DxOp::PopulateMainImage);
+        let st = env.read_state();
+        let _ = env.op(env::DxOp::ExecuteFrameWorker { offset: 0, size: 1 });
+        let _ = env.op(env::DxOp::SynthesizeFilmGrain {
+            grain_idx: 0,
+            fmt: st.img_fmt,
+            w_even: core::even_dimension(st.img_d_w),
+            h_even: core::even_dimension(st.img_d_h),
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "frame must be fetched")]
+    fn dx_env_rejects_populate_after_execute_frame_worker() {
+        let data = [1u8, 2, 3, 4];
+        let mut ref_box: Box<RefCntBuffer> = boxed_zeroed();
+        let mut pbi_box: Box<AV1Decoder> = boxed_zeroed();
+        let mut priv_box: Box<aom_codec_alg_priv> = boxed_zeroed();
+        let priv_ptr = &raw mut *priv_box;
+        let _guard = DxFixtureCleanup(priv_ptr);
+        let mut env = init_dx_fixture(priv_ptr, &raw mut *pbi_box, &raw mut *ref_box, &data);
+
+        assert!(matches!(
+            env.op(env::DxOp::FetchRawFrame(0)),
+            env::DxOut::Bool(true)
+        ));
+        let _ = env.op(env::DxOp::ExecuteFrameWorker { offset: 0, size: 1 });
+        env.op(env::DxOp::PopulateMainImage);
+    }
+
+    #[test]
+    #[should_panic(expected = "frame must be fetched")]
+    fn dx_env_rejects_finalize_after_execute_frame_worker() {
+        let data = [1u8, 2, 3, 4];
+        let mut ref_box: Box<RefCntBuffer> = boxed_zeroed();
+        let mut pbi_box: Box<AV1Decoder> = boxed_zeroed();
+        let mut priv_box: Box<aom_codec_alg_priv> = boxed_zeroed();
+        let priv_ptr = &raw mut *priv_box;
+        let _guard = DxFixtureCleanup(priv_ptr);
+        let mut env = init_dx_fixture(priv_ptr, &raw mut *pbi_box, &raw mut *ref_box, &data);
+
+        assert!(matches!(
+            env.op(env::DxOp::FetchRawFrame(0)),
+            env::DxOut::Bool(true)
+        ));
+        let _ = env.op(env::DxOp::ExecuteFrameWorker { offset: 0, size: 1 });
+        let _ = env.op(env::DxOp::FinalizeMainImageAndCheckGrain);
+    }
+
+    #[test]
+    #[should_panic(expected = "main image must be populated")]
+    fn dx_env_rejects_synthesize_grain_after_release_output_frame() {
+        let data = [1u8, 2, 3, 4];
+        let mut ref_box: Box<RefCntBuffer> = boxed_zeroed();
+        let mut pbi_box: Box<AV1Decoder> = boxed_zeroed();
+        let mut priv_box: Box<aom_codec_alg_priv> = boxed_zeroed();
+        let priv_ptr = &raw mut *priv_box;
+        let _guard = DxFixtureCleanup(priv_ptr);
+        let mut env = init_dx_fixture(priv_ptr, &raw mut *pbi_box, &raw mut *ref_box, &data);
+
+        assert!(matches!(
+            env.op(env::DxOp::FetchRawFrame(0)),
+            env::DxOut::Bool(true)
+        ));
+        env.op(env::DxOp::PopulateMainImage);
+        let st = env.read_state();
+        env.op(env::DxOp::LockPool(true));
+        env.op(env::DxOp::ReleaseOutputFrame(0));
+        env.op(env::DxOp::LockPool(false));
+        let _ = env.op(env::DxOp::SynthesizeFilmGrain {
+            grain_idx: 0,
+            fmt: st.img_fmt,
+            w_even: core::even_dimension(st.img_d_w),
+            h_even: core::even_dimension(st.img_d_h),
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "frame must be fetched")]
+    fn dx_env_rejects_populate_after_release_output_frame() {
+        let data = [1u8, 2, 3, 4];
+        let mut ref_box: Box<RefCntBuffer> = boxed_zeroed();
+        let mut pbi_box: Box<AV1Decoder> = boxed_zeroed();
+        let mut priv_box: Box<aom_codec_alg_priv> = boxed_zeroed();
+        let priv_ptr = &raw mut *priv_box;
+        let _guard = DxFixtureCleanup(priv_ptr);
+        let mut env = init_dx_fixture(priv_ptr, &raw mut *pbi_box, &raw mut *ref_box, &data);
+
+        assert!(matches!(
+            env.op(env::DxOp::FetchRawFrame(0)),
+            env::DxOut::Bool(true)
+        ));
+        env.op(env::DxOp::LockPool(true));
+        env.op(env::DxOp::ReleaseOutputFrame(0));
+        env.op(env::DxOp::LockPool(false));
+        env.op(env::DxOp::PopulateMainImage);
+    }
+
+    #[test]
+    #[should_panic(expected = "frame must be fetched")]
+    fn dx_env_rejects_finalize_after_release_output_frame() {
+        let data = [1u8, 2, 3, 4];
+        let mut ref_box: Box<RefCntBuffer> = boxed_zeroed();
+        let mut pbi_box: Box<AV1Decoder> = boxed_zeroed();
+        let mut priv_box: Box<aom_codec_alg_priv> = boxed_zeroed();
+        let priv_ptr = &raw mut *priv_box;
+        let _guard = DxFixtureCleanup(priv_ptr);
+        let mut env = init_dx_fixture(priv_ptr, &raw mut *pbi_box, &raw mut *ref_box, &data);
+
+        assert!(matches!(
+            env.op(env::DxOp::FetchRawFrame(0)),
+            env::DxOut::Bool(true)
+        ));
+        env.op(env::DxOp::LockPool(true));
+        env.op(env::DxOp::ReleaseOutputFrame(0));
+        env.op(env::DxOp::LockPool(false));
+        let _ = env.op(env::DxOp::FinalizeMainImageAndCheckGrain);
     }
 }
