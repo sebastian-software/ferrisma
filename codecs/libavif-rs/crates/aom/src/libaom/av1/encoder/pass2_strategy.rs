@@ -20,18 +20,14 @@
 // Ported from upstream/aom/av1/encoder/pass2_strategy.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
-use ::core::ffi::c_void;
-use ::core::mem::{size_of, MaybeUninit};
-use ::core::ptr;
 use ::core::slice;
 
 use crate::aom::aom_codec::aom_internal_error;
-use crate::aom_dsp::aom_dsp_common::fclamp;
-use crate::aom_mem::aom_mem::{aom_calloc, aom_free, aom_malloc};
+use crate::aom_mem::aom_mem::{aom_calloc, aom_free};
 use crate::av1::encoder::encode_strategy::is_forced_keyframe_pending;
 use crate::av1::encoder::encoder::{
     av1_new_framerate, frame_is_kf_gf_arf, get_frame_update_type, has_no_stats_stage,
-    is_altref_enabled, is_lossless_requested, is_one_pass_rt_lag_params, is_stat_consumption_stage,
+    is_lossless_requested, is_one_pass_rt_lag_params, is_stat_consumption_stage,
     is_stat_consumption_stage_twopass,
 };
 use crate::av1::encoder::firstpass::{
@@ -45,13 +41,11 @@ use crate::av1::encoder::lookahead::{
 use crate::av1::encoder::ratectrl::{
     av1_calc_iframe_target_size_one_pass_cbr, av1_calc_iframe_target_size_one_pass_vbr,
     av1_calc_pframe_target_size_one_pass_cbr, av1_calc_pframe_target_size_one_pass_vbr,
-    av1_convert_qindex_to_q, av1_rc_scene_detection_onepass_rt, av1_rc_set_frame_target,
+    av1_rc_scene_detection_onepass_rt, av1_rc_set_frame_target,
 };
-use crate::av1::encoder::rc_utils::av1_get_gfu_boost_projection_factor;
 use crate::av1::encoder::temporal_filter::{av1_tf_info_filtering, av1_tf_info_reset};
 use crate::av1::encoder::tpl_model::{av1_tpl_preload_rc_estimate, av1_tpl_setup_stats};
 use crate::av1::encoder::types::*;
-use crate::platform::c_assert;
 use crate::types::*;
 
 pub const DEFAULT_KF_BOOST: i32 = 2300;
@@ -97,19 +91,27 @@ pub const HIGH_UNDERSHOOT_RATIO: i32 = 2;
 
 #[forbid(unsafe_code)]
 mod core {
+    #[cfg(test)]
     use ::core::mem::MaybeUninit;
 
     use super::{
-        ACT_AREA_CORRECTION, BOOST_FACTOR, DEFAULT_ZM_FACTOR, ERROR_SPIKE, ERR_CHANGE_THRESHOLD,
-        ERR_DIVISOR, GF_MAX_BOOST, GF_MIN_BOOST, HALF_FILT_LEN, HALF_WIN, HIGH_UNDERSHOOT_RATIO,
+        ACT_AREA_CORRECTION, ARF_ABS_ZOOM_THRESH, BOOST_FACTOR, DEFAULT_GF_BOOST, DEFAULT_KF_BOOST,
+        DEFAULT_ZM_FACTOR, ERROR_SPIKE, ERR_CHANGE_THRESHOLD, ERR_DIVISOR, FRAMES_TO_CHECK_DECAY,
+        GF_MAX_BOOST, GF_MIN_BOOST, HALF_FILT_LEN, HALF_WIN, HIGH_UNDERSHOOT_RATIO,
         II_IMPROVEMENT_THRESHOLD, INTRA_PART, INTRA_VS_INTER_THRESH, KF_II_ERR_THRESHOLD,
-        KF_II_MAX, LOW_CODED_ERR_PER_MB, LOW_SR_DIFF_TRHESH, MAX_ACTIVE_AREA, MINQ_ADJ_LIMIT,
-        MINQ_ADJ_LIMIT_CQ, MIN_ACTIVE_AREA, MIN_DECAY_FACTOR, MIN_INTRA_LEVEL,
-        NCOUNT_FRAME_II_THRESH, VERY_LOW_II, VERY_LOW_INTER_THRESH, WINDOW_SIZE,
+        KF_II_MAX, KF_MAX_FRAME_BOOST, KF_MIN_FRAME_BOOST, LAST_ALR_BOOST_FACTOR,
+        LOW_CODED_ERR_PER_MB, LOW_SR_DIFF_TRHESH, MAX_ACTIVE_AREA,
+        MAX_KF_BITS_INTERVAL_SINGLE_PASS, MINQ_ADJ_LIMIT, MINQ_ADJ_LIMIT_CQ, MIN_ACTIVE_AREA,
+        MIN_DECAY_FACTOR, MIN_INTRA_LEVEL, NCOUNT_FRAME_II_THRESH, REDUCE_GF_LENGTH_BY,
+        REDUCE_GF_LENGTH_THRESH, REDUCE_GF_LENGTH_TO_KEY_THRESH, VERY_LOW_II,
+        VERY_LOW_INTER_THRESH, WINDOW_SIZE,
     };
     use crate::aom_dsp::aom_dsp_common::{clamp, fclamp};
     use crate::av1::common::av1_common_int::is_valid_seq_level_idx;
+    use crate::av1::encoder::encoder::is_altref_enabled;
     use crate::av1::encoder::level::{av1_get_max_bitrate_for_level, is_in_operating_point};
+    use crate::av1::encoder::ratectrl::av1_convert_qindex_to_q;
+    use crate::av1::encoder::rc_utils::av1_get_gfu_boost_projection_factor;
     use crate::av1::encoder::types::*;
     use crate::platform::c_assert;
     use crate::types::*;
@@ -2055,7 +2057,7 @@ mod core {
         rc_mode: aom_rc_mode,
         scenecut_mode: i32,
         num_mbs: i32,
-        peek_future: impl Fn(i32) -> Option<FIRSTPASS_STATS>,
+        mut peek_future: impl FnMut(i32) -> Option<FIRSTPASS_STATS>,
     ) -> i32 {
         let pcnt_intra = 1.0 - this_stats.pcnt_inter;
         let modified_pcnt_inter = this_stats.pcnt_inter - this_stats.pcnt_neutral;
@@ -2177,6 +2179,7 @@ mod core {
         stats[stats.len() - 1].is_flash = 0;
     }
 
+    #[cfg(test)]
     pub fn smooth_filter_noise_fill(
         stats: &[FIRSTPASS_STATS],
         smooth_noise: &mut [MaybeUninit<f64>],
@@ -2479,222 +2482,3335 @@ mod core {
             loop_0 += 1;
         }
     }
-}
 
-// =============================================================================
-// Narrow unsafe FFI shims and libaom encoder orchestration
-// =============================================================================
-
-// SAFETY: When `ctx` is non-null and `stats_in_start < stats_in_end`, the range
-// `[stats_in_start, stats_in_end)` points to initialized `FIRSTPASS_STATS` readable for `'a`.
-#[inline]
-unsafe fn stats_slice_from_ctx<'a>(ctx: *const STATS_BUFFER_CTX) -> &'a [FIRSTPASS_STATS] {
-    if ctx.is_null() {
-        return &[];
+    #[derive(Clone, Copy)]
+    pub(super) struct CpiCfg {
+        pub(super) width: i32,
+        pub(super) height: i32,
+        pub(super) mb_rows: i32,
+        pub(super) num_mbs: i32,
+        pub(super) frame_number: u32,
+        pub(super) show_frame: i32,
+        pub(super) base_qindex: i32,
+        pub(super) frame_type: FRAME_TYPE,
+        pub(super) bit_depth: aom_bit_depth_t,
+        pub(super) frame_info: FRAME_INFO,
+        pub(super) mode: u32,
+        pub(super) pass: aom_enc_pass,
+        pub(super) rc_cfg: RateControlCfg,
+        pub(super) gf_cfg: GFConfig,
+        pub(super) kf_cfg: KeyFrameCfg,
+        pub(super) arnr_max_frames: i32,
+        pub(super) enable_tpl_model: bool,
+        pub(super) gop_length_decision_method: i32,
+        pub(super) lap_enabled: i32,
+        pub(super) frames_left: i32,
+        pub(super) framerate: f64,
+        pub(super) new_framerate: f64,
+        pub(super) use_ducky_encode: i32,
+        pub(super) ducky_gop_mode: u32,
+        pub(super) do_update_vbr_bits_off_target_fast: bool,
+        pub(super) has_no_stats_stage: bool,
+        pub(super) is_stat_consumption_stage: bool,
+        pub(super) is_stat_consumption_stage_twopass: bool,
+        pub(super) is_one_pass_rt_lag_params: bool,
+        pub(super) is_lossless: bool,
+        pub(super) is_kf_gf_arf: bool,
     }
-    let start = (*ctx).stats_in_start;
-    let end = (*ctx).stats_in_end;
-    if start.is_null() || end.is_null() || end <= start {
-        return &[];
+
+    #[derive(Clone, Copy)]
+    pub(super) struct TwoPassScalars {
+        pub(super) gf_frame_index: u8,
+        pub(super) arf_gf_boost_lst: i32,
+        pub(super) internal_altref_allowed: i32,
+        pub(super) skip_tpl_setup_stats: i32,
+        pub(super) prev_gop_arf_disp_order: i64,
+        pub(super) framerate: f64,
+        pub(super) sr_update_lag: i32,
+        pub(super) bits_left: i64,
+        pub(super) modified_error_min: f64,
+        pub(super) modified_error_max: f64,
+        pub(super) modified_error_left: f64,
+        pub(super) kf_group_bits: i64,
+        pub(super) kf_group_error_left: f64,
+        pub(super) section_intra_rating: u32,
+        pub(super) kf_zeromotion_pct: i32,
+        pub(super) last_kfgroup_zeromotion_pct: i32,
+        pub(super) bpm_factor: f64,
+        pub(super) rolling_arf_group_target_bits: i32,
+        pub(super) rolling_arf_group_actual_bits: i32,
+        pub(super) extend_minq: i32,
+        pub(super) extend_maxq: i32,
     }
-    // SAFETY: Caller guarantees `[start, end)` is valid and initialized for `'a`.
-    slice::from_raw_parts(start, end.offset_from(start) as usize)
-}
 
-// SAFETY: `frame_info`, `twopass`, `oxcf`, `(*twopass).stats_buf_ctx`, and `this_frame`
-// are valid pointers (with `total_stats` optionally null).
-unsafe fn calculate_modified_err(
-    frame_info: *const FRAME_INFO,
-    twopass: *const TWO_PASS,
-    oxcf: *const AV1EncoderConfig,
-    this_frame: *const FIRSTPASS_STATS,
-) -> f64 {
-    let total_ptr = (*(*twopass).stats_buf_ctx).total_stats;
-    // SAFETY: `total_ptr` is null-checked; `this_frame` is valid per caller contract.
-    let total_ref = if total_ptr.is_null() {
-        None
-    } else {
-        Some(&*total_ptr)
-    };
-    core::calculate_modified_err_new(
-        (*frame_info).mb_rows,
-        total_ref,
-        &*this_frame,
-        (*oxcf).rc_cfg.vbrbias,
-        (*twopass).modified_error_min,
-        (*twopass).modified_error_max,
-    )
-}
-
-// SAFETY: `p_frame` is a valid writable pointer to `TWO_PASS_FRAME`.
-#[inline]
-unsafe fn reset_fpf_position(p_frame: *mut TWO_PASS_FRAME, position: *const FIRSTPASS_STATS) {
-    (*p_frame).stats_in = position;
-}
-
-// SAFETY: `p`, `(*p).stats_buf_ctx`, `p_frame`, and `fps` are valid pointers.
-#[inline]
-unsafe fn input_stats(
-    p: *mut TWO_PASS,
-    p_frame: *mut TWO_PASS_FRAME,
-    fps: *mut FIRSTPASS_STATS,
-) -> bool {
-    if (*p_frame).stats_in >= (*(*p).stats_buf_ctx).stats_in_end as *const FIRSTPASS_STATS {
-        return false;
+    #[derive(Clone, Copy)]
+    pub(super) struct LevelCtx {
+        pub(super) operating_points_cnt_minus_1: i32,
+        pub(super) operating_point_idc: [i32; 32],
+        pub(super) target_seq_level_idx: [AV1_LEVEL; 32],
+        pub(super) tier0: i32,
+        pub(super) profile: BITSTREAM_PROFILE,
+        pub(super) temporal_layer_id: i32,
+        pub(super) spatial_layer_id: i32,
     }
-    *fps = *(*p_frame).stats_in;
-    (*p_frame).stats_in = (*p_frame).stats_in.offset(1);
-    true
-}
 
-// SAFETY: `p`, `(*p).stats_buf_ctx`, `p_frame`, `fps`, and `(*p).frame_stats_arr[0..=1]`
-// are valid pointers for the remaining stats count.
-unsafe fn input_stats_lap(
-    p: *mut TWO_PASS,
-    p_frame: *mut TWO_PASS_FRAME,
-    fps: *mut FIRSTPASS_STATS,
-) -> bool {
-    let ctx = (*p).stats_buf_ctx;
-    if (*p_frame).stats_in >= (*ctx).stats_in_end as *const FIRSTPASS_STATS {
-        return false;
+    #[derive(Clone, Copy)]
+    pub(super) enum StatsOp {
+        SavePos,
+        ResetPos(usize),
+        SetPosFromMarkOffset {
+            mark: usize,
+            offset: isize,
+        },
+        AdvanceClamped(i32),
+        StepBackOne,
+        SetToStart,
+        InputStats {
+            lap: bool,
+        },
+        ReadOffset(i32),
+        StatsInIsNull,
+        StatsInAtEnd,
+        StatsInGtStart,
+        StatsInOffsetFromStart,
+        AvailableFramesFromCur,
+        TotalStats,
+        TotalLeftStats,
+        CopyTotalToLeft,
+        StatsInEndIsNull,
+        InitSecondPassSummary,
+        IsWaveletEnergyInvalid,
+        WriteTwopassFrameParams {
+            mb_av_energy: f64,
+            haar_energy: Option<f64>,
+            fr_content_type: FRAME_CONTENT_TYPE,
+        },
+        SetThisFrameFromMark(Option<usize>),
+        FpFutureCount(i32),
+        FpPeek(i32),
+        FpTotalStats,
     }
-    *fps = *(*p_frame).stats_in;
-    let remaining_minus_1 = ((*ctx).stats_in_end.offset_from((*p_frame).stats_in) - 1) as usize;
-    // SAFETY: `frame_stats_arr[0]` and `[1]` overlap within the LAP stats array;
-    // `ptr::copy` handles overlapping moves safely.
-    ptr::copy(
-        (*p).frame_stats_arr[1],
-        (*p).frame_stats_arr[0],
-        remaining_minus_1,
-    );
-    (*ctx).stats_in_end = (*ctx).stats_in_end.offset(-1);
-    true
-}
 
-// SAFETY: `p`, `(*p).stats_buf_ctx`, and `p_frame` are valid pointers.
-#[inline]
-unsafe fn read_frame_stats(
-    p: *const TWO_PASS,
-    p_frame: *const TWO_PASS_FRAME,
-    offset: i32,
-) -> *const FIRSTPASS_STATS {
-    let ctx = (*p).stats_buf_ctx;
-    let target = (*p_frame).stats_in.offset(offset as isize);
-    if (offset >= 0 && target >= (*ctx).stats_in_end as *const FIRSTPASS_STATS)
-        || (offset < 0 && target < (*ctx).stats_in_start as *const FIRSTPASS_STATS)
-    {
-        return ptr::null();
+    pub(super) enum StatsOpOut {
+        Unit,
+        Mark(usize),
+        Bool(bool),
+        I32(i32),
+        Isize(isize),
+        Stat(Option<FIRSTPASS_STATS>),
     }
-    target
-}
 
-// SAFETY: `twopass`, `(*twopass).stats_buf_ctx`, and `twopass_frame` are valid pointers.
-#[inline]
-unsafe fn detect_flash(
-    twopass: *const TWO_PASS,
-    twopass_frame: *const TWO_PASS_FRAME,
-    offset: i32,
-) -> bool {
-    let next_frame = read_frame_stats(twopass, twopass_frame, offset);
-    !next_frame.is_null()
-        && (*next_frame).pcnt_second_ref > (*next_frame).pcnt_inter
-        && (*next_frame).pcnt_second_ref >= 0.5
-}
+    #[derive(Clone, Copy)]
+    pub(super) enum StatsSliceOrigin {
+        All,
+        CurOffset(isize),
+        AllWithMarkOffset { mark: usize, offset: isize },
+        FromMark(usize),
+    }
 
-// SAFETY: `firstpass_info` is a valid raw pointer to `FIRSTPASS_INFO` (never reborrowed
-// as `&FIRSTPASS_INFO` so `stats_buf -> static_stats_buf` provenance is preserved).
-unsafe fn detect_transition_to_still(
-    firstpass_info: *const FIRSTPASS_INFO,
-    next_stats_index: i32,
-    min_gf_interval: i32,
-    frame_interval: i32,
-    still_interval: i32,
-    loop_decay_rate: f64,
-    last_decay_rate: f64,
-) -> bool {
-    if frame_interval > min_gf_interval && loop_decay_rate >= 0.999 && last_decay_rate < 0.9 {
-        let stats_left = av1_firstpass_info_future_count(firstpass_info, next_stats_index);
-        if stats_left >= still_interval {
-            let mut j = 0;
-            while j < still_interval {
-                let stats = av1_firstpass_info_peek(firstpass_info, next_stats_index + j);
-                if (*stats).pcnt_inter - (*stats).pcnt_motion < 0.999 {
-                    break;
+    pub(super) enum ExtCall<'a> {
+        DetectAppForcedKey,
+        LookaheadDepth,
+        LookaheadPopSz,
+        ZeroGfGroup,
+        GopSetupStructure {
+            is_final_pass: i32,
+        },
+        CalcTargetOnePass {
+            is_cbr: bool,
+            update_type: FRAME_UPDATE_TYPE,
+        },
+        RcSetFrameTarget {
+            target: i32,
+            width: i32,
+            height: i32,
+        },
+        TfInfoReset,
+        TfInfoFiltering,
+        TplPreloadRcEstimate(&'a EncodeFrameParams),
+        TplSetupStats {
+            gop_eval: i32,
+            frame_params: &'a EncodeFrameParams,
+        },
+        SceneDetectLagPair(i32),
+        NewFramerate(f64),
+        AccumulateStats {
+            avg: &'a mut FIRSTPASS_STATS,
+            cur: &'a FIRSTPASS_STATS,
+        },
+        UpdateFrameProbs {
+            frame_parallel_level: i32,
+        },
+        InternalMemError(&'static ::core::ffi::CStr),
+    }
+
+    pub(super) enum ExtCallOut {
+        Unit,
+        I32(i32),
+        Bool(bool),
+    }
+
+    pub(super) trait Pass2Host {
+        fn read_cfg(&self) -> CpiCfg;
+        fn read_level_ctx(&self) -> LevelCtx;
+        fn with_state<R>(
+            &mut self,
+            f: impl FnOnce(
+                &mut RATE_CONTROL,
+                &mut PRIMARY_RATE_CONTROL,
+                &mut GF_GROUP,
+                &mut TwoPassScalars,
+            ) -> R,
+        ) -> R;
+        fn stats_op(&mut self, op: StatsOp) -> StatsOpOut;
+        fn with_stats_slice<R>(
+            &self,
+            origin: StatsSliceOrigin,
+            f: impl FnOnce(&[FIRSTPASS_STATS], isize) -> R,
+        ) -> R;
+        fn with_all_stats_and_smooth_buf(
+            &mut self,
+            f: impl FnOnce(&mut [FIRSTPASS_STATS], Option<&mut [f64]>),
+        );
+        fn with_aom_scratch_regions(
+            &self,
+            len: usize,
+            f: impl FnOnce(&mut [REGIONS], &mut [f64], &mut [f64], &mut [f64]),
+        ) -> bool;
+        fn call_ext(&mut self, call: ExtCall<'_>) -> ExtCallOut;
+    }
+
+    fn identify_regions_safe(
+        host: &impl Pass2Host,
+        stats: &[FIRSTPASS_STATS],
+        total_frames: i32,
+        offset: i32,
+        regions: &mut [REGIONS],
+    ) -> Result<Option<i32>, ()> {
+        if total_frames <= 1 {
+            return Ok(None);
+        }
+        let n = total_frames as usize;
+        let mut num = 0i32;
+        if !host.with_aom_scratch_regions(n, |temp_regions, filt_intra, filt_coded, grad_coded| {
+            num = identify_regions_core(
+                &stats[..n],
+                offset,
+                &mut regions[..n],
+                temp_regions,
+                filt_intra,
+                filt_coded,
+                grad_coded,
+            );
+        }) {
+            return Err(());
+        }
+        Ok(Some(num))
+    }
+
+    fn preprocess_stats_range_safe(host: &mut impl Pass2Host) {
+        let mut ok = true;
+        host.with_all_stats_and_smooth_buf(|stats, smooth_opt| {
+            mark_flashes(stats);
+            estimate_noise_core(stats);
+            let Some(smooth_noise) = smooth_opt else {
+                ok = false;
+                return;
+            };
+            let len_i32 = stats.len() as i32;
+            for i in 0..len_i32 {
+                let mut total_noise = 0.0;
+                let mut total_wt = 0.0;
+                let mut j = -HALF_FILT_LEN;
+                while j <= HALF_FILT_LEN {
+                    let idx = clamp(i + j, 0, len_i32 - 1) as usize;
+                    if stats[idx].is_flash == 0 {
+                        total_noise += stats[idx].noise_var;
+                        total_wt += 1.0;
+                    }
+                    j += 1;
                 }
-                j += 1;
+                smooth_noise[i as usize] = if total_wt > 0.01 {
+                    total_noise / total_wt
+                } else {
+                    stats[i as usize].noise_var
+                };
             }
-            return j == still_interval;
+            for (s, &n) in stats.iter_mut().zip(smooth_noise.iter()) {
+                s.noise_var = n;
+            }
+            estimate_coeff(stats);
+        });
+        if !ok {
+            host.call_ext(ExtCall::InternalMemError(
+                c"Error allocating buffers in smooth_filter_noise()",
+            ));
         }
     }
-    false
+
+    #[inline]
+    fn stats_save_pos(host: &mut impl Pass2Host) -> usize {
+        match host.stats_op(StatsOp::SavePos) {
+            StatsOpOut::Mark(m) => m,
+            _ => unreachable!(),
+        }
+    }
+
+    #[inline]
+    fn stats_input(host: &mut impl Pass2Host, lap: bool) -> Option<FIRSTPASS_STATS> {
+        match host.stats_op(StatsOp::InputStats { lap }) {
+            StatsOpOut::Stat(s) => s,
+            _ => unreachable!(),
+        }
+    }
+
+    #[inline]
+    fn stats_read_offset(host: &mut impl Pass2Host, offset: i32) -> Option<FIRSTPASS_STATS> {
+        match host.stats_op(StatsOp::ReadOffset(offset)) {
+            StatsOpOut::Stat(s) => s,
+            _ => unreachable!(),
+        }
+    }
+
+    #[inline]
+    fn stats_bool(host: &mut impl Pass2Host, op: StatsOp) -> bool {
+        match host.stats_op(op) {
+            StatsOpOut::Bool(b) => b,
+            _ => unreachable!(),
+        }
+    }
+
+    #[inline]
+    fn stats_i32(host: &mut impl Pass2Host, op: StatsOp) -> i32 {
+        match host.stats_op(op) {
+            StatsOpOut::I32(v) => v,
+            _ => unreachable!(),
+        }
+    }
+
+    #[inline]
+    fn stats_stat(host: &mut impl Pass2Host, op: StatsOp) -> Option<FIRSTPASS_STATS> {
+        match host.stats_op(op) {
+            StatsOpOut::Stat(s) => s,
+            _ => unreachable!(),
+        }
+    }
+
+    #[inline]
+    fn ext_i32(host: &mut impl Pass2Host, call: ExtCall<'_>) -> i32 {
+        match host.call_ext(call) {
+            ExtCallOut::I32(v) => v,
+            _ => unreachable!(),
+        }
+    }
+
+    #[inline]
+    fn detect_flash_safe(host: &mut impl Pass2Host, offset: i32) -> bool {
+        if let Some(next_frame) = stats_read_offset(host, offset) {
+            next_frame.pcnt_second_ref > next_frame.pcnt_inter && next_frame.pcnt_second_ref >= 0.5
+        } else {
+            false
+        }
+    }
+
+    fn detect_transition_to_still_safe(
+        host: &mut impl Pass2Host,
+        next_stats_index: i32,
+        min_gf_interval: i32,
+        frame_interval: i32,
+        still_interval: i32,
+        loop_decay_rate: f64,
+        last_decay_rate: f64,
+    ) -> bool {
+        if frame_interval > min_gf_interval && loop_decay_rate >= 0.999 && last_decay_rate < 0.9 {
+            let stats_left = stats_i32(host, StatsOp::FpFutureCount(next_stats_index));
+            if stats_left >= still_interval {
+                let mut j = 0;
+                while j < still_interval {
+                    if let Some(stats) = stats_stat(host, StatsOp::FpPeek(next_stats_index + j)) {
+                        if stats.pcnt_inter - stats.pcnt_motion < 0.999 {
+                            break;
+                        }
+                    } else {
+                        break;
+                    }
+                    j += 1;
+                }
+                return j == still_interval;
+            }
+        }
+        false
+    }
+
+    fn get_twopass_worst_quality_safe(
+        host: &mut impl Pass2Host,
+        av_frame_err: f64,
+        mut inactive_zone: f64,
+        av_target_bandwidth: i32,
+    ) -> i32 {
+        let cfg = host.read_cfg();
+        inactive_zone = fclamp(inactive_zone, 0.0, 0.9999);
+        let (use_smaller_enumerator, best_quality, worst_quality, bpm_factor, baseline_gf_interval) =
+            host.with_state(|rc, p_rc, _gf, tp| {
+                let use_smaller = p_rc.total_actual_bits == 0;
+                if av_target_bandwidth <= 0 {
+                    return (
+                        use_smaller,
+                        rc.best_quality,
+                        rc.worst_quality,
+                        tp.bpm_factor,
+                        0,
+                    );
+                }
+                let rate_err_tol = cfg.rc_cfg.under_shoot_pct.min(cfg.rc_cfg.over_shoot_pct);
+                update_bpm_factor(
+                    &mut tp.bpm_factor,
+                    rate_err_tol,
+                    p_rc.rate_error_estimate,
+                    tp.bits_left,
+                    p_rc.total_actual_bits,
+                    p_rc.vbr_bits_off_target,
+                    p_rc.bits_off_target,
+                    tp.rolling_arf_group_actual_bits,
+                    tp.rolling_arf_group_target_bits,
+                    cfg.lap_enabled != 0,
+                );
+                (
+                    use_smaller,
+                    rc.best_quality,
+                    rc.worst_quality,
+                    tp.bpm_factor,
+                    p_rc.baseline_gf_interval - 1,
+                )
+            });
+        if av_target_bandwidth <= 0 {
+            return worst_quality;
+        }
+        let active_mbs = (cfg.num_mbs - (cfg.num_mbs as f64 * inactive_zone) as i32).max(1);
+        let av_err_per_mb = av_frame_err / (1.0 - inactive_zone);
+        let target_norm_bits_per_mb =
+            ((av_target_bandwidth as u64) << BPER_MB_NORMBITS).wrapping_div(active_mbs as u64);
+        let rate_err_tol = cfg.rc_cfg.under_shoot_pct.min(cfg.rc_cfg.over_shoot_pct);
+        let cur_arf_stats = stats_stat(host, StatsOp::FpPeek(baseline_gf_interval));
+        let lower_qindex_on_static_frame = cur_arf_stats
+            .map(|s| s.coded_error < 2.0 * av_err_per_mb)
+            .unwrap_or(false);
+        let bit_depth = cfg.bit_depth;
+        let mut q = find_qindex_by_rate_with_correction(
+            target_norm_bits_per_mb,
+            av_err_per_mb,
+            lower_qindex_on_static_frame,
+            bpm_factor,
+            rate_err_tol,
+            best_quality,
+            worst_quality,
+            use_smaller_enumerator,
+            inactive_zone,
+            |mid| av1_convert_qindex_to_q(mid, bit_depth),
+        );
+        if cfg.rc_cfg.mode == AOM_CQ {
+            q = q.max(cfg.rc_cfg.cq_level);
+        }
+        q
+    }
+
+    fn adjust_boost_bits_for_target_level_safe(
+        host: &mut impl Pass2Host,
+        bits_assigned: i32,
+        group_bits: i64,
+        frame_type: i32,
+    ) -> i32 {
+        let cfg = host.read_cfg();
+        let lvl = host.read_level_ctx();
+        host.with_state(|rc, p_rc, _gf, _tp| {
+            adjust_boost_bits_for_target_level_core(
+                lvl.operating_points_cnt_minus_1,
+                &lvl.operating_point_idc,
+                &lvl.target_seq_level_idx,
+                lvl.tier0,
+                lvl.profile,
+                lvl.temporal_layer_id,
+                lvl.spatial_layer_id,
+                cfg.framerate,
+                rc.frames_to_key,
+                p_rc.baseline_gf_interval,
+                &mut p_rc.kf_boost,
+                &mut p_rc.gfu_boost,
+                bits_assigned,
+                group_bits,
+                frame_type,
+            )
+        })
+    }
+
+    pub(super) fn gop_bit_allocation_safe(
+        lvl: &LevelCtx,
+        framerate: f64,
+        rc: &RATE_CONTROL,
+        p_rc: &mut PRIMARY_RATE_CONTROL,
+        gf_group: &mut GF_GROUP,
+        is_key_frame: bool,
+        use_arf: bool,
+        gf_group_bits: i64,
+    ) {
+        let mut gf_arf_bits = calculate_boost_bits(
+            p_rc.baseline_gf_interval - i32::from(rc.frames_since_key == 0),
+            p_rc.gfu_boost,
+            gf_group_bits,
+        );
+        gf_arf_bits = adjust_boost_bits_for_target_level_core(
+            lvl.operating_points_cnt_minus_1,
+            &lvl.operating_point_idc,
+            &lvl.target_seq_level_idx,
+            lvl.tier0,
+            lvl.profile,
+            lvl.temporal_layer_id,
+            lvl.spatial_layer_id,
+            framerate,
+            rc.frames_to_key,
+            p_rc.baseline_gf_interval,
+            &mut p_rc.kf_boost,
+            &mut p_rc.gfu_boost,
+            gf_arf_bits,
+            gf_group_bits,
+            1,
+        );
+        allocate_gf_group_bits(
+            gf_group,
+            p_rc.baseline_gf_interval,
+            rc.frames_since_key,
+            gf_group_bits,
+            gf_arf_bits,
+            is_key_frame,
+            use_arf,
+        );
+    }
+
+    fn detect_gf_cut_safe(
+        host: &mut impl Pass2Host,
+        frame_index: i32,
+        cur_start: i32,
+        flash_detected: bool,
+        active_max_gf_interval: i32,
+        active_min_gf_interval: i32,
+        gf_stats: &GF_GROUP_STATS,
+    ) -> bool {
+        let cfg = host.read_cfg();
+        let (min_gf_interval, frames_to_key, kf_zeromotion_pct) =
+            host.with_state(|rc, _p_rc, _gf, tp| {
+                (rc.min_gf_interval, rc.frames_to_key, tp.kf_zeromotion_pct)
+            });
+        let mv_ratio_accumulator_thresh = (cfg.height + cfg.width) as f64 / 4.0;
+        if !flash_detected {
+            let index = match host.stats_op(StatsOp::StatsInOffsetFromStart) {
+                StatsOpOut::Isize(v) => v as i32,
+                _ => unreachable!(),
+            };
+            if detect_transition_to_still_safe(
+                host,
+                index,
+                min_gf_interval,
+                frame_index - cur_start,
+                5,
+                gf_stats.loop_decay_rate,
+                gf_stats.last_loop_decay_rate,
+            ) {
+                return true;
+            }
+        }
+        if frame_index - cur_start >= active_min_gf_interval
+            && frames_to_key - frame_index >= min_gf_interval
+            && ((frame_index - cur_start) & 0x1) != 0
+            && !flash_detected
+            && (gf_stats.mv_ratio_accumulator > mv_ratio_accumulator_thresh
+                || gf_stats.abs_mv_in_out_accumulator > ARF_ABS_ZOOM_THRESH)
+        {
+            return true;
+        }
+        if frame_index - cur_start >= active_max_gf_interval + 1
+            && (cfg.mode != REALTIME
+                || !is_almost_static(
+                    gf_stats.zero_motion_accumulator,
+                    kf_zeromotion_pct,
+                    cfg.lap_enabled != 0,
+                ))
+        {
+            return true;
+        }
+        false
+    }
+
+    fn is_shorter_gf_interval_better_safe(
+        host: &mut impl Pass2Host,
+        frame_params: &EncodeFrameParams,
+    ) -> bool {
+        let cfg = host.read_cfg();
+        let gop_length_decision_method = cfg.gop_length_decision_method;
+        let mut shorten_gf_interval = false;
+        host.call_ext(ExtCall::TplPreloadRcEstimate(frame_params));
+        if gop_length_decision_method == 2 {
+            let (gfu_boost, num_used) = host.with_state(|_rc, p_rc, _gf, _tp| {
+                (p_rc.gfu_boost, p_rc.num_stats_used_for_gfu_boost)
+            });
+            shorten_gf_interval = (gfu_boost as f64) < (num_used * GF_MIN_BOOST) as f64 * 1.4
+                && ext_i32(
+                    host,
+                    ExtCall::TplSetupStats {
+                        gop_eval: 3,
+                        frame_params,
+                    },
+                ) == 0;
+        } else {
+            let mut do_complete_tpl = true;
+            let is_temporal_filter_enabled = host.with_state(|rc, _p_rc, gf_group, _tp| {
+                rc.frames_since_key > 0 && gf_group.arf_index > -1
+            });
+            if gop_length_decision_method == 1 {
+                let gop_length_eval = ext_i32(
+                    host,
+                    ExtCall::TplSetupStats {
+                        gop_eval: 2,
+                        frame_params,
+                    },
+                );
+                if gop_length_eval != 2 {
+                    do_complete_tpl = false;
+                    shorten_gf_interval = gop_length_eval == 0;
+                }
+            }
+            if do_complete_tpl {
+                shorten_gf_interval = ext_i32(
+                    host,
+                    ExtCall::TplSetupStats {
+                        gop_eval: 1,
+                        frame_params,
+                    },
+                ) == 0;
+                if is_temporal_filter_enabled && !shorten_gf_interval {
+                    host.with_state(|_rc, _p_rc, _gf, tp| {
+                        tp.skip_tpl_setup_stats = 1;
+                    });
+                }
+            }
+        }
+        shorten_gf_interval
+    }
+
+    fn calculate_gf_length_safe(
+        host: &mut impl Pass2Host,
+        max_gop_length: i32,
+        mut max_intervals: i32,
+    ) {
+        let cfg = host.read_cfg();
+        let start_mark = stats_save_pos(host);
+        let f_w = cfg.width;
+        let f_h = cfg.height;
+
+        if cfg.has_no_stats_stage {
+            host.with_state(|rc, p_rc, _gf, _tp| {
+                let interval = rc.max_gf_interval.min(max_gop_length);
+                for slot in &mut p_rc.gf_intervals[..MAX_NUM_GF_INTERVALS as usize] {
+                    *slot = interval;
+                }
+                p_rc.cur_gf_index = 0;
+                rc.intervals_till_gf_calculate_due = MAX_NUM_GF_INTERVALS;
+            });
+            return;
+        }
+
+        let (
+            active_min_gf_interval,
+            active_max_gf_interval,
+            frames_since_key,
+            frames_to_key,
+            static_scene_max_gf_interval,
+            arf_gf_boost_lst,
+            regions_offset,
+            num_regions,
+            regions_copy,
+        ) = host.with_state(|rc, p_rc, _gf, tp| {
+            (
+                rc.min_gf_interval,
+                rc.max_gf_interval.min(max_gop_length),
+                rc.frames_since_key,
+                rc.frames_to_key,
+                rc.static_scene_max_gf_interval,
+                tp.arf_gf_boost_lst,
+                p_rc.regions_offset,
+                p_rc.num_regions,
+                p_rc.regions,
+            )
+        });
+        let regions_slice = if num_regions > 0 {
+            &regions_copy[..num_regions as usize]
+        } else {
+            &[]
+        };
+        let stats_neg_offset = -(i32::from(frames_since_key == 0) as isize);
+        let min_shrink_int = active_min_gf_interval.max(6);
+        let mut i = i32::from(frames_since_key == 0);
+        if cfg.lap_enabled != 0 {
+            max_intervals = 1;
+        }
+        let mut count_cuts = 1i32;
+        let mut cur_start = -1 + i32::from(arf_gf_boost_lst == 0);
+        let mut cut_pos = [0i32; 16];
+        cut_pos[0] = -1;
+        let mut gf_stats = init_gf_stats();
+
+        while count_cuts < max_intervals + 1 {
+            let cut_here: i32 = if i >= frames_to_key {
+                2
+            } else if i - cur_start >= static_scene_max_gf_interval {
+                1
+            } else if let Some(next_frame) = stats_input(host, false) {
+                let flash_detected = detect_flash_safe(host, 0);
+                accumulate_next_frame_stats(
+                    &next_frame,
+                    flash_detected,
+                    frames_since_key,
+                    i,
+                    &mut gf_stats,
+                    f_w,
+                    f_h,
+                );
+                i32::from(detect_gf_cut_safe(
+                    host,
+                    i,
+                    cur_start,
+                    flash_detected,
+                    active_max_gf_interval,
+                    active_min_gf_interval,
+                    &gf_stats,
+                ))
+            } else {
+                2
+            };
+
+            if cut_here != 0 {
+                let ori_last = i - 1;
+                let offset = frames_since_key - regions_offset;
+                let cur_last = host.with_stats_slice(
+                    StatsSliceOrigin::AllWithMarkOffset {
+                        mark: start_mark,
+                        offset: stats_neg_offset,
+                    },
+                    |all_stats, stats_base_idx| {
+                        refine_gf_cut_with_regions(
+                            regions_slice,
+                            all_stats,
+                            stats_base_idx,
+                            offset,
+                            cur_start,
+                            ori_last,
+                            active_min_gf_interval,
+                            active_max_gf_interval,
+                            min_shrink_int,
+                        )
+                    },
+                );
+                cut_pos[count_cuts as usize] = cur_last;
+                count_cuts += 1;
+                host.stats_op(StatsOp::SetPosFromMarkOffset {
+                    mark: start_mark,
+                    offset: cur_last as isize,
+                });
+                cur_start = cur_last;
+                let cur_region_idx = find_regions_index(regions_slice, cur_start + 1 + offset);
+                if cur_region_idx >= 0
+                    && regions_slice[cur_region_idx as usize].type_0 == SCENECUT_REGION
+                {
+                    cur_start += 1;
+                }
+                i = cur_last;
+                if cut_here > 1 && cur_last == ori_last {
+                    break;
+                }
+                gf_stats = init_gf_stats();
+            }
+            i += 1;
+        }
+
+        host.with_state(|rc, p_rc, _gf, _tp| {
+            rc.intervals_till_gf_calculate_due = count_cuts - 1;
+            for n in 1..count_cuts as usize {
+                p_rc.gf_intervals[n - 1] = cut_pos[n] - cut_pos[n - 1];
+            }
+            p_rc.cur_gf_index = 0;
+        });
+        host.stats_op(StatsOp::ResetPos(start_mark));
+    }
+
+    fn correct_frames_to_key_safe(host: &mut impl Pass2Host) {
+        let cfg = host.read_cfg();
+        let lookahead_size = ext_i32(host, ExtCall::LookaheadDepth);
+        let pop_sz = ext_i32(host, ExtCall::LookaheadPopSz);
+        if lookahead_size < pop_sz {
+            c_assert!(
+                !(cfg.pass != AOM_RC_ONE_PASS && cfg.frames_left > 0)
+                    || lookahead_size == cfg.frames_left,
+                c"IMPLIES(cpi->oxcf.pass != AOM_RC_ONE_PASS && cpi->ppi->frames_left > 0, lookahead_size == cpi->ppi->frames_left)",
+                c"upstream/aom/av1/encoder/pass2_strategy.c",
+                2242,
+                c"correct_frames_to_key"
+            );
+            host.with_state(|rc, _p_rc, _gf, _tp| {
+                rc.frames_to_key = rc.frames_to_key.min(lookahead_size);
+            });
+        } else if cfg.frames_left > 0 {
+            host.with_state(|rc, _p_rc, _gf, _tp| {
+                rc.frames_to_key = rc.frames_to_key.min(cfg.frames_left);
+            });
+        }
+    }
+
+    fn define_gf_group_pass0_safe(host: &mut impl Pass2Host, is_final_pass: i32) {
+        let cfg = host.read_cfg();
+        host.with_state(|rc, p_rc, _gf, _tp| {
+            p_rc.baseline_gf_interval = p_rc.gf_intervals[p_rc.cur_gf_index as usize];
+            rc.intervals_till_gf_calculate_due -= 1;
+            p_rc.cur_gf_index += 1;
+        });
+        correct_frames_to_key_safe(host);
+        host.with_state(|rc, p_rc, gf_group, _tp| {
+            if p_rc.baseline_gf_interval > rc.frames_to_key {
+                p_rc.baseline_gf_interval = rc.frames_to_key;
+            }
+            p_rc.gfu_boost = DEFAULT_GF_BOOST;
+            p_rc.constrained_gf_group = i32::from(p_rc.baseline_gf_interval >= rc.frames_to_key);
+            gf_group.max_layer_depth_allowed =
+                if cfg.gf_cfg.gf_max_pyr_height == 0 || cfg.gf_cfg.gf_min_pyr_height == 0 {
+                    1
+                } else {
+                    cfg.gf_cfg.gf_max_pyr_height
+                };
+            let thresh_sad = (8 * 64 * 64) as u64;
+            if p_rc.baseline_gf_interval > cfg.gf_cfg.lag_in_frames
+                || is_altref_enabled(cfg.gf_cfg.lag_in_frames, cfg.gf_cfg.enable_auto_arf) == 0
+                || p_rc.baseline_gf_interval < rc.min_gf_interval
+                || rc.frame_source_sad_lag[0] > thresh_sad
+            {
+                gf_group.max_layer_depth_allowed = 0;
+            }
+        });
+        host.call_ext(ExtCall::GopSetupStructure { is_final_pass });
+        let (gf_size, update_types) =
+            host.with_state(|_rc, _p_rc, gf_group, _tp| (gf_group.size, gf_group.update_type));
+        let is_cbr = cfg.rc_cfg.mode == AOM_CBR;
+        for cur_index in 0..gf_size as usize {
+            let cur_update_type = update_types[cur_index];
+            let target = ext_i32(
+                host,
+                ExtCall::CalcTargetOnePass {
+                    is_cbr,
+                    update_type: cur_update_type,
+                },
+            );
+            host.with_state(|_rc, _p_rc, gf_group, _tp| {
+                gf_group.bit_allocation[cur_index] = target;
+            });
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn accumulate_gop_stats_safe(
+        host: &mut impl Pass2Host,
+        is_intra_only: i32,
+        f_w: i32,
+        f_h: i32,
+        next_frame: &mut FIRSTPASS_STATS,
+        start_mark: usize,
+        gf_stats: &mut GF_GROUP_STATS,
+        idx: &mut i32,
+    ) {
+        let cfg = host.read_cfg();
+        let total_stats = stats_stat(host, StatsOp::TotalStats);
+        let (gop_len, frames_since_key, mod_err_min, mod_err_max) =
+            host.with_state(|rc, p_rc, _gf, tp| {
+                (
+                    p_rc.gf_intervals[p_rc.cur_gf_index as usize],
+                    rc.frames_since_key,
+                    tp.modified_error_min,
+                    tp.modified_error_max,
+                )
+            });
+        *gf_stats = init_gf_stats();
+        *next_frame = ZERO_FP_STATS;
+
+        let mut i = is_intra_only;
+        while i < gop_len {
+            let Some(stat) = stats_input(host, false) else {
+                break;
+            };
+            *next_frame = stat;
+            let mod_frame_err = calculate_modified_err_new(
+                cfg.frame_info.mb_rows,
+                total_stats.as_ref(),
+                next_frame,
+                cfg.rc_cfg.vbrbias,
+                mod_err_min,
+                mod_err_max,
+            );
+            accumulate_this_frame_stats(next_frame, mod_frame_err, gf_stats);
+            i += 1;
+        }
+        host.stats_op(StatsOp::ResetPos(start_mark));
+        i = is_intra_only;
+        if let Some(stat) = stats_input(host, false) {
+            *next_frame = stat;
+        }
+        while i < gop_len {
+            let Some(stat) = stats_input(host, false) else {
+                break;
+            };
+            *next_frame = stat;
+            let flash_detected = detect_flash_safe(host, 0);
+            accumulate_next_frame_stats(
+                next_frame,
+                flash_detected,
+                frames_since_key,
+                i,
+                gf_stats,
+                f_w,
+                f_h,
+            );
+            i += 1;
+        }
+        average_gf_stats(gop_len, gf_stats);
+        *idx = gop_len;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn calc_arf_boost_from_host(
+        host: &mut impl Pass2Host,
+        frame_info: &FRAME_INFO,
+        offset: i32,
+        f_frames: i32,
+        b_frames: i32,
+        project_gfu_boost: bool,
+        scale_max_boost: bool,
+    ) -> i32 {
+        let (avg_q_inter, baseline_gf_interval) = host.with_state(|_rc, p_rc, _gf, _tp| {
+            p_rc.num_stats_used_for_gfu_boost = 0;
+            (
+                p_rc.avg_frame_qindex[INTER_FRAME as usize],
+                p_rc.baseline_gf_interval,
+            )
+        });
+        let lq = av1_convert_qindex_to_q(avg_q_inter, frame_info.bit_depth);
+        let (arf_boost, used, required) =
+            host.with_stats_slice(StatsSliceOrigin::All, |stats, cur_idx| {
+                calc_arf_boost_core(
+                    stats,
+                    cur_idx,
+                    lq,
+                    frame_info.frame_width,
+                    frame_info.frame_height,
+                    frame_info.mb_rows,
+                    baseline_gf_interval,
+                    offset,
+                    f_frames,
+                    b_frames,
+                    project_gfu_boost,
+                    scale_max_boost,
+                    |min_f, max_f, frames| {
+                        av1_get_gfu_boost_projection_factor(min_f, max_f, frames)
+                    },
+                )
+            });
+        host.with_state(|_rc, p_rc, _gf, _tp| {
+            p_rc.num_stats_used_for_gfu_boost = used;
+            if project_gfu_boost {
+                p_rc.num_stats_required_for_gfu_boost = required;
+            }
+        });
+        arf_boost
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn set_gop_bits_boost_safe(
+        host: &mut impl Pass2Host,
+        i: i32,
+        is_intra_only: i32,
+        is_final_pass: i32,
+        use_alt_ref: i32,
+        alt_offset: i32,
+        start_mark: usize,
+        gf_stats: &mut GF_GROUP_STATS,
+    ) {
+        let cfg = host.read_cfg();
+        let (frames_since_key, frames_to_key, gf_intervals) =
+            host.with_state(|rc, p_rc, _gf, _tp| {
+                (rc.frames_since_key, rc.frames_to_key, p_rc.gf_intervals)
+            });
+
+        if cfg.mode != REALTIME {
+            let backup_mark = stats_save_pos(host);
+            let mut gfu_boost_sum = 0;
+            let mut gfu_count = 0;
+            let mut accumulate_i = 0;
+            if frames_since_key == 0 {
+                for &new_i in &gf_intervals[..MAX_NUM_GF_INTERVALS as usize] {
+                    let k = gfu_count;
+                    if new_i == 0 {
+                        break;
+                    }
+                    let ext_len_new = new_i - if k == 0 { is_intra_only } else { 0 };
+                    if use_alt_ref != 0 {
+                        if accumulate_i >= frames_to_key {
+                            break;
+                        }
+                        let rem = frames_to_key - accumulate_i - new_i;
+                        let forward_frames = rem.clamp(0, ext_len_new.max(0));
+                        if k != 0 {
+                            host.stats_op(StatsOp::AdvanceClamped(new_i));
+                        }
+                        let gfu_boost_tmp = calc_arf_boost_from_host(
+                            host,
+                            &cfg.frame_info,
+                            alt_offset,
+                            forward_frames,
+                            ext_len_new,
+                            cfg.lap_enabled != 0,
+                            false,
+                        );
+                        gfu_boost_sum += gfu_boost_tmp;
+                    }
+                    gfu_count += 1;
+                    accumulate_i += new_i;
+                }
+                c_assert!(
+                    gfu_count > 0,
+                    c"gfu_count > 0",
+                    c"upstream/aom/av1/encoder/pass2_strategy.c",
+                    2534,
+                    c"set_gop_bits_boost"
+                );
+                host.with_state(|_rc, p_rc, _gf, _tp| {
+                    p_rc.gfu_boost_average = gfu_boost_sum / gfu_count;
+                });
+            }
+            host.stats_op(StatsOp::ResetPos(backup_mark));
+        }
+
+        let ext_len = i - is_intra_only;
+        let scale_max_boost = cfg.mode != REALTIME;
+        if use_alt_ref != 0 {
+            let rem = frames_to_key - i;
+            let forward_frames = if rem >= ext_len {
+                ext_len
+            } else if rem > 0 {
+                rem
+            } else {
+                0
+            };
+            let boost = calc_arf_boost_from_host(
+                host,
+                &cfg.frame_info,
+                alt_offset,
+                forward_frames,
+                ext_len,
+                cfg.lap_enabled != 0,
+                scale_max_boost,
+            );
+            host.with_state(|_rc, p_rc, _gf, _tp| {
+                p_rc.gfu_boost = boost;
+            });
+        } else {
+            host.stats_op(StatsOp::ResetPos(start_mark));
+            let boost = calc_arf_boost_from_host(
+                host,
+                &cfg.frame_info,
+                alt_offset,
+                ext_len,
+                0,
+                cfg.lap_enabled != 0,
+                scale_max_boost,
+            );
+            host.with_state(|_rc, p_rc, _gf, _tp| {
+                p_rc.gfu_boost = boost.min(5400);
+            });
+        }
+
+        host.with_state(|rc, p_rc, _gf, _tp| {
+            p_rc.arf_boost_factor = 1.0;
+            if use_alt_ref != 0
+                && !cfg.is_lossless
+                && (rc.frames_to_key - ext_len == REDUCE_GF_LENGTH_BY
+                    || rc.frames_to_key - ext_len == 0)
+            {
+                p_rc.arf_boost_factor = LAST_ALR_BOOST_FACTOR;
+            }
+        });
+
+        host.stats_op(StatsOp::ResetPos(start_mark));
+        let (baseline_gf_interval, gf_group_bits) = host.with_state(|rc, p_rc, _gf, tp| {
+            if cfg.lap_enabled != 0 {
+                gf_stats.gf_group_err = p_rc.baseline_gf_interval as f64;
+            }
+            let max_bits = frame_max_bits(
+                rc.avg_frame_bandwidth,
+                rc.max_frame_bandwidth,
+                cfg.rc_cfg.vbrmax_section,
+            );
+            p_rc.gf_group_bits = calculate_total_gf_group_bits(
+                max_bits,
+                p_rc.baseline_gf_interval,
+                tp.kf_group_bits,
+                tp.kf_group_error_left,
+                gf_stats.gf_group_err,
+            );
+            (p_rc.baseline_gf_interval, p_rc.gf_group_bits)
+        });
+
+        if cfg.rc_cfg.mode != AOM_Q && baseline_gf_interval > 1 && is_final_pass != 0 {
+            let vbr_group_bits_per_frame = (gf_group_bits / baseline_gf_interval as i64) as i32;
+            let group_av_err = gf_stats.gf_group_raw_error / baseline_gf_interval as f64;
+            let group_av_skip_pct = gf_stats.gf_group_skip_pct / baseline_gf_interval as f64;
+            let group_av_inactive_zone = gf_stats.gf_group_inactive_zone_rows * 2.0
+                / (baseline_gf_interval as f64 * cfg.mb_rows as f64);
+            let tmp_q = get_twopass_worst_quality_safe(
+                host,
+                group_av_err,
+                group_av_skip_pct + group_av_inactive_zone,
+                vbr_group_bits_per_frame,
+            );
+            host.with_state(|rc, _p_rc, _gf, _tp| {
+                rc.active_worst_quality = tmp_q.max(rc.active_worst_quality >> 1);
+            });
+        }
+
+        if is_final_pass != 0 {
+            host.with_state(|_rc, _p_rc, _gf, tp| {
+                tp.kf_group_error_left -= gf_stats.gf_group_err;
+            });
+        }
+        host.stats_op(StatsOp::ResetPos(start_mark));
+        if frames_since_key != 0 {
+            let ratio = host.with_stats_slice(
+                StatsSliceOrigin::FromMark(start_mark),
+                |section_slice, _| {
+                    calculate_section_intra_ratio(section_slice, baseline_gf_interval) as u32
+                },
+            );
+            host.with_state(|_rc, _p_rc, _gf, tp| {
+                tp.section_intra_rating = ratio;
+            });
+        }
+        let lvl = host.read_level_ctx();
+        host.with_state(|rc, p_rc, gf_group, tp| {
+            gop_bit_allocation_safe(
+                &lvl,
+                cfg.framerate,
+                rc,
+                p_rc,
+                gf_group,
+                rc.frames_since_key == 0,
+                use_alt_ref != 0,
+                p_rc.gf_group_bits,
+            );
+            if is_final_pass != 0 {
+                tp.arf_gf_boost_lst = use_alt_ref;
+                tp.rolling_arf_group_target_bits = 1;
+                tp.rolling_arf_group_actual_bits = 1;
+            }
+        });
+    }
+
+    fn define_gf_group_safe(
+        host: &mut impl Pass2Host,
+        frame_params: &mut EncodeFrameParams,
+        is_final_pass: i32,
+    ) {
+        let cfg = host.read_cfg();
+        let start_mark = stats_save_pos(host);
+        let f_w = cfg.width;
+        let f_h = cfg.height;
+        let is_intra_only = host.with_state(|rc, _p_rc, _gf, tp| {
+            tp.internal_altref_allowed = i32::from(cfg.gf_cfg.gf_max_pyr_height > 1);
+            let intra = i32::from(rc.frames_since_key == 0);
+            if intra == 0 {
+                tp.gf_frame_index = 0;
+            }
+            intra
+        });
+        if is_intra_only == 0 {
+            host.call_ext(ExtCall::ZeroGfGroup);
+        }
+        if cfg.has_no_stats_stage {
+            define_gf_group_pass0_safe(host, is_final_pass);
+            return;
+        }
+        if cfg.lap_enabled != 0 {
+            correct_frames_to_key_safe(host);
+        }
+
+        let mut next_frame = ZERO_FP_STATS;
+        let mut gf_stats = init_gf_stats();
+        let mut i = 0;
+        accumulate_gop_stats_safe(
+            host,
+            is_intra_only,
+            f_w,
+            f_h,
+            &mut next_frame,
+            start_mark,
+            &mut gf_stats,
+            &mut i,
+        );
+
+        let can_disable_arf = cfg.gf_cfg.gf_min_pyr_height == 0;
+        let can_disable_internal_arfs = cfg.gf_cfg.gf_min_pyr_height <= 1;
+        let (use_alt_ref, allow_gf_length_reduction, active_min_gf_interval, frames_to_key) = host
+            .with_state(|rc, p_rc, gf_group, tp| {
+                if can_disable_internal_arfs
+                    && gf_stats.zero_motion_accumulator > MIN_ZERO_MOTION
+                    && gf_stats.avg_sr_coded_error < MAX_SR_CODED_ERROR as f64
+                    && gf_stats.avg_raw_err_stdev < MAX_RAW_ERR_VAR as f64
+                {
+                    tp.internal_altref_allowed = 0;
+                }
+                let use_arf = if can_disable_arf {
+                    i32::from(
+                        p_rc.use_arf_in_this_kf_group != 0
+                            && i < cfg.gf_cfg.lag_in_frames
+                            && i >= MIN_GF_INTERVAL
+                            && (cfg.mode != REALTIME
+                                || !is_almost_static(
+                                    gf_stats.zero_motion_accumulator,
+                                    tp.kf_zeromotion_pct,
+                                    cfg.lap_enabled != 0,
+                                )),
+                    )
+                } else {
+                    i32::from(
+                        p_rc.use_arf_in_this_kf_group != 0 && i < cfg.gf_cfg.lag_in_frames && i > 2,
+                    )
+                };
+                gf_group.max_layer_depth_allowed = if use_arf != 0 {
+                    cfg.gf_cfg.gf_max_pyr_height
+                } else {
+                    0
+                };
+                let allow_red = ((cfg.rc_cfg.mode == AOM_Q && cfg.rc_cfg.cq_level <= 128)
+                    || tp.internal_altref_allowed == 0)
+                    && !cfg.is_lossless;
+                (use_arf, allow_red, rc.min_gf_interval, rc.frames_to_key)
+            });
+
+        let mut alt_offset = 0;
+        if allow_gf_length_reduction && use_alt_ref != 0 {
+            let next_gf_len = frames_to_key - i;
+            let single_overlay_left = next_gf_len == 0 && i > REDUCE_GF_LENGTH_THRESH;
+            let unbalanced_gf = i > REDUCE_GF_LENGTH_TO_KEY_THRESH
+                && (next_gf_len + 1) < REDUCE_GF_LENGTH_TO_KEY_THRESH
+                && next_gf_len + 1 >= active_min_gf_interval;
+            if single_overlay_left || unbalanced_gf {
+                let roll_back = REDUCE_GF_LENGTH_BY;
+                if i - roll_back >= active_min_gf_interval + 1 {
+                    alt_offset = -roll_back;
+                    i -= roll_back;
+                    host.with_state(|rc, p_rc, _gf, _tp| {
+                        if is_final_pass != 0 {
+                            rc.intervals_till_gf_calculate_due = 0;
+                        }
+                        p_rc.gf_intervals[p_rc.cur_gf_index as usize] -= roll_back;
+                    });
+                    host.stats_op(StatsOp::ResetPos(start_mark));
+                    accumulate_gop_stats_safe(
+                        host,
+                        is_intra_only,
+                        f_w,
+                        f_h,
+                        &mut next_frame,
+                        start_mark,
+                        &mut gf_stats,
+                        &mut i,
+                    );
+                }
+            }
+        }
+
+        host.with_state(|rc, p_rc, _gf, _tp| {
+            if is_final_pass != 0 {
+                rc.intervals_till_gf_calculate_due -= 1;
+                p_rc.cur_gf_index += 1;
+            }
+            p_rc.constrained_gf_group = i32::from(i >= rc.frames_to_key);
+            p_rc.baseline_gf_interval = i;
+            rc.frames_till_gf_update_due = i;
+        });
+
+        host.call_ext(ExtCall::GopSetupStructure { is_final_pass });
+        set_gop_bits_boost_safe(
+            host,
+            i,
+            is_intra_only,
+            is_final_pass,
+            use_alt_ref,
+            alt_offset,
+            start_mark,
+            &mut gf_stats,
+        );
+        host.with_state(|rc, _p_rc, gf_group, tp| {
+            frame_params.frame_type = if rc.frames_since_key == 0 {
+                KEY_FRAME as FRAME_TYPE
+            } else {
+                INTER_FRAME as FRAME_TYPE
+            };
+            let ut = u32::from(gf_group.update_type[tp.gf_frame_index as usize]);
+            frame_params.show_frame = i32::from(!(ut == ARF_UPDATE || ut == INTNL_ARF_UPDATE));
+        });
+    }
+
+    fn test_candidate_kf_safe(
+        host: &mut impl Pass2Host,
+        this_stats_index: i32,
+        frame_count_so_far: i32,
+        rc_mode: aom_rc_mode,
+        scenecut_mode: i32,
+        num_mbs: i32,
+    ) -> i32 {
+        let Some(last_stats) = stats_stat(host, StatsOp::FpPeek(this_stats_index - 1)) else {
+            return 0;
+        };
+        let Some(this_stats) = stats_stat(host, StatsOp::FpPeek(this_stats_index)) else {
+            return 0;
+        };
+        let Some(next_stats) = stats_stat(host, StatsOp::FpPeek(this_stats_index + 1)) else {
+            return 0;
+        };
+        let stats_after = stats_i32(host, StatsOp::FpFutureCount(this_stats_index)) - 1;
+        test_candidate_kf_core(
+            &last_stats,
+            &this_stats,
+            &next_stats,
+            stats_after,
+            frame_count_so_far,
+            rc_mode,
+            scenecut_mode,
+            num_mbs,
+            |offset| stats_stat(host, StatsOp::FpPeek(this_stats_index + offset)),
+        )
+    }
+
+    fn define_kf_interval_safe(
+        host: &mut impl Pass2Host,
+        mut num_frames_to_detect_scenecut: i32,
+        search_start_idx: i32,
+    ) -> i32 {
+        let cfg = host.read_cfg();
+        let (rc_frames_since_key, rc_frames_to_key, min_gf_interval, enable_scenecut_detection) =
+            host.with_state(|rc, p_rc, _gf, _tp| {
+                (
+                    rc.frames_since_key,
+                    rc.frames_to_key,
+                    rc.min_gf_interval,
+                    p_rc.enable_scenecut_detection,
+                )
+            });
+        let mut recent_loop_decay = [1.0f64; 8];
+        let mut frames_to_key = search_start_idx;
+        let mut frames_since_key = rc_frames_since_key + 1;
+        let mut scenecut_detected = false;
+
+        let num_frames_to_next_key = ext_i32(host, ExtCall::DetectAppForcedKey);
+        if num_frames_to_detect_scenecut == 0 {
+            return if num_frames_to_next_key != -1 {
+                num_frames_to_next_key
+            } else {
+                rc_frames_to_key
+            };
+        }
+        if num_frames_to_next_key != -1 {
+            num_frames_to_detect_scenecut =
+                num_frames_to_detect_scenecut.min(num_frames_to_next_key);
+        }
+
+        let future_stats_count = stats_i32(host, StatsOp::FpFutureCount(0));
+        let mut i = 0i32;
+
+        while frames_to_key < future_stats_count && frames_to_key < num_frames_to_detect_scenecut {
+            if enable_scenecut_detection > 0
+                && cfg.kf_cfg.auto_key
+                && (frames_to_key + 1) < future_stats_count
+            {
+                if frames_since_key >= cfg.kf_cfg.key_freq_min {
+                    scenecut_detected = test_candidate_kf_safe(
+                        host,
+                        frames_to_key,
+                        frames_since_key,
+                        cfg.rc_cfg.mode,
+                        enable_scenecut_detection,
+                        cfg.num_mbs,
+                    ) != 0;
+                    if scenecut_detected {
+                        let mut test_next_gop = false;
+                        for idx in 0..32 {
+                            if let Some(next_stats) =
+                                stats_stat(host, StatsOp::FpPeek(frames_to_key + idx))
+                            {
+                                if cfg
+                                    .frame_number
+                                    .wrapping_add(frames_to_key as u32)
+                                    .wrapping_add(idx as u32)
+                                    > 2
+                                    && next_stats.lt_coded_error * 2.5 < next_stats.coded_error
+                                {
+                                    test_next_gop = true;
+                                }
+                            }
+                        }
+                        if !test_next_gop {
+                            break;
+                        }
+                    }
+                }
+                let next_stats = stats_stat(host, StatsOp::FpPeek(frames_to_key + 1))
+                    .expect("frames_to_key + 1 < future_stats_count");
+                let loop_decay_rate = get_prediction_decay_rate(&next_stats);
+                recent_loop_decay[(i % FRAMES_TO_CHECK_DECAY) as usize] = loop_decay_rate;
+                let mut decay_accumulator = 1.0;
+                for &d in &recent_loop_decay {
+                    decay_accumulator *= d;
+                }
+                if frames_since_key >= cfg.kf_cfg.key_freq_min {
+                    scenecut_detected = detect_transition_to_still_safe(
+                        host,
+                        frames_to_key + 1,
+                        min_gf_interval,
+                        i,
+                        cfg.kf_cfg.key_freq_max - i,
+                        loop_decay_rate,
+                        decay_accumulator,
+                    );
+                    if scenecut_detected {
+                        host.with_state(|_rc, p_rc, _gf, _tp| {
+                            p_rc.use_arf_in_this_kf_group = 0;
+                        });
+                        break;
+                    }
+                }
+                frames_to_key += 1;
+                frames_since_key += 1;
+                if frames_to_key >= 2 * cfg.kf_cfg.key_freq_max {
+                    break;
+                }
+            } else {
+                frames_to_key += 1;
+                frames_since_key += 1;
+            }
+            i += 1;
+        }
+
+        if cfg.lap_enabled != 0 && !scenecut_detected {
+            frames_to_key = num_frames_to_next_key;
+        }
+        frames_to_key
+    }
+
+    fn get_kf_group_avg_error_safe(
+        host: &mut impl Pass2Host,
+        first_frame: &FIRSTPASS_STATS,
+        start_mark: usize,
+        frames_to_key: i32,
+    ) -> f64 {
+        let mut cur_frame = *first_frame;
+        let mut kf_group_avg_error = 0.0;
+        host.stats_op(StatsOp::ResetPos(start_mark));
+        let mut i = 0;
+        while i < frames_to_key {
+            kf_group_avg_error += cur_frame.coded_error;
+            let Some(next) = stats_input(host, false) else {
+                break;
+            };
+            cur_frame = next;
+            i += 1;
+        }
+        let num_frames = (i + 1).min(frames_to_key);
+        kf_group_avg_error / num_frames as f64
+    }
+
+    fn calc_avg_stats_safe(host: &mut impl Pass2Host, avg_frame_stat: &mut FIRSTPASS_STATS) -> i32 {
+        let frames_to_key = host.with_state(|rc, _p_rc, _gf, _tp| rc.frames_to_key);
+        let mut num_frames = 0;
+        while num_frames < frames_to_key - 1 {
+            let Some(cur_frame) = stats_input(host, false) else {
+                break;
+            };
+            host.call_ext(ExtCall::AccumulateStats {
+                avg: avg_frame_stat,
+                cur: &cur_frame,
+            });
+            num_frames += 1;
+        }
+        average_accumulated_stats(avg_frame_stat, num_frames);
+        num_frames
+    }
+
+    fn get_kf_boost_score_safe(
+        host: &mut impl Pass2Host,
+        kf_raw_err: f64,
+        zero_motion_accumulator: &mut f64,
+        sr_accumulator: &mut f64,
+        use_avg_stat: bool,
+    ) -> f64 {
+        let cfg = host.read_cfg();
+        let (frames_to_key, max_gf_interval, avg_q_inter) =
+            host.with_state(|rc, p_rc, _gf, _tp| {
+                (
+                    rc.frames_to_key,
+                    rc.max_gf_interval,
+                    p_rc.avg_frame_qindex[INTER_FRAME as usize],
+                )
+            });
+        let mut frame_stat = ZERO_FP_STATS;
+        let kf_max_boost = if cfg.rc_cfg.mode == AOM_Q {
+            fclamp(
+                frames_to_key as f64 * 2.0,
+                KF_MIN_FRAME_BOOST,
+                KF_MAX_FRAME_BOOST,
+            )
+        } else {
+            KF_MAX_FRAME_BOOST
+        };
+        let num_stat_used = if use_avg_stat {
+            calc_avg_stats_safe(host, &mut frame_stat)
+        } else {
+            0
+        };
+        let lq = av1_convert_qindex_to_q(avg_q_inter, cfg.frame_info.bit_depth);
+        let mut boost_score = 0.0;
+        let mut i = num_stat_used;
+        while i < frames_to_key - 1 {
+            if !use_avg_stat {
+                let Some(next) = stats_input(host, false) else {
+                    break;
+                };
+                frame_stat = next;
+            }
+            if i > 0 {
+                let zmf = get_zero_motion_factor(&frame_stat);
+                if zmf < *zero_motion_accumulator {
+                    *zero_motion_accumulator = zmf;
+                }
+            } else {
+                *zero_motion_accumulator = frame_stat.pcnt_inter - frame_stat.pcnt_motion;
+            }
+            if *sr_accumulator < kf_raw_err * 1.50 && i <= max_gf_interval * 2 {
+                let zm_factor = 0.75 + *zero_motion_accumulator / 2.0;
+                if i < 2 {
+                    *sr_accumulator = 0.0;
+                }
+                let frame_boost = calc_kf_frame_boost(
+                    lq,
+                    cfg.frame_info.frame_width,
+                    cfg.frame_info.frame_height,
+                    cfg.frame_info.mb_rows,
+                    &frame_stat,
+                    sr_accumulator,
+                    kf_max_boost,
+                );
+                boost_score += frame_boost * zm_factor;
+            }
+            i += 1;
+        }
+        boost_score
+    }
+
+    fn find_next_key_frame_safe(host: &mut impl Pass2Host, this_frame: &FIRSTPASS_STATS) {
+        let cfg = host.read_cfg();
+        let first_frame = *this_frame;
+        host.call_ext(ExtCall::ZeroGfGroup);
+        host.with_state(|rc, p_rc, _gf, tp| {
+            rc.frames_since_key = 0;
+            p_rc.use_arf_in_this_kf_group =
+                is_altref_enabled(cfg.gf_cfg.lag_in_frames, cfg.gf_cfg.enable_auto_arf);
+            tp.gf_frame_index = 0;
+            rc.frames_till_gf_update_due = 0;
+        });
+
+        if cfg.has_no_stats_stage {
+            let num_frames_to_app_forced_key = ext_i32(host, ExtCall::DetectAppForcedKey);
+            host.with_state(|rc, p_rc, _gf, _tp| {
+                p_rc.this_key_frame_forced =
+                    i32::from(cfg.frame_number != 0 && rc.frames_to_key == 0);
+                rc.frames_to_key = if num_frames_to_app_forced_key != -1 {
+                    num_frames_to_app_forced_key
+                } else {
+                    cfg.kf_cfg.key_freq_max.max(1)
+                };
+            });
+            correct_frames_to_key_safe(host);
+            host.with_state(|_rc, p_rc, gf_group, _tp| {
+                p_rc.kf_boost = DEFAULT_KF_BOOST;
+                gf_group.update_type[0] = KF_UPDATE as FRAME_UPDATE_TYPE;
+            });
+            return;
+        }
+
+        let start_mark = stats_save_pos(host);
+        let mut zero_motion_accumulator = 1.0;
+        let mut sr_accumulator = 0.0;
+        let mut kf_group_avg_error = 0.0;
+        let mut frames_to_key_clipped = i32::MAX;
+        let mut kf_group_bits_clipped = i64::MAX;
+
+        let total_stats = stats_stat(host, StatsOp::TotalStats);
+        let (mod_err_min, mod_err_max) = host.with_state(|_rc, p_rc, _gf, tp| {
+            p_rc.this_key_frame_forced = p_rc.next_key_frame_forced;
+            tp.kf_group_bits = 0;
+            tp.kf_group_error_left = 0.0;
+            (tp.modified_error_min, tp.modified_error_max)
+        });
+        let kf_raw_err = this_frame.intra_error;
+        let kf_mod_err = calculate_modified_err_new(
+            cfg.frame_info.mb_rows,
+            total_stats.as_ref(),
+            this_frame,
+            cfg.rc_cfg.vbrbias,
+            mod_err_min,
+            mod_err_max,
+        );
+
+        let frames_to_key_def = define_kf_interval_safe(host, cfg.kf_cfg.key_freq_max, 1);
+        host.with_state(|rc, _p_rc, _gf, _tp| {
+            rc.frames_to_key = if frames_to_key_def != -1 {
+                cfg.kf_cfg.key_freq_max.min(frames_to_key_def)
+            } else {
+                cfg.kf_cfg.key_freq_max
+            };
+        });
+        if cfg.lap_enabled != 0 {
+            correct_frames_to_key_safe(host);
+        }
+
+        let mut frames_to_key = host.with_state(|rc, _p_rc, _gf, _tp| rc.frames_to_key);
+        if cfg.kf_cfg.auto_key && frames_to_key > cfg.kf_cfg.key_freq_max {
+            frames_to_key /= 2;
+            host.with_state(|rc, _p_rc, _gf, _tp| {
+                rc.frames_to_key = frames_to_key;
+            });
+            host.stats_op(StatsOp::ResetPos(start_mark));
+            for _ in 0..frames_to_key {
+                if stats_input(host, false).is_none() {
+                    break;
+                }
+            }
+            host.with_state(|_rc, p_rc, _gf, _tp| {
+                p_rc.next_key_frame_forced = 1;
+            });
+        } else {
+            let at_end = stats_bool(host, StatsOp::StatsInAtEnd);
+            let forced = i32::from(
+                (at_end && cfg.is_stat_consumption_stage_twopass)
+                    || frames_to_key >= cfg.kf_cfg.key_freq_max,
+            );
+            host.with_state(|_rc, p_rc, _gf, _tp| {
+                p_rc.next_key_frame_forced = forced;
+            });
+        }
+
+        let total_stats_copy = stats_stat(host, StatsOp::FpTotalStats).unwrap_or(ZERO_FP_STATS);
+        let mut kf_group_err = 0.0;
+        let mut used_kf_stats = 0;
+        for i in 0..frames_to_key {
+            if let Some(this_stats) = stats_stat(host, StatsOp::FpPeek(i)) {
+                kf_group_err += calculate_modified_err_new(
+                    cfg.frame_info.mb_rows,
+                    Some(&total_stats_copy),
+                    &this_stats,
+                    cfg.rc_cfg.vbrbias,
+                    mod_err_min,
+                    mod_err_max,
+                );
+                used_kf_stats += 1;
+            }
+        }
+        let (bits_left, mod_err_left, avg_bw, max_bw) = host.with_state(|rc, p_rc, _gf, tp| {
+            p_rc.num_stats_used_for_kf_boost += used_kf_stats;
+            (
+                tp.bits_left,
+                tp.modified_error_left,
+                rc.avg_frame_bandwidth,
+                rc.max_frame_bandwidth,
+            )
+        });
+
+        if (bits_left > 0 && mod_err_left > 0.0)
+            || (cfg.lap_enabled != 0 && cfg.rc_cfg.mode != AOM_Q)
+        {
+            let max_bits = frame_max_bits(avg_bw, max_bw, cfg.rc_cfg.vbrmax_section);
+            if cfg.rc_cfg.vbr_corpus_complexity_lap != 0 {
+                kf_group_avg_error =
+                    get_kf_group_avg_error_safe(host, &first_frame, start_mark, frames_to_key);
+            }
+            let mut kf_group_bits = if cfg.lap_enabled != 0 {
+                let mut bits = frames_to_key as i64 * avg_bw as i64;
+                if cfg.rc_cfg.vbr_corpus_complexity_lap != 0 {
+                    let comp = cfg.rc_cfg.vbr_corpus_complexity_lap as f64 / 10.0;
+                    bits = (bits as f64 * (kf_group_avg_error / comp)) as i64;
+                }
+                bits
+            } else {
+                (bits_left as f64 * (kf_group_err / mod_err_left)) as i64
+            };
+            let max_grp_bits = max_bits as i64 * frames_to_key as i64;
+            if kf_group_bits > max_grp_bits {
+                kf_group_bits = max_grp_bits;
+            }
+            host.with_state(|_rc, _p_rc, _gf, tp| {
+                tp.kf_group_bits = kf_group_bits.max(0);
+            });
+        } else {
+            host.with_state(|_rc, _p_rc, _gf, tp| {
+                tp.kf_group_bits = 0;
+            });
+        }
+
+        let kf_group_bits = host.with_state(|_rc, _p_rc, _gf, tp| tp.kf_group_bits);
+        if cfg.lap_enabled != 0 {
+            frames_to_key_clipped =
+                (MAX_KF_BITS_INTERVAL_SINGLE_PASS as f64 * cfg.framerate) as i32;
+            if frames_to_key > frames_to_key_clipped {
+                kf_group_bits_clipped = (kf_group_bits as f64 * frames_to_key_clipped as f64
+                    / frames_to_key as f64) as i64;
+            }
+        }
+
+        host.stats_op(StatsOp::ResetPos(start_mark));
+        let boost_score = get_kf_boost_score_safe(
+            host,
+            kf_raw_err,
+            &mut zero_motion_accumulator,
+            &mut sr_accumulator,
+            false,
+        );
+        host.stats_op(StatsOp::ResetPos(start_mark));
+        let section_intra = host.with_stats_slice(
+            StatsSliceOrigin::FromMark(start_mark),
+            |section_slice, _| calculate_section_intra_ratio(section_slice, frames_to_key) as u32,
+        );
+        host.with_state(|_rc, p_rc, _gf, tp| {
+            tp.kf_zeromotion_pct = (zero_motion_accumulator * 100.0) as i32;
+            tp.section_intra_rating = section_intra;
+            p_rc.kf_boost = boost_score as i32;
+        });
+
+        if cfg.lap_enabled != 0 {
+            if cfg.rc_cfg.mode == AOM_Q {
+                host.with_state(|rc, p_rc, _gf, _tp| {
+                    if p_rc.num_stats_used_for_kf_boost < rc.frames_to_key {
+                        let tpl_factor = kf_boost_projection_factor(rc.frames_to_key);
+                        let tpl_factor_num_stats =
+                            kf_boost_projection_factor(p_rc.num_stats_used_for_kf_boost);
+                        p_rc.kf_boost = (tpl_factor * p_rc.kf_boost as f64 / tpl_factor_num_stats)
+                            .round_ties_even() as i32;
+                    }
+                });
+            } else {
+                let extra_boost = get_kf_boost_score_safe(
+                    host,
+                    kf_raw_err,
+                    &mut zero_motion_accumulator,
+                    &mut sr_accumulator,
+                    true,
+                );
+                host.stats_op(StatsOp::ResetPos(start_mark));
+                host.with_state(|_rc, p_rc, _gf, _tp| {
+                    p_rc.kf_boost += extra_boost as i32;
+                });
+            }
+        }
+
+        let kf_bits_raw = host.with_state(|rc, p_rc, _gf, tp| {
+            if zero_motion_accumulator > STATIC_KF_GROUP_FLOAT_THRESH && rc.frames_to_key > 8 {
+                p_rc.kf_boost = p_rc.kf_boost.max(5400);
+            } else {
+                p_rc.kf_boost = p_rc.kf_boost.max(rc.frames_to_key * 3).max(600);
+            }
+            calculate_boost_bits(
+                rc.frames_to_key.min(frames_to_key_clipped) - 1,
+                p_rc.kf_boost,
+                tp.kf_group_bits.min(kf_group_bits_clipped),
+            )
+        });
+        let kf_bits = adjust_boost_bits_for_target_level_safe(host, kf_bits_raw, kf_group_bits, 0);
+        host.with_state(|rc, _p_rc, gf_group, tp| {
+            tp.kf_group_bits -= kf_bits as i64;
+            gf_group.bit_allocation[0] = kf_bits;
+            gf_group.update_type[0] = KF_UPDATE as FRAME_UPDATE_TYPE;
+            tp.kf_group_error_left = if cfg.lap_enabled != 0 {
+                (rc.frames_to_key - 1) as f64
+            } else {
+                kf_group_err - kf_mod_err
+            };
+            tp.modified_error_left -= kf_group_err;
+        });
+    }
+
+    fn set_twopass_params_based_on_fp_stats_safe(
+        host: &mut impl Pass2Host,
+        this_frame: Option<FIRSTPASS_STATS>,
+    ) {
+        let Some(tf) = this_frame else {
+            return;
+        };
+        let mb_av_energy = tf.intra_error.ln_1p();
+        let haar_energy = if !stats_bool(host, StatsOp::IsWaveletEnergyInvalid) {
+            Some(tf.frame_avg_wavelet_energy.ln_1p())
+        } else {
+            None
+        };
+        let fr_content_type = if tf.intra_skip_pct >= FC_ANIMATION_THRESH {
+            FC_GRAPHICS_ANIMATION as FRAME_CONTENT_TYPE
+        } else {
+            FC_NORMAL as FRAME_CONTENT_TYPE
+        };
+        host.stats_op(StatsOp::WriteTwopassFrameParams {
+            mb_av_energy,
+            haar_energy,
+            fr_content_type,
+        });
+    }
+
+    fn process_first_pass_stats_safe(host: &mut impl Pass2Host, this_frame: &mut FIRSTPASS_STATS) {
+        let cfg = host.read_cfg();
+        let gf_frame_index = host.with_state(|_rc, _p_rc, _gf, tp| tp.gf_frame_index);
+        if cfg.rc_cfg.mode != AOM_Q && cfg.frame_number == 0 && gf_frame_index == 0 {
+            if let (Some(total_stats), Some(mut left)) = (
+                stats_stat(host, StatsOp::TotalStats),
+                stats_stat(host, StatsOp::TotalLeftStats),
+            ) {
+                if cfg.lap_enabled != 0 {
+                    host.stats_op(StatsOp::CopyTotalToLeft);
+                    left = total_stats;
+                }
+                let frames_left = (total_stats.count - cfg.frame_number as f64) as i32;
+                let section_target_bandwidth = host.with_state(|rc, _p_rc, _gf, tp| {
+                    if cfg.lap_enabled != 0 {
+                        rc.avg_frame_bandwidth
+                    } else {
+                        (tp.bits_left / frames_left as i64).min(i32::MAX as i64) as i32
+                    }
+                });
+                let section_length = left.count;
+                let section_error = left.coded_error / section_length;
+                let section_intra_skip = left.intra_skip_pct / section_length;
+                let section_inactive_zone =
+                    left.inactive_zone_rows * 2.0 / (cfg.mb_rows as f64 * section_length);
+                let tmp_q = get_twopass_worst_quality_safe(
+                    host,
+                    section_error,
+                    section_intra_skip + section_inactive_zone,
+                    section_target_bandwidth,
+                );
+                let avg_q = av1_convert_qindex_to_q(tmp_q, cfg.bit_depth);
+                host.with_state(|rc, p_rc, _gf, _tp| {
+                    rc.active_worst_quality = tmp_q;
+                    rc.ni_av_qi = tmp_q;
+                    p_rc.last_q[INTER_FRAME as usize] = tmp_q;
+                    p_rc.avg_q = avg_q;
+                    p_rc.avg_frame_qindex[INTER_FRAME as usize] = tmp_q;
+                    p_rc.last_q[KEY_FRAME as usize] = (tmp_q + cfg.rc_cfg.best_allowed_q) / 2;
+                    p_rc.avg_frame_qindex[KEY_FRAME as usize] = p_rc.last_q[KEY_FRAME as usize];
+                });
+            }
+        }
+
+        if let Some(stat) = stats_input(host, false) {
+            *this_frame = stat;
+        }
+        set_twopass_params_based_on_fp_stats_safe(host, Some(*this_frame));
+    }
+
+    pub(super) fn setup_target_rate_safe(host: &mut impl Pass2Host) {
+        let cfg = host.read_cfg();
+        let target_rate = host.with_state(|_rc, _p_rc, gf_group, tp| {
+            gf_group.bit_allocation[tp.gf_frame_index as usize]
+        });
+        if cfg.has_no_stats_stage {
+            host.call_ext(ExtCall::RcSetFrameTarget {
+                target: target_rate,
+                width: cfg.width,
+                height: cfg.height,
+            });
+        }
+        host.with_state(|rc, _p_rc, _gf, _tp| {
+            rc.base_frame_target = target_rate;
+        });
+    }
+
+    fn get_one_pass_rt_lag_params_safe(
+        host: &mut impl Pass2Host,
+        mut frame_flags: u32,
+        frame_params: &mut EncodeFrameParams,
+    ) {
+        let cfg = host.read_cfg();
+        let frames_to_next_forced_key = ext_i32(host, ExtCall::DetectAppForcedKey);
+        if frames_to_next_forced_key == 0 {
+            host.with_state(|rc, _p_rc, _gf, _tp| {
+                rc.frames_to_key = 0;
+            });
+            frame_flags &= FRAMEFLAGS_KEY;
+        } else if frames_to_next_forced_key > 0 {
+            host.with_state(|rc, _p_rc, _gf, _tp| {
+                if frames_to_next_forced_key < rc.frames_to_key {
+                    rc.frames_to_key = frames_to_next_forced_key;
+                }
+            });
+        }
+
+        let (need_setup_rate, frames_to_key) = host.with_state(|rc, _p_rc, gf_group, tp| {
+            frame_params.frame_type = gf_group.frame_type[tp.gf_frame_index as usize];
+            (
+                (tp.gf_frame_index as i32) < gf_group.size && (frame_flags & FRAMEFLAGS_KEY) == 0,
+                rc.frames_to_key,
+            )
+        });
+        if need_setup_rate {
+            setup_target_rate_safe(host);
+        }
+
+        if frames_to_key <= 0 {
+            c_assert!(
+                frames_to_key == 0,
+                c"rc->frames_to_key == 0",
+                c"upstream/aom/av1/encoder/pass2_strategy.c",
+                3926,
+                c"get_one_pass_rt_lag_params"
+            );
+            frame_params.frame_type = KEY_FRAME as FRAME_TYPE;
+            host.call_ext(ExtCall::ZeroGfGroup);
+            host.with_state(|rc, p_rc, _gf, tp| {
+                rc.frames_since_key = 0;
+                p_rc.use_arf_in_this_kf_group =
+                    is_altref_enabled(cfg.gf_cfg.lag_in_frames, cfg.gf_cfg.enable_auto_arf);
+                tp.gf_frame_index = 0;
+                rc.frames_till_gf_update_due = 0;
+            });
+            let num_frames_to_app_forced_key = ext_i32(host, ExtCall::DetectAppForcedKey);
+            host.with_state(|rc, p_rc, _gf, _tp| {
+                p_rc.this_key_frame_forced =
+                    i32::from(cfg.frame_number != 0 && rc.frames_to_key == 0);
+                rc.frames_to_key = if num_frames_to_app_forced_key != -1 {
+                    num_frames_to_app_forced_key
+                } else {
+                    cfg.kf_cfg.key_freq_max.max(1)
+                };
+            });
+            correct_frames_to_key_safe(host);
+            host.with_state(|_rc, p_rc, gf_group, _tp| {
+                p_rc.kf_boost = DEFAULT_KF_BOOST;
+                gf_group.update_type[0] = KF_UPDATE as FRAME_UPDATE_TYPE;
+            });
+        }
+
+        let at_gf_end =
+            host.with_state(|_rc, _p_rc, gf_group, tp| tp.gf_frame_index as i32 == gf_group.size);
+        if at_gf_end {
+            let mut max_gop_length = if cfg.gf_cfg.lag_in_frames >= 32 {
+                32.min(cfg.gf_cfg.lag_in_frames - cfg.arnr_max_frames / 2)
+            } else {
+                MAX_GF_LENGTH_LAP
+            };
+            max_gop_length = host.with_state(|rc, _p_rc, _gf, _tp| {
+                rc.frame_source_sad_lag[0] = 0;
+                rc.avg_source_sad = 0;
+                max_gop_length.min(rc.frames_to_key)
+            });
+            let mut num_frames = 1i32;
+            let mut scene_change_gop_frame_index = 0i32;
+            for i in 1..max_gop_length {
+                let ran = match host.call_ext(ExtCall::SceneDetectLagPair(i)) {
+                    ExtCallOut::Bool(b) => b,
+                    _ => unreachable!(),
+                };
+                if ran {
+                    let broke = host.with_state(|rc, _p_rc, _gf, _tp| {
+                        rc.high_source_sad_lag[i as usize] = rc.high_source_sad;
+                        rc.frame_source_sad_lag[i as usize] = rc.frame_source_sad;
+                        if rc.high_source_sad_lag[i as usize] == 1 && i > 1 {
+                            true
+                        } else {
+                            rc.frame_source_sad_lag[0] = rc.frame_source_sad_lag[0]
+                                .wrapping_add(rc.frame_source_sad_lag[i as usize]);
+                            false
+                        }
+                    });
+                    if broke {
+                        scene_change_gop_frame_index = i;
+                        break;
+                    }
+                    num_frames += 1;
+                }
+            }
+            if scene_change_gop_frame_index > 0 {
+                max_gop_length = max_gop_length.min(scene_change_gop_frame_index);
+            }
+            host.with_state(|rc, _p_rc, _gf, _tp| {
+                rc.frame_source_sad_lag[0] =
+                    rc.frame_source_sad_lag[0].wrapping_div(num_frames as u64);
+            });
+            calculate_gf_length_safe(host, max_gop_length, MAX_NUM_GF_INTERVALS);
+            define_gf_group_safe(host, frame_params, 0);
+            host.with_state(|rc, p_rc, gf_group, tp| {
+                rc.frames_till_gf_update_due = p_rc.baseline_gf_interval;
+                frame_params.frame_type = gf_group.frame_type[tp.gf_frame_index as usize];
+            });
+            setup_target_rate_safe(host);
+            host.with_state(|rc, _p_rc, _gf, _tp| {
+                rc.high_source_sad = 0;
+                rc.frame_source_sad = u64::MAX;
+                rc.avg_source_sad = 0;
+            });
+        }
+    }
+
+    pub(super) fn get_second_pass_params_safe(
+        host: &mut impl Pass2Host,
+        frame_params: &mut EncodeFrameParams,
+        mut frame_flags: u32,
+    ) {
+        let cfg = host.read_cfg();
+        if cfg.is_one_pass_rt_lag_params {
+            get_one_pass_rt_lag_params_safe(host, frame_flags, frame_params);
+            return;
+        }
+
+        if cfg.use_ducky_encode != 0 && cfg.ducky_gop_mode == DUCKY_ENCODE_GOP_MODE_RCL {
+            let gf_idx = host.with_state(|_rc, _p_rc, gf_group, tp| {
+                let idx = tp.gf_frame_index as usize;
+                frame_params.frame_type = gf_group.frame_type[idx];
+                let ut = u32::from(gf_group.update_type[idx]);
+                frame_params.show_frame = i32::from(!(ut == ARF_UPDATE || ut == INTNL_ARF_UPDATE));
+                tp.gf_frame_index
+            });
+            if gf_idx == 0 {
+                host.call_ext(ExtCall::TfInfoReset);
+                host.call_ext(ExtCall::TfInfoFiltering);
+            }
+            return;
+        }
+
+        let start_mark = stats_save_pos(host);
+        let mut update_total_stats = false;
+        let stats_in_is_null = stats_bool(host, StatsOp::StatsInIsNull);
+        if cfg.is_stat_consumption_stage && stats_in_is_null {
+            return;
+        }
+
+        let frames_to_next_forced_key = ext_i32(host, ExtCall::DetectAppForcedKey);
+        if frames_to_next_forced_key == 0 {
+            host.with_state(|rc, _p_rc, _gf, _tp| {
+                rc.frames_to_key = 0;
+            });
+            frame_flags &= FRAMEFLAGS_KEY;
+        } else if frames_to_next_forced_key > 0 {
+            host.with_state(|rc, _p_rc, _gf, _tp| {
+                if frames_to_next_forced_key < rc.frames_to_key {
+                    rc.frames_to_key = frames_to_next_forced_key;
+                }
+            });
+        }
+
+        c_assert!(
+            !stats_bool(host, StatsOp::StatsInIsNull),
+            c"cpi->twopass_frame.stats_in != NULL",
+            c"upstream/aom/av1/encoder/pass2_strategy.c",
+            4063,
+            c"av1_get_second_pass_params"
+        );
+        let (update_type, gf_idx, gf_size, arf_src_offset) =
+            host.with_state(|_rc, _p_rc, gf_group, tp| {
+                let idx = tp.gf_frame_index as usize;
+                frame_params.frame_type = gf_group.frame_type[idx];
+                (
+                    gf_group.update_type[idx],
+                    tp.gf_frame_index as i32,
+                    gf_group.size,
+                    gf_group.arf_src_offset[idx] as i32,
+                )
+            });
+
+        if gf_idx < gf_size && (frame_flags & FRAMEFLAGS_KEY) == 0 {
+            c_assert!(
+                gf_idx < gf_size,
+                c"cpi->gf_frame_index < gf_group->size",
+                c"upstream/aom/av1/encoder/pass2_strategy.c",
+                4068,
+                c"av1_get_second_pass_params"
+            );
+            setup_target_rate_safe(host);
+            if u32::from(update_type) == ARF_UPDATE || u32::from(update_type) == INTNL_ARF_UPDATE {
+                let this_frame_opt = stats_read_offset(host, arf_src_offset);
+                set_twopass_params_based_on_fp_stats_safe(host, this_frame_opt);
+                return;
+            }
+        }
+
+        if cfg.rc_cfg.mode == AOM_Q {
+            host.with_state(|rc, _p_rc, _gf, _tp| {
+                rc.active_worst_quality = cfg.rc_cfg.cq_level;
+            });
+        }
+
+        let check_lap_scenecut = host.with_state(|_rc, p_rc, gf_group, tp| {
+            tp.gf_frame_index as i32 == gf_group.size
+                && cfg.lap_enabled != 0
+                && p_rc.enable_scenecut_detection != 0
+        });
+        if check_lap_scenecut {
+            let frames_to_key = define_kf_interval_safe(host, MAX_GF_LENGTH_LAP + 1, 0);
+            if frames_to_key != -1 {
+                host.with_state(|rc, _p_rc, _gf, _tp| {
+                    rc.frames_to_key = rc.frames_to_key.min(frames_to_key);
+                });
+            }
+        }
+
+        let mut this_frame = ZERO_FP_STATS;
+        if cfg.is_stat_consumption_stage {
+            let should_process = host.with_state(|rc, _p_rc, gf_group, tp| {
+                (tp.gf_frame_index as i32) < gf_group.size || rc.frames_to_key == 0
+            });
+            if should_process {
+                process_first_pass_stats_safe(host, &mut this_frame);
+                update_total_stats = true;
+            }
+        } else {
+            host.with_state(|rc, _p_rc, _gf, _tp| {
+                rc.active_worst_quality = cfg.rc_cfg.cq_level;
+            });
+        }
+        let this_frame_copy = this_frame;
+
+        let frames_to_key = host.with_state(|rc, _p_rc, _gf, _tp| rc.frames_to_key);
+        if frames_to_key <= 0 {
+            c_assert!(
+                frames_to_key == 0,
+                c"rc->frames_to_key == 0",
+                c"upstream/aom/av1/encoder/pass2_strategy.c",
+                4113,
+                c"av1_get_second_pass_params"
+            );
+            frame_params.frame_type = KEY_FRAME as FRAME_TYPE;
+            find_next_key_frame_safe(host, &this_frame);
+            this_frame = this_frame_copy;
+            host.with_state(|_rc, _p_rc, _gf, tp| {
+                tp.prev_gop_arf_disp_order = -1;
+            });
+        }
+
+        let at_gf_end = host.with_state(|rc, _p_rc, gf_group, tp| {
+            if rc.frames_to_fwd_kf <= 0 {
+                rc.frames_to_fwd_kf = cfg.kf_cfg.fwd_kf_dist;
+            }
+            tp.gf_frame_index as i32 == gf_group.size
+        });
+
+        if at_gf_end {
+            host.call_ext(ExtCall::TfInfoReset);
+            let (mut max_gop_length, need_regions_update, frames_since_key, frames_to_key) = host
+                .with_state(|rc, p_rc, _gf, _tp| {
+                    let mut max_len = if cfg.gf_cfg.lag_in_frames >= 32 {
+                        32.min(cfg.gf_cfg.lag_in_frames - cfg.arnr_max_frames / 2)
+                    } else {
+                        MAX_GF_LENGTH_LAP
+                    };
+                    if cfg.kf_cfg.fwd_kf_dist > 0 {
+                        max_len = max_len.min(rc.frames_to_fwd_kf + 1);
+                    }
+                    if cfg.gf_cfg.lag_in_frames == 0 {
+                        max_len = rc.max_gf_interval;
+                    }
+                    max_len = max_len.min(rc.frames_to_key);
+                    let need_upd = rc.frames_since_key == 0
+                        || rc.frames_since_key == 1
+                        || (p_rc.frames_till_regions_update - rc.frames_since_key
+                            < rc.frames_to_key
+                            && p_rc.frames_till_regions_update - rc.frames_since_key < max_len + 1);
+                    (max_len, need_upd, rc.frames_since_key, rc.frames_to_key)
+                });
+
+            if need_regions_update {
+                let mut rest_frames = frames_to_key.min(150);
+                let mut available_frames = stats_i32(host, StatsOp::AvailableFramesFromCur);
+                if cfg.lap_enabled == 0 {
+                    available_frames += i32::from(frames_since_key == 0);
+                }
+                rest_frames = rest_frames.min(available_frames);
+                host.with_state(|_rc, p_rc, _gf, _tp| {
+                    p_rc.frames_till_regions_update = rest_frames;
+                });
+                let origin = if cfg.lap_enabled != 0 {
+                    preprocess_stats_range_safe(host);
+                    StatsSliceOrigin::CurOffset(0)
+                } else {
+                    StatsSliceOrigin::CurOffset(-(i32::from(frames_since_key == 0) as isize))
+                };
+                let mut regions_buf = host.with_state(|_rc, p_rc, _gf, _tp| p_rc.regions);
+                let res = host.with_stats_slice(origin, |stats_slice, _| {
+                    identify_regions_safe(host, stats_slice, rest_frames, 0, &mut regions_buf)
+                });
+                match res {
+                    Ok(Some(num_regions)) => {
+                        host.with_state(|_rc, p_rc, _gf, _tp| {
+                            p_rc.regions = regions_buf;
+                            p_rc.num_regions = num_regions;
+                        });
+                    }
+                    Ok(None) => {}
+                    Err(()) => {
+                        host.call_ext(ExtCall::InternalMemError(
+                            c"Error allocating buffers in identify_regions",
+                        ));
+                    }
+                }
+            }
+
+            let (regions_copy, num_regions, regions_offset) =
+                host.with_state(|rc, p_rc, _gf, tp| {
+                    let regions_slice = if p_rc.num_regions > 0 {
+                        &p_rc.regions[..p_rc.num_regions as usize]
+                    } else {
+                        &[]
+                    };
+                    let cur_region_idx = find_regions_index(
+                        regions_slice,
+                        rc.frames_since_key - p_rc.regions_offset,
+                    );
+                    if (cur_region_idx >= 0
+                        && regions_slice[cur_region_idx as usize].type_0 == SCENECUT_REGION)
+                        || rc.frames_since_key == 0
+                    {
+                        tp.arf_gf_boost_lst = 0;
+                    }
+                    (p_rc.regions, p_rc.num_regions, p_rc.regions_offset)
+                });
+            let regions_slice = if num_regions > 0 {
+                &regions_copy[..num_regions as usize]
+            } else {
+                &[]
+            };
+
+            calculate_gf_length_safe(host, max_gop_length, MAX_NUM_GF_INTERVALS);
+
+            if max_gop_length > 16
+                && cfg.enable_tpl_model
+                && cfg.gf_cfg.lag_in_frames >= 32
+                && cfg.gop_length_decision_method != 3
+            {
+                let (ori_gf_int, f_since_key, f_to_key, min_gf_interval) =
+                    host.with_state(|rc, p_rc, _gf, _tp| {
+                        (
+                            p_rc.gf_intervals[p_rc.cur_gf_index as usize],
+                            rc.frames_since_key,
+                            rc.frames_to_key,
+                            rc.min_gf_interval,
+                        )
+                    });
+                let this_idx = f_since_key + ori_gf_int - regions_offset - 1;
+                let this_region = find_regions_index(regions_slice, this_idx);
+                let next_region = find_regions_index(regions_slice, this_idx + 1);
+                let is_last_scenecut = ori_gf_int >= f_to_key
+                    || (this_region != -1
+                        && regions_slice[this_region as usize].type_0 == SCENECUT_REGION)
+                    || (next_region != -1
+                        && regions_slice[next_region as usize].type_0 == SCENECUT_REGION);
+                if ori_gf_int > 16 && min_gf_interval <= 16 {
+                    define_gf_group_safe(host, frame_params, 0);
+                    host.call_ext(ExtCall::TfInfoFiltering);
+                    this_frame = this_frame_copy;
+                    if is_shorter_gf_interval_better_safe(host, frame_params) {
+                        max_gop_length = 16;
+                        calculate_gf_length_safe(host, max_gop_length, 1);
+                        if is_last_scenecut {
+                            host.with_state(|_rc, p_rc, _gf, _tp| {
+                                let ci = p_rc.cur_gf_index as usize;
+                                if ori_gf_int - p_rc.gf_intervals[ci] < 4 {
+                                    p_rc.gf_intervals[ci] = ori_gf_int;
+                                }
+                            });
+                        }
+                    }
+                }
+            }
+
+            define_gf_group_safe(host, frame_params, 0);
+            let need_proc = host.with_state(|rc, _p_rc, gf_group, tp| {
+                u32::from(gf_group.update_type[tp.gf_frame_index as usize]) != ARF_UPDATE
+                    && rc.frames_since_key > 0
+            });
+            if need_proc {
+                process_first_pass_stats_safe(host, &mut this_frame);
+            }
+            define_gf_group_safe(host, frame_params, 1);
+            host.call_ext(ExtCall::TfInfoFiltering);
+            let gf_idx_after = host.with_state(|rc, p_rc, _gf, tp| {
+                rc.frames_till_gf_update_due = p_rc.baseline_gf_interval;
+                tp.gf_frame_index
+            });
+            c_assert!(
+                gf_idx_after == 0,
+                c"cpi->gf_frame_index == 0",
+                c"upstream/aom/av1/encoder/pass2_strategy.c",
+                4300,
+                c"av1_get_second_pass_params"
+            );
+        }
+
+        let (gf_idx_final, gf_size_final, ut_final, arf_offset_final, ft_final) =
+            host.with_state(|_rc, _p_rc, gf_group, tp| {
+                let idx = tp.gf_frame_index as usize;
+                (
+                    tp.gf_frame_index as i32,
+                    gf_group.size,
+                    u32::from(gf_group.update_type[idx]),
+                    gf_group.arf_src_offset[idx] as i32,
+                    gf_group.frame_type[idx],
+                )
+            });
+        c_assert!(
+            gf_idx_final < gf_size_final,
+            c"cpi->gf_frame_index < gf_group->size",
+            c"upstream/aom/av1/encoder/pass2_strategy.c",
+            4315,
+            c"av1_get_second_pass_params"
+        );
+        if ut_final == ARF_UPDATE || ut_final == INTNL_ARF_UPDATE {
+            host.stats_op(StatsOp::ResetPos(start_mark));
+            let this_frame_opt = stats_read_offset(host, arf_offset_final);
+            set_twopass_params_based_on_fp_stats_safe(host, this_frame_opt);
+        } else {
+            host.stats_op(StatsOp::SetThisFrameFromMark(
+                update_total_stats.then_some(start_mark),
+            ));
+        }
+        frame_params.frame_type = ft_final;
+        setup_target_rate_safe(host);
+    }
+
+    pub(super) fn init_second_pass_safe(host: &mut impl Pass2Host) {
+        if stats_bool(host, StatsOp::StatsInEndIsNull) {
+            return;
+        }
+        let cfg = host.read_cfg();
+        preprocess_stats_range_safe(host);
+        let Some(stats) = stats_stat(host, StatsOp::InitSecondPassSummary) else {
+            return;
+        };
+        let frame_rate = 10_000_000.0 * stats.count / stats.duration;
+        host.call_ext(ExtCall::NewFramerate(frame_rate));
+        let denom = if stats.count < 0.0 {
+            stats.count - 0.000001
+        } else {
+            stats.count + 0.000001
+        };
+        let avg_error = stats.coded_error / denom;
+        let mod_err_min = avg_error * cfg.rc_cfg.vbrmin_section as f64 / 100.0;
+        let mod_err_max = avg_error * cfg.rc_cfg.vbrmax_section as f64 / 100.0;
+        let modified_error_total =
+            host.with_stats_slice(StatsSliceOrigin::CurOffset(0), |rem_slice, _| {
+                let mut total = 0.0;
+                for s in rem_slice {
+                    total += calculate_modified_err_new(
+                        cfg.frame_info.mb_rows,
+                        Some(&stats),
+                        s,
+                        cfg.rc_cfg.vbrbias,
+                        mod_err_min,
+                        mod_err_max,
+                    );
+                }
+                total
+            });
+        host.with_state(|_rc, p_rc, _gf, tp| {
+            tp.bits_left =
+                (stats.duration * cfg.rc_cfg.target_bandwidth as f64 / 10_000_000.0) as i64;
+            tp.sr_update_lag = 1;
+            tp.modified_error_min = mod_err_min;
+            tp.modified_error_max = mod_err_max;
+            tp.modified_error_left = modified_error_total;
+            p_rc.vbr_bits_off_target = 0;
+            p_rc.vbr_bits_off_target_fast = 0;
+            p_rc.rate_error_estimate = 0;
+            tp.kf_zeromotion_pct = 100;
+            tp.last_kfgroup_zeromotion_pct = 100;
+            tp.bpm_factor = 1.0;
+            tp.rolling_arf_group_target_bits = 1;
+            tp.rolling_arf_group_actual_bits = 1;
+        });
+    }
+
+    pub(super) fn init_single_pass_lap_safe(host: &mut impl Pass2Host) {
+        host.with_state(|_rc, p_rc, _gf, tp| {
+            tp.sr_update_lag = 1;
+            tp.bits_left = 0;
+            tp.modified_error_min = 0.0;
+            tp.modified_error_max = 0.0;
+            tp.modified_error_left = 0.0;
+            p_rc.vbr_bits_off_target = 0;
+            p_rc.vbr_bits_off_target_fast = 0;
+            p_rc.rate_error_estimate = 0;
+            tp.kf_zeromotion_pct = 100;
+            tp.last_kfgroup_zeromotion_pct = 100;
+            tp.bpm_factor = 1.0;
+            tp.rolling_arf_group_target_bits = 1;
+            tp.rolling_arf_group_actual_bits = 1;
+        });
+    }
+
+    pub(super) fn build_cpi_cfg(
+        cpi: &AV1_COMP,
+        seq: &SequenceHeader,
+        lap_enabled: i32,
+        frames_left: i32,
+        flags: [bool; 6],
+    ) -> CpiCfg {
+        let cm = &cpi.common;
+        let oxcf = &cpi.oxcf;
+        let num_mbs = if u32::from(oxcf.resize_cfg.resize_mode) != RESIZE_NONE {
+            cpi.initial_mbs
+        } else {
+            cm.mi_params.MBs
+        };
+        CpiCfg {
+            width: cm.width,
+            height: cm.height,
+            mb_rows: cm.mi_params.mb_rows,
+            num_mbs,
+            frame_number: cm.current_frame.frame_number,
+            show_frame: cm.show_frame,
+            base_qindex: cm.quant_params.base_qindex,
+            frame_type: cm.current_frame.frame_type,
+            bit_depth: seq.bit_depth,
+            frame_info: cpi.frame_info,
+            mode: u32::from(oxcf.mode),
+            pass: oxcf.pass,
+            rc_cfg: oxcf.rc_cfg,
+            gf_cfg: oxcf.gf_cfg,
+            kf_cfg: oxcf.kf_cfg,
+            arnr_max_frames: oxcf.algo_cfg.arnr_max_frames,
+            enable_tpl_model: oxcf.algo_cfg.enable_tpl_model,
+            gop_length_decision_method: cpi.sf.tpl_sf.gop_length_decision_method,
+            lap_enabled,
+            frames_left,
+            framerate: cpi.framerate,
+            new_framerate: cpi.new_framerate,
+            use_ducky_encode: cpi.use_ducky_encode,
+            ducky_gop_mode: u32::from(cpi.ducky_encode_info.frame_info.gop_mode),
+            do_update_vbr_bits_off_target_fast: cpi.do_update_vbr_bits_off_target_fast != 0,
+            has_no_stats_stage: flags[0],
+            is_stat_consumption_stage: flags[1],
+            is_stat_consumption_stage_twopass: flags[2],
+            is_one_pass_rt_lag_params: flags[3],
+            is_lossless: flags[4],
+            is_kf_gf_arf: flags[5],
+        }
+    }
+
+    pub(super) fn build_level_ctx(
+        cm: &AV1_COMMON,
+        seq: &SequenceHeader,
+        level_params: &AV1LevelParams,
+    ) -> LevelCtx {
+        LevelCtx {
+            operating_points_cnt_minus_1: seq.operating_points_cnt_minus_1,
+            operating_point_idc: seq.operating_point_idc,
+            target_seq_level_idx: level_params.target_seq_level_idx,
+            tier0: seq.tier[0] as i32,
+            profile: seq.profile,
+            temporal_layer_id: cm.temporal_layer_id,
+            spatial_layer_id: cm.spatial_layer_id,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn calc_arf_boost_entry(
+        stats: &[FIRSTPASS_STATS],
+        cur_idx: isize,
+        p_rc: &PRIMARY_RATE_CONTROL,
+        frame_info: &FRAME_INFO,
+        offset: i32,
+        f_frames: i32,
+        b_frames: i32,
+        has_used: bool,
+        has_required: bool,
+        project_gfu_boost: i32,
+        scale_max_boost: bool,
+    ) -> (i32, i32, i32) {
+        if project_gfu_boost != 0 {
+            c_assert!(
+                has_required,
+                c"num_fpstats_required != NULL",
+                c"upstream/aom/av1/encoder/pass2_strategy.c",
+                816,
+                c"av1_calc_arf_boost"
+            );
+            c_assert!(
+                has_used,
+                c"num_fpstats_used != NULL",
+                c"upstream/aom/av1/encoder/pass2_strategy.c",
+                817,
+                c"av1_calc_arf_boost"
+            );
+        }
+        let lq = av1_convert_qindex_to_q(
+            p_rc.avg_frame_qindex[INTER_FRAME as usize],
+            frame_info.bit_depth,
+        );
+        calc_arf_boost_core(
+            stats,
+            cur_idx,
+            lq,
+            frame_info.frame_width,
+            frame_info.frame_height,
+            frame_info.mb_rows,
+            p_rc.baseline_gf_interval,
+            offset,
+            f_frames,
+            b_frames,
+            project_gfu_boost != 0,
+            scale_max_boost,
+            |min_f, max_f, frames| av1_get_gfu_boost_projection_factor(min_f, max_f, frames),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn gop_bit_allocation_entry(
+        cm: &AV1_COMMON,
+        seq: &SequenceHeader,
+        level_params: &AV1LevelParams,
+        framerate: f64,
+        rc: &RATE_CONTROL,
+        p_rc: &mut PRIMARY_RATE_CONTROL,
+        gf_group: &mut GF_GROUP,
+        is_key_frame: i32,
+        use_arf: i32,
+        gf_group_bits: i64,
+    ) {
+        let lvl = build_level_ctx(cm, seq, level_params);
+        gop_bit_allocation_safe(
+            &lvl,
+            framerate,
+            rc,
+            p_rc,
+            gf_group,
+            is_key_frame != 0,
+            use_arf != 0,
+            gf_group_bits,
+        );
+    }
+
+    pub(super) fn twopass_postencode_update_safe(host: &mut impl Pass2Host) {
+        let cfg = host.read_cfg();
+        let consume_check = host.with_state(|rc, _p_rc, gf_group, tp| {
+            let active = cfg.is_stat_consumption_stage
+                && !(cfg.use_ducky_encode != 0 && cfg.ducky_gop_mode == DUCKY_ENCODE_GOP_MODE_RCL)
+                && ((tp.gf_frame_index as i32) < gf_group.size || rc.frames_to_key == 0);
+            let ut = u32::from(gf_group.update_type[tp.gf_frame_index as usize]);
+            (active, ut)
+        });
+        if consume_check.0 {
+            let update_type = consume_check.1;
+            if update_type != ARF_UPDATE && update_type != INTNL_ARF_UPDATE {
+                c_assert!(
+                    stats_bool(host, StatsOp::StatsInGtStart),
+                    c"cpi->twopass_frame.stats_in > twopass->stats_buf_ctx->stats_in_start",
+                    c"upstream/aom/av1/encoder/pass2_strategy.c",
+                    4464,
+                    c"av1_twopass_postencode_update"
+                );
+                host.stats_op(StatsOp::StepBackOne);
+                let _ = stats_input(host, cfg.lap_enabled != 0);
+            } else if cfg.lap_enabled != 0 {
+                host.stats_op(StatsOp::SetToStart);
+            }
+        }
+
+        let frame_parallel_level = host.with_state(|rc, p_rc, gf_group, tp| {
+            let idx = tp.gf_frame_index as usize;
+            let pyramid_level = gf_group.layer_depth[idx];
+            postencode_rc_update(
+                &cfg.rc_cfg,
+                rc,
+                p_rc,
+                &mut tp.bits_left,
+                &mut tp.rolling_arf_group_target_bits,
+                &mut tp.rolling_arf_group_actual_bits,
+                &mut tp.kf_group_bits,
+                tp.kf_zeromotion_pct,
+                &mut tp.last_kfgroup_zeromotion_pct,
+                &mut tp.extend_minq,
+                &mut tp.extend_maxq,
+                cfg.do_update_vbr_bits_off_target_fast,
+                pyramid_level,
+                cfg.base_qindex,
+                cfg.frame_type,
+                cfg.is_kf_gf_arf,
+            );
+            let fpl = gf_group.frame_parallel_level[idx];
+            if cfg.show_frame != 0 && fpl > 0 {
+                tp.framerate = cfg.new_framerate;
+            }
+            fpl
+        });
+
+        if frame_parallel_level > 0 {
+            host.call_ext(ExtCall::UpdateFrameProbs {
+                frame_parallel_level,
+            });
+        }
+    }
 }
 
-// SAFETY: `cpi` and its `ppi` and `common.seq_params` pointers are valid.
-unsafe fn get_twopass_worst_quality(
-    cpi: *mut AV1_COMP,
-    av_frame_err: f64,
-    mut inactive_zone: f64,
-    av_target_bandwidth: i32,
-) -> i32 {
-    let rc = &raw const (*cpi).rc;
-    let oxcf = &raw const (*cpi).oxcf;
-    let rc_cfg = &raw const (*oxcf).rc_cfg;
-    inactive_zone = fclamp(inactive_zone, 0.0, 0.9999);
-    let use_smaller_enumerator = (*(*cpi).ppi).p_rc.total_actual_bits == 0;
-    if av_target_bandwidth <= 0 {
-        return (*rc).worst_quality;
-    }
-    let num_mbs = if u32::from((*oxcf).resize_cfg.resize_mode) != RESIZE_NONE {
-        (*cpi).initial_mbs
-    } else {
-        (*cpi).common.mi_params.MBs
-    };
-    let active_mbs = (num_mbs - (num_mbs as f64 * inactive_zone) as i32).max(1);
-    let av_err_per_mb = av_frame_err / (1.0 - inactive_zone);
-    let target_norm_bits_per_mb =
-        ((av_target_bandwidth as u64) << BPER_MB_NORMBITS).wrapping_div(active_mbs as u64);
-    let rate_err_tol = (*rc_cfg).under_shoot_pct.min((*rc_cfg).over_shoot_pct);
+// =============================================================================
+// Narrow unsafe FFI shims and libaom encoder boundary host
+// =============================================================================
 
-    // SAFETY: Project individual fields of `twopass` / `p_rc` rather than taking `&mut TWO_PASS`.
-    let twopass = &raw mut (*(*cpi).ppi).twopass;
-    let p_rc = &raw const (*(*cpi).ppi).p_rc;
-    let mut bpm_factor = (*twopass).bpm_factor;
-    core::update_bpm_factor(
-        &mut bpm_factor,
-        rate_err_tol,
-        (*p_rc).rate_error_estimate,
-        (*twopass).bits_left,
-        (*p_rc).total_actual_bits,
-        (*p_rc).vbr_bits_off_target,
-        (*p_rc).bits_off_target,
-        (*twopass).rolling_arf_group_actual_bits,
-        (*twopass).rolling_arf_group_target_bits,
-        (*(*cpi).ppi).lap_enabled != 0,
-    );
-    (*twopass).bpm_factor = bpm_factor;
+mod raw_host {
+    use ::core::marker::PhantomData;
+    use ::core::mem;
+    use ::core::ptr;
+    use ::core::slice;
 
-    let baseline_gf_interval = (*p_rc).baseline_gf_interval - 1;
-    let cur_arf_stats =
-        av1_firstpass_info_peek(&raw const (*twopass).firstpass_info, baseline_gf_interval);
-    let lower_qindex_on_static_frame =
-        !cur_arf_stats.is_null() && (*cur_arf_stats).coded_error < 2.0 * av_err_per_mb;
-    let bit_depth = (*(*cpi).common.seq_params).bit_depth;
-    let mut q = core::find_qindex_by_rate_with_correction(
-        target_norm_bits_per_mb,
-        av_err_per_mb,
-        lower_qindex_on_static_frame,
-        bpm_factor,
-        rate_err_tol,
-        (*rc).best_quality,
-        (*rc).worst_quality,
-        use_smaller_enumerator,
-        inactive_zone,
-        |mid| av1_convert_qindex_to_q(mid, bit_depth),
-    );
-    if (*rc_cfg).mode == AOM_CQ {
-        q = q.max((*rc_cfg).cq_level);
+    use super::*;
+
+    struct AomCallocBuf<T> {
+        ptr: *mut T,
+        len: usize,
     }
-    q
+
+    impl<T> AomCallocBuf<T> {
+        fn new(len: usize) -> Option<Self> {
+            if len == 0 {
+                return Some(Self {
+                    ptr: ptr::null_mut(),
+                    len: 0,
+                });
+            }
+            let ptr = aom_calloc(len, mem::size_of::<T>()).cast::<T>();
+            (!ptr.is_null()).then_some(Self { ptr, len })
+        }
+
+        fn as_mut_slice(&mut self) -> &mut [T] {
+            if self.len == 0 {
+                &mut []
+            } else {
+                // SAFETY: `self.ptr` is non-null and owns `self.len` zero-initialized `T` elements.
+                unsafe { slice::from_raw_parts_mut(self.ptr, self.len) }
+            }
+        }
+    }
+
+    impl<T> Drop for AomCallocBuf<T> {
+        fn drop(&mut self) {
+            if !self.ptr.is_null() {
+                // SAFETY: `self.ptr` was allocated by `aom_calloc` and is exclusively owned here.
+                unsafe { aom_free(self.ptr.cast()) };
+                self.ptr = ptr::null_mut();
+            }
+        }
+    }
+
+    /// Private boundary host for `mod core`.
+    ///
+    /// Safety invariant (established exclusively by `pub(super) unsafe fn new`):
+    /// `cpi` and `(*cpi).ppi` are valid and exclusively accessible on the main
+    /// thread for `'a`. `FIRSTPASS_INFO` and `TWO_PASS` are never reborrowed as
+    /// whole references so `firstpass_info.stats_buf` retains valid provenance.
+    pub(super) struct RawPass2Host<'a> {
+        cpi: *mut AV1_COMP,
+        saved_marks: [*const FIRSTPASS_STATS; 32],
+        saved_len: usize,
+        _marker: PhantomData<&'a mut ()>,
+    }
+
+    impl<'a> RawPass2Host<'a> {
+        // SAFETY: caller guarantees `cpi` and `(*cpi).ppi` are valid and exclusively
+        // accessible on the main thread for the lifetime `'a`.
+        pub(super) unsafe fn new(cpi: *mut AV1_COMP) -> Self {
+            assert!(
+                !cpi.is_null() && !(*cpi).ppi.is_null(),
+                "RawPass2Host::new null cpi or ppi"
+            );
+            Self {
+                cpi,
+                saved_marks: [ptr::null(); 32],
+                saved_len: 0,
+                _marker: PhantomData,
+            }
+        }
+
+        #[inline]
+        fn mark_ptr(&self, mark: usize) -> *const FIRSTPASS_STATS {
+            assert!(mark < self.saved_len, "saved stats mark out of bounds");
+            self.saved_marks[mark]
+        }
+
+        fn stats_ptrs(
+            &self,
+        ) -> (
+            *const FIRSTPASS_STATS,
+            *const FIRSTPASS_STATS,
+            *const FIRSTPASS_STATS,
+        ) {
+            // SAFETY: `self.cpi` and `(*self.cpi).ppi` satisfy the `RawPass2Host` invariant.
+            unsafe {
+                let ctx = (*(*self.cpi).ppi).twopass.stats_buf_ctx;
+                let cur = (*self.cpi).twopass_frame.stats_in;
+                if ctx.is_null() {
+                    (ptr::null(), ptr::null(), cur)
+                } else {
+                    ((*ctx).stats_in_start, (*ctx).stats_in_end, cur)
+                }
+            }
+        }
+
+        fn all_stats(&self) -> &[FIRSTPASS_STATS] {
+            let (start, end, _) = self.stats_ptrs();
+            if start.is_null() || end.is_null() || end <= start {
+                &[]
+            } else {
+                // SAFETY: `[start, end)` is an initialized `FIRSTPASS_STATS` buffer.
+                unsafe { slice::from_raw_parts(start, end.offset_from(start) as usize) }
+            }
+        }
+    }
+
+    impl core::Pass2Host for RawPass2Host<'_> {
+        fn read_cfg(&self) -> core::CpiCfg {
+            // SAFETY: `self.cpi` and `(*self.cpi).ppi` satisfy the `RawPass2Host` invariant.
+            let (cpi, seq, lap, frames_left, flags) = unsafe {
+                let c = self.cpi;
+                let p = (*c).ppi;
+                assert!(
+                    !(*c).common.seq_params.is_null(),
+                    "RawPass2Host::read_cfg null seq_params"
+                );
+                (
+                    &*c,
+                    &*(*c).common.seq_params,
+                    (*p).lap_enabled,
+                    (*p).frames_left,
+                    [
+                        has_no_stats_stage(c) != 0,
+                        is_stat_consumption_stage(c) != 0,
+                        is_stat_consumption_stage_twopass(c) != 0,
+                        is_one_pass_rt_lag_params(c) != 0,
+                        is_lossless_requested(&raw const (*c).oxcf.rc_cfg) != 0,
+                        frame_is_kf_gf_arf(c) != 0,
+                    ],
+                )
+            };
+            core::build_cpi_cfg(cpi, seq, lap, frames_left, flags)
+        }
+
+        fn read_level_ctx(&self) -> core::LevelCtx {
+            // SAFETY: `self.cpi`, `(*self.cpi).common.seq_params`, and `(*self.cpi).ppi` are valid.
+            let (cm, seq, lp) = unsafe {
+                assert!(
+                    !(*self.cpi).common.seq_params.is_null(),
+                    "RawPass2Host::read_level_ctx null seq_params"
+                );
+                (
+                    &(*self.cpi).common,
+                    &*(*self.cpi).common.seq_params,
+                    &(*(*self.cpi).ppi).level_params,
+                )
+            };
+            core::build_level_ctx(cm, seq, lp)
+        }
+
+        fn with_state<R>(
+            &mut self,
+            f: impl FnOnce(
+                &mut RATE_CONTROL,
+                &mut PRIMARY_RATE_CONTROL,
+                &mut GF_GROUP,
+                &mut core::TwoPassScalars,
+            ) -> R,
+        ) -> R {
+            // SAFETY: `cpi.rc`, `ppi.p_rc`, and `ppi.gf_group` are disjoint initialized
+            // fields without self-pointers; `twopass` scalars use raw projections only.
+            let (rc, p_rc, gf, mut sc) = unsafe {
+                let (c, p) = (self.cpi, (*self.cpi).ppi);
+                let tp = &raw const (*p).twopass;
+                (
+                    &mut (*c).rc,
+                    &mut (*p).p_rc,
+                    &mut (*p).gf_group,
+                    core::TwoPassScalars {
+                        gf_frame_index: (*c).gf_frame_index,
+                        arf_gf_boost_lst: (*p).gf_state.arf_gf_boost_lst,
+                        internal_altref_allowed: (*p).internal_altref_allowed,
+                        skip_tpl_setup_stats: (*c).skip_tpl_setup_stats,
+                        prev_gop_arf_disp_order: (*p).tpl_data.prev_gop_arf_disp_order,
+                        framerate: (*c).framerate,
+                        sr_update_lag: (*tp).sr_update_lag,
+                        bits_left: (*tp).bits_left,
+                        modified_error_min: (*tp).modified_error_min,
+                        modified_error_max: (*tp).modified_error_max,
+                        modified_error_left: (*tp).modified_error_left,
+                        kf_group_bits: (*tp).kf_group_bits,
+                        kf_group_error_left: (*tp).kf_group_error_left,
+                        section_intra_rating: (*tp).section_intra_rating,
+                        kf_zeromotion_pct: (*tp).kf_zeromotion_pct,
+                        last_kfgroup_zeromotion_pct: (*tp).last_kfgroup_zeromotion_pct,
+                        bpm_factor: (*tp).bpm_factor,
+                        rolling_arf_group_target_bits: (*tp).rolling_arf_group_target_bits,
+                        rolling_arf_group_actual_bits: (*tp).rolling_arf_group_actual_bits,
+                        extend_minq: (*tp).extend_minq,
+                        extend_maxq: (*tp).extend_maxq,
+                    },
+                )
+            };
+            let ret = f(rc, p_rc, gf, &mut sc);
+            // SAFETY: disjoint raw scalar writeback after `rc`/`p_rc`/`gf` borrows end.
+            unsafe {
+                let (c, p) = (self.cpi, (*self.cpi).ppi);
+                let tp = &raw mut (*p).twopass;
+                (*c).gf_frame_index = sc.gf_frame_index;
+                (*p).gf_state.arf_gf_boost_lst = sc.arf_gf_boost_lst;
+                (*p).internal_altref_allowed = sc.internal_altref_allowed;
+                (*c).skip_tpl_setup_stats = sc.skip_tpl_setup_stats;
+                (*p).tpl_data.prev_gop_arf_disp_order = sc.prev_gop_arf_disp_order;
+                (*c).framerate = sc.framerate;
+                (*tp).sr_update_lag = sc.sr_update_lag;
+                (*tp).bits_left = sc.bits_left;
+                (*tp).modified_error_min = sc.modified_error_min;
+                (*tp).modified_error_max = sc.modified_error_max;
+                (*tp).modified_error_left = sc.modified_error_left;
+                (*tp).kf_group_bits = sc.kf_group_bits;
+                (*tp).kf_group_error_left = sc.kf_group_error_left;
+                (*tp).section_intra_rating = sc.section_intra_rating;
+                (*tp).kf_zeromotion_pct = sc.kf_zeromotion_pct;
+                (*tp).last_kfgroup_zeromotion_pct = sc.last_kfgroup_zeromotion_pct;
+                (*tp).bpm_factor = sc.bpm_factor;
+                (*tp).rolling_arf_group_target_bits = sc.rolling_arf_group_target_bits;
+                (*tp).rolling_arf_group_actual_bits = sc.rolling_arf_group_actual_bits;
+                (*tp).extend_minq = sc.extend_minq;
+                (*tp).extend_maxq = sc.extend_maxq;
+            }
+            ret
+        }
+
+        fn stats_op(&mut self, op: core::StatsOp) -> core::StatsOpOut {
+            let (start, end, cur) = self.stats_ptrs();
+            match op {
+                core::StatsOp::SavePos => {
+                    assert!(
+                        self.saved_len < self.saved_marks.len(),
+                        "saved_marks overflow"
+                    );
+                    let idx = self.saved_len;
+                    self.saved_marks[idx] = cur;
+                    self.saved_len += 1;
+                    core::StatsOpOut::Mark(idx)
+                }
+                core::StatsOp::ResetPos(m) => {
+                    let p = self.mark_ptr(m);
+                    // SAFETY: `self.cpi` satisfies the `RawPass2Host` invariant.
+                    unsafe { (*self.cpi).twopass_frame.stats_in = p };
+                    core::StatsOpOut::Unit
+                }
+                core::StatsOp::SetPosFromMarkOffset { mark, offset } => {
+                    let p = self.mark_ptr(mark);
+                    assert!(
+                        !start.is_null()
+                            && !end.is_null()
+                            && !p.is_null()
+                            && start <= end
+                            && p >= start
+                            && p <= end,
+                        "SetPosFromMarkOffset invalid stats mark"
+                    );
+                    // SAFETY: `p`, `start`, and `end` belong to the same stats buffer;
+                    // `new_off` is verified within `[0, len]`.
+                    unsafe {
+                        let len = end.offset_from(start);
+                        let new_off = p
+                            .offset_from(start)
+                            .checked_add(offset)
+                            .expect("SetPosFromMarkOffset overflow");
+                        assert!(
+                            new_off >= 0 && new_off <= len,
+                            "SetPosFromMarkOffset out of bounds"
+                        );
+                        (*self.cpi).twopass_frame.stats_in = start.offset(new_off);
+                    }
+                    core::StatsOpOut::Unit
+                }
+                core::StatsOp::SetThisFrameFromMark(mark) => {
+                    let p = mark.map_or(ptr::null(), |m| self.mark_ptr(m));
+                    // SAFETY: `self.cpi` satisfies the `RawPass2Host` invariant.
+                    unsafe { (*self.cpi).twopass_frame.this_frame = p };
+                    core::StatsOpOut::Unit
+                }
+                core::StatsOp::StatsInIsNull => core::StatsOpOut::Bool(cur.is_null()),
+                core::StatsOp::StatsInAtEnd => core::StatsOpOut::Bool(cur == end),
+                core::StatsOp::StatsInGtStart => core::StatsOpOut::Bool(cur > start),
+                core::StatsOp::StatsInEndIsNull => core::StatsOpOut::Bool(end.is_null()),
+                core::StatsOp::StatsInOffsetFromStart => {
+                    if start.is_null() || cur.is_null() {
+                        return core::StatsOpOut::Isize(0);
+                    }
+                    assert!(
+                        !end.is_null() && cur >= start && cur <= end,
+                        "StatsInOffsetFromStart out of bounds"
+                    );
+                    // SAFETY: `cur` is within `[start, end]` of the same stats allocation.
+                    core::StatsOpOut::Isize(unsafe { cur.offset_from(start) })
+                }
+                core::StatsOp::AvailableFramesFromCur => {
+                    if cur.is_null() || end.is_null() || end <= cur {
+                        return core::StatsOpOut::I32(0);
+                    }
+                    assert!(
+                        !start.is_null() && cur >= start,
+                        "AvailableFramesFromCur out of bounds"
+                    );
+                    // SAFETY: `cur` and `end` belong to the same stats allocation with `cur < end`.
+                    core::StatsOpOut::I32(unsafe { end.offset_from(cur) as i32 })
+                }
+                core::StatsOp::AdvanceClamped(d) => {
+                    assert!(
+                        !start.is_null()
+                            && !end.is_null()
+                            && !cur.is_null()
+                            && start <= end
+                            && cur >= start
+                            && cur <= end,
+                        "AdvanceClamped invalid stats ptr"
+                    );
+                    // SAFETY: `new_off` is clamped to `[0, end - start]` before offsetting `start`.
+                    unsafe {
+                        let len = end.offset_from(start);
+                        let new_off = cur
+                            .offset_from(start)
+                            .saturating_add(d as isize)
+                            .clamp(0, len);
+                        (*self.cpi).twopass_frame.stats_in = start.offset(new_off);
+                    }
+                    core::StatsOpOut::Unit
+                }
+                core::StatsOp::StepBackOne => {
+                    assert!(
+                        !start.is_null()
+                            && !end.is_null()
+                            && !cur.is_null()
+                            && cur > start
+                            && cur <= end,
+                        "StepBackOne at or before start"
+                    );
+                    // SAFETY: `cur > start && cur <= end` verified above.
+                    unsafe { (*self.cpi).twopass_frame.stats_in = cur.offset(-1) };
+                    core::StatsOpOut::Unit
+                }
+                core::StatsOp::SetToStart => {
+                    // SAFETY: `self.cpi` satisfies the `RawPass2Host` invariant.
+                    unsafe { (*self.cpi).twopass_frame.stats_in = start };
+                    core::StatsOpOut::Unit
+                }
+                core::StatsOp::ReadOffset(off) => {
+                    let s = self.all_stats();
+                    if s.is_empty() || cur.is_null() || cur < start || cur > end {
+                        return core::StatsOpOut::Stat(None);
+                    }
+                    // SAFETY: `cur` is within `[start, end]` of the same stats allocation.
+                    let cur_idx = unsafe { cur.offset_from(start) };
+                    let idx = cur_idx.checked_add(off as isize);
+                    core::StatsOpOut::Stat(
+                        idx.and_then(|v| usize::try_from(v).ok())
+                            .and_then(|u| s.get(u).copied()),
+                    )
+                }
+                core::StatsOp::InputStats { lap } => {
+                    if start.is_null()
+                        || end.is_null()
+                        || cur.is_null()
+                        || cur < start
+                        || cur >= end
+                    {
+                        return core::StatsOpOut::Stat(None);
+                    }
+                    // SAFETY: `start <= cur < end` in the initialized stats buffer; LAP pointers checked below.
+                    let fps = unsafe {
+                        let tp = &raw mut (*(*self.cpi).ppi).twopass;
+                        let ctx = (*tp).stats_buf_ctx;
+                        assert!(!ctx.is_null(), "InputStats null stats_buf_ctx");
+                        let v = *cur;
+                        if lap {
+                            let rem = ((*ctx).stats_in_end.offset_from(cur) - 1) as usize;
+                            let (dst, src) = ((*tp).frame_stats_arr[0], (*tp).frame_stats_arr[1]);
+                            assert!(
+                                !dst.is_null() && !src.is_null(),
+                                "InputStats LAP null frame_stats_arr"
+                            );
+                            if rem > 0 {
+                                ptr::copy(src, dst, rem);
+                            }
+                            (*ctx).stats_in_end = (*ctx).stats_in_end.offset(-1);
+                        } else {
+                            (*self.cpi).twopass_frame.stats_in = cur.offset(1);
+                        }
+                        v
+                    };
+                    core::StatsOpOut::Stat(Some(fps))
+                }
+                core::StatsOp::WriteTwopassFrameParams {
+                    mb_av_energy,
+                    haar_energy,
+                    fr_content_type,
+                } => {
+                    // SAFETY: `self.cpi` satisfies the `RawPass2Host` invariant.
+                    unsafe {
+                        let tpf = &raw mut (*self.cpi).twopass_frame;
+                        (*tpf).mb_av_energy = mb_av_energy;
+                        if let Some(h) = haar_energy {
+                            (*tpf).frame_avg_haar_energy = h;
+                        }
+                        (*tpf).fr_content_type = fr_content_type;
+                    }
+                    core::StatsOpOut::Unit
+                }
+                other => {
+                    // SAFETY: `self.cpi` and `firstpass_info` are valid; `ctx` and its fields are checked below.
+                    unsafe {
+                        let tp = &raw mut (*(*self.cpi).ppi).twopass;
+                        let ctx = (*tp).stats_buf_ctx;
+                        match other {
+                            core::StatsOp::TotalStats => core::StatsOpOut::Stat(
+                                (!ctx.is_null() && !(*ctx).total_stats.is_null())
+                                    .then(|| *(*ctx).total_stats),
+                            ),
+                            core::StatsOp::TotalLeftStats => core::StatsOpOut::Stat(
+                                (!ctx.is_null() && !(*ctx).total_left_stats.is_null())
+                                    .then(|| *(*ctx).total_left_stats),
+                            ),
+                            core::StatsOp::CopyTotalToLeft => {
+                                assert!(
+                                    !ctx.is_null()
+                                        && !(*ctx).total_stats.is_null()
+                                        && !(*ctx).total_left_stats.is_null(),
+                                    "CopyTotalToLeft null stats_buf_ctx"
+                                );
+                                *(*ctx).total_left_stats = *(*ctx).total_stats;
+                                core::StatsOpOut::Unit
+                            }
+                            core::StatsOp::InitSecondPassSummary => {
+                                if ctx.is_null() || end.is_null() {
+                                    core::StatsOpOut::Stat(None)
+                                } else {
+                                    assert!(
+                                        !(*ctx).total_stats.is_null()
+                                            && !(*ctx).total_left_stats.is_null(),
+                                        "InitSecondPassSummary null total_stats"
+                                    );
+                                    let s = *end;
+                                    *(*ctx).total_stats = s;
+                                    *(*ctx).total_left_stats = s;
+                                    core::StatsOpOut::Stat(Some(s))
+                                }
+                            }
+                            core::StatsOp::IsWaveletEnergyInvalid => core::StatsOpOut::Bool(
+                                ctx.is_null()
+                                    || is_fp_wavelet_energy_invalid((*ctx).total_stats) != 0,
+                            ),
+                            core::StatsOp::FpFutureCount(i) => core::StatsOpOut::I32(
+                                av1_firstpass_info_future_count(&raw const (*tp).firstpass_info, i),
+                            ),
+                            core::StatsOp::FpPeek(i) => {
+                                let p = av1_firstpass_info_peek(&raw const (*tp).firstpass_info, i);
+                                core::StatsOpOut::Stat((!p.is_null()).then(|| *p))
+                            }
+                            core::StatsOp::FpTotalStats => {
+                                core::StatsOpOut::Stat(Some((*tp).firstpass_info.total_stats))
+                            }
+                            _ => unreachable!(),
+                        }
+                    }
+                }
+            }
+        }
+
+        fn with_stats_slice<R>(
+            &self,
+            origin: core::StatsSliceOrigin,
+            f: impl FnOnce(&[FIRSTPASS_STATS], isize) -> R,
+        ) -> R {
+            let (start, _end, cur) = self.stats_ptrs();
+            let all = self.all_stats();
+            if all.is_empty() {
+                return f(&[], 0);
+            }
+            let ptr_off = |p: *const FIRSTPASS_STATS| -> isize {
+                if p.is_null() {
+                    0
+                } else {
+                    // SAFETY: `p` and `start` belong to the same stats allocation.
+                    unsafe { p.offset_from(start) }
+                }
+            };
+            let (slice_ref, idx) = match origin {
+                core::StatsSliceOrigin::All => (all, ptr_off(cur)),
+                core::StatsSliceOrigin::CurOffset(off) => {
+                    let i = ptr_off(cur) + off;
+                    usize::try_from(i)
+                        .ok()
+                        .and_then(|u| all.get(u..).map(|s| (s, i)))
+                        .unwrap_or((&[], 0))
+                }
+                core::StatsSliceOrigin::AllWithMarkOffset { mark, offset } => {
+                    let m = self.mark_ptr(mark);
+                    (all, if m.is_null() { 0 } else { ptr_off(m) + offset })
+                }
+                core::StatsSliceOrigin::FromMark(mark) => {
+                    let m = self.mark_ptr(mark);
+                    if m.is_null() {
+                        (&[][..], 0)
+                    } else {
+                        usize::try_from(ptr_off(m))
+                            .ok()
+                            .and_then(|u| all.get(u..).map(|s| (s, 0)))
+                            .unwrap_or((&[], 0))
+                    }
+                }
+            };
+            f(slice_ref, idx)
+        }
+
+        fn with_all_stats_and_smooth_buf(
+            &mut self,
+            f: impl FnOnce(&mut [FIRSTPASS_STATS], Option<&mut [f64]>),
+        ) {
+            // SAFETY: `[stats_in_start, stats_in_end)` is exclusively writable during preprocessing.
+            let stats = unsafe {
+                let ctx = (*(*self.cpi).ppi).twopass.stats_buf_ctx;
+                if ctx.is_null() {
+                    &mut []
+                } else {
+                    let (first, last) = ((*ctx).stats_in_start, (*ctx).stats_in_end);
+                    if !first.is_null() && !last.is_null() && last > first {
+                        slice::from_raw_parts_mut(first, last.offset_from(first) as usize)
+                    } else {
+                        &mut []
+                    }
+                }
+            };
+            let mut smooth = AomCallocBuf::<f64>::new(stats.len());
+            f(stats, smooth.as_mut().map(AomCallocBuf::as_mut_slice));
+        }
+
+        fn with_aom_scratch_regions(
+            &self,
+            len: usize,
+            f: impl FnOnce(&mut [REGIONS], &mut [f64], &mut [f64], &mut [f64]),
+        ) -> bool {
+            let (Some(mut r), Some(mut fi), Some(mut fc), Some(mut gc)) = (
+                AomCallocBuf::<REGIONS>::new(len),
+                AomCallocBuf::<f64>::new(len),
+                AomCallocBuf::<f64>::new(len),
+                AomCallocBuf::<f64>::new(len),
+            ) else {
+                return false;
+            };
+            f(
+                r.as_mut_slice(),
+                fi.as_mut_slice(),
+                fc.as_mut_slice(),
+                gc.as_mut_slice(),
+            );
+            true
+        }
+
+        fn call_ext(&mut self, call: core::ExtCall<'_>) -> core::ExtCallOut {
+            match call {
+                core::ExtCall::UpdateFrameProbs {
+                    frame_parallel_level,
+                } => {
+                    // SAFETY: disjoint borrows of `ppi.frame_probs` and `cpi` prob arrays.
+                    let (fp, new_p, tx, obmc, warp, interp, recode, ut) = unsafe {
+                        let (c, p) = (self.cpi, (*self.cpi).ppi);
+                        assert!(
+                            ((*c).gf_frame_index as usize) < MAX_STATIC_GF_GROUP_LENGTH as usize,
+                            "UpdateFrameProbs gf_frame_index OOB"
+                        );
+                        let ut = get_frame_update_type(
+                            &raw const (*p).gf_group,
+                            (*c).gf_frame_index as i32,
+                        );
+                        (
+                            &mut (*p).frame_probs,
+                            &(*c).frame_new_probs,
+                            &(*c).do_update_frame_probs_txtype,
+                            &(*c).do_update_frame_probs_obmc,
+                            &(*c).do_update_frame_probs_warp,
+                            &(*c).do_update_frame_probs_interpfilter,
+                            (*c).num_frame_recode,
+                            ut,
+                        )
+                    };
+                    core::postencode_update_frame_probs(
+                        fp,
+                        new_p,
+                        tx,
+                        obmc,
+                        warp,
+                        interp,
+                        recode,
+                        frame_parallel_level,
+                        ut,
+                    );
+                    core::ExtCallOut::Unit
+                }
+                core::ExtCall::AccumulateStats { avg, cur } => {
+                    // SAFETY: `avg` and `cur` are valid non-overlapping references.
+                    unsafe { av1_accumulate_stats(avg, cur) };
+                    core::ExtCallOut::Unit
+                }
+                core::ExtCall::CalcTargetOnePass {
+                    is_cbr,
+                    update_type,
+                } => {
+                    let kf = u32::from(update_type) == KF_UPDATE;
+                    // SAFETY: `self.cpi` satisfies the `RawPass2Host` invariant.
+                    let t = unsafe {
+                        match (is_cbr, kf) {
+                            (true, true) => av1_calc_iframe_target_size_one_pass_cbr(self.cpi),
+                            (true, false) => {
+                                av1_calc_pframe_target_size_one_pass_cbr(self.cpi, update_type)
+                            }
+                            (false, true) => av1_calc_iframe_target_size_one_pass_vbr(self.cpi),
+                            (false, false) => {
+                                av1_calc_pframe_target_size_one_pass_vbr(self.cpi, update_type)
+                            }
+                        }
+                    };
+                    core::ExtCallOut::I32(t)
+                }
+                other => {
+                    // SAFETY: `self.cpi` and `(*self.cpi).ppi` satisfy the `RawPass2Host`
+                    // invariant and no `&mut` borrow into `cpi`/`ppi` is active during C-ABI calls.
+                    unsafe {
+                        let (c, p) = (self.cpi, (*self.cpi).ppi);
+                        match other {
+                            core::ExtCall::DetectAppForcedKey => {
+                                let la = (*p).lookahead;
+                                assert!(!la.is_null(), "DetectAppForcedKey null lookahead");
+                                core::ExtCallOut::I32(is_forced_keyframe_pending(
+                                    la,
+                                    (*la).max_sz,
+                                    (*c).compressor_stage,
+                                ))
+                            }
+                            core::ExtCall::LookaheadDepth => {
+                                assert!(!(*p).lookahead.is_null(), "LookaheadDepth null lookahead");
+                                core::ExtCallOut::I32(av1_lookahead_depth(
+                                    (*p).lookahead,
+                                    (*c).compressor_stage,
+                                ))
+                            }
+                            core::ExtCall::LookaheadPopSz => {
+                                assert!(!(*p).lookahead.is_null(), "LookaheadPopSz null lookahead");
+                                core::ExtCallOut::I32(av1_lookahead_pop_sz(
+                                    (*p).lookahead,
+                                    (*c).compressor_stage,
+                                ))
+                            }
+                            core::ExtCall::ZeroGfGroup => {
+                                ptr::write_bytes(&raw mut (*p).gf_group, 0, 1);
+                                core::ExtCallOut::Unit
+                            }
+                            core::ExtCall::GopSetupStructure { is_final_pass } => {
+                                av1_gop_setup_structure(c, is_final_pass);
+                                core::ExtCallOut::Unit
+                            }
+                            core::ExtCall::RcSetFrameTarget {
+                                target,
+                                width,
+                                height,
+                            } => {
+                                av1_rc_set_frame_target(c, target, width, height);
+                                core::ExtCallOut::Unit
+                            }
+                            core::ExtCall::TfInfoReset => {
+                                av1_tf_info_reset(&raw mut (*p).tf_info);
+                                core::ExtCallOut::Unit
+                            }
+                            core::ExtCall::TfInfoFiltering => {
+                                av1_tf_info_filtering(
+                                    &raw mut (*p).tf_info,
+                                    c,
+                                    &raw mut (*p).gf_group,
+                                );
+                                core::ExtCallOut::Unit
+                            }
+                            core::ExtCall::TplPreloadRcEstimate(fp) => {
+                                av1_tpl_preload_rc_estimate(c, fp);
+                                core::ExtCallOut::Unit
+                            }
+                            core::ExtCall::TplSetupStats {
+                                gop_eval,
+                                frame_params,
+                            } => core::ExtCallOut::I32(av1_tpl_setup_stats(
+                                c,
+                                gop_eval,
+                                frame_params,
+                            )),
+                            core::ExtCall::SceneDetectLagPair(i) => {
+                                assert!(
+                                    !(*p).lookahead.is_null()
+                                        && i >= 0
+                                        && (i as usize) < (*c).rc.high_source_sad_lag.len(),
+                                    "SceneDetectLagPair null lookahead or OOB"
+                                );
+                                let (e, ep) = (
+                                    av1_lookahead_peek((*p).lookahead, i, (*c).compressor_stage),
+                                    av1_lookahead_peek(
+                                        (*p).lookahead,
+                                        i - 1,
+                                        (*c).compressor_stage,
+                                    ),
+                                );
+                                if !e.is_null() && !ep.is_null() {
+                                    let mut fi = EncodeFrameInput {
+                                        source: &raw mut (*e).img,
+                                        last_source: &raw mut (*ep).img,
+                                        ts_duration: 0,
+                                    };
+                                    (*c).rc.high_source_sad_lag[i as usize] = -1;
+                                    (*c).rc.frame_source_sad_lag[i as usize] = 0;
+                                    av1_rc_scene_detection_onepass_rt(c, &raw mut fi);
+                                    core::ExtCallOut::Bool(true)
+                                } else {
+                                    core::ExtCallOut::Bool(false)
+                                }
+                            }
+                            core::ExtCall::NewFramerate(fr) => {
+                                av1_new_framerate(c, fr);
+                                core::ExtCallOut::Unit
+                            }
+                            core::ExtCall::InternalMemError(msg) => {
+                                assert!(
+                                    !(*c).common.error.is_null(),
+                                    "InternalMemError null error"
+                                );
+                                aom_internal_error(
+                                    (*c).common.error,
+                                    AOM_CODEC_MEM_ERROR,
+                                    msg.as_ptr(),
+                                );
+                                core::ExtCallOut::Unit
+                            }
+                            _ => unreachable!(),
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 // SAFETY: `twopass`, `(*twopass).stats_buf_ctx`, `twopass_frame`, `p_rc`, and `frame_info`
@@ -2715,482 +5831,44 @@ pub unsafe extern "C-unwind" fn av1_calc_arf_boost(
     if !num_fpstats_used.is_null() {
         *num_fpstats_used = 0;
     }
-    if project_gfu_boost != 0 {
-        c_assert!(
-            !num_fpstats_required.is_null(),
-            c"num_fpstats_required != NULL",
-            c"upstream/aom/av1/encoder/pass2_strategy.c",
-            816,
-            c"av1_calc_arf_boost"
-        );
-        c_assert!(
-            !num_fpstats_used.is_null(),
-            c"num_fpstats_used != NULL",
-            c"upstream/aom/av1/encoder/pass2_strategy.c",
-            817,
-            c"av1_calc_arf_boost"
-        );
-    }
     let ctx = (*twopass).stats_buf_ctx;
-    // SAFETY: `ctx` holds the active stats range `[stats_in_start, stats_in_end)`.
-    let stats = stats_slice_from_ctx(ctx);
+    let stats = if !ctx.is_null()
+        && !(*ctx).stats_in_start.is_null()
+        && !(*ctx).stats_in_end.is_null()
+        && (*ctx).stats_in_end > (*ctx).stats_in_start
+    {
+        slice::from_raw_parts(
+            (*ctx).stats_in_start,
+            (*ctx).stats_in_end.offset_from((*ctx).stats_in_start) as usize,
+        )
+    } else {
+        &[]
+    };
     let cur_idx = if stats.is_empty() {
         0
     } else {
         (*twopass_frame).stats_in.offset_from((*ctx).stats_in_start)
     };
-    let lq = av1_convert_qindex_to_q(
-        (*p_rc).avg_frame_qindex[INTER_FRAME as usize],
-        (*frame_info).bit_depth,
-    );
-    let (arf_boost, used, required) = core::calc_arf_boost_core(
+    let (arf_boost, used, req) = core::calc_arf_boost_entry(
         stats,
         cur_idx,
-        lq,
-        (*frame_info).frame_width,
-        (*frame_info).frame_height,
-        (*frame_info).mb_rows,
-        (*p_rc).baseline_gf_interval,
+        &*p_rc,
+        &*frame_info,
         offset,
         f_frames,
         b_frames,
-        project_gfu_boost != 0,
+        !num_fpstats_used.is_null(),
+        !num_fpstats_required.is_null(),
+        project_gfu_boost,
         scale_max_boost,
-        |min_f, max_f, frames| av1_get_gfu_boost_projection_factor(min_f, max_f, frames),
     );
     if !num_fpstats_used.is_null() {
         *num_fpstats_used = used;
     }
     if project_gfu_boost != 0 {
-        *num_fpstats_required = required;
+        *num_fpstats_required = req;
     }
     arf_boost
-}
-
-// SAFETY: `cpi`, `(*cpi).common.seq_params`, `(*cpi).ppi`, and `rc` are valid pointers.
-unsafe fn adjust_boost_bits_for_target_level(
-    cpi: *const AV1_COMP,
-    rc: *mut RATE_CONTROL,
-    bits_assigned: i32,
-    group_bits: i64,
-    frame_type: i32,
-) -> i32 {
-    let cm = &raw const (*cpi).common;
-    let seq_params = (*cm).seq_params;
-    let p_rc = &raw mut (*(*cpi).ppi).p_rc;
-    let mut kf_boost = (*p_rc).kf_boost;
-    let mut gfu_boost = (*p_rc).gfu_boost;
-    // SAFETY: `operating_point_idc` and `target_seq_level_idx` are initialized `[_; 32]` arrays.
-    let result = core::adjust_boost_bits_for_target_level_core(
-        (*seq_params).operating_points_cnt_minus_1,
-        &(*seq_params).operating_point_idc,
-        &(*(*cpi).ppi).level_params.target_seq_level_idx,
-        (*seq_params).tier[0] as i32,
-        (*seq_params).profile,
-        (*cm).temporal_layer_id,
-        (*cm).spatial_layer_id,
-        (*cpi).framerate,
-        (*rc).frames_to_key,
-        (*p_rc).baseline_gf_interval,
-        &mut kf_boost,
-        &mut gfu_boost,
-        bits_assigned,
-        group_bits,
-        frame_type,
-    );
-    (*p_rc).kf_boost = kf_boost;
-    (*p_rc).gfu_boost = gfu_boost;
-    result
-}
-
-// SAFETY: `cpi`, `(*cpi).ppi`, `(*(*cpi).ppi).twopass.stats_buf_ctx`, and `gf_stats` are valid.
-unsafe fn detect_gf_cut(
-    cpi: *mut AV1_COMP,
-    frame_index: i32,
-    cur_start: i32,
-    flash_detected: bool,
-    active_max_gf_interval: i32,
-    active_min_gf_interval: i32,
-    gf_stats: &GF_GROUP_STATS,
-) -> bool {
-    let rc = &raw const (*cpi).rc;
-    let twopass = &raw const (*(*cpi).ppi).twopass;
-    let cm = &raw const (*cpi).common;
-    let mv_ratio_accumulator_thresh = ((*cm).height + (*cm).width) as f64 / 4.0;
-    if !flash_detected {
-        let index = (*cpi)
-            .twopass_frame
-            .stats_in
-            .offset_from((*(*twopass).stats_buf_ctx).stats_in_start) as i32;
-        if detect_transition_to_still(
-            &raw const (*twopass).firstpass_info,
-            index,
-            (*rc).min_gf_interval,
-            frame_index - cur_start,
-            5,
-            gf_stats.loop_decay_rate,
-            gf_stats.last_loop_decay_rate,
-        ) {
-            return true;
-        }
-    }
-    if frame_index - cur_start >= active_min_gf_interval
-        && (*rc).frames_to_key - frame_index >= (*rc).min_gf_interval
-        && ((frame_index - cur_start) & 0x1) != 0
-        && !flash_detected
-        && (gf_stats.mv_ratio_accumulator > mv_ratio_accumulator_thresh
-            || gf_stats.abs_mv_in_out_accumulator > ARF_ABS_ZOOM_THRESH)
-    {
-        return true;
-    }
-    if frame_index - cur_start >= active_max_gf_interval + 1
-        && (u32::from((*cpi).oxcf.mode) != REALTIME
-            || !core::is_almost_static(
-                gf_stats.zero_motion_accumulator,
-                (*twopass).kf_zeromotion_pct,
-                (*(*cpi).ppi).lap_enabled != 0,
-            ))
-    {
-        return true;
-    }
-    false
-}
-
-// SAFETY: `cpi` and `frame_params` are valid pointers.
-unsafe fn is_shorter_gf_interval_better(
-    cpi: *mut AV1_COMP,
-    frame_params: *const EncodeFrameParams,
-) -> bool {
-    let rc = &raw const (*cpi).rc;
-    let p_rc = &raw const (*(*cpi).ppi).p_rc;
-    let gop_length_decision_method = (*cpi).sf.tpl_sf.gop_length_decision_method;
-    let mut shorten_gf_interval = false;
-    av1_tpl_preload_rc_estimate(cpi, frame_params);
-    if gop_length_decision_method == 2 {
-        shorten_gf_interval = ((*p_rc).gfu_boost as f64)
-            < ((*p_rc).num_stats_used_for_gfu_boost * GF_MIN_BOOST) as f64 * 1.4
-            && av1_tpl_setup_stats(cpi, 3, frame_params) == 0;
-    } else {
-        let mut do_complete_tpl = true;
-        let gf_group = &raw const (*(*cpi).ppi).gf_group;
-        let is_temporal_filter_enabled = (*rc).frames_since_key > 0 && (*gf_group).arf_index > -1;
-        if gop_length_decision_method == 1 {
-            let gop_length_eval = av1_tpl_setup_stats(cpi, 2, frame_params);
-            if gop_length_eval != 2 {
-                do_complete_tpl = false;
-                shorten_gf_interval = gop_length_eval == 0;
-            }
-        }
-        if do_complete_tpl {
-            shorten_gf_interval = av1_tpl_setup_stats(cpi, 1, frame_params) == 0;
-            if is_temporal_filter_enabled && !shorten_gf_interval {
-                (*cpi).skip_tpl_setup_stats = 1;
-            }
-        }
-    }
-    shorten_gf_interval
-}
-
-// SAFETY: `stats_start` is valid for `total_frames` initialized entries, `regions`
-// is valid for at least `total_frames` writable entries, and `total_regions` is writable.
-unsafe fn identify_regions(
-    stats_start: *const FIRSTPASS_STATS,
-    total_frames: i32,
-    offset: i32,
-    regions: *mut REGIONS,
-    total_regions: *mut i32,
-) -> i32 {
-    if total_frames <= 1 {
-        return 0;
-    }
-    let n = total_frames as usize;
-    let temp_regions = aom_malloc(n.wrapping_mul(size_of::<REGIONS>())) as *mut REGIONS;
-    let filt_intra_err = aom_calloc(n, size_of::<f64>()) as *mut f64;
-    let filt_coded_err = aom_calloc(n, size_of::<f64>()) as *mut f64;
-    let grad_coded = aom_calloc(n, size_of::<f64>()) as *mut f64;
-    if temp_regions.is_null()
-        || filt_intra_err.is_null()
-        || filt_coded_err.is_null()
-        || grad_coded.is_null()
-    {
-        aom_free(temp_regions as *mut c_void);
-        aom_free(filt_intra_err as *mut c_void);
-        aom_free(filt_coded_err as *mut c_void);
-        aom_free(grad_coded as *mut c_void);
-        return -1;
-    }
-    // SAFETY: Zero-initialize `temp_regions` before forming `&mut [REGIONS]` so all
-    // fields (including `avg_noise_var`, which `analyze_region` accumulates into) are init.
-    ptr::write_bytes(temp_regions, 0, n);
-    // SAFETY: All pointers are non-null, properly aligned, disjoint, and initialized for `n`.
-    let stats_slice = slice::from_raw_parts(stats_start, n);
-    let regions_slice = slice::from_raw_parts_mut(regions, n);
-    let temp_slice = slice::from_raw_parts_mut(temp_regions, n);
-    let filt_intra_slice = slice::from_raw_parts_mut(filt_intra_err, n);
-    let filt_coded_slice = slice::from_raw_parts_mut(filt_coded_err, n);
-    let grad_slice = slice::from_raw_parts_mut(grad_coded, n);
-
-    *total_regions = core::identify_regions_core(
-        stats_slice,
-        offset,
-        regions_slice,
-        temp_slice,
-        filt_intra_slice,
-        filt_coded_slice,
-        grad_slice,
-    );
-
-    aom_free(temp_regions as *mut c_void);
-    aom_free(filt_intra_err as *mut c_void);
-    aom_free(filt_coded_err as *mut c_void);
-    aom_free(grad_coded as *mut c_void);
-    0
-}
-
-// SAFETY: `cpi` and its `ppi` pointers are valid.
-unsafe fn calculate_gf_length(cpi: *mut AV1_COMP, max_gop_length: i32, mut max_intervals: i32) {
-    let rc = &raw mut (*cpi).rc;
-    let p_rc = &raw mut (*(*cpi).ppi).p_rc;
-    let twopass = &raw mut (*(*cpi).ppi).twopass;
-    let mut next_frame = core::ZERO_FP_STATS;
-    let start_pos = (*cpi).twopass_frame.stats_in;
-    let stats = start_pos.offset(-(i32::from((*rc).frames_since_key == 0) as isize));
-    let f_w = (*cpi).common.width;
-    let f_h = (*cpi).common.height;
-
-    if has_no_stats_stage(cpi) != 0 {
-        let interval = (*rc).max_gf_interval.min(max_gop_length);
-        let gf_intervals = slice::from_raw_parts_mut(
-            (&raw mut (*p_rc).gf_intervals).cast::<i32>(),
-            MAX_NUM_GF_INTERVALS as usize,
-        );
-        for slot in gf_intervals {
-            *slot = interval;
-        }
-        (*p_rc).cur_gf_index = 0;
-        (*rc).intervals_till_gf_calculate_due = MAX_NUM_GF_INTERVALS;
-        return;
-    }
-
-    let active_min_gf_interval = (*rc).min_gf_interval;
-    let active_max_gf_interval = (*rc).max_gf_interval.min(max_gop_length);
-    let min_shrink_int = active_min_gf_interval.max(6);
-    let mut i = i32::from((*rc).frames_since_key == 0);
-    if (*(*cpi).ppi).lap_enabled != 0 {
-        max_intervals = 1;
-    }
-    let mut count_cuts = 1i32;
-    let mut cur_start = -1 + i32::from((*(*cpi).ppi).gf_state.arf_gf_boost_lst == 0);
-    let mut cut_pos = [0i32; 16];
-    cut_pos[0] = -1;
-    let mut gf_stats = core::init_gf_stats();
-
-    while count_cuts < max_intervals + 1 {
-        let cut_here: i32 = if i >= (*rc).frames_to_key {
-            2
-        } else if i - cur_start >= (*rc).static_scene_max_gf_interval {
-            1
-        } else if !input_stats(twopass, &raw mut (*cpi).twopass_frame, &raw mut next_frame) {
-            2
-        } else {
-            let flash_detected = detect_flash(twopass, &raw const (*cpi).twopass_frame, 0);
-            core::accumulate_next_frame_stats(
-                &next_frame,
-                flash_detected,
-                (*rc).frames_since_key,
-                i,
-                &mut gf_stats,
-                f_w,
-                f_h,
-            );
-            i32::from(detect_gf_cut(
-                cpi,
-                i,
-                cur_start,
-                flash_detected,
-                active_max_gf_interval,
-                active_min_gf_interval,
-                &gf_stats,
-            ))
-        };
-
-        if cut_here != 0 {
-            let ori_last = i - 1;
-            let offset = (*rc).frames_since_key - (*p_rc).regions_offset;
-            let num_regions = (*p_rc).num_regions;
-            let regions_slice = if num_regions > 0 {
-                // SAFETY: `p_rc.regions` has 150 initialized `REGIONS` elements; `num_regions <= 150`.
-                slice::from_raw_parts(
-                    (&raw const (*p_rc).regions).cast::<REGIONS>(),
-                    num_regions as usize,
-                )
-            } else {
-                &[]
-            };
-            let ctx = (*twopass).stats_buf_ctx;
-            // SAFETY: `stats_in_start..stats_in_end` is valid and initialized.
-            let all_stats = stats_slice_from_ctx(ctx);
-            let stats_base_idx = if all_stats.is_empty() {
-                0
-            } else {
-                stats.offset_from((*ctx).stats_in_start)
-            };
-            let cur_last = core::refine_gf_cut_with_regions(
-                regions_slice,
-                all_stats,
-                stats_base_idx,
-                offset,
-                cur_start,
-                ori_last,
-                active_min_gf_interval,
-                active_max_gf_interval,
-                min_shrink_int,
-            );
-            cut_pos[count_cuts as usize] = cur_last;
-            count_cuts += 1;
-            (*cpi).twopass_frame.stats_in = start_pos.offset(cur_last as isize);
-            cur_start = cur_last;
-            let cur_region_idx = core::find_regions_index(regions_slice, cur_start + 1 + offset);
-            if cur_region_idx >= 0
-                && regions_slice[cur_region_idx as usize].type_0 == SCENECUT_REGION
-            {
-                cur_start += 1;
-            }
-            i = cur_last;
-            if cut_here > 1 && cur_last == ori_last {
-                break;
-            }
-            gf_stats = core::init_gf_stats();
-        }
-        i += 1;
-    }
-
-    (*rc).intervals_till_gf_calculate_due = count_cuts - 1;
-    for n in 1..count_cuts as usize {
-        (*p_rc).gf_intervals[n - 1] = cut_pos[n] - cut_pos[n - 1];
-    }
-    (*p_rc).cur_gf_index = 0;
-    (*cpi).twopass_frame.stats_in = start_pos;
-}
-
-// SAFETY: `cpi` and `(*cpi).ppi` are valid pointers.
-unsafe fn correct_frames_to_key(cpi: *mut AV1_COMP) {
-    let lookahead_size = av1_lookahead_depth((*(*cpi).ppi).lookahead, (*cpi).compressor_stage);
-    if lookahead_size < av1_lookahead_pop_sz((*(*cpi).ppi).lookahead, (*cpi).compressor_stage) {
-        c_assert!(
-            !((*cpi).oxcf.pass != AOM_RC_ONE_PASS && (*(*cpi).ppi).frames_left > 0)
-                || lookahead_size == (*(*cpi).ppi).frames_left,
-            c"IMPLIES(cpi->oxcf.pass != AOM_RC_ONE_PASS && cpi->ppi->frames_left > 0, lookahead_size == cpi->ppi->frames_left)",
-            c"upstream/aom/av1/encoder/pass2_strategy.c",
-            2242,
-            c"correct_frames_to_key"
-        );
-        (*cpi).rc.frames_to_key = (*cpi).rc.frames_to_key.min(lookahead_size);
-    } else if (*(*cpi).ppi).frames_left > 0 {
-        (*cpi).rc.frames_to_key = (*cpi).rc.frames_to_key.min((*(*cpi).ppi).frames_left);
-    }
-}
-
-// SAFETY: `cpi` and `(*cpi).ppi` are valid pointers.
-unsafe fn define_gf_group_pass0(cpi: *mut AV1_COMP, is_final_pass: i32) {
-    let rc = &raw mut (*cpi).rc;
-    let p_rc = &raw mut (*(*cpi).ppi).p_rc;
-    let gf_group = &raw mut (*(*cpi).ppi).gf_group;
-    let oxcf = &raw const (*cpi).oxcf;
-    let gf_cfg = &raw const (*oxcf).gf_cfg;
-
-    (*p_rc).baseline_gf_interval = (*p_rc).gf_intervals[(*p_rc).cur_gf_index as usize];
-    (*rc).intervals_till_gf_calculate_due -= 1;
-    (*p_rc).cur_gf_index += 1;
-    correct_frames_to_key(cpi);
-    if (*p_rc).baseline_gf_interval > (*rc).frames_to_key {
-        (*p_rc).baseline_gf_interval = (*rc).frames_to_key;
-    }
-    (*p_rc).gfu_boost = DEFAULT_GF_BOOST;
-    (*p_rc).constrained_gf_group = i32::from((*p_rc).baseline_gf_interval >= (*rc).frames_to_key);
-    (*gf_group).max_layer_depth_allowed =
-        if (*gf_cfg).gf_max_pyr_height == 0 || (*gf_cfg).gf_min_pyr_height == 0 {
-            1
-        } else {
-            (*gf_cfg).gf_max_pyr_height
-        };
-    let thresh_sad = (8 * 64 * 64) as u64;
-    if (*p_rc).baseline_gf_interval > (*gf_cfg).lag_in_frames
-        || is_altref_enabled((*gf_cfg).lag_in_frames, (*gf_cfg).enable_auto_arf) == 0
-        || (*p_rc).baseline_gf_interval < (*rc).min_gf_interval
-        || (*rc).frame_source_sad_lag[0] > thresh_sad
-    {
-        (*gf_group).max_layer_depth_allowed = 0;
-    }
-    av1_gop_setup_structure(cpi, is_final_pass);
-    for cur_index in 0..(*gf_group).size as usize {
-        let cur_update_type = (*gf_group).update_type[cur_index];
-        let target = if (*oxcf).rc_cfg.mode == AOM_CBR {
-            if u32::from(cur_update_type) == KF_UPDATE {
-                av1_calc_iframe_target_size_one_pass_cbr(cpi)
-            } else {
-                av1_calc_pframe_target_size_one_pass_cbr(cpi, cur_update_type)
-            }
-        } else if u32::from(cur_update_type) == KF_UPDATE {
-            av1_calc_iframe_target_size_one_pass_vbr(cpi)
-        } else {
-            av1_calc_pframe_target_size_one_pass_vbr(cpi, cur_update_type)
-        };
-        (*gf_group).bit_allocation[cur_index] = target;
-    }
-}
-
-// SAFETY: `cpi`, `(*cpi).ppi`, `next_frame`, `start_pos`, `gf_stats`, and `idx` are valid.
-#[allow(clippy::too_many_arguments)]
-unsafe fn accumulate_gop_stats(
-    cpi: *mut AV1_COMP,
-    is_intra_only: i32,
-    f_w: i32,
-    f_h: i32,
-    next_frame: &mut FIRSTPASS_STATS,
-    start_pos: *const FIRSTPASS_STATS,
-    gf_stats: &mut GF_GROUP_STATS,
-    idx: &mut i32,
-) {
-    let twopass = &raw mut (*(*cpi).ppi).twopass;
-    let p_rc = &raw const (*(*cpi).ppi).p_rc;
-    let rc = &raw const (*cpi).rc;
-    let frame_info = &raw const (*cpi).frame_info;
-    let oxcf = &raw const (*cpi).oxcf;
-    *gf_stats = core::init_gf_stats();
-    *next_frame = core::ZERO_FP_STATS;
-
-    let gop_len = (*p_rc).gf_intervals[(*p_rc).cur_gf_index as usize];
-    let mut i = is_intra_only;
-    while i < gop_len {
-        if !input_stats(twopass, &raw mut (*cpi).twopass_frame, next_frame) {
-            break;
-        }
-        let mod_frame_err = calculate_modified_err(frame_info, twopass, oxcf, next_frame);
-        core::accumulate_this_frame_stats(next_frame, mod_frame_err, gf_stats);
-        i += 1;
-    }
-    reset_fpf_position(&raw mut (*cpi).twopass_frame, start_pos);
-    i = is_intra_only;
-    let _ = input_stats(twopass, &raw mut (*cpi).twopass_frame, next_frame);
-    while i < gop_len {
-        if !input_stats(twopass, &raw mut (*cpi).twopass_frame, next_frame) {
-            break;
-        }
-        let flash_detected = detect_flash(twopass, &raw const (*cpi).twopass_frame, 0);
-        core::accumulate_next_frame_stats(
-            next_frame,
-            flash_detected,
-            (*rc).frames_since_key,
-            i,
-            gf_stats,
-            f_w,
-            f_h,
-        );
-        i += 1;
-    }
-    core::average_gf_stats(gop_len, gf_stats);
-    *idx = gop_len;
 }
 
 // SAFETY: `cpi`, `(*cpi).ppi`, `rc`, and `gf_group` are valid pointers.
@@ -3202,1541 +5880,64 @@ pub unsafe extern "C-unwind" fn av1_gop_bit_allocation(
     use_arf: i32,
     gf_group_bits: i64,
 ) {
-    let p_rc = &raw const (*(*cpi).ppi).p_rc;
-    let mut gf_arf_bits = core::calculate_boost_bits(
-        (*p_rc).baseline_gf_interval - i32::from((*rc).frames_since_key == 0),
-        (*p_rc).gfu_boost,
-        gf_group_bits,
-    );
-    gf_arf_bits = adjust_boost_bits_for_target_level(cpi, rc, gf_arf_bits, gf_group_bits, 1);
-    // SAFETY: `gf_group` is a valid exclusive pointer to `GF_GROUP`.
-    core::allocate_gf_group_bits(
+    let ppi = (*cpi).ppi;
+    core::gop_bit_allocation_entry(
+        &(*cpi).common,
+        &*(*cpi).common.seq_params,
+        &(*ppi).level_params,
+        (*cpi).framerate,
+        &*rc,
+        &mut (*ppi).p_rc,
         &mut *gf_group,
-        (*p_rc).baseline_gf_interval,
-        (*rc).frames_since_key,
+        is_key_frame,
+        use_arf,
         gf_group_bits,
-        gf_arf_bits,
-        is_key_frame != 0,
-        use_arf != 0,
     );
-}
-
-// SAFETY: `cpi`, `(*cpi).ppi`, `start_pos`, and `gf_stats` are valid.
-#[allow(clippy::too_many_arguments)]
-unsafe fn set_gop_bits_boost(
-    cpi: *mut AV1_COMP,
-    i: i32,
-    is_intra_only: i32,
-    is_final_pass: i32,
-    use_alt_ref: i32,
-    alt_offset: i32,
-    start_pos: *const FIRSTPASS_STATS,
-    gf_stats: &mut GF_GROUP_STATS,
-) {
-    let cm = &raw const (*cpi).common;
-    let rc = &raw mut (*cpi).rc;
-    let p_rc = &raw mut (*(*cpi).ppi).p_rc;
-    let twopass = &raw mut (*(*cpi).ppi).twopass;
-    let gf_group = &raw mut (*(*cpi).ppi).gf_group;
-    let frame_info = &raw mut (*cpi).frame_info;
-    let oxcf = &raw const (*cpi).oxcf;
-    let rc_cfg = &raw const (*oxcf).rc_cfg;
-
-    if u32::from((*oxcf).mode) != REALTIME {
-        let stats_in_backup = (*cpi).twopass_frame;
-        let mut gfu_boost_sum = 0;
-        let mut gfu_count = 0;
-        let mut accumulate_i = 0;
-        if (*rc).frames_since_key == 0 {
-            for k in 0..MAX_NUM_GF_INTERVALS as usize {
-                let new_i = (*p_rc).gf_intervals[k];
-                if new_i == 0 {
-                    break;
-                }
-                let ext_len_new = new_i - if k == 0 { is_intra_only } else { 0 };
-                if use_alt_ref != 0 {
-                    if accumulate_i >= (*rc).frames_to_key {
-                        break;
-                    }
-                    let rem = (*rc).frames_to_key - accumulate_i - new_i;
-                    let forward_frames = rem.clamp(0, ext_len_new.max(0));
-                    if k != 0 {
-                        let end =
-                            (*(*twopass).stats_buf_ctx).stats_in_end as *const FIRSTPASS_STATS;
-                        let advanced = (*cpi).twopass_frame.stats_in.offset(new_i as isize);
-                        (*cpi).twopass_frame.stats_in =
-                            if advanced >= end { end } else { advanced };
-                    }
-                    reset_fpf_position(
-                        &raw mut (*cpi).twopass_frame,
-                        (*cpi).twopass_frame.stats_in,
-                    );
-                    let gfu_boost_tmp = av1_calc_arf_boost(
-                        twopass,
-                        &raw const (*cpi).twopass_frame,
-                        p_rc,
-                        frame_info,
-                        alt_offset,
-                        forward_frames,
-                        ext_len_new,
-                        &raw mut (*p_rc).num_stats_used_for_gfu_boost,
-                        &raw mut (*p_rc).num_stats_required_for_gfu_boost,
-                        (*(*cpi).ppi).lap_enabled,
-                        false,
-                    );
-                    gfu_boost_sum += gfu_boost_tmp;
-                }
-                gfu_count += 1;
-                accumulate_i += new_i;
-            }
-            c_assert!(
-                gfu_count > 0,
-                c"gfu_count > 0",
-                c"upstream/aom/av1/encoder/pass2_strategy.c",
-                2534,
-                c"set_gop_bits_boost"
-            );
-            (*p_rc).gfu_boost_average = gfu_boost_sum / gfu_count;
-        }
-        (*cpi).twopass_frame = stats_in_backup;
-    }
-
-    let ext_len = i - is_intra_only;
-    let scale_max_boost = u32::from((*oxcf).mode) != REALTIME;
-    if use_alt_ref != 0 {
-        let rem = (*rc).frames_to_key - i;
-        let forward_frames = if rem >= ext_len {
-            ext_len
-        } else if rem > 0 {
-            rem
-        } else {
-            0
-        };
-        (*p_rc).gfu_boost = av1_calc_arf_boost(
-            twopass,
-            &raw const (*cpi).twopass_frame,
-            p_rc,
-            frame_info,
-            alt_offset,
-            forward_frames,
-            ext_len,
-            &raw mut (*p_rc).num_stats_used_for_gfu_boost,
-            &raw mut (*p_rc).num_stats_required_for_gfu_boost,
-            (*(*cpi).ppi).lap_enabled,
-            scale_max_boost,
-        );
-    } else {
-        reset_fpf_position(&raw mut (*cpi).twopass_frame, start_pos);
-        let boost = av1_calc_arf_boost(
-            twopass,
-            &raw const (*cpi).twopass_frame,
-            p_rc,
-            frame_info,
-            alt_offset,
-            ext_len,
-            0,
-            &raw mut (*p_rc).num_stats_used_for_gfu_boost,
-            &raw mut (*p_rc).num_stats_required_for_gfu_boost,
-            (*(*cpi).ppi).lap_enabled,
-            scale_max_boost,
-        );
-        (*p_rc).gfu_boost = boost.min(5400);
-    }
-
-    (*p_rc).arf_boost_factor = 1.0;
-    if use_alt_ref != 0
-        && is_lossless_requested(rc_cfg) == 0
-        && ((*rc).frames_to_key - ext_len == REDUCE_GF_LENGTH_BY
-            || (*rc).frames_to_key - ext_len == 0)
-    {
-        (*p_rc).arf_boost_factor = LAST_ALR_BOOST_FACTOR;
-    }
-
-    reset_fpf_position(&raw mut (*cpi).twopass_frame, start_pos);
-    if (*(*cpi).ppi).lap_enabled != 0 {
-        gf_stats.gf_group_err = (*p_rc).baseline_gf_interval as f64;
-    }
-    let max_bits = core::frame_max_bits(
-        (*rc).avg_frame_bandwidth,
-        (*rc).max_frame_bandwidth,
-        (*oxcf).rc_cfg.vbrmax_section,
-    );
-    (*p_rc).gf_group_bits = core::calculate_total_gf_group_bits(
-        max_bits,
-        (*p_rc).baseline_gf_interval,
-        (*twopass).kf_group_bits,
-        (*twopass).kf_group_error_left,
-        gf_stats.gf_group_err,
-    );
-
-    if (*rc_cfg).mode != AOM_Q && (*p_rc).baseline_gf_interval > 1 && is_final_pass != 0 {
-        let vbr_group_bits_per_frame =
-            ((*p_rc).gf_group_bits / (*p_rc).baseline_gf_interval as i64) as i32;
-        let group_av_err = gf_stats.gf_group_raw_error / (*p_rc).baseline_gf_interval as f64;
-        let group_av_skip_pct = gf_stats.gf_group_skip_pct / (*p_rc).baseline_gf_interval as f64;
-        let group_av_inactive_zone = gf_stats.gf_group_inactive_zone_rows * 2.0
-            / ((*p_rc).baseline_gf_interval as f64 * (*cm).mi_params.mb_rows as f64);
-        let tmp_q = get_twopass_worst_quality(
-            cpi,
-            group_av_err,
-            group_av_skip_pct + group_av_inactive_zone,
-            vbr_group_bits_per_frame,
-        );
-        (*rc).active_worst_quality = tmp_q.max((*rc).active_worst_quality >> 1);
-    }
-
-    if is_final_pass != 0 {
-        (*twopass).kf_group_error_left -= gf_stats.gf_group_err;
-    }
-    reset_fpf_position(&raw mut (*cpi).twopass_frame, start_pos);
-    if (*rc).frames_since_key != 0 {
-        let end = (*(*twopass).stats_buf_ctx).stats_in_end as *const FIRSTPASS_STATS;
-        let section_slice = if !start_pos.is_null() && start_pos < end {
-            // SAFETY: `[start_pos, end)` is within the initialized first-pass stats buffer.
-            slice::from_raw_parts(start_pos, end.offset_from(start_pos) as usize)
-        } else {
-            &[]
-        };
-        (*twopass).section_intra_rating =
-            core::calculate_section_intra_ratio(section_slice, (*p_rc).baseline_gf_interval) as u32;
-    }
-    av1_gop_bit_allocation(
-        cpi,
-        rc,
-        gf_group,
-        i32::from((*rc).frames_since_key == 0),
-        use_alt_ref,
-        (*p_rc).gf_group_bits,
-    );
-    if is_final_pass != 0 {
-        (*(*cpi).ppi).gf_state.arf_gf_boost_lst = use_alt_ref;
-        (*twopass).rolling_arf_group_target_bits = 1;
-        (*twopass).rolling_arf_group_actual_bits = 1;
-    }
-}
-
-// SAFETY: `cpi`, `(*cpi).ppi`, and `frame_params` are valid pointers.
-unsafe fn define_gf_group(
-    cpi: *mut AV1_COMP,
-    frame_params: *mut EncodeFrameParams,
-    is_final_pass: i32,
-) {
-    let cm = &raw const (*cpi).common;
-    let rc = &raw mut (*cpi).rc;
-    let p_rc = &raw mut (*(*cpi).ppi).p_rc;
-    let oxcf = &raw const (*cpi).oxcf;
-    let twopass = &raw const (*(*cpi).ppi).twopass;
-    let gf_group = &raw mut (*(*cpi).ppi).gf_group;
-    let gf_cfg = &raw const (*oxcf).gf_cfg;
-    let rc_cfg = &raw const (*oxcf).rc_cfg;
-    let start_pos = (*cpi).twopass_frame.stats_in;
-    let f_w = (*cm).width;
-    let f_h = (*cm).height;
-    let is_intra_only = i32::from((*rc).frames_since_key == 0);
-
-    (*(*cpi).ppi).internal_altref_allowed = i32::from((*gf_cfg).gf_max_pyr_height > 1);
-    if is_intra_only == 0 {
-        // SAFETY: `gf_group` is a valid exclusive pointer to `GF_GROUP` (all-zeros valid).
-        ptr::write_bytes(gf_group, 0, 1);
-        (*cpi).gf_frame_index = 0;
-    }
-    if has_no_stats_stage(cpi) != 0 {
-        define_gf_group_pass0(cpi, is_final_pass);
-        return;
-    }
-    if (*(*cpi).ppi).lap_enabled != 0 {
-        correct_frames_to_key(cpi);
-    }
-
-    let mut next_frame = core::ZERO_FP_STATS;
-    let mut gf_stats = core::init_gf_stats();
-    let mut i = 0;
-    accumulate_gop_stats(
-        cpi,
-        is_intra_only,
-        f_w,
-        f_h,
-        &mut next_frame,
-        start_pos,
-        &mut gf_stats,
-        &mut i,
-    );
-
-    let can_disable_arf = (*gf_cfg).gf_min_pyr_height == 0;
-    let active_min_gf_interval = (*rc).min_gf_interval;
-    let can_disable_internal_arfs = (*gf_cfg).gf_min_pyr_height <= 1;
-    if can_disable_internal_arfs
-        && gf_stats.zero_motion_accumulator > MIN_ZERO_MOTION
-        && gf_stats.avg_sr_coded_error < MAX_SR_CODED_ERROR as f64
-        && gf_stats.avg_raw_err_stdev < MAX_RAW_ERR_VAR as f64
-    {
-        (*(*cpi).ppi).internal_altref_allowed = 0;
-    }
-
-    let use_alt_ref = if can_disable_arf {
-        i32::from(
-            (*p_rc).use_arf_in_this_kf_group != 0
-                && i < (*gf_cfg).lag_in_frames
-                && i >= MIN_GF_INTERVAL
-                && (u32::from((*oxcf).mode) != REALTIME
-                    || !core::is_almost_static(
-                        gf_stats.zero_motion_accumulator,
-                        (*twopass).kf_zeromotion_pct,
-                        (*(*cpi).ppi).lap_enabled != 0,
-                    )),
-        )
-    } else {
-        i32::from((*p_rc).use_arf_in_this_kf_group != 0 && i < (*gf_cfg).lag_in_frames && i > 2)
-    };
-    (*gf_group).max_layer_depth_allowed = if use_alt_ref != 0 {
-        (*gf_cfg).gf_max_pyr_height
-    } else {
-        0
-    };
-
-    let mut alt_offset = 0;
-    let allow_gf_length_reduction = (((*rc_cfg).mode == AOM_Q && (*rc_cfg).cq_level <= 128)
-        || (*(*cpi).ppi).internal_altref_allowed == 0)
-        && is_lossless_requested(rc_cfg) == 0;
-    if allow_gf_length_reduction && use_alt_ref != 0 {
-        let next_gf_len = (*rc).frames_to_key - i;
-        let single_overlay_left = next_gf_len == 0 && i > REDUCE_GF_LENGTH_THRESH;
-        let unbalanced_gf = i > REDUCE_GF_LENGTH_TO_KEY_THRESH
-            && (next_gf_len + 1) < REDUCE_GF_LENGTH_TO_KEY_THRESH
-            && next_gf_len + 1 >= (*rc).min_gf_interval;
-        if single_overlay_left || unbalanced_gf {
-            let roll_back = REDUCE_GF_LENGTH_BY;
-            if i - roll_back >= active_min_gf_interval + 1 {
-                alt_offset = -roll_back;
-                i -= roll_back;
-                if is_final_pass != 0 {
-                    (*rc).intervals_till_gf_calculate_due = 0;
-                }
-                (*p_rc).gf_intervals[(*p_rc).cur_gf_index as usize] -= roll_back;
-                reset_fpf_position(&raw mut (*cpi).twopass_frame, start_pos);
-                accumulate_gop_stats(
-                    cpi,
-                    is_intra_only,
-                    f_w,
-                    f_h,
-                    &mut next_frame,
-                    start_pos,
-                    &mut gf_stats,
-                    &mut i,
-                );
-            }
-        }
-    }
-
-    if is_final_pass != 0 {
-        (*rc).intervals_till_gf_calculate_due -= 1;
-        (*p_rc).cur_gf_index += 1;
-    }
-    (*p_rc).constrained_gf_group = i32::from(i >= (*rc).frames_to_key);
-    (*p_rc).baseline_gf_interval = i;
-    (*rc).frames_till_gf_update_due = i;
-
-    av1_gop_setup_structure(cpi, is_final_pass);
-    set_gop_bits_boost(
-        cpi,
-        i,
-        is_intra_only,
-        is_final_pass,
-        use_alt_ref,
-        alt_offset,
-        start_pos,
-        &mut gf_stats,
-    );
-    (*frame_params).frame_type = if (*rc).frames_since_key == 0 {
-        KEY_FRAME as FRAME_TYPE
-    } else {
-        INTER_FRAME as FRAME_TYPE
-    };
-    let ut = u32::from((*gf_group).update_type[(*cpi).gf_frame_index as usize]);
-    (*frame_params).show_frame = i32::from(!(ut == ARF_UPDATE || ut == INTNL_ARF_UPDATE));
-}
-
-// SAFETY: `firstpass_info` is a valid raw pointer to `FIRSTPASS_INFO`.
-unsafe fn test_candidate_kf(
-    firstpass_info: *const FIRSTPASS_INFO,
-    this_stats_index: i32,
-    frame_count_so_far: i32,
-    rc_mode: aom_rc_mode,
-    scenecut_mode: i32,
-    num_mbs: i32,
-) -> i32 {
-    let last_stats = av1_firstpass_info_peek(firstpass_info, this_stats_index - 1);
-    let this_stats = av1_firstpass_info_peek(firstpass_info, this_stats_index);
-    let next_stats = av1_firstpass_info_peek(firstpass_info, this_stats_index + 1);
-    if last_stats.is_null() || this_stats.is_null() || next_stats.is_null() {
-        return 0;
-    }
-    let stats_after = av1_firstpass_info_future_count(firstpass_info, this_stats_index) - 1;
-    // SAFETY: `last_stats`, `this_stats`, and `next_stats` are non-null and initialized.
-    core::test_candidate_kf_core(
-        &*last_stats,
-        &*this_stats,
-        &*next_stats,
-        stats_after,
-        frame_count_so_far,
-        rc_mode,
-        scenecut_mode,
-        num_mbs,
-        |offset| {
-            let p = av1_firstpass_info_peek(firstpass_info, this_stats_index + offset);
-            if p.is_null() {
-                None
-            } else {
-                Some(*p)
-            }
-        },
-    )
-}
-
-// SAFETY: `cpi`, `(*cpi).ppi`, and `(*(*cpi).ppi).lookahead` are valid pointers.
-#[inline]
-unsafe fn detect_app_forced_key(cpi: *mut AV1_COMP) -> i32 {
-    let lookahead = (*(*cpi).ppi).lookahead;
-    is_forced_keyframe_pending(lookahead, (*lookahead).max_sz, (*cpi).compressor_stage)
-}
-
-// SAFETY: `cpi`, `(*cpi).ppi`, and `firstpass_info` are valid pointers.
-unsafe fn define_kf_interval(
-    cpi: *mut AV1_COMP,
-    firstpass_info: *const FIRSTPASS_INFO,
-    mut num_frames_to_detect_scenecut: i32,
-    search_start_idx: i32,
-) -> i32 {
-    let twopass = &raw const (*(*cpi).ppi).twopass;
-    let rc = &raw const (*cpi).rc;
-    let p_rc = &raw mut (*(*cpi).ppi).p_rc;
-    let oxcf = &raw const (*cpi).oxcf;
-    let kf_cfg = &raw const (*oxcf).kf_cfg;
-    let mut recent_loop_decay = [1.0f64; 8];
-    let mut frames_to_key = search_start_idx;
-    let mut frames_since_key = (*rc).frames_since_key + 1;
-    let mut scenecut_detected = false;
-
-    let num_frames_to_next_key = detect_app_forced_key(cpi);
-    if num_frames_to_detect_scenecut == 0 {
-        return if num_frames_to_next_key != -1 {
-            num_frames_to_next_key
-        } else {
-            (*rc).frames_to_key
-        };
-    }
-    if num_frames_to_next_key != -1 {
-        num_frames_to_detect_scenecut = num_frames_to_detect_scenecut.min(num_frames_to_next_key);
-    }
-
-    let num_mbs = if u32::from((*oxcf).resize_cfg.resize_mode) != RESIZE_NONE {
-        (*cpi).initial_mbs
-    } else {
-        (*cpi).common.mi_params.MBs
-    };
-    let future_stats_count = av1_firstpass_info_future_count(firstpass_info, 0);
-    let mut i = 0i32;
-
-    while frames_to_key < future_stats_count && frames_to_key < num_frames_to_detect_scenecut {
-        if (*p_rc).enable_scenecut_detection > 0
-            && (*kf_cfg).auto_key
-            && (frames_to_key + 1) < future_stats_count
-        {
-            if frames_since_key >= (*kf_cfg).key_freq_min {
-                scenecut_detected = test_candidate_kf(
-                    &raw const (*twopass).firstpass_info,
-                    frames_to_key,
-                    frames_since_key,
-                    (*oxcf).rc_cfg.mode,
-                    (*p_rc).enable_scenecut_detection,
-                    num_mbs,
-                ) != 0;
-                if scenecut_detected {
-                    let mut test_next_gop = false;
-                    for idx in 0..32 {
-                        let next_stats =
-                            av1_firstpass_info_peek(firstpass_info, frames_to_key + idx);
-                        if !next_stats.is_null()
-                            && (*cpi)
-                                .common
-                                .current_frame
-                                .frame_number
-                                .wrapping_add(frames_to_key as u32)
-                                .wrapping_add(idx as u32)
-                                > 2
-                            && (*next_stats).lt_coded_error * 2.5 < (*next_stats).coded_error
-                        {
-                            test_next_gop = true;
-                        }
-                    }
-                    if !test_next_gop {
-                        break;
-                    }
-                }
-            }
-            let next_stats = av1_firstpass_info_peek(firstpass_info, frames_to_key + 1);
-            // SAFETY: `frames_to_key + 1 < future_stats_count`, so `next_stats` is valid.
-            let loop_decay_rate = core::get_prediction_decay_rate(&*next_stats);
-            recent_loop_decay[(i % FRAMES_TO_CHECK_DECAY) as usize] = loop_decay_rate;
-            let mut decay_accumulator = 1.0;
-            for &d in &recent_loop_decay {
-                decay_accumulator *= d;
-            }
-            if frames_since_key >= (*kf_cfg).key_freq_min {
-                scenecut_detected = detect_transition_to_still(
-                    firstpass_info,
-                    frames_to_key + 1,
-                    (*rc).min_gf_interval,
-                    i,
-                    (*kf_cfg).key_freq_max - i,
-                    loop_decay_rate,
-                    decay_accumulator,
-                );
-                if scenecut_detected {
-                    (*p_rc).use_arf_in_this_kf_group = 0;
-                    break;
-                }
-            }
-            frames_to_key += 1;
-            frames_since_key += 1;
-            if frames_to_key >= 2 * (*kf_cfg).key_freq_max {
-                break;
-            }
-        } else {
-            frames_to_key += 1;
-            frames_since_key += 1;
-        }
-        i += 1;
-    }
-
-    if (*(*cpi).ppi).lap_enabled != 0 && !scenecut_detected {
-        frames_to_key = num_frames_to_next_key;
-    }
-    frames_to_key
-}
-
-// SAFETY: `twopass`, `twopass_frame`, `first_frame`, and `start_position` are valid.
-unsafe fn get_kf_group_avg_error(
-    twopass: *mut TWO_PASS,
-    twopass_frame: *mut TWO_PASS_FRAME,
-    first_frame: &FIRSTPASS_STATS,
-    start_position: *const FIRSTPASS_STATS,
-    frames_to_key: i32,
-) -> f64 {
-    let mut cur_frame = *first_frame;
-    let mut kf_group_avg_error = 0.0;
-    reset_fpf_position(twopass_frame, start_position);
-    let mut i = 0;
-    while i < frames_to_key {
-        kf_group_avg_error += cur_frame.coded_error;
-        if !input_stats(twopass, twopass_frame, &raw mut cur_frame) {
-            break;
-        }
-        i += 1;
-    }
-    let num_frames = (i + 1).min(frames_to_key);
-    kf_group_avg_error / num_frames as f64
-}
-
-// SAFETY: `cpi`, `(*cpi).ppi`, and `avg_frame_stat` are valid pointers.
-unsafe fn calc_avg_stats(cpi: *mut AV1_COMP, avg_frame_stat: &mut FIRSTPASS_STATS) -> i32 {
-    let rc = &raw const (*cpi).rc;
-    let twopass = &raw mut (*(*cpi).ppi).twopass;
-    let mut cur_frame = core::ZERO_FP_STATS;
-    let mut num_frames = 0;
-    while num_frames < (*rc).frames_to_key - 1 {
-        if !input_stats(twopass, &raw mut (*cpi).twopass_frame, &raw mut cur_frame) {
-            break;
-        }
-        av1_accumulate_stats(avg_frame_stat, &raw const cur_frame);
-        num_frames += 1;
-    }
-    core::average_accumulated_stats(avg_frame_stat, num_frames);
-    num_frames
-}
-
-// SAFETY: `cpi`, `(*cpi).ppi`, `zero_motion_accumulator`, and `sr_accumulator` are valid.
-unsafe fn get_kf_boost_score(
-    cpi: *mut AV1_COMP,
-    kf_raw_err: f64,
-    zero_motion_accumulator: &mut f64,
-    sr_accumulator: &mut f64,
-    use_avg_stat: bool,
-) -> f64 {
-    let rc = &raw const (*cpi).rc;
-    let p_rc = &raw const (*(*cpi).ppi).p_rc;
-    let twopass = &raw mut (*(*cpi).ppi).twopass;
-    let frame_info = &raw const (*cpi).frame_info;
-    let mut frame_stat = core::ZERO_FP_STATS;
-    let kf_max_boost = if (*cpi).oxcf.rc_cfg.mode == AOM_Q {
-        fclamp(
-            (*rc).frames_to_key as f64 * 2.0,
-            KF_MIN_FRAME_BOOST,
-            KF_MAX_FRAME_BOOST,
-        )
-    } else {
-        KF_MAX_FRAME_BOOST
-    };
-    let num_stat_used = if use_avg_stat {
-        calc_avg_stats(cpi, &mut frame_stat)
-    } else {
-        0
-    };
-    let lq = av1_convert_qindex_to_q(
-        (*p_rc).avg_frame_qindex[INTER_FRAME as usize],
-        (*frame_info).bit_depth,
-    );
-    let mut boost_score = 0.0;
-    let mut i = num_stat_used;
-    while i < (*rc).frames_to_key - 1 {
-        if !use_avg_stat
-            && !input_stats(twopass, &raw mut (*cpi).twopass_frame, &raw mut frame_stat)
-        {
-            break;
-        }
-        if i > 0 {
-            let zmf = core::get_zero_motion_factor(&frame_stat);
-            if zmf < *zero_motion_accumulator {
-                *zero_motion_accumulator = zmf;
-            }
-        } else {
-            *zero_motion_accumulator = frame_stat.pcnt_inter - frame_stat.pcnt_motion;
-        }
-        if *sr_accumulator < kf_raw_err * 1.50 && i <= (*rc).max_gf_interval * 2 {
-            let zm_factor = 0.75 + *zero_motion_accumulator / 2.0;
-            if i < 2 {
-                *sr_accumulator = 0.0;
-            }
-            let frame_boost = core::calc_kf_frame_boost(
-                lq,
-                (*frame_info).frame_width,
-                (*frame_info).frame_height,
-                (*frame_info).mb_rows,
-                &frame_stat,
-                sr_accumulator,
-                kf_max_boost,
-            );
-            boost_score += frame_boost * zm_factor;
-        }
-        i += 1;
-    }
-    boost_score
-}
-
-// SAFETY: `cpi`, `(*cpi).ppi`, and `this_frame` are valid pointers.
-unsafe fn find_next_key_frame(cpi: *mut AV1_COMP, this_frame: *mut FIRSTPASS_STATS) {
-    let rc = &raw mut (*cpi).rc;
-    let p_rc = &raw mut (*(*cpi).ppi).p_rc;
-    let twopass = &raw mut (*(*cpi).ppi).twopass;
-    let gf_group = &raw mut (*(*cpi).ppi).gf_group;
-    let frame_info = &raw const (*cpi).frame_info;
-    let current_frame = &raw const (*cpi).common.current_frame;
-    let oxcf = &raw const (*cpi).oxcf;
-    let kf_cfg = &raw const (*oxcf).kf_cfg;
-    let first_frame = *this_frame;
-    let firstpass_info = &raw const (*twopass).firstpass_info;
-
-    (*rc).frames_since_key = 0;
-    (*p_rc).use_arf_in_this_kf_group =
-        is_altref_enabled((*oxcf).gf_cfg.lag_in_frames, (*oxcf).gf_cfg.enable_auto_arf);
-    // SAFETY: `gf_group` is a valid exclusive pointer to `GF_GROUP`.
-    ptr::write_bytes(gf_group, 0, 1);
-    (*cpi).gf_frame_index = 0;
-    (*rc).frames_till_gf_update_due = 0;
-
-    if has_no_stats_stage(cpi) != 0 {
-        let num_frames_to_app_forced_key = detect_app_forced_key(cpi);
-        (*p_rc).this_key_frame_forced =
-            i32::from((*current_frame).frame_number != 0 && (*rc).frames_to_key == 0);
-        (*rc).frames_to_key = if num_frames_to_app_forced_key != -1 {
-            num_frames_to_app_forced_key
-        } else {
-            (*kf_cfg).key_freq_max.max(1)
-        };
-        correct_frames_to_key(cpi);
-        (*p_rc).kf_boost = DEFAULT_KF_BOOST;
-        (*gf_group).update_type[0] = KF_UPDATE as FRAME_UPDATE_TYPE;
-        return;
-    }
-
-    let start_position = (*cpi).twopass_frame.stats_in;
-    let mut zero_motion_accumulator = 1.0;
-    let mut sr_accumulator = 0.0;
-    let mut kf_group_avg_error = 0.0;
-    let mut frames_to_key_clipped = i32::MAX;
-    let mut kf_group_bits_clipped = i64::MAX;
-
-    (*p_rc).this_key_frame_forced = (*p_rc).next_key_frame_forced;
-    (*twopass).kf_group_bits = 0;
-    (*twopass).kf_group_error_left = 0.0;
-    let kf_raw_err = (*this_frame).intra_error;
-    let kf_mod_err = calculate_modified_err(frame_info, twopass, oxcf, this_frame);
-
-    let frames_to_key = define_kf_interval(cpi, firstpass_info, (*kf_cfg).key_freq_max, 1);
-    (*rc).frames_to_key = if frames_to_key != -1 {
-        (*kf_cfg).key_freq_max.min(frames_to_key)
-    } else {
-        (*kf_cfg).key_freq_max
-    };
-    if (*(*cpi).ppi).lap_enabled != 0 {
-        correct_frames_to_key(cpi);
-    }
-
-    if (*kf_cfg).auto_key && (*rc).frames_to_key > (*kf_cfg).key_freq_max {
-        let mut tmp_frame = first_frame;
-        (*rc).frames_to_key /= 2;
-        reset_fpf_position(&raw mut (*cpi).twopass_frame, start_position);
-        for _ in 0..(*rc).frames_to_key {
-            if !input_stats(twopass, &raw mut (*cpi).twopass_frame, &raw mut tmp_frame) {
-                break;
-            }
-        }
-        (*p_rc).next_key_frame_forced = 1;
-    } else if ((*cpi).twopass_frame.stats_in
-        == (*(*twopass).stats_buf_ctx).stats_in_end as *const FIRSTPASS_STATS
-        && is_stat_consumption_stage_twopass(cpi) != 0)
-        || (*rc).frames_to_key >= (*kf_cfg).key_freq_max
-    {
-        (*p_rc).next_key_frame_forced = 1;
-    } else {
-        (*p_rc).next_key_frame_forced = 0;
-    }
-
-    let total_stats_copy = (*firstpass_info).total_stats;
-    let mut kf_group_err = 0.0;
-    for i in 0..(*rc).frames_to_key {
-        let this_stats = av1_firstpass_info_peek(firstpass_info, i);
-        if !this_stats.is_null() {
-            // SAFETY: `this_stats` is non-null and initialized.
-            kf_group_err += core::calculate_modified_err_new(
-                (*frame_info).mb_rows,
-                Some(&total_stats_copy),
-                &*this_stats,
-                (*oxcf).rc_cfg.vbrbias,
-                (*twopass).modified_error_min,
-                (*twopass).modified_error_max,
-            );
-            (*p_rc).num_stats_used_for_kf_boost += 1;
-        }
-    }
-
-    if ((*twopass).bits_left > 0 && (*twopass).modified_error_left > 0.0)
-        || ((*(*cpi).ppi).lap_enabled != 0 && (*oxcf).rc_cfg.mode != AOM_Q)
-    {
-        let max_bits = core::frame_max_bits(
-            (*rc).avg_frame_bandwidth,
-            (*rc).max_frame_bandwidth,
-            (*oxcf).rc_cfg.vbrmax_section,
-        );
-        if (*oxcf).rc_cfg.vbr_corpus_complexity_lap != 0 {
-            kf_group_avg_error = get_kf_group_avg_error(
-                twopass,
-                &raw mut (*cpi).twopass_frame,
-                &first_frame,
-                start_position,
-                (*rc).frames_to_key,
-            );
-        }
-        let mut kf_group_bits = if (*(*cpi).ppi).lap_enabled != 0 {
-            let mut bits = (*rc).frames_to_key as i64 * (*rc).avg_frame_bandwidth as i64;
-            if (*oxcf).rc_cfg.vbr_corpus_complexity_lap != 0 {
-                let comp = (*oxcf).rc_cfg.vbr_corpus_complexity_lap as f64 / 10.0;
-                bits = (bits as f64 * (kf_group_avg_error / comp)) as i64;
-            }
-            bits
-        } else {
-            ((*twopass).bits_left as f64 * (kf_group_err / (*twopass).modified_error_left)) as i64
-        };
-        let max_grp_bits = max_bits as i64 * (*rc).frames_to_key as i64;
-        if kf_group_bits > max_grp_bits {
-            kf_group_bits = max_grp_bits;
-        }
-        (*twopass).kf_group_bits = kf_group_bits;
-    } else {
-        (*twopass).kf_group_bits = 0;
-    }
-    if (*twopass).kf_group_bits < 0 {
-        (*twopass).kf_group_bits = 0;
-    }
-
-    if (*(*cpi).ppi).lap_enabled != 0 {
-        frames_to_key_clipped = (MAX_KF_BITS_INTERVAL_SINGLE_PASS as f64 * (*cpi).framerate) as i32;
-        if (*rc).frames_to_key > frames_to_key_clipped {
-            kf_group_bits_clipped = ((*twopass).kf_group_bits as f64 * frames_to_key_clipped as f64
-                / (*rc).frames_to_key as f64) as i64;
-        }
-    }
-
-    reset_fpf_position(&raw mut (*cpi).twopass_frame, start_position);
-    let boost_score = get_kf_boost_score(
-        cpi,
-        kf_raw_err,
-        &mut zero_motion_accumulator,
-        &mut sr_accumulator,
-        false,
-    );
-    reset_fpf_position(&raw mut (*cpi).twopass_frame, start_position);
-    (*twopass).kf_zeromotion_pct = (zero_motion_accumulator * 100.0) as i32;
-    let end = (*(*twopass).stats_buf_ctx).stats_in_end as *const FIRSTPASS_STATS;
-    let section_slice = if !start_position.is_null() && start_position < end {
-        // SAFETY: `[start_position, end)` lies inside the initialized stats array.
-        slice::from_raw_parts(start_position, end.offset_from(start_position) as usize)
-    } else {
-        &[]
-    };
-    (*twopass).section_intra_rating =
-        core::calculate_section_intra_ratio(section_slice, (*rc).frames_to_key) as u32;
-    (*p_rc).kf_boost = boost_score as i32;
-
-    if (*(*cpi).ppi).lap_enabled != 0 {
-        if (*oxcf).rc_cfg.mode == AOM_Q {
-            if (*p_rc).num_stats_used_for_kf_boost < (*rc).frames_to_key {
-                let tpl_factor = core::kf_boost_projection_factor((*rc).frames_to_key);
-                let tpl_factor_num_stats =
-                    core::kf_boost_projection_factor((*p_rc).num_stats_used_for_kf_boost);
-                (*p_rc).kf_boost = (tpl_factor * (*p_rc).kf_boost as f64 / tpl_factor_num_stats)
-                    .round_ties_even() as i32;
-            }
-        } else {
-            let extra_boost = get_kf_boost_score(
-                cpi,
-                kf_raw_err,
-                &mut zero_motion_accumulator,
-                &mut sr_accumulator,
-                true,
-            );
-            reset_fpf_position(&raw mut (*cpi).twopass_frame, start_position);
-            (*p_rc).kf_boost += extra_boost as i32;
-        }
-    }
-
-    if zero_motion_accumulator > STATIC_KF_GROUP_FLOAT_THRESH && (*rc).frames_to_key > 8 {
-        (*p_rc).kf_boost = (*p_rc).kf_boost.max(5400);
-    } else {
-        (*p_rc).kf_boost = (*p_rc).kf_boost.max((*rc).frames_to_key * 3).max(600);
-    }
-
-    let mut kf_bits = core::calculate_boost_bits(
-        (*rc).frames_to_key.min(frames_to_key_clipped) - 1,
-        (*p_rc).kf_boost,
-        (*twopass).kf_group_bits.min(kf_group_bits_clipped),
-    );
-    kf_bits = adjust_boost_bits_for_target_level(cpi, rc, kf_bits, (*twopass).kf_group_bits, 0);
-    (*twopass).kf_group_bits -= kf_bits as i64;
-    (*gf_group).bit_allocation[0] = kf_bits;
-    (*gf_group).update_type[0] = KF_UPDATE as FRAME_UPDATE_TYPE;
-    (*twopass).kf_group_error_left = if (*(*cpi).ppi).lap_enabled != 0 {
-        ((*rc).frames_to_key - 1) as f64
-    } else {
-        kf_group_err - kf_mod_err
-    };
-    (*twopass).modified_error_left -= kf_group_err;
-}
-
-// SAFETY: `cpi` and `(*cpi).ppi` are valid; `this_frame_ptr` may be null.
-#[inline]
-unsafe fn set_twopass_params_based_on_fp_stats(
-    cpi: *mut AV1_COMP,
-    this_frame_ptr: *const FIRSTPASS_STATS,
-) {
-    if this_frame_ptr.is_null() {
-        return;
-    }
-    let twopass_frame = &raw mut (*cpi).twopass_frame;
-    (*twopass_frame).mb_av_energy = (*this_frame_ptr).intra_error.ln_1p();
-    let total_stats = (*(*(*cpi).ppi).twopass.stats_buf_ctx).total_stats;
-    if is_fp_wavelet_energy_invalid(total_stats) == 0 {
-        (*twopass_frame).frame_avg_haar_energy = (*this_frame_ptr).frame_avg_wavelet_energy.ln_1p();
-    }
-    (*twopass_frame).fr_content_type = if (*this_frame_ptr).intra_skip_pct >= FC_ANIMATION_THRESH {
-        FC_GRAPHICS_ANIMATION as FRAME_CONTENT_TYPE
-    } else {
-        FC_NORMAL as FRAME_CONTENT_TYPE
-    };
-}
-
-// SAFETY: `cpi`, `(*cpi).ppi`, and `this_frame` are valid pointers.
-unsafe fn process_first_pass_stats(cpi: *mut AV1_COMP, this_frame: *mut FIRSTPASS_STATS) {
-    let cm = &raw const (*cpi).common;
-    let current_frame = &raw const (*cm).current_frame;
-    let rc = &raw mut (*cpi).rc;
-    let p_rc = &raw mut (*(*cpi).ppi).p_rc;
-    let twopass = &raw mut (*(*cpi).ppi).twopass;
-    let ctx = (*twopass).stats_buf_ctx;
-    let total_stats = (*ctx).total_stats;
-
-    if (*cpi).oxcf.rc_cfg.mode != AOM_Q
-        && (*current_frame).frame_number == 0
-        && (*cpi).gf_frame_index == 0
-        && !total_stats.is_null()
-        && !(*ctx).total_left_stats.is_null()
-    {
-        if (*(*cpi).ppi).lap_enabled != 0 {
-            *(*ctx).total_left_stats = *total_stats;
-        }
-        let frames_left = ((*total_stats).count - (*current_frame).frame_number as f64) as i32;
-        let section_target_bandwidth = if (*(*cpi).ppi).lap_enabled != 0 {
-            (*rc).avg_frame_bandwidth
-        } else {
-            ((*twopass).bits_left / frames_left as i64).min(i32::MAX as i64) as i32
-        };
-        let left = &*(*ctx).total_left_stats;
-        let section_length = left.count;
-        let section_error = left.coded_error / section_length;
-        let section_intra_skip = left.intra_skip_pct / section_length;
-        let section_inactive_zone =
-            left.inactive_zone_rows * 2.0 / ((*cm).mi_params.mb_rows as f64 * section_length);
-        let tmp_q = get_twopass_worst_quality(
-            cpi,
-            section_error,
-            section_intra_skip + section_inactive_zone,
-            section_target_bandwidth,
-        );
-        (*rc).active_worst_quality = tmp_q;
-        (*rc).ni_av_qi = tmp_q;
-        (*p_rc).last_q[INTER_FRAME as usize] = tmp_q;
-        (*p_rc).avg_q = av1_convert_qindex_to_q(tmp_q, (*(*cm).seq_params).bit_depth);
-        (*p_rc).avg_frame_qindex[INTER_FRAME as usize] = tmp_q;
-        (*p_rc).last_q[KEY_FRAME as usize] = (tmp_q + (*cpi).oxcf.rc_cfg.best_allowed_q) / 2;
-        (*p_rc).avg_frame_qindex[KEY_FRAME as usize] = (*p_rc).last_q[KEY_FRAME as usize];
-    }
-
-    if (*cpi).twopass_frame.stats_in < (*ctx).stats_in_end as *const FIRSTPASS_STATS {
-        *this_frame = *(*cpi).twopass_frame.stats_in;
-        (*cpi).twopass_frame.stats_in = (*cpi).twopass_frame.stats_in.offset(1);
-    }
-    set_twopass_params_based_on_fp_stats(cpi, this_frame);
 }
 
 // SAFETY: `cpi` and `(*cpi).ppi` are valid pointers.
 pub unsafe extern "C-unwind" fn av1_setup_target_rate(cpi: *mut AV1_COMP) {
-    let rc = &raw mut (*cpi).rc;
-    let gf_group = &raw const (*(*cpi).ppi).gf_group;
-    let target_rate = (*gf_group).bit_allocation[(*cpi).gf_frame_index as usize];
-    if has_no_stats_stage(cpi) != 0 {
-        av1_rc_set_frame_target(cpi, target_rate, (*cpi).common.width, (*cpi).common.height);
-    }
-    (*rc).base_frame_target = target_rate;
-}
-
-// SAFETY: `stats` is initialized; `aom_malloc`/`aom_free` manage temporary scratch memory.
-unsafe fn smooth_filter_noise(stats: &mut [FIRSTPASS_STATS]) -> i32 {
-    let len = stats.len();
-    let smooth_noise = aom_malloc(len.wrapping_mul(size_of::<f64>())) as *mut f64;
-    if smooth_noise.is_null() {
-        return -1;
-    }
-    if len > 0 {
-        // SAFETY: `smooth_noise` was just allocated for `len` `f64` elements.
-        let uninit_buf = slice::from_raw_parts_mut(smooth_noise as *mut MaybeUninit<f64>, len);
-        core::smooth_filter_noise_fill(stats, uninit_buf);
-        // SAFETY: `smooth_filter_noise_fill` wrote every slot in `0..len`.
-        let init_buf = slice::from_raw_parts(smooth_noise, len);
-        for (s, &n) in stats.iter_mut().zip(init_buf.iter()) {
-            s.noise_var = n;
-        }
-    }
-    aom_free(smooth_noise as *mut c_void);
-    0
-}
-
-// SAFETY: `[first_stats, last_stats)` is a valid initialized range of `FIRSTPASS_STATS`
-// (with `first_stats <= last_stats`), and `error_info` is valid for OOM reporting.
-unsafe fn preprocess_stats_range(
-    first_stats: *mut FIRSTPASS_STATS,
-    last_stats: *mut FIRSTPASS_STATS,
-    error_info: *mut aom_internal_error_info,
-) {
-    let stats = if !first_stats.is_null() && !last_stats.is_null() && last_stats > first_stats {
-        // SAFETY: Caller guarantees `[first_stats, last_stats)` is valid and initialized.
-        slice::from_raw_parts_mut(first_stats, last_stats.offset_from(first_stats) as usize)
-    } else {
-        &mut []
-    };
-    core::mark_flashes(stats);
-    core::estimate_noise_core(stats);
-    if smooth_filter_noise(stats) == -1 {
-        aom_internal_error(
-            error_info,
-            AOM_CODEC_MEM_ERROR,
-            c"Error allocating buffers in smooth_filter_noise()".as_ptr(),
-        );
-    }
-    core::estimate_coeff(stats);
-}
-
-// SAFETY: `cpi`, `(*cpi).ppi`, and `frame_params` are valid pointers.
-unsafe fn get_one_pass_rt_lag_params(
-    cpi: *mut AV1_COMP,
-    mut frame_flags: u32,
-    frame_params: *mut EncodeFrameParams,
-) {
-    let rc = &raw mut (*cpi).rc;
-    let p_rc = &raw mut (*(*cpi).ppi).p_rc;
-    let gf_group = &raw mut (*(*cpi).ppi).gf_group;
-    let oxcf = &raw const (*cpi).oxcf;
-
-    let frames_to_next_forced_key = detect_app_forced_key(cpi);
-    if frames_to_next_forced_key == 0 {
-        (*rc).frames_to_key = 0;
-        frame_flags &= FRAMEFLAGS_KEY;
-    } else if frames_to_next_forced_key > 0 && frames_to_next_forced_key < (*rc).frames_to_key {
-        (*rc).frames_to_key = frames_to_next_forced_key;
-    }
-
-    (*frame_params).frame_type = (*gf_group).frame_type[(*cpi).gf_frame_index as usize];
-    if ((*cpi).gf_frame_index as i32) < (*gf_group).size && (frame_flags & FRAMEFLAGS_KEY) == 0 {
-        av1_setup_target_rate(cpi);
-    }
-
-    if (*rc).frames_to_key <= 0 {
-        let kf_cfg = &raw const (*oxcf).kf_cfg;
-        c_assert!(
-            (*rc).frames_to_key == 0,
-            c"rc->frames_to_key == 0",
-            c"upstream/aom/av1/encoder/pass2_strategy.c",
-            3926,
-            c"get_one_pass_rt_lag_params"
-        );
-        (*frame_params).frame_type = KEY_FRAME as FRAME_TYPE;
-        (*rc).frames_since_key = 0;
-        (*p_rc).use_arf_in_this_kf_group =
-            is_altref_enabled((*oxcf).gf_cfg.lag_in_frames, (*oxcf).gf_cfg.enable_auto_arf);
-        // SAFETY: `gf_group` is a valid exclusive pointer to `GF_GROUP`.
-        ptr::write_bytes(gf_group, 0, 1);
-        (*cpi).gf_frame_index = 0;
-        (*rc).frames_till_gf_update_due = 0;
-        let num_frames_to_app_forced_key = detect_app_forced_key(cpi);
-        (*p_rc).this_key_frame_forced =
-            i32::from((*cpi).common.current_frame.frame_number != 0 && (*rc).frames_to_key == 0);
-        (*rc).frames_to_key = if num_frames_to_app_forced_key != -1 {
-            num_frames_to_app_forced_key
-        } else {
-            (*kf_cfg).key_freq_max.max(1)
-        };
-        correct_frames_to_key(cpi);
-        (*p_rc).kf_boost = DEFAULT_KF_BOOST;
-        (*gf_group).update_type[0] = KF_UPDATE as FRAME_UPDATE_TYPE;
-    }
-
-    if (*cpi).gf_frame_index as i32 == (*gf_group).size {
-        let mut max_gop_length = if (*oxcf).gf_cfg.lag_in_frames >= 32 {
-            32.min((*oxcf).gf_cfg.lag_in_frames - (*oxcf).algo_cfg.arnr_max_frames / 2)
-        } else {
-            MAX_GF_LENGTH_LAP
-        };
-        max_gop_length = max_gop_length.min((*rc).frames_to_key);
-        let mut num_frames = 1i32;
-        let mut scene_change_gop_frame_index = 0i32;
-        (*rc).frame_source_sad_lag[0] = 0;
-        (*rc).avg_source_sad = 0;
-        for i in 1..max_gop_length {
-            let e = av1_lookahead_peek((*(*cpi).ppi).lookahead, i, (*cpi).compressor_stage);
-            let e_prev =
-                av1_lookahead_peek((*(*cpi).ppi).lookahead, i - 1, (*cpi).compressor_stage);
-            if !e.is_null() && !e_prev.is_null() {
-                let mut frame_input = EncodeFrameInput {
-                    source: &raw mut (*e).img,
-                    last_source: &raw mut (*e_prev).img,
-                    ts_duration: 0,
-                };
-                (*rc).high_source_sad_lag[i as usize] = -1;
-                (*rc).frame_source_sad_lag[i as usize] = 0;
-                av1_rc_scene_detection_onepass_rt(cpi, &raw mut frame_input);
-                (*rc).high_source_sad_lag[i as usize] = (*rc).high_source_sad;
-                (*rc).frame_source_sad_lag[i as usize] = (*rc).frame_source_sad;
-                if (*rc).high_source_sad_lag[i as usize] == 1 && i > 1 {
-                    scene_change_gop_frame_index = i;
-                    break;
-                }
-                num_frames += 1;
-                (*rc).frame_source_sad_lag[0] = (*rc).frame_source_sad_lag[0]
-                    .wrapping_add((*rc).frame_source_sad_lag[i as usize]);
-            }
-        }
-        if scene_change_gop_frame_index > 0 {
-            max_gop_length = max_gop_length.min(scene_change_gop_frame_index);
-        }
-        (*rc).frame_source_sad_lag[0] =
-            (*rc).frame_source_sad_lag[0].wrapping_div(num_frames as u64);
-        calculate_gf_length(cpi, max_gop_length, MAX_NUM_GF_INTERVALS);
-        define_gf_group(cpi, frame_params, 0);
-        (*rc).frames_till_gf_update_due = (*p_rc).baseline_gf_interval;
-        (*frame_params).frame_type = (*gf_group).frame_type[(*cpi).gf_frame_index as usize];
-        av1_setup_target_rate(cpi);
-        (*rc).high_source_sad = 0;
-        (*rc).frame_source_sad = u64::MAX;
-        (*rc).avg_source_sad = 0;
-    }
+    core::setup_target_rate_safe(&mut raw_host::RawPass2Host::new(cpi));
 }
 
 // SAFETY: `cpi`, `(*cpi).ppi`, and `frame_params` are valid pointers.
 pub unsafe extern "C-unwind" fn av1_get_second_pass_params(
     cpi: *mut AV1_COMP,
     frame_params: *mut EncodeFrameParams,
-    mut frame_flags: u32,
+    frame_flags: u32,
 ) {
-    let rc = &raw mut (*cpi).rc;
-    let p_rc = &raw mut (*(*cpi).ppi).p_rc;
-    let twopass = &raw mut (*(*cpi).ppi).twopass;
-    let gf_group = &raw mut (*(*cpi).ppi).gf_group;
-    let oxcf = &raw const (*cpi).oxcf;
-
-    if is_one_pass_rt_lag_params(cpi) != 0 {
-        get_one_pass_rt_lag_params(cpi, frame_flags, frame_params);
-        return;
-    }
-
-    if (*cpi).use_ducky_encode != 0
-        && u32::from((*cpi).ducky_encode_info.frame_info.gop_mode) == DUCKY_ENCODE_GOP_MODE_RCL
-    {
-        let idx = (*cpi).gf_frame_index as usize;
-        (*frame_params).frame_type = (*gf_group).frame_type[idx];
-        let ut = u32::from((*gf_group).update_type[idx]);
-        (*frame_params).show_frame = i32::from(!(ut == ARF_UPDATE || ut == INTNL_ARF_UPDATE));
-        if (*cpi).gf_frame_index == 0 {
-            av1_tf_info_reset(&raw mut (*(*cpi).ppi).tf_info);
-            av1_tf_info_filtering(&raw mut (*(*cpi).ppi).tf_info, cpi, gf_group);
-        }
-        return;
-    }
-
-    let start_pos = (*cpi).twopass_frame.stats_in;
-    let mut update_total_stats = false;
-    if is_stat_consumption_stage(cpi) != 0 && (*cpi).twopass_frame.stats_in.is_null() {
-        return;
-    }
-
-    let frames_to_next_forced_key = detect_app_forced_key(cpi);
-    if frames_to_next_forced_key == 0 {
-        (*rc).frames_to_key = 0;
-        frame_flags &= FRAMEFLAGS_KEY;
-    } else if frames_to_next_forced_key > 0 && frames_to_next_forced_key < (*rc).frames_to_key {
-        (*rc).frames_to_key = frames_to_next_forced_key;
-    }
-
-    c_assert!(
-        !(*cpi).twopass_frame.stats_in.is_null(),
-        c"cpi->twopass_frame.stats_in != NULL",
-        c"upstream/aom/av1/encoder/pass2_strategy.c",
-        4063,
-        c"av1_get_second_pass_params"
+    core::get_second_pass_params_safe(
+        &mut raw_host::RawPass2Host::new(cpi),
+        &mut *frame_params,
+        frame_flags,
     );
-    let update_type = (*gf_group).update_type[(*cpi).gf_frame_index as usize];
-    (*frame_params).frame_type = (*gf_group).frame_type[(*cpi).gf_frame_index as usize];
-
-    if ((*cpi).gf_frame_index as i32) < (*gf_group).size && (frame_flags & FRAMEFLAGS_KEY) == 0 {
-        c_assert!(
-            ((*cpi).gf_frame_index as i32) < (*gf_group).size,
-            c"cpi->gf_frame_index < gf_group->size",
-            c"upstream/aom/av1/encoder/pass2_strategy.c",
-            4068,
-            c"av1_get_second_pass_params"
-        );
-        av1_setup_target_rate(cpi);
-        if u32::from(update_type) == ARF_UPDATE || u32::from(update_type) == INTNL_ARF_UPDATE {
-            let this_frame_ptr = read_frame_stats(
-                twopass,
-                &raw const (*cpi).twopass_frame,
-                (*gf_group).arf_src_offset[(*cpi).gf_frame_index as usize] as i32,
-            );
-            set_twopass_params_based_on_fp_stats(cpi, this_frame_ptr);
-            return;
-        }
-    }
-
-    if (*oxcf).rc_cfg.mode == AOM_Q {
-        (*rc).active_worst_quality = (*oxcf).rc_cfg.cq_level;
-    }
-
-    if (*cpi).gf_frame_index as i32 == (*gf_group).size
-        && (*(*cpi).ppi).lap_enabled != 0
-        && (*p_rc).enable_scenecut_detection != 0
-    {
-        let frames_to_key = define_kf_interval(
-            cpi,
-            &raw const (*twopass).firstpass_info,
-            MAX_GF_LENGTH_LAP + 1,
-            0,
-        );
-        if frames_to_key != -1 {
-            (*rc).frames_to_key = (*rc).frames_to_key.min(frames_to_key);
-        }
-    }
-
-    let mut this_frame = core::ZERO_FP_STATS;
-    if is_stat_consumption_stage(cpi) != 0 {
-        if ((*cpi).gf_frame_index as i32) < (*gf_group).size || (*rc).frames_to_key == 0 {
-            process_first_pass_stats(cpi, &raw mut this_frame);
-            update_total_stats = true;
-        }
-    } else {
-        (*rc).active_worst_quality = (*oxcf).rc_cfg.cq_level;
-    }
-    let this_frame_copy = this_frame;
-
-    if (*rc).frames_to_key <= 0 {
-        c_assert!(
-            (*rc).frames_to_key == 0,
-            c"rc->frames_to_key == 0",
-            c"upstream/aom/av1/encoder/pass2_strategy.c",
-            4113,
-            c"av1_get_second_pass_params"
-        );
-        (*frame_params).frame_type = KEY_FRAME as FRAME_TYPE;
-        find_next_key_frame(cpi, &raw mut this_frame);
-        this_frame = this_frame_copy;
-        (*(*cpi).ppi).tpl_data.prev_gop_arf_disp_order = -1;
-    }
-
-    if (*rc).frames_to_fwd_kf <= 0 {
-        (*rc).frames_to_fwd_kf = (*oxcf).kf_cfg.fwd_kf_dist;
-    }
-
-    if (*cpi).gf_frame_index as i32 == (*gf_group).size {
-        av1_tf_info_reset(&raw mut (*(*cpi).ppi).tf_info);
-        let mut max_gop_length = if (*oxcf).gf_cfg.lag_in_frames >= 32 {
-            32.min((*oxcf).gf_cfg.lag_in_frames - (*oxcf).algo_cfg.arnr_max_frames / 2)
-        } else {
-            MAX_GF_LENGTH_LAP
-        };
-        if (*oxcf).kf_cfg.fwd_kf_dist > 0 {
-            max_gop_length = max_gop_length.min((*rc).frames_to_fwd_kf + 1);
-        }
-        if (*oxcf).gf_cfg.lag_in_frames == 0 {
-            max_gop_length = (*rc).max_gf_interval;
-        }
-        max_gop_length = max_gop_length.min((*rc).frames_to_key);
-
-        if (*rc).frames_since_key == 0
-            || (*rc).frames_since_key == 1
-            || ((*p_rc).frames_till_regions_update - (*rc).frames_since_key < (*rc).frames_to_key
-                && (*p_rc).frames_till_regions_update - (*rc).frames_since_key < max_gop_length + 1)
-        {
-            let mut rest_frames = (*rc).frames_to_key.min(150);
-            let ctx = (*twopass).stats_buf_ctx;
-            let mut available_frames = (*ctx)
-                .stats_in_end
-                .offset_from((*cpi).twopass_frame.stats_in)
-                as i32;
-            if (*(*cpi).ppi).lap_enabled == 0 {
-                available_frames += i32::from((*rc).frames_since_key == 0);
-            }
-            rest_frames = rest_frames.min(available_frames);
-            (*p_rc).frames_till_regions_update = rest_frames;
-            let ret = if (*(*cpi).ppi).lap_enabled != 0 {
-                preprocess_stats_range(
-                    (*ctx).stats_in_start,
-                    (*ctx).stats_in_end,
-                    (*cpi).common.error,
-                );
-                identify_regions(
-                    (*cpi).twopass_frame.stats_in,
-                    rest_frames,
-                    0,
-                    (*p_rc).regions.as_mut_ptr(),
-                    &raw mut (*p_rc).num_regions,
-                )
-            } else {
-                identify_regions(
-                    (*cpi)
-                        .twopass_frame
-                        .stats_in
-                        .offset(-(i32::from((*rc).frames_since_key == 0) as isize)),
-                    rest_frames,
-                    0,
-                    (*p_rc).regions.as_mut_ptr(),
-                    &raw mut (*p_rc).num_regions,
-                )
-            };
-            if ret == -1 {
-                aom_internal_error(
-                    (*cpi).common.error,
-                    AOM_CODEC_MEM_ERROR,
-                    c"Error allocating buffers in identify_regions".as_ptr(),
-                );
-            }
-        }
-
-        let regions_slice = if (*p_rc).num_regions > 0 {
-            slice::from_raw_parts(
-                (&raw const (*p_rc).regions).cast::<REGIONS>(),
-                (*p_rc).num_regions as usize,
-            )
-        } else {
-            &[]
-        };
-        let cur_region_idx = core::find_regions_index(
-            regions_slice,
-            (*rc).frames_since_key - (*p_rc).regions_offset,
-        );
-        if (cur_region_idx >= 0 && regions_slice[cur_region_idx as usize].type_0 == SCENECUT_REGION)
-            || (*rc).frames_since_key == 0
-        {
-            (*(*cpi).ppi).gf_state.arf_gf_boost_lst = 0;
-        }
-
-        calculate_gf_length(cpi, max_gop_length, MAX_NUM_GF_INTERVALS);
-
-        if max_gop_length > 16
-            && (*oxcf).algo_cfg.enable_tpl_model
-            && (*oxcf).gf_cfg.lag_in_frames >= 32
-            && (*cpi).sf.tpl_sf.gop_length_decision_method != 3
-        {
-            let ori_gf_int = (*p_rc).gf_intervals[(*p_rc).cur_gf_index as usize];
-            let this_idx = (*rc).frames_since_key + ori_gf_int - (*p_rc).regions_offset - 1;
-            let this_region = core::find_regions_index(regions_slice, this_idx);
-            let next_region = core::find_regions_index(regions_slice, this_idx + 1);
-            let is_last_scenecut = ori_gf_int >= (*rc).frames_to_key
-                || (this_region != -1
-                    && regions_slice[this_region as usize].type_0 == SCENECUT_REGION)
-                || (next_region != -1
-                    && regions_slice[next_region as usize].type_0 == SCENECUT_REGION);
-            if ori_gf_int > 16 && (*rc).min_gf_interval <= 16 {
-                define_gf_group(cpi, frame_params, 0);
-                av1_tf_info_filtering(&raw mut (*(*cpi).ppi).tf_info, cpi, gf_group);
-                this_frame = this_frame_copy;
-                if is_shorter_gf_interval_better(cpi, frame_params) {
-                    max_gop_length = 16;
-                    calculate_gf_length(cpi, max_gop_length, 1);
-                    if is_last_scenecut
-                        && ori_gf_int - (*p_rc).gf_intervals[(*p_rc).cur_gf_index as usize] < 4
-                    {
-                        (*p_rc).gf_intervals[(*p_rc).cur_gf_index as usize] = ori_gf_int;
-                    }
-                }
-            }
-        }
-
-        define_gf_group(cpi, frame_params, 0);
-        if u32::from((*gf_group).update_type[(*cpi).gf_frame_index as usize]) != ARF_UPDATE
-            && (*rc).frames_since_key > 0
-        {
-            process_first_pass_stats(cpi, &raw mut this_frame);
-        }
-        define_gf_group(cpi, frame_params, 1);
-        av1_tf_info_filtering(&raw mut (*(*cpi).ppi).tf_info, cpi, gf_group);
-        (*rc).frames_till_gf_update_due = (*p_rc).baseline_gf_interval;
-        c_assert!(
-            (*cpi).gf_frame_index == 0,
-            c"cpi->gf_frame_index == 0",
-            c"upstream/aom/av1/encoder/pass2_strategy.c",
-            4300,
-            c"av1_get_second_pass_params"
-        );
-    }
-
-    c_assert!(
-        ((*cpi).gf_frame_index as i32) < (*gf_group).size,
-        c"cpi->gf_frame_index < gf_group->size",
-        c"upstream/aom/av1/encoder/pass2_strategy.c",
-        4315,
-        c"av1_get_second_pass_params"
-    );
-    let ut = u32::from((*gf_group).update_type[(*cpi).gf_frame_index as usize]);
-    if ut == ARF_UPDATE || ut == INTNL_ARF_UPDATE {
-        reset_fpf_position(&raw mut (*cpi).twopass_frame, start_pos);
-        let this_frame_ptr = read_frame_stats(
-            twopass,
-            &raw const (*cpi).twopass_frame,
-            (*gf_group).arf_src_offset[(*cpi).gf_frame_index as usize] as i32,
-        );
-        set_twopass_params_based_on_fp_stats(cpi, this_frame_ptr);
-    } else {
-        (*cpi).twopass_frame.this_frame = if update_total_stats {
-            start_pos
-        } else {
-            ptr::null()
-        };
-    }
-    (*frame_params).frame_type = (*gf_group).frame_type[(*cpi).gf_frame_index as usize];
-    av1_setup_target_rate(cpi);
 }
 
-// SAFETY: `cpi`, `(*cpi).ppi`, and `(*(*cpi).ppi).twopass.stats_buf_ctx` are valid;
-// when `stats_in_end` is non-null, `*stats_in_end` is the summary entry and `[start, end)` is init.
+// SAFETY: `cpi`, `(*cpi).ppi`, and `(*(*cpi).ppi).twopass.stats_buf_ctx` are valid.
 pub unsafe extern "C-unwind" fn av1_init_second_pass(cpi: *mut AV1_COMP) {
-    let oxcf = &raw const (*cpi).oxcf;
-    let twopass = &raw mut (*(*cpi).ppi).twopass;
-    let frame_info = &raw const (*cpi).frame_info;
-    let ctx = (*twopass).stats_buf_ctx;
-    if (*ctx).stats_in_end.is_null() {
-        return;
-    }
-
-    preprocess_stats_range(
-        (*ctx).stats_in_start,
-        (*ctx).stats_in_end,
-        (*cpi).common.error,
-    );
-
-    let stats = (*ctx).total_stats;
-    *stats = *(*ctx).stats_in_end;
-    *(*ctx).total_left_stats = *stats;
-    let frame_rate = 10_000_000.0 * (*stats).count / (*stats).duration;
-    av1_new_framerate(cpi, frame_rate);
-    (*twopass).bits_left =
-        ((*stats).duration * (*oxcf).rc_cfg.target_bandwidth as f64 / 10_000_000.0) as i64;
-    (*twopass).sr_update_lag = 1;
-    let denom = if (*stats).count < 0.0 {
-        (*stats).count - 0.000001
-    } else {
-        (*stats).count + 0.000001
-    };
-    let avg_error = (*stats).coded_error / denom;
-    (*twopass).modified_error_min = avg_error * (*oxcf).rc_cfg.vbrmin_section as f64 / 100.0;
-    (*twopass).modified_error_max = avg_error * (*oxcf).rc_cfg.vbrmax_section as f64 / 100.0;
-
-    let mut s = (*cpi).twopass_frame.stats_in;
-    let mut modified_error_total = 0.0;
-    while s < (*ctx).stats_in_end as *const FIRSTPASS_STATS {
-        modified_error_total += calculate_modified_err(frame_info, twopass, oxcf, s);
-        s = s.offset(1);
-    }
-    (*twopass).modified_error_left = modified_error_total;
-
-    let p_rc = &raw mut (*(*cpi).ppi).p_rc;
-    (*p_rc).vbr_bits_off_target = 0;
-    (*p_rc).vbr_bits_off_target_fast = 0;
-    (*p_rc).rate_error_estimate = 0;
-    (*twopass).kf_zeromotion_pct = 100;
-    (*twopass).last_kfgroup_zeromotion_pct = 100;
-    (*twopass).bpm_factor = 1.0;
-    (*twopass).rolling_arf_group_target_bits = 1;
-    (*twopass).rolling_arf_group_actual_bits = 1;
+    core::init_second_pass_safe(&mut raw_host::RawPass2Host::new(cpi));
 }
 
 // SAFETY: `cpi`, `(*cpi).ppi`, and `(*(*cpi).ppi).twopass.stats_buf_ctx` are valid pointers.
 pub unsafe extern "C-unwind" fn av1_init_single_pass_lap(cpi: *mut AV1_COMP) {
-    let twopass = &raw mut (*(*cpi).ppi).twopass;
-    if (*(*twopass).stats_buf_ctx).stats_in_end.is_null() {
-        return;
+    if !(*(*(*cpi).ppi).twopass.stats_buf_ctx)
+        .stats_in_end
+        .is_null()
+    {
+        core::init_single_pass_lap_safe(&mut raw_host::RawPass2Host::new(cpi));
     }
-    (*twopass).sr_update_lag = 1;
-    (*twopass).bits_left = 0;
-    (*twopass).modified_error_min = 0.0;
-    (*twopass).modified_error_max = 0.0;
-    (*twopass).modified_error_left = 0.0;
-    let p_rc = &raw mut (*(*cpi).ppi).p_rc;
-    (*p_rc).vbr_bits_off_target = 0;
-    (*p_rc).vbr_bits_off_target_fast = 0;
-    (*p_rc).rate_error_estimate = 0;
-    (*twopass).kf_zeromotion_pct = 100;
-    (*twopass).last_kfgroup_zeromotion_pct = 100;
-    (*twopass).bpm_factor = 1.0;
-    (*twopass).rolling_arf_group_target_bits = 1;
-    (*twopass).rolling_arf_group_actual_bits = 1;
 }
 
 // SAFETY: `cpi` and `(*cpi).ppi` are valid pointers.
 pub unsafe extern "C-unwind" fn av1_twopass_postencode_update(cpi: *mut AV1_COMP) {
-    let twopass = &raw mut (*(*cpi).ppi).twopass;
-    let rc = &raw mut (*cpi).rc;
-    let p_rc = &raw mut (*(*cpi).ppi).p_rc;
-    let rc_cfg = &raw const (*cpi).oxcf.rc_cfg;
-
-    if is_stat_consumption_stage(cpi) != 0
-        && !((*cpi).use_ducky_encode != 0
-            && u32::from((*cpi).ducky_encode_info.frame_info.gop_mode) == DUCKY_ENCODE_GOP_MODE_RCL)
-        && (((*cpi).gf_frame_index as i32) < (*(*cpi).ppi).gf_group.size
-            || (*rc).frames_to_key == 0)
-    {
-        let update_type =
-            u32::from((*(*cpi).ppi).gf_group.update_type[(*cpi).gf_frame_index as usize]);
-        if update_type != ARF_UPDATE && update_type != INTNL_ARF_UPDATE {
-            let mut this_frame = core::ZERO_FP_STATS;
-            c_assert!(
-                (*cpi).twopass_frame.stats_in
-                    > (*(*twopass).stats_buf_ctx).stats_in_start as *const FIRSTPASS_STATS,
-                c"cpi->twopass_frame.stats_in > twopass->stats_buf_ctx->stats_in_start",
-                c"upstream/aom/av1/encoder/pass2_strategy.c",
-                4464,
-                c"av1_twopass_postencode_update"
-            );
-            (*cpi).twopass_frame.stats_in = (*cpi).twopass_frame.stats_in.offset(-1);
-            if (*(*cpi).ppi).lap_enabled != 0 {
-                let _ =
-                    input_stats_lap(twopass, &raw mut (*cpi).twopass_frame, &raw mut this_frame);
-            } else {
-                let _ = input_stats(twopass, &raw mut (*cpi).twopass_frame, &raw mut this_frame);
-            }
-        } else if (*(*cpi).ppi).lap_enabled != 0 {
-            (*cpi).twopass_frame.stats_in = (*(*twopass).stats_buf_ctx).stats_in_start;
-        }
-    }
-
-    let is_kf_gf_arf = frame_is_kf_gf_arf(cpi) != 0;
-    let pyramid_level = (*(*cpi).ppi).gf_group.layer_depth[(*cpi).gf_frame_index as usize];
-    let base_qindex = (*cpi).common.quant_params.base_qindex;
-    let frame_type = (*cpi).common.current_frame.frame_type;
-    let do_update_fast = (*cpi).do_update_vbr_bits_off_target_fast != 0;
-
-    // Copy scalar fields from `twopass` so we never form `&mut TWO_PASS` over `firstpass_info`.
-    let mut bits_left = (*twopass).bits_left;
-    let mut rolling_target = (*twopass).rolling_arf_group_target_bits;
-    let mut rolling_actual = (*twopass).rolling_arf_group_actual_bits;
-    let mut kf_group_bits = (*twopass).kf_group_bits;
-    let kf_zeromotion_pct = (*twopass).kf_zeromotion_pct;
-    let mut last_kfgroup_zm = (*twopass).last_kfgroup_zeromotion_pct;
-    let mut extend_minq = (*twopass).extend_minq;
-    let mut extend_maxq = (*twopass).extend_maxq;
-
-    // SAFETY: `rc_cfg`, `rc`, and `p_rc` are disjoint, valid, and initialized structs.
-    core::postencode_rc_update(
-        &*rc_cfg,
-        &mut *rc,
-        &mut *p_rc,
-        &mut bits_left,
-        &mut rolling_target,
-        &mut rolling_actual,
-        &mut kf_group_bits,
-        kf_zeromotion_pct,
-        &mut last_kfgroup_zm,
-        &mut extend_minq,
-        &mut extend_maxq,
-        do_update_fast,
-        pyramid_level,
-        base_qindex,
-        frame_type,
-        is_kf_gf_arf,
-    );
-
-    (*twopass).bits_left = bits_left;
-    (*twopass).rolling_arf_group_target_bits = rolling_target;
-    (*twopass).rolling_arf_group_actual_bits = rolling_actual;
-    (*twopass).kf_group_bits = kf_group_bits;
-    (*twopass).last_kfgroup_zeromotion_pct = last_kfgroup_zm;
-    (*twopass).extend_minq = extend_minq;
-    (*twopass).extend_maxq = extend_maxq;
-
-    let frame_parallel_level =
-        (*(*cpi).ppi).gf_group.frame_parallel_level[(*cpi).gf_frame_index as usize];
-    if frame_parallel_level > 0 {
-        let update_type = get_frame_update_type(
-            &raw const (*(*cpi).ppi).gf_group,
-            (*cpi).gf_frame_index as i32,
-        );
-        // SAFETY: `frame_probs` is disjoint from `cpi.frame_new_probs` and flag arrays.
-        core::postencode_update_frame_probs(
-            &mut (*(*cpi).ppi).frame_probs,
-            &(*cpi).frame_new_probs,
-            &(*cpi).do_update_frame_probs_txtype,
-            &(*cpi).do_update_frame_probs_obmc,
-            &(*cpi).do_update_frame_probs_warp,
-            &(*cpi).do_update_frame_probs_interpfilter,
-            (*cpi).num_frame_recode,
-            frame_parallel_level,
-            update_type,
-        );
-    }
-
-    if (*cpi).common.show_frame != 0 && frame_parallel_level > 0 {
-        (*cpi).framerate = (*cpi).new_framerate;
-    }
+    core::twopass_postencode_update_safe(&mut raw_host::RawPass2Host::new(cpi));
 }
 
 #[cfg(test)]
 mod tests {
+    use ::core::mem::MaybeUninit;
+    use ::core::ptr;
+
     use super::core as p2core;
     use super::*;
 
@@ -5170,5 +6371,145 @@ mod tests {
         }
 
         assert_eq!(emitted, total_frames);
+    }
+
+    #[test]
+    fn raw_pass2_host_bounds_and_scratch_buffers_are_sound() {
+        use p2core::Pass2Host;
+
+        let ppi =
+            Box::into_raw(Box::new(MaybeUninit::<AV1_PRIMARY>::zeroed())).cast::<AV1_PRIMARY>();
+        let cpi = Box::into_raw(Box::new(MaybeUninit::<AV1_COMP>::zeroed())).cast::<AV1_COMP>();
+        // SAFETY: `ppi` and `cpi` are heap-allocated zeroed structs exclusively owned here.
+        unsafe {
+            (*cpi).ppi = ppi;
+            let mut host = raw_host::RawPass2Host::new(cpi);
+            // Null `stats_buf_ctx` yields an empty slice without dereferencing null.
+            let empty_len = host.with_stats_slice(p2core::StatsSliceOrigin::All, |s, idx| {
+                assert_eq!(idx, 0);
+                s.len()
+            });
+            assert_eq!(empty_len, 0);
+
+            // `with_aom_scratch_regions` allocates via `aom_calloc` and frees on drop.
+            let mut ran = false;
+            assert!(host.with_aom_scratch_regions(4, |r, fi, fc, gc| {
+                assert_eq!((r.len(), fi.len(), fc.len(), gc.len()), (4, 4, 4, 4));
+                fi[0] = 1.5;
+                ran = true;
+            }));
+            assert!(ran);
+
+            // Null `stats_buf_ctx` yields `None` on `TotalStats` without null deref.
+            assert!(matches!(
+                host.stats_op(p2core::StatsOp::TotalStats),
+                p2core::StatsOpOut::Stat(None)
+            ));
+            // Null `seq_params` in `read_cfg` panics cleanly.
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                host.read_cfg();
+            }))
+            .is_err());
+
+            // Save a mark and verify OOB mark panics instead of indexing unchecked.
+            let m0 = match host.stats_op(p2core::StatsOp::SavePos) {
+                p2core::StatsOpOut::Mark(m) => m,
+                _ => panic!("expected mark"),
+            };
+            assert_eq!(m0, 0);
+            let oob = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                host.stats_op(p2core::StatsOp::ResetPos(1));
+            }));
+            assert!(oob.is_err());
+
+            // With a real 3-entry stats buffer: verify `StepBackOne`, `AdvanceClamped`,
+            // `SetPosFromMarkOffset`, and `InputStats { lap: true }` null/bounds checks.
+            let mut stats_buf = [MaybeUninit::<FIRSTPASS_STATS>::zeroed().assume_init(); 3];
+            let stats_base = stats_buf.as_mut_ptr();
+            let mut buf_ctx = MaybeUninit::<STATS_BUFFER_CTX>::zeroed().assume_init();
+            buf_ctx.stats_in_start = stats_base;
+            buf_ctx.stats_in_end = stats_base.add(3);
+            (*ppi).twopass.stats_buf_ctx = &raw mut buf_ctx;
+            (*cpi).twopass_frame.stats_in = stats_base;
+            let mut host2 = raw_host::RawPass2Host::new(cpi);
+            let m_start = match host2.stats_op(p2core::StatsOp::SavePos) {
+                p2core::StatsOpOut::Mark(m) => m,
+                _ => panic!("expected mark"),
+            };
+            // StepBackOne at start must panic.
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                host2.stats_op(p2core::StatsOp::StepBackOne);
+            }))
+            .is_err());
+            // SetPosFromMarkOffset with negative or past-end offset must panic.
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                host2.stats_op(p2core::StatsOp::SetPosFromMarkOffset {
+                    mark: m_start,
+                    offset: -1,
+                });
+            }))
+            .is_err());
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                host2.stats_op(p2core::StatsOp::SetPosFromMarkOffset {
+                    mark: m_start,
+                    offset: 4,
+                });
+            }))
+            .is_err());
+            // AdvanceClamped clamps cleanly within `[start, end]` without OOB pointer arithmetic.
+            host2.stats_op(p2core::StatsOp::AdvanceClamped(100));
+            assert_eq!((*cpi).twopass_frame.stats_in, buf_ctx.stats_in_end);
+            host2.stats_op(p2core::StatsOp::AdvanceClamped(-100));
+            assert_eq!((*cpi).twopass_frame.stats_in, buf_ctx.stats_in_start);
+            // InputStats { lap: true } with null frame_stats_arr must panic cleanly.
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                host2.stats_op(p2core::StatsOp::InputStats { lap: true });
+            }))
+            .is_err());
+
+            drop(Box::from_raw(cpi.cast::<MaybeUninit<AV1_COMP>>()));
+            drop(Box::from_raw(ppi.cast::<MaybeUninit<AV1_PRIMARY>>()));
+        }
+    }
+
+    #[test]
+    fn raw_pass2_host_centralized_rule_a_guards_miri_safe() {
+        use p2core::Pass2Host;
+
+        let ppi =
+            Box::into_raw(Box::new(MaybeUninit::<AV1_PRIMARY>::zeroed())).cast::<AV1_PRIMARY>();
+        let cpi = Box::into_raw(Box::new(MaybeUninit::<AV1_COMP>::zeroed())).cast::<AV1_COMP>();
+        // SAFETY: `ppi` and `cpi` are exclusively owned by this test.
+        unsafe {
+            (*cpi).ppi = ppi;
+            let mut host = raw_host::RawPass2Host::new(cpi);
+
+            // 1. Null `stats_buf_ctx` in `with_all_stats_and_smooth_buf` yields empty slice cleanly.
+            let mut called = false;
+            host.with_all_stats_and_smooth_buf(|stats, smooth| {
+                assert!(stats.is_empty());
+                assert!(smooth.is_some_and(|s| s.is_empty()));
+                called = true;
+            });
+            assert!(called);
+
+            // 2. Null `lookahead` in `DetectAppForcedKey`, `LookaheadDepth`, `LookaheadPopSz`,
+            //    and `SceneDetectLagPair` panics cleanly.
+            for call in [
+                p2core::ExtCall::DetectAppForcedKey,
+                p2core::ExtCall::LookaheadDepth,
+                p2core::ExtCall::LookaheadPopSz,
+                p2core::ExtCall::SceneDetectLagPair(1),
+                p2core::ExtCall::InternalMemError(c"oom"),
+            ] {
+                assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    host.call_ext(call);
+                }))
+                .is_err());
+            }
+
+            drop(Box::from_raw(cpi.cast::<MaybeUninit<AV1_COMP>>()));
+            drop(Box::from_raw(ppi.cast::<MaybeUninit<AV1_PRIMARY>>()));
+        }
     }
 }
