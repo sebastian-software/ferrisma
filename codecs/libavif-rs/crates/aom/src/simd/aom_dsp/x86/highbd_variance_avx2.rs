@@ -42,6 +42,7 @@
 )]
 #![allow(unused_variables, dead_code, clippy::all)]
 
+use crate::simd::aom_dsp__x86__intrapred_avx2::ptr_ops::*;
 use crate::simd::aom_dsp__x86__synonyms::*;
 use crate::simd::aom_dsp__x86__synonyms_avx2::*;
 use core::arch::x86_64::*;
@@ -62,29 +63,33 @@ type high_variance_fn_t = Option<unsafe fn(*const u16, i32, *const u16, i32, *mu
 // xoffset==1,2,3,5,6,7 && yoffset==1,2,3,5,6,7
 #[inline]
 #[target_feature(enable = "avx2")]
-fn highbd_calc8x8var_avx2_simd_1(
-    v_sse_d_out: &mut __m256i,
-    v_sum_d_out: &mut __m256i,
-    _in128: [__m128i; 4],
+fn highbd_calc8x8var_avx2_body(
+    (src_stride, ref_stride): (i32, i32),
+    _op0: impl Fn(isize) -> __m128i,
+    _op1: impl Fn(isize) -> __m128i,
+    _op2: impl Fn(isize, i32),
+    _op3: impl Fn(isize, u32),
 ) {
-    let mut v_sse_d: __m256i = *v_sse_d_out;
-    let mut v_sum_d: __m256i = *v_sum_d_out;
-    let [v_p_a0, v_p_a1, v_p_b0, v_p_b1] = _in128;
-    let mut v_p_a: __m256i = _mm256_castsi128_si256(v_p_a0);
-    let mut v_p_b: __m256i = _mm256_castsi128_si256(v_p_b0);
-    v_p_a = _mm256_inserti128_si256::<1>(v_p_a, v_p_a1);
-    v_p_b = _mm256_inserti128_si256::<1>(v_p_b, v_p_b1);
-    let v_diff: __m256i = _mm256_sub_epi16(v_p_a, v_p_b);
-    let v_sqrdiff: __m256i = _mm256_madd_epi16(v_diff, v_diff);
-    v_sum_d = _mm256_add_epi16(v_sum_d, v_diff);
-    v_sse_d = _mm256_add_epi32(v_sse_d, v_sqrdiff);
-    *v_sse_d_out = v_sse_d;
-    *v_sum_d_out = v_sum_d;
-}
-
-#[inline]
-#[target_feature(enable = "avx2")]
-fn highbd_calc8x8var_avx2_simd_2(v_sse_d: __m256i, v_sum_d: __m256i, v_d_out: &mut __m128i) {
+    let mut src: isize = 0;
+    let mut ref_: isize = 0;
+    let mut v_sum_d: __m256i = _mm256_setzero_si256();
+    let mut v_sse_d: __m256i = _mm256_setzero_si256();
+    for i in (0..8).step_by(2) {
+        let v_p_a0: __m128i = _op0(src * 2_isize);
+        let v_p_a1: __m128i = _op0((src + (src_stride as isize)) * 2_isize);
+        let v_p_b0: __m128i = _op1(ref_ * 2_isize);
+        let v_p_b1: __m128i = _op1((ref_ + (ref_stride as isize)) * 2_isize);
+        let mut v_p_a: __m256i = _mm256_castsi128_si256(v_p_a0);
+        let mut v_p_b: __m256i = _mm256_castsi128_si256(v_p_b0);
+        v_p_a = _mm256_inserti128_si256::<1>(v_p_a, v_p_a1);
+        v_p_b = _mm256_inserti128_si256::<1>(v_p_b, v_p_b1);
+        let v_diff: __m256i = _mm256_sub_epi16(v_p_a, v_p_b);
+        let v_sqrdiff: __m256i = _mm256_madd_epi16(v_diff, v_diff);
+        v_sum_d = _mm256_add_epi16(v_sum_d, v_diff);
+        v_sse_d = _mm256_add_epi32(v_sse_d, v_sqrdiff);
+        src = src + ((src_stride * 2) as isize);
+        ref_ = ref_ + ((ref_stride * 2) as isize);
+    }
     let mut v_sum00: __m256i = _mm256_cvtepi16_epi32(_mm256_castsi256_si128(v_sum_d));
     let mut v_sum01: __m256i = _mm256_cvtepi16_epi32(_mm256_extracti128_si256::<1>(v_sum_d));
     let mut v_sum0: __m256i = _mm256_add_epi32(v_sum00, v_sum01);
@@ -95,7 +100,8 @@ fn highbd_calc8x8var_avx2_simd_2(v_sse_d: __m256i, v_sum_d: __m256i, v_d_out: &m
     let v_d1_d: __m128i = _mm256_extracti128_si256::<1>(v_d_lh);
     let mut v_d: __m128i = _mm_add_epi32(v_d0_d, v_d1_d);
     v_d = _mm_add_epi32(v_d, _mm_srli_si128::<8>(v_d));
-    *v_d_out = v_d;
+    _op2(0_isize, _mm_extract_epi32::<0>(v_d));
+    _op3(0_isize, _mm_extract_epi32::<1>(v_d) as u32);
 }
 
 #[inline]
@@ -109,45 +115,39 @@ unsafe fn highbd_calc8x8var_avx2(
     sum: *mut i32,
 ) {
     // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`, `ref_`, `sse`, `sum`) are valid for the region and alignment accessed by `highbd_calc8x8var_avx2`.
+    highbd_calc8x8var_avx2_body(
+        (src_stride, ref_stride),
+        _rdu_b(src),
+        _rdu_b(ref_),
+        _wr(sum),
+        _wr(sse),
+    );
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn highbd_calc16x16var_avx2_body(
+    (src_stride, ref_stride): (i32, i32),
+    _op0: impl Fn(isize) -> __m256i,
+    _op1: impl Fn(isize) -> __m256i,
+    _op2: impl Fn(isize, i32),
+    _op3: impl Fn(isize, u32),
+) {
+    let mut src: isize = 0;
+    let mut ref_: isize = 0;
     let mut v_sum_d: __m256i = _mm256_setzero_si256();
     let mut v_sse_d: __m256i = _mm256_setzero_si256();
-    for i in (0..8).step_by(2) {
-        let v_p_a0: __m128i = _mm_loadu_si128(src as *const __m128i);
-        let v_p_a1: __m128i = _mm_loadu_si128(src.offset(src_stride as isize) as *const __m128i);
-        let v_p_b0: __m128i = _mm_loadu_si128(ref_ as *const __m128i);
-        let v_p_b1: __m128i = _mm_loadu_si128(ref_.offset(ref_stride as isize) as *const __m128i);
-        highbd_calc8x8var_avx2_simd_1(&mut v_sse_d, &mut v_sum_d, [v_p_a0, v_p_a1, v_p_b0, v_p_b1]);
-        src = src.offset((src_stride * 2) as isize);
-        ref_ = ref_.offset((ref_stride * 2) as isize);
+    let one: __m256i = _mm256_set1_epi16(1);
+    for i in 0..16 {
+        let v_p_a: __m256i = _op0(src * 2_isize);
+        let v_p_b: __m256i = _op1(ref_ * 2_isize);
+        let v_diff: __m256i = _mm256_sub_epi16(v_p_a, v_p_b);
+        let v_sqrdiff: __m256i = _mm256_madd_epi16(v_diff, v_diff);
+        v_sum_d = _mm256_add_epi16(v_sum_d, v_diff);
+        v_sse_d = _mm256_add_epi32(v_sse_d, v_sqrdiff);
+        src = src + (src_stride as isize);
+        ref_ = ref_ + (ref_stride as isize);
     }
-    let mut v_d: __m128i = _mm_setzero_si128();
-    highbd_calc8x8var_avx2_simd_2(v_sse_d, v_sum_d, &mut v_d);
-    *sum = _mm_extract_epi32::<0>(v_d);
-    *sse = _mm_extract_epi32::<1>(v_d) as u32;
-}
-
-#[inline]
-#[target_feature(enable = "avx2")]
-fn highbd_calc16x16var_avx2_simd_1(
-    v_p_a: __m256i,
-    v_p_b: __m256i,
-    v_sse_d_out: &mut __m256i,
-    v_sum_d_out: &mut __m256i,
-) {
-    let mut v_sse_d: __m256i = *v_sse_d_out;
-    let mut v_sum_d: __m256i = *v_sum_d_out;
-    let v_diff: __m256i = _mm256_sub_epi16(v_p_a, v_p_b);
-    let v_sqrdiff: __m256i = _mm256_madd_epi16(v_diff, v_diff);
-    v_sum_d = _mm256_add_epi16(v_sum_d, v_diff);
-    v_sse_d = _mm256_add_epi32(v_sse_d, v_sqrdiff);
-    *v_sse_d_out = v_sse_d;
-    *v_sum_d_out = v_sum_d;
-}
-
-#[inline]
-#[target_feature(enable = "avx2")]
-fn highbd_calc16x16var_avx2_simd_2(_in256: [__m256i; 3], v_d_out: &mut __m128i) {
-    let [one, v_sse_d, v_sum_d] = _in256;
     let mut v_sum0: __m256i = _mm256_madd_epi16(v_sum_d, one);
     let mut v_d_l: __m256i = _mm256_unpacklo_epi32(v_sum0, v_sse_d);
     let mut v_d_h: __m256i = _mm256_unpackhi_epi32(v_sum0, v_sse_d);
@@ -156,7 +156,8 @@ fn highbd_calc16x16var_avx2_simd_2(_in256: [__m256i; 3], v_d_out: &mut __m128i) 
     let v_d1_d: __m128i = _mm256_extracti128_si256::<1>(v_d_lh);
     let mut v_d: __m128i = _mm_add_epi32(v_d0_d, v_d1_d);
     v_d = _mm_add_epi32(v_d, _mm_srli_si128::<8>(v_d));
-    *v_d_out = v_d;
+    _op2(0_isize, _mm_extract_epi32::<0>(v_d));
+    _op3(0_isize, _mm_extract_epi32::<1>(v_d) as u32);
 }
 
 #[inline]
@@ -170,37 +171,30 @@ unsafe fn highbd_calc16x16var_avx2(
     sum: *mut i32,
 ) {
     // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`, `ref_`, `sse`, `sum`) are valid for the region and alignment accessed by `highbd_calc16x16var_avx2`.
-    let mut v_sum_d: __m256i = _mm256_setzero_si256();
-    let mut v_sse_d: __m256i = _mm256_setzero_si256();
-    let one: __m256i = _mm256_set1_epi16(1);
-    for i in 0..16 {
-        let v_p_a: __m256i = _mm256_loadu_si256(src as *const __m256i);
-        let v_p_b: __m256i = _mm256_loadu_si256(ref_ as *const __m256i);
-        highbd_calc16x16var_avx2_simd_1(v_p_a, v_p_b, &mut v_sse_d, &mut v_sum_d);
-        src = src.offset(src_stride as isize);
-        ref_ = ref_.offset(ref_stride as isize);
-    }
-    let mut v_d: __m128i = _mm_setzero_si128();
-    highbd_calc16x16var_avx2_simd_2([one, v_sse_d, v_sum_d], &mut v_d);
-    *sum = _mm_extract_epi32::<0>(v_d);
-    *sse = _mm_extract_epi32::<1>(v_d) as u32;
+    highbd_calc16x16var_avx2_body(
+        (src_stride, ref_stride),
+        _rdu_b(src),
+        _rdu_b(ref_),
+        _wr(sum),
+        _wr(sse),
+    );
 }
 
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn highbd_10_variance_avx2(
-    src: *const u16,
-    src_stride: i32,
-    ref_: *const u16,
-    ref_stride: i32,
-    w: i32,
-    h: i32,
-    sse: *mut u32,
-    sum: *mut i32,
-    var_fn: high_variance_fn_t,
-    block_size: i32,
+fn highbd_10_variance_avx2_ref_body(
+    (src_stride, ref_stride, w, h, sse, sum, var_fn, block_size): (
+        i32,
+        i32,
+        i32,
+        i32,
+        &mut u32,
+        &mut i32,
+        high_variance_fn_t,
+        i32,
+    ),
+    _op0: impl Fn(high_variance_fn_t, isize, i32, isize, i32, &mut u32, &mut i32),
 ) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`, `ref_`, `sse`, `sum`) are valid for the region and alignment accessed by `highbd_10_variance_avx2`.
     let mut i: i32 = 0;
     let mut j: i32 = 0;
     let mut sse_long: u64 = 0;
@@ -213,13 +207,14 @@ unsafe fn highbd_10_variance_avx2(
                 while j < w {
                     let mut sse0: u32 = 0;
                     let mut sum0: i32 = 0;
-                    var_fn.unwrap()(
-                        src.offset((src_stride * i) as isize).offset(j as isize),
+                    _op0(
+                        var_fn,
+                        ((src_stride * i) as isize) + (j as isize),
                         src_stride,
-                        ref_.offset((ref_stride * i) as isize).offset(j as isize),
+                        ((ref_stride * i) as isize) + (j as isize),
                         ref_stride,
-                        &raw mut sse0,
-                        &raw mut sum0,
+                        &mut sse0,
+                        &mut sum0,
                     );
                     sse_long += sse0 as u64;
                     sum_long += sum0;
@@ -233,6 +228,38 @@ unsafe fn highbd_10_variance_avx2(
     *sse = ((sse_long + ((1 << 4) >> 1) as u64) >> 4) as u32;
 }
 
+#[inline]
+#[target_feature(enable = "avx2")]
+fn aom_highbd_10_variance128x128_avx2_body<_F0: Fn(isize) -> u32>(
+    _op1: impl Fn(high_variance_fn_t, isize, i32, isize, i32, &mut u32, &mut i32),
+    (_op2, src_stride, ref_stride): (_F0, i32, i32),
+    _op0: impl Fn(isize, u32),
+) -> u32 {
+    let mut sum: i32 = 0;
+    let mut var: i64 = 0;
+    let mut src: isize = 0_isize;
+    let mut ref_: isize = 0_isize;
+    {
+        let mut _prw_6 = 0;
+        highbd_10_variance_avx2_ref_body(
+            (
+                src_stride,
+                ref_stride,
+                128,
+                128,
+                &mut _prw_6,
+                &mut sum,
+                Some(highbd_calc16x16var_avx2),
+                16,
+            ),
+            |f, o0, a1, o2, a3, a4, a5| _op1(f, (src) + o0, a1, (ref_) + o2, a3, a4, a5),
+        );
+        _op0(0_isize, _prw_6);
+    };
+    var = _op2(0_isize) as i64 - ((sum as i64 * sum as i64) >> 14);
+    return if var >= 0 { var as u32 } else { 0 };
+}
+
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance128x128_avx2(
     src8: *const u8,
@@ -242,23 +269,44 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_variance128x128_avx2(
     sse: *mut u32,
 ) -> u32 {
     // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src8`, `ref8`, `sse`) are valid for the region and alignment accessed by `aom_highbd_10_variance128x128_avx2`.
+    let _b_3 = ((src8 as usize) << 1) as *mut u16;
+    let _b_4 = ((ref8 as usize) << 1) as *mut u16;
+    return aom_highbd_10_variance128x128_avx2_body(
+        _fn_var(_b_3.cast_const(), _b_4.cast_const()),
+        (_rd(sse.cast_const()), src_stride, ref_stride),
+        _wr(sse),
+    );
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn aom_highbd_10_variance128x64_avx2_body<_F0: Fn(isize) -> u32>(
+    _op1: impl Fn(high_variance_fn_t, isize, i32, isize, i32, &mut u32, &mut i32),
+    (_op2, src_stride, ref_stride): (_F0, i32, i32),
+    _op0: impl Fn(isize, u32),
+) -> u32 {
     let mut sum: i32 = 0;
     let mut var: i64 = 0;
-    let mut src: *mut u16 = ((src8 as usize) << 1) as *mut u16;
-    let mut ref_: *mut u16 = ((ref8 as usize) << 1) as *mut u16;
-    highbd_10_variance_avx2(
-        src as *const u16,
-        src_stride,
-        ref_ as *const u16,
-        ref_stride,
-        128,
-        128,
-        sse,
-        &raw mut sum,
-        Some(highbd_calc16x16var_avx2),
-        16,
-    );
-    var = *sse as i64 - ((sum as i64 * sum as i64) >> 14);
+    let mut src: isize = 0_isize;
+    let mut ref_: isize = 0_isize;
+    {
+        let mut _prw_6 = 0;
+        highbd_10_variance_avx2_ref_body(
+            (
+                src_stride,
+                ref_stride,
+                128,
+                64,
+                &mut _prw_6,
+                &mut sum,
+                Some(highbd_calc16x16var_avx2),
+                16,
+            ),
+            |f, o0, a1, o2, a3, a4, a5| _op1(f, (src) + o0, a1, (ref_) + o2, a3, a4, a5),
+        );
+        _op0(0_isize, _prw_6);
+    };
+    var = _op2(0_isize) as i64 - ((sum as i64 * sum as i64) >> 13);
     return if var >= 0 { var as u32 } else { 0 };
 }
 
@@ -271,23 +319,44 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_variance128x64_avx2(
     sse: *mut u32,
 ) -> u32 {
     // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src8`, `ref8`, `sse`) are valid for the region and alignment accessed by `aom_highbd_10_variance128x64_avx2`.
+    let _b_3 = ((src8 as usize) << 1) as *mut u16;
+    let _b_4 = ((ref8 as usize) << 1) as *mut u16;
+    return aom_highbd_10_variance128x64_avx2_body(
+        _fn_var(_b_3.cast_const(), _b_4.cast_const()),
+        (_rd(sse.cast_const()), src_stride, ref_stride),
+        _wr(sse),
+    );
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn aom_highbd_10_variance64x128_avx2_body<_F0: Fn(isize) -> u32>(
+    _op1: impl Fn(high_variance_fn_t, isize, i32, isize, i32, &mut u32, &mut i32),
+    (_op2, src_stride, ref_stride): (_F0, i32, i32),
+    _op0: impl Fn(isize, u32),
+) -> u32 {
     let mut sum: i32 = 0;
     let mut var: i64 = 0;
-    let mut src: *mut u16 = ((src8 as usize) << 1) as *mut u16;
-    let mut ref_: *mut u16 = ((ref8 as usize) << 1) as *mut u16;
-    highbd_10_variance_avx2(
-        src as *const u16,
-        src_stride,
-        ref_ as *const u16,
-        ref_stride,
-        128,
-        64,
-        sse,
-        &raw mut sum,
-        Some(highbd_calc16x16var_avx2),
-        16,
-    );
-    var = *sse as i64 - ((sum as i64 * sum as i64) >> 13);
+    let mut src: isize = 0_isize;
+    let mut ref_: isize = 0_isize;
+    {
+        let mut _prw_6 = 0;
+        highbd_10_variance_avx2_ref_body(
+            (
+                src_stride,
+                ref_stride,
+                64,
+                128,
+                &mut _prw_6,
+                &mut sum,
+                Some(highbd_calc16x16var_avx2),
+                16,
+            ),
+            |f, o0, a1, o2, a3, a4, a5| _op1(f, (src) + o0, a1, (ref_) + o2, a3, a4, a5),
+        );
+        _op0(0_isize, _prw_6);
+    };
+    var = _op2(0_isize) as i64 - ((sum as i64 * sum as i64) >> 13);
     return if var >= 0 { var as u32 } else { 0 };
 }
 
@@ -300,23 +369,44 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_variance64x128_avx2(
     sse: *mut u32,
 ) -> u32 {
     // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src8`, `ref8`, `sse`) are valid for the region and alignment accessed by `aom_highbd_10_variance64x128_avx2`.
+    let _b_3 = ((src8 as usize) << 1) as *mut u16;
+    let _b_4 = ((ref8 as usize) << 1) as *mut u16;
+    return aom_highbd_10_variance64x128_avx2_body(
+        _fn_var(_b_3.cast_const(), _b_4.cast_const()),
+        (_rd(sse.cast_const()), src_stride, ref_stride),
+        _wr(sse),
+    );
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn aom_highbd_10_variance64x64_avx2_body<_F0: Fn(isize) -> u32>(
+    _op1: impl Fn(high_variance_fn_t, isize, i32, isize, i32, &mut u32, &mut i32),
+    (_op2, src_stride, ref_stride): (_F0, i32, i32),
+    _op0: impl Fn(isize, u32),
+) -> u32 {
     let mut sum: i32 = 0;
     let mut var: i64 = 0;
-    let mut src: *mut u16 = ((src8 as usize) << 1) as *mut u16;
-    let mut ref_: *mut u16 = ((ref8 as usize) << 1) as *mut u16;
-    highbd_10_variance_avx2(
-        src as *const u16,
-        src_stride,
-        ref_ as *const u16,
-        ref_stride,
-        64,
-        128,
-        sse,
-        &raw mut sum,
-        Some(highbd_calc16x16var_avx2),
-        16,
-    );
-    var = *sse as i64 - ((sum as i64 * sum as i64) >> 13);
+    let mut src: isize = 0_isize;
+    let mut ref_: isize = 0_isize;
+    {
+        let mut _prw_6 = 0;
+        highbd_10_variance_avx2_ref_body(
+            (
+                src_stride,
+                ref_stride,
+                64,
+                64,
+                &mut _prw_6,
+                &mut sum,
+                Some(highbd_calc16x16var_avx2),
+                16,
+            ),
+            |f, o0, a1, o2, a3, a4, a5| _op1(f, (src) + o0, a1, (ref_) + o2, a3, a4, a5),
+        );
+        _op0(0_isize, _prw_6);
+    };
+    var = _op2(0_isize) as i64 - ((sum as i64 * sum as i64) >> 12);
     return if var >= 0 { var as u32 } else { 0 };
 }
 
@@ -329,23 +419,44 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_variance64x64_avx2(
     sse: *mut u32,
 ) -> u32 {
     // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src8`, `ref8`, `sse`) are valid for the region and alignment accessed by `aom_highbd_10_variance64x64_avx2`.
+    let _b_3 = ((src8 as usize) << 1) as *mut u16;
+    let _b_4 = ((ref8 as usize) << 1) as *mut u16;
+    return aom_highbd_10_variance64x64_avx2_body(
+        _fn_var(_b_3.cast_const(), _b_4.cast_const()),
+        (_rd(sse.cast_const()), src_stride, ref_stride),
+        _wr(sse),
+    );
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn aom_highbd_10_variance64x32_avx2_body<_F0: Fn(isize) -> u32>(
+    _op1: impl Fn(high_variance_fn_t, isize, i32, isize, i32, &mut u32, &mut i32),
+    (_op2, src_stride, ref_stride): (_F0, i32, i32),
+    _op0: impl Fn(isize, u32),
+) -> u32 {
     let mut sum: i32 = 0;
     let mut var: i64 = 0;
-    let mut src: *mut u16 = ((src8 as usize) << 1) as *mut u16;
-    let mut ref_: *mut u16 = ((ref8 as usize) << 1) as *mut u16;
-    highbd_10_variance_avx2(
-        src as *const u16,
-        src_stride,
-        ref_ as *const u16,
-        ref_stride,
-        64,
-        64,
-        sse,
-        &raw mut sum,
-        Some(highbd_calc16x16var_avx2),
-        16,
-    );
-    var = *sse as i64 - ((sum as i64 * sum as i64) >> 12);
+    let mut src: isize = 0_isize;
+    let mut ref_: isize = 0_isize;
+    {
+        let mut _prw_6 = 0;
+        highbd_10_variance_avx2_ref_body(
+            (
+                src_stride,
+                ref_stride,
+                64,
+                32,
+                &mut _prw_6,
+                &mut sum,
+                Some(highbd_calc16x16var_avx2),
+                16,
+            ),
+            |f, o0, a1, o2, a3, a4, a5| _op1(f, (src) + o0, a1, (ref_) + o2, a3, a4, a5),
+        );
+        _op0(0_isize, _prw_6);
+    };
+    var = _op2(0_isize) as i64 - ((sum as i64 * sum as i64) >> 11);
     return if var >= 0 { var as u32 } else { 0 };
 }
 
@@ -358,23 +469,44 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_variance64x32_avx2(
     sse: *mut u32,
 ) -> u32 {
     // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src8`, `ref8`, `sse`) are valid for the region and alignment accessed by `aom_highbd_10_variance64x32_avx2`.
+    let _b_3 = ((src8 as usize) << 1) as *mut u16;
+    let _b_4 = ((ref8 as usize) << 1) as *mut u16;
+    return aom_highbd_10_variance64x32_avx2_body(
+        _fn_var(_b_3.cast_const(), _b_4.cast_const()),
+        (_rd(sse.cast_const()), src_stride, ref_stride),
+        _wr(sse),
+    );
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn aom_highbd_10_variance32x64_avx2_body<_F0: Fn(isize) -> u32>(
+    _op1: impl Fn(high_variance_fn_t, isize, i32, isize, i32, &mut u32, &mut i32),
+    (_op2, src_stride, ref_stride): (_F0, i32, i32),
+    _op0: impl Fn(isize, u32),
+) -> u32 {
     let mut sum: i32 = 0;
     let mut var: i64 = 0;
-    let mut src: *mut u16 = ((src8 as usize) << 1) as *mut u16;
-    let mut ref_: *mut u16 = ((ref8 as usize) << 1) as *mut u16;
-    highbd_10_variance_avx2(
-        src as *const u16,
-        src_stride,
-        ref_ as *const u16,
-        ref_stride,
-        64,
-        32,
-        sse,
-        &raw mut sum,
-        Some(highbd_calc16x16var_avx2),
-        16,
-    );
-    var = *sse as i64 - ((sum as i64 * sum as i64) >> 11);
+    let mut src: isize = 0_isize;
+    let mut ref_: isize = 0_isize;
+    {
+        let mut _prw_6 = 0;
+        highbd_10_variance_avx2_ref_body(
+            (
+                src_stride,
+                ref_stride,
+                32,
+                64,
+                &mut _prw_6,
+                &mut sum,
+                Some(highbd_calc16x16var_avx2),
+                16,
+            ),
+            |f, o0, a1, o2, a3, a4, a5| _op1(f, (src) + o0, a1, (ref_) + o2, a3, a4, a5),
+        );
+        _op0(0_isize, _prw_6);
+    };
+    var = _op2(0_isize) as i64 - ((sum as i64 * sum as i64) >> 11);
     return if var >= 0 { var as u32 } else { 0 };
 }
 
@@ -387,23 +519,44 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_variance32x64_avx2(
     sse: *mut u32,
 ) -> u32 {
     // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src8`, `ref8`, `sse`) are valid for the region and alignment accessed by `aom_highbd_10_variance32x64_avx2`.
+    let _b_3 = ((src8 as usize) << 1) as *mut u16;
+    let _b_4 = ((ref8 as usize) << 1) as *mut u16;
+    return aom_highbd_10_variance32x64_avx2_body(
+        _fn_var(_b_3.cast_const(), _b_4.cast_const()),
+        (_rd(sse.cast_const()), src_stride, ref_stride),
+        _wr(sse),
+    );
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn aom_highbd_10_variance32x32_avx2_body<_F0: Fn(isize) -> u32>(
+    _op1: impl Fn(high_variance_fn_t, isize, i32, isize, i32, &mut u32, &mut i32),
+    (_op2, src_stride, ref_stride): (_F0, i32, i32),
+    _op0: impl Fn(isize, u32),
+) -> u32 {
     let mut sum: i32 = 0;
     let mut var: i64 = 0;
-    let mut src: *mut u16 = ((src8 as usize) << 1) as *mut u16;
-    let mut ref_: *mut u16 = ((ref8 as usize) << 1) as *mut u16;
-    highbd_10_variance_avx2(
-        src as *const u16,
-        src_stride,
-        ref_ as *const u16,
-        ref_stride,
-        32,
-        64,
-        sse,
-        &raw mut sum,
-        Some(highbd_calc16x16var_avx2),
-        16,
-    );
-    var = *sse as i64 - ((sum as i64 * sum as i64) >> 11);
+    let mut src: isize = 0_isize;
+    let mut ref_: isize = 0_isize;
+    {
+        let mut _prw_6 = 0;
+        highbd_10_variance_avx2_ref_body(
+            (
+                src_stride,
+                ref_stride,
+                32,
+                32,
+                &mut _prw_6,
+                &mut sum,
+                Some(highbd_calc16x16var_avx2),
+                16,
+            ),
+            |f, o0, a1, o2, a3, a4, a5| _op1(f, (src) + o0, a1, (ref_) + o2, a3, a4, a5),
+        );
+        _op0(0_isize, _prw_6);
+    };
+    var = _op2(0_isize) as i64 - ((sum as i64 * sum as i64) >> 10);
     return if var >= 0 { var as u32 } else { 0 };
 }
 
@@ -416,23 +569,44 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_variance32x32_avx2(
     sse: *mut u32,
 ) -> u32 {
     // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src8`, `ref8`, `sse`) are valid for the region and alignment accessed by `aom_highbd_10_variance32x32_avx2`.
+    let _b_3 = ((src8 as usize) << 1) as *mut u16;
+    let _b_4 = ((ref8 as usize) << 1) as *mut u16;
+    return aom_highbd_10_variance32x32_avx2_body(
+        _fn_var(_b_3.cast_const(), _b_4.cast_const()),
+        (_rd(sse.cast_const()), src_stride, ref_stride),
+        _wr(sse),
+    );
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn aom_highbd_10_variance32x16_avx2_body<_F0: Fn(isize) -> u32>(
+    _op1: impl Fn(high_variance_fn_t, isize, i32, isize, i32, &mut u32, &mut i32),
+    (_op2, src_stride, ref_stride): (_F0, i32, i32),
+    _op0: impl Fn(isize, u32),
+) -> u32 {
     let mut sum: i32 = 0;
     let mut var: i64 = 0;
-    let mut src: *mut u16 = ((src8 as usize) << 1) as *mut u16;
-    let mut ref_: *mut u16 = ((ref8 as usize) << 1) as *mut u16;
-    highbd_10_variance_avx2(
-        src as *const u16,
-        src_stride,
-        ref_ as *const u16,
-        ref_stride,
-        32,
-        32,
-        sse,
-        &raw mut sum,
-        Some(highbd_calc16x16var_avx2),
-        16,
-    );
-    var = *sse as i64 - ((sum as i64 * sum as i64) >> 10);
+    let mut src: isize = 0_isize;
+    let mut ref_: isize = 0_isize;
+    {
+        let mut _prw_6 = 0;
+        highbd_10_variance_avx2_ref_body(
+            (
+                src_stride,
+                ref_stride,
+                32,
+                16,
+                &mut _prw_6,
+                &mut sum,
+                Some(highbd_calc16x16var_avx2),
+                16,
+            ),
+            |f, o0, a1, o2, a3, a4, a5| _op1(f, (src) + o0, a1, (ref_) + o2, a3, a4, a5),
+        );
+        _op0(0_isize, _prw_6);
+    };
+    var = _op2(0_isize) as i64 - ((sum as i64 * sum as i64) >> 9);
     return if var >= 0 { var as u32 } else { 0 };
 }
 
@@ -445,23 +619,44 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_variance32x16_avx2(
     sse: *mut u32,
 ) -> u32 {
     // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src8`, `ref8`, `sse`) are valid for the region and alignment accessed by `aom_highbd_10_variance32x16_avx2`.
+    let _b_3 = ((src8 as usize) << 1) as *mut u16;
+    let _b_4 = ((ref8 as usize) << 1) as *mut u16;
+    return aom_highbd_10_variance32x16_avx2_body(
+        _fn_var(_b_3.cast_const(), _b_4.cast_const()),
+        (_rd(sse.cast_const()), src_stride, ref_stride),
+        _wr(sse),
+    );
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn aom_highbd_10_variance16x32_avx2_body<_F0: Fn(isize) -> u32>(
+    _op1: impl Fn(high_variance_fn_t, isize, i32, isize, i32, &mut u32, &mut i32),
+    (_op2, src_stride, ref_stride): (_F0, i32, i32),
+    _op0: impl Fn(isize, u32),
+) -> u32 {
     let mut sum: i32 = 0;
     let mut var: i64 = 0;
-    let mut src: *mut u16 = ((src8 as usize) << 1) as *mut u16;
-    let mut ref_: *mut u16 = ((ref8 as usize) << 1) as *mut u16;
-    highbd_10_variance_avx2(
-        src as *const u16,
-        src_stride,
-        ref_ as *const u16,
-        ref_stride,
-        32,
-        16,
-        sse,
-        &raw mut sum,
-        Some(highbd_calc16x16var_avx2),
-        16,
-    );
-    var = *sse as i64 - ((sum as i64 * sum as i64) >> 9);
+    let mut src: isize = 0_isize;
+    let mut ref_: isize = 0_isize;
+    {
+        let mut _prw_6 = 0;
+        highbd_10_variance_avx2_ref_body(
+            (
+                src_stride,
+                ref_stride,
+                16,
+                32,
+                &mut _prw_6,
+                &mut sum,
+                Some(highbd_calc16x16var_avx2),
+                16,
+            ),
+            |f, o0, a1, o2, a3, a4, a5| _op1(f, (src) + o0, a1, (ref_) + o2, a3, a4, a5),
+        );
+        _op0(0_isize, _prw_6);
+    };
+    var = _op2(0_isize) as i64 - ((sum as i64 * sum as i64) >> 9);
     return if var >= 0 { var as u32 } else { 0 };
 }
 
@@ -474,23 +669,44 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_variance16x32_avx2(
     sse: *mut u32,
 ) -> u32 {
     // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src8`, `ref8`, `sse`) are valid for the region and alignment accessed by `aom_highbd_10_variance16x32_avx2`.
+    let _b_3 = ((src8 as usize) << 1) as *mut u16;
+    let _b_4 = ((ref8 as usize) << 1) as *mut u16;
+    return aom_highbd_10_variance16x32_avx2_body(
+        _fn_var(_b_3.cast_const(), _b_4.cast_const()),
+        (_rd(sse.cast_const()), src_stride, ref_stride),
+        _wr(sse),
+    );
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn aom_highbd_10_variance16x16_avx2_body<_F0: Fn(isize) -> u32>(
+    _op1: impl Fn(high_variance_fn_t, isize, i32, isize, i32, &mut u32, &mut i32),
+    (_op2, src_stride, ref_stride): (_F0, i32, i32),
+    _op0: impl Fn(isize, u32),
+) -> u32 {
     let mut sum: i32 = 0;
     let mut var: i64 = 0;
-    let mut src: *mut u16 = ((src8 as usize) << 1) as *mut u16;
-    let mut ref_: *mut u16 = ((ref8 as usize) << 1) as *mut u16;
-    highbd_10_variance_avx2(
-        src as *const u16,
-        src_stride,
-        ref_ as *const u16,
-        ref_stride,
-        16,
-        32,
-        sse,
-        &raw mut sum,
-        Some(highbd_calc16x16var_avx2),
-        16,
-    );
-    var = *sse as i64 - ((sum as i64 * sum as i64) >> 9);
+    let mut src: isize = 0_isize;
+    let mut ref_: isize = 0_isize;
+    {
+        let mut _prw_6 = 0;
+        highbd_10_variance_avx2_ref_body(
+            (
+                src_stride,
+                ref_stride,
+                16,
+                16,
+                &mut _prw_6,
+                &mut sum,
+                Some(highbd_calc16x16var_avx2),
+                16,
+            ),
+            |f, o0, a1, o2, a3, a4, a5| _op1(f, (src) + o0, a1, (ref_) + o2, a3, a4, a5),
+        );
+        _op0(0_isize, _prw_6);
+    };
+    var = _op2(0_isize) as i64 - ((sum as i64 * sum as i64) >> 8);
     return if var >= 0 { var as u32 } else { 0 };
 }
 
@@ -503,23 +719,44 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_variance16x16_avx2(
     sse: *mut u32,
 ) -> u32 {
     // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src8`, `ref8`, `sse`) are valid for the region and alignment accessed by `aom_highbd_10_variance16x16_avx2`.
+    let _b_3 = ((src8 as usize) << 1) as *mut u16;
+    let _b_4 = ((ref8 as usize) << 1) as *mut u16;
+    return aom_highbd_10_variance16x16_avx2_body(
+        _fn_var(_b_3.cast_const(), _b_4.cast_const()),
+        (_rd(sse.cast_const()), src_stride, ref_stride),
+        _wr(sse),
+    );
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn aom_highbd_10_variance16x8_avx2_body<_F0: Fn(isize) -> u32>(
+    _op1: impl Fn(high_variance_fn_t, isize, i32, isize, i32, &mut u32, &mut i32),
+    (_op2, src_stride, ref_stride): (_F0, i32, i32),
+    _op0: impl Fn(isize, u32),
+) -> u32 {
     let mut sum: i32 = 0;
     let mut var: i64 = 0;
-    let mut src: *mut u16 = ((src8 as usize) << 1) as *mut u16;
-    let mut ref_: *mut u16 = ((ref8 as usize) << 1) as *mut u16;
-    highbd_10_variance_avx2(
-        src as *const u16,
-        src_stride,
-        ref_ as *const u16,
-        ref_stride,
-        16,
-        16,
-        sse,
-        &raw mut sum,
-        Some(highbd_calc16x16var_avx2),
-        16,
-    );
-    var = *sse as i64 - ((sum as i64 * sum as i64) >> 8);
+    let mut src: isize = 0_isize;
+    let mut ref_: isize = 0_isize;
+    {
+        let mut _prw_6 = 0;
+        highbd_10_variance_avx2_ref_body(
+            (
+                src_stride,
+                ref_stride,
+                16,
+                8,
+                &mut _prw_6,
+                &mut sum,
+                Some(highbd_calc8x8var_avx2),
+                8,
+            ),
+            |f, o0, a1, o2, a3, a4, a5| _op1(f, (src) + o0, a1, (ref_) + o2, a3, a4, a5),
+        );
+        _op0(0_isize, _prw_6);
+    };
+    var = _op2(0_isize) as i64 - ((sum as i64 * sum as i64) >> 7);
     return if var >= 0 { var as u32 } else { 0 };
 }
 
@@ -532,23 +769,44 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_variance16x8_avx2(
     sse: *mut u32,
 ) -> u32 {
     // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src8`, `ref8`, `sse`) are valid for the region and alignment accessed by `aom_highbd_10_variance16x8_avx2`.
+    let _b_3 = ((src8 as usize) << 1) as *mut u16;
+    let _b_4 = ((ref8 as usize) << 1) as *mut u16;
+    return aom_highbd_10_variance16x8_avx2_body(
+        _fn_var(_b_3.cast_const(), _b_4.cast_const()),
+        (_rd(sse.cast_const()), src_stride, ref_stride),
+        _wr(sse),
+    );
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn aom_highbd_10_variance8x16_avx2_body<_F0: Fn(isize) -> u32>(
+    _op1: impl Fn(high_variance_fn_t, isize, i32, isize, i32, &mut u32, &mut i32),
+    (_op2, src_stride, ref_stride): (_F0, i32, i32),
+    _op0: impl Fn(isize, u32),
+) -> u32 {
     let mut sum: i32 = 0;
     let mut var: i64 = 0;
-    let mut src: *mut u16 = ((src8 as usize) << 1) as *mut u16;
-    let mut ref_: *mut u16 = ((ref8 as usize) << 1) as *mut u16;
-    highbd_10_variance_avx2(
-        src as *const u16,
-        src_stride,
-        ref_ as *const u16,
-        ref_stride,
-        16,
-        8,
-        sse,
-        &raw mut sum,
-        Some(highbd_calc8x8var_avx2),
-        8,
-    );
-    var = *sse as i64 - ((sum as i64 * sum as i64) >> 7);
+    let mut src: isize = 0_isize;
+    let mut ref_: isize = 0_isize;
+    {
+        let mut _prw_6 = 0;
+        highbd_10_variance_avx2_ref_body(
+            (
+                src_stride,
+                ref_stride,
+                8,
+                16,
+                &mut _prw_6,
+                &mut sum,
+                Some(highbd_calc8x8var_avx2),
+                8,
+            ),
+            |f, o0, a1, o2, a3, a4, a5| _op1(f, (src) + o0, a1, (ref_) + o2, a3, a4, a5),
+        );
+        _op0(0_isize, _prw_6);
+    };
+    var = _op2(0_isize) as i64 - ((sum as i64 * sum as i64) >> 7);
     return if var >= 0 { var as u32 } else { 0 };
 }
 
@@ -561,23 +819,44 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_variance8x16_avx2(
     sse: *mut u32,
 ) -> u32 {
     // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src8`, `ref8`, `sse`) are valid for the region and alignment accessed by `aom_highbd_10_variance8x16_avx2`.
+    let _b_3 = ((src8 as usize) << 1) as *mut u16;
+    let _b_4 = ((ref8 as usize) << 1) as *mut u16;
+    return aom_highbd_10_variance8x16_avx2_body(
+        _fn_var(_b_3.cast_const(), _b_4.cast_const()),
+        (_rd(sse.cast_const()), src_stride, ref_stride),
+        _wr(sse),
+    );
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn aom_highbd_10_variance8x8_avx2_body<_F0: Fn(isize) -> u32>(
+    _op1: impl Fn(high_variance_fn_t, isize, i32, isize, i32, &mut u32, &mut i32),
+    (_op2, src_stride, ref_stride): (_F0, i32, i32),
+    _op0: impl Fn(isize, u32),
+) -> u32 {
     let mut sum: i32 = 0;
     let mut var: i64 = 0;
-    let mut src: *mut u16 = ((src8 as usize) << 1) as *mut u16;
-    let mut ref_: *mut u16 = ((ref8 as usize) << 1) as *mut u16;
-    highbd_10_variance_avx2(
-        src as *const u16,
-        src_stride,
-        ref_ as *const u16,
-        ref_stride,
-        8,
-        16,
-        sse,
-        &raw mut sum,
-        Some(highbd_calc8x8var_avx2),
-        8,
-    );
-    var = *sse as i64 - ((sum as i64 * sum as i64) >> 7);
+    let mut src: isize = 0_isize;
+    let mut ref_: isize = 0_isize;
+    {
+        let mut _prw_6 = 0;
+        highbd_10_variance_avx2_ref_body(
+            (
+                src_stride,
+                ref_stride,
+                8,
+                8,
+                &mut _prw_6,
+                &mut sum,
+                Some(highbd_calc8x8var_avx2),
+                8,
+            ),
+            |f, o0, a1, o2, a3, a4, a5| _op1(f, (src) + o0, a1, (ref_) + o2, a3, a4, a5),
+        );
+        _op0(0_isize, _prw_6);
+    };
+    var = _op2(0_isize) as i64 - ((sum as i64 * sum as i64) >> 6);
     return if var >= 0 { var as u32 } else { 0 };
 }
 
@@ -590,23 +869,44 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_variance8x8_avx2(
     sse: *mut u32,
 ) -> u32 {
     // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src8`, `ref8`, `sse`) are valid for the region and alignment accessed by `aom_highbd_10_variance8x8_avx2`.
+    let _b_3 = ((src8 as usize) << 1) as *mut u16;
+    let _b_4 = ((ref8 as usize) << 1) as *mut u16;
+    return aom_highbd_10_variance8x8_avx2_body(
+        _fn_var(_b_3.cast_const(), _b_4.cast_const()),
+        (_rd(sse.cast_const()), src_stride, ref_stride),
+        _wr(sse),
+    );
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn aom_highbd_10_variance16x64_avx2_body<_F0: Fn(isize) -> u32>(
+    _op1: impl Fn(high_variance_fn_t, isize, i32, isize, i32, &mut u32, &mut i32),
+    (_op2, src_stride, ref_stride): (_F0, i32, i32),
+    _op0: impl Fn(isize, u32),
+) -> u32 {
     let mut sum: i32 = 0;
     let mut var: i64 = 0;
-    let mut src: *mut u16 = ((src8 as usize) << 1) as *mut u16;
-    let mut ref_: *mut u16 = ((ref8 as usize) << 1) as *mut u16;
-    highbd_10_variance_avx2(
-        src as *const u16,
-        src_stride,
-        ref_ as *const u16,
-        ref_stride,
-        8,
-        8,
-        sse,
-        &raw mut sum,
-        Some(highbd_calc8x8var_avx2),
-        8,
-    );
-    var = *sse as i64 - ((sum as i64 * sum as i64) >> 6);
+    let mut src: isize = 0_isize;
+    let mut ref_: isize = 0_isize;
+    {
+        let mut _prw_6 = 0;
+        highbd_10_variance_avx2_ref_body(
+            (
+                src_stride,
+                ref_stride,
+                16,
+                64,
+                &mut _prw_6,
+                &mut sum,
+                Some(highbd_calc16x16var_avx2),
+                16,
+            ),
+            |f, o0, a1, o2, a3, a4, a5| _op1(f, (src) + o0, a1, (ref_) + o2, a3, a4, a5),
+        );
+        _op0(0_isize, _prw_6);
+    };
+    var = _op2(0_isize) as i64 - ((sum as i64 * sum as i64) >> 10);
     return if var >= 0 { var as u32 } else { 0 };
 }
 
@@ -619,23 +919,44 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_variance16x64_avx2(
     sse: *mut u32,
 ) -> u32 {
     // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src8`, `ref8`, `sse`) are valid for the region and alignment accessed by `aom_highbd_10_variance16x64_avx2`.
+    let _b_3 = ((src8 as usize) << 1) as *mut u16;
+    let _b_4 = ((ref8 as usize) << 1) as *mut u16;
+    return aom_highbd_10_variance16x64_avx2_body(
+        _fn_var(_b_3.cast_const(), _b_4.cast_const()),
+        (_rd(sse.cast_const()), src_stride, ref_stride),
+        _wr(sse),
+    );
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn aom_highbd_10_variance32x8_avx2_body<_F0: Fn(isize) -> u32>(
+    _op1: impl Fn(high_variance_fn_t, isize, i32, isize, i32, &mut u32, &mut i32),
+    (_op2, src_stride, ref_stride): (_F0, i32, i32),
+    _op0: impl Fn(isize, u32),
+) -> u32 {
     let mut sum: i32 = 0;
     let mut var: i64 = 0;
-    let mut src: *mut u16 = ((src8 as usize) << 1) as *mut u16;
-    let mut ref_: *mut u16 = ((ref8 as usize) << 1) as *mut u16;
-    highbd_10_variance_avx2(
-        src as *const u16,
-        src_stride,
-        ref_ as *const u16,
-        ref_stride,
-        16,
-        64,
-        sse,
-        &raw mut sum,
-        Some(highbd_calc16x16var_avx2),
-        16,
-    );
-    var = *sse as i64 - ((sum as i64 * sum as i64) >> 10);
+    let mut src: isize = 0_isize;
+    let mut ref_: isize = 0_isize;
+    {
+        let mut _prw_6 = 0;
+        highbd_10_variance_avx2_ref_body(
+            (
+                src_stride,
+                ref_stride,
+                32,
+                8,
+                &mut _prw_6,
+                &mut sum,
+                Some(highbd_calc8x8var_avx2),
+                8,
+            ),
+            |f, o0, a1, o2, a3, a4, a5| _op1(f, (src) + o0, a1, (ref_) + o2, a3, a4, a5),
+        );
+        _op0(0_isize, _prw_6);
+    };
+    var = _op2(0_isize) as i64 - ((sum as i64 * sum as i64) >> 8);
     return if var >= 0 { var as u32 } else { 0 };
 }
 
@@ -648,23 +969,44 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_variance32x8_avx2(
     sse: *mut u32,
 ) -> u32 {
     // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src8`, `ref8`, `sse`) are valid for the region and alignment accessed by `aom_highbd_10_variance32x8_avx2`.
+    let _b_3 = ((src8 as usize) << 1) as *mut u16;
+    let _b_4 = ((ref8 as usize) << 1) as *mut u16;
+    return aom_highbd_10_variance32x8_avx2_body(
+        _fn_var(_b_3.cast_const(), _b_4.cast_const()),
+        (_rd(sse.cast_const()), src_stride, ref_stride),
+        _wr(sse),
+    );
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn aom_highbd_10_variance64x16_avx2_body<_F0: Fn(isize) -> u32>(
+    _op1: impl Fn(high_variance_fn_t, isize, i32, isize, i32, &mut u32, &mut i32),
+    (_op2, src_stride, ref_stride): (_F0, i32, i32),
+    _op0: impl Fn(isize, u32),
+) -> u32 {
     let mut sum: i32 = 0;
     let mut var: i64 = 0;
-    let mut src: *mut u16 = ((src8 as usize) << 1) as *mut u16;
-    let mut ref_: *mut u16 = ((ref8 as usize) << 1) as *mut u16;
-    highbd_10_variance_avx2(
-        src as *const u16,
-        src_stride,
-        ref_ as *const u16,
-        ref_stride,
-        32,
-        8,
-        sse,
-        &raw mut sum,
-        Some(highbd_calc8x8var_avx2),
-        8,
-    );
-    var = *sse as i64 - ((sum as i64 * sum as i64) >> 8);
+    let mut src: isize = 0_isize;
+    let mut ref_: isize = 0_isize;
+    {
+        let mut _prw_6 = 0;
+        highbd_10_variance_avx2_ref_body(
+            (
+                src_stride,
+                ref_stride,
+                64,
+                16,
+                &mut _prw_6,
+                &mut sum,
+                Some(highbd_calc16x16var_avx2),
+                16,
+            ),
+            |f, o0, a1, o2, a3, a4, a5| _op1(f, (src) + o0, a1, (ref_) + o2, a3, a4, a5),
+        );
+        _op0(0_isize, _prw_6);
+    };
+    var = _op2(0_isize) as i64 - ((sum as i64 * sum as i64) >> 10);
     return if var >= 0 { var as u32 } else { 0 };
 }
 
@@ -677,23 +1019,44 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_variance64x16_avx2(
     sse: *mut u32,
 ) -> u32 {
     // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src8`, `ref8`, `sse`) are valid for the region and alignment accessed by `aom_highbd_10_variance64x16_avx2`.
+    let _b_3 = ((src8 as usize) << 1) as *mut u16;
+    let _b_4 = ((ref8 as usize) << 1) as *mut u16;
+    return aom_highbd_10_variance64x16_avx2_body(
+        _fn_var(_b_3.cast_const(), _b_4.cast_const()),
+        (_rd(sse.cast_const()), src_stride, ref_stride),
+        _wr(sse),
+    );
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn aom_highbd_10_variance8x32_avx2_body<_F0: Fn(isize) -> u32>(
+    _op1: impl Fn(high_variance_fn_t, isize, i32, isize, i32, &mut u32, &mut i32),
+    (_op2, src_stride, ref_stride): (_F0, i32, i32),
+    _op0: impl Fn(isize, u32),
+) -> u32 {
     let mut sum: i32 = 0;
     let mut var: i64 = 0;
-    let mut src: *mut u16 = ((src8 as usize) << 1) as *mut u16;
-    let mut ref_: *mut u16 = ((ref8 as usize) << 1) as *mut u16;
-    highbd_10_variance_avx2(
-        src as *const u16,
-        src_stride,
-        ref_ as *const u16,
-        ref_stride,
-        64,
-        16,
-        sse,
-        &raw mut sum,
-        Some(highbd_calc16x16var_avx2),
-        16,
-    );
-    var = *sse as i64 - ((sum as i64 * sum as i64) >> 10);
+    let mut src: isize = 0_isize;
+    let mut ref_: isize = 0_isize;
+    {
+        let mut _prw_6 = 0;
+        highbd_10_variance_avx2_ref_body(
+            (
+                src_stride,
+                ref_stride,
+                8,
+                32,
+                &mut _prw_6,
+                &mut sum,
+                Some(highbd_calc8x8var_avx2),
+                8,
+            ),
+            |f, o0, a1, o2, a3, a4, a5| _op1(f, (src) + o0, a1, (ref_) + o2, a3, a4, a5),
+        );
+        _op0(0_isize, _prw_6);
+    };
+    var = _op2(0_isize) as i64 - ((sum as i64 * sum as i64) >> 8);
     return if var >= 0 { var as u32 } else { 0 };
 }
 
@@ -706,24 +1069,43 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_variance8x32_avx2(
     sse: *mut u32,
 ) -> u32 {
     // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src8`, `ref8`, `sse`) are valid for the region and alignment accessed by `aom_highbd_10_variance8x32_avx2`.
-    let mut sum: i32 = 0;
-    let mut var: i64 = 0;
-    let mut src: *mut u16 = ((src8 as usize) << 1) as *mut u16;
-    let mut ref_: *mut u16 = ((ref8 as usize) << 1) as *mut u16;
-    highbd_10_variance_avx2(
-        src as *const u16,
-        src_stride,
-        ref_ as *const u16,
-        ref_stride,
-        8,
-        32,
-        sse,
-        &raw mut sum,
-        Some(highbd_calc8x8var_avx2),
-        8,
+    let _b_3 = ((src8 as usize) << 1) as *mut u16;
+    let _b_4 = ((ref8 as usize) << 1) as *mut u16;
+    return aom_highbd_10_variance8x32_avx2_body(
+        _fn_var(_b_3.cast_const(), _b_4.cast_const()),
+        (_rd(sse.cast_const()), src_stride, ref_stride),
+        _wr(sse),
     );
-    var = *sse as i64 - ((sum as i64 * sum as i64) >> 8);
-    return if var >= 0 { var as u32 } else { 0 };
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn aom_highbd_10_mse16x16_avx2_body<_F0: Fn(isize) -> u32>(
+    _op1: impl Fn(high_variance_fn_t, isize, i32, isize, i32, &mut u32, &mut i32),
+    (_op2, src_stride, ref_stride): (_F0, i32, i32),
+    _op0: impl Fn(isize, u32),
+) -> u32 {
+    let mut sum: i32 = 0;
+    let mut src: isize = 0_isize;
+    let mut ref_: isize = 0_isize;
+    {
+        let mut _prw_6 = 0;
+        highbd_10_variance_avx2_ref_body(
+            (
+                src_stride,
+                ref_stride,
+                16,
+                16,
+                &mut _prw_6,
+                &mut sum,
+                Some(highbd_calc16x16var_avx2),
+                16,
+            ),
+            |f, o0, a1, o2, a3, a4, a5| _op1(f, (src) + o0, a1, (ref_) + o2, a3, a4, a5),
+        );
+        _op0(0_isize, _prw_6);
+    };
+    return _op2(0_isize);
 }
 
 #[target_feature(enable = "avx2")]
@@ -735,309 +1117,173 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_mse16x16_avx2(
     sse: *mut u32,
 ) -> u32 {
     // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src8`, `ref8`, `sse`) are valid for the region and alignment accessed by `aom_highbd_10_mse16x16_avx2`.
-    let mut sum: i32 = 0;
-    let mut src: *mut u16 = ((src8 as usize) << 1) as *mut u16;
-    let mut ref_: *mut u16 = ((ref8 as usize) << 1) as *mut u16;
-    highbd_10_variance_avx2(
-        src as *const u16,
-        src_stride,
-        ref_ as *const u16,
-        ref_stride,
-        16,
-        16,
-        sse,
-        &raw mut sum,
-        Some(highbd_calc16x16var_avx2),
-        16,
+    let _b_3 = ((src8 as usize) << 1) as *mut u16;
+    let _b_4 = ((ref8 as usize) << 1) as *mut u16;
+    return aom_highbd_10_mse16x16_avx2_body(
+        _fn_var(_b_3.cast_const(), _b_4.cast_const()),
+        (_rd(sse.cast_const()), src_stride, ref_stride),
+        _wr(sse),
     );
-    return *sse;
 }
 
 #[inline]
 #[target_feature(enable = "avx2")]
-fn mse_4xh_16bit_highbd_avx2_simd_1(
-    _esc128: &mut [__m128i; 4],
-    _esc256: &mut [__m256i; 13],
-    sum_out: &mut u64,
-) {
+fn mse_4xh_16bit_highbd_avx2_body(
+    (dstride, sstride, h): (i32, i32, i32),
+    _op0: impl Fn(isize) -> i64,
+    _op1: impl Fn(isize) -> i64,
+) -> u64 {
     let mut sum: u64 = 0;
-    let mut reg0_4x16: __m128i = _mm_setzero_si128();
-    let mut reg1_4x16: __m128i = _mm_setzero_si128();
-    let mut reg2_4x16: __m128i = _mm_setzero_si128();
-    let mut reg3_4x16: __m128i = _mm_setzero_si128();
-    let mut src0_8x16: __m256i = _mm256_setzero_si256();
-    let mut src1_8x16: __m256i = _mm256_setzero_si256();
-    let mut src_16x16: __m256i = _mm256_setzero_si256();
-    let mut dst0_8x16: __m256i = _mm256_setzero_si256();
-    let mut dst1_8x16: __m256i = _mm256_setzero_si256();
-    let mut dst_16x16: __m256i = _mm256_setzero_si256();
-    let mut res0_4x64: __m256i = _mm256_setzero_si256();
-    let mut res1_4x64: __m256i = _mm256_setzero_si256();
-    let mut res2_4x64: __m256i = _mm256_setzero_si256();
-    let mut res3_4x64: __m256i = _mm256_setzero_si256();
-    let mut sub_result: __m256i = _mm256_setzero_si256();
+    let mut reg0_4x16: __m128i;
+    let mut reg1_4x16: __m128i;
+    let mut reg2_4x16: __m128i;
+    let mut reg3_4x16: __m128i;
+    let mut src0_8x16: __m256i;
+    let mut src1_8x16: __m256i;
+    let mut src_16x16: __m256i;
+    let mut dst0_8x16: __m256i;
+    let mut dst1_8x16: __m256i;
+    let mut dst_16x16: __m256i;
+    let mut res0_4x64: __m256i;
+    let mut res1_4x64: __m256i;
+    let mut res2_4x64: __m256i;
+    let mut res3_4x64: __m256i;
+    let mut sub_result: __m256i;
     let zeros: __m256i = _mm256_broadcastsi128_si256(_mm_setzero_si128());
     let mut square_result: __m256i = _mm256_broadcastsi128_si256(_mm_setzero_si128());
-    *_esc128 = [reg0_4x16, reg1_4x16, reg2_4x16, reg3_4x16];
-    *_esc256 = [
-        src0_8x16,
-        src1_8x16,
-        src_16x16,
-        dst0_8x16,
-        dst1_8x16,
-        dst_16x16,
-        res0_4x64,
-        res1_4x64,
-        res2_4x64,
-        res3_4x64,
-        sub_result,
-        zeros,
-        square_result,
-    ];
-    *sum_out = sum;
-}
-
-#[inline]
-#[target_feature(enable = "avx2")]
-fn mse_4xh_16bit_highbd_avx2_simd_2(
-    zeros: __m256i,
-    _in128: [__m128i; 4],
-    _rw256: &mut [__m256i; 10],
-) {
-    let [reg0_4x16, reg1_4x16, reg2_4x16, reg3_4x16] = _in128;
-    let [mut dst_16x16, mut res0_4x64, mut res1_4x64, mut res2_4x64, mut res3_4x64, mut square_result, mut src0_8x16, mut src1_8x16, mut src_16x16, mut sub_result] =
-        *_rw256;
-    src0_8x16 = _mm256_castsi128_si256(_mm_unpacklo_epi64(reg0_4x16, reg1_4x16));
-    src1_8x16 = _mm256_castsi128_si256(_mm_unpacklo_epi64(reg2_4x16, reg3_4x16));
-    src_16x16 = _mm256_permute2x128_si256::<0x20>(src0_8x16, src1_8x16);
-    sub_result = _mm256_abs_epi16(_mm256_sub_epi16(src_16x16, dst_16x16));
-    src_16x16 = _mm256_unpacklo_epi16(sub_result, zeros);
-    dst_16x16 = _mm256_unpackhi_epi16(sub_result, zeros);
-    src_16x16 = _mm256_madd_epi16(src_16x16, src_16x16);
-    dst_16x16 = _mm256_madd_epi16(dst_16x16, dst_16x16);
-    res0_4x64 = _mm256_unpacklo_epi32(src_16x16, zeros);
-    res1_4x64 = _mm256_unpackhi_epi32(src_16x16, zeros);
-    res2_4x64 = _mm256_unpacklo_epi32(dst_16x16, zeros);
-    res3_4x64 = _mm256_unpackhi_epi32(dst_16x16, zeros);
-    square_result = _mm256_add_epi64(
-        square_result,
-        _mm256_add_epi64(
-            _mm256_add_epi64(_mm256_add_epi64(res0_4x64, res1_4x64), res2_4x64),
-            res3_4x64,
-        ),
-    );
-    *_rw256 = [
-        dst_16x16,
-        res0_4x64,
-        res1_4x64,
-        res2_4x64,
-        res3_4x64,
-        square_result,
-        src0_8x16,
-        src1_8x16,
-        src_16x16,
-        sub_result,
-    ];
-}
-
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn mse_4xh_16bit_highbd_avx2(
-    dst: *mut u16,
-    dstride: i32,
-    src: *mut u16,
-    sstride: i32,
-    h: i32,
-) -> u64 {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `src`) are valid for the region and alignment accessed by `mse_4xh_16bit_highbd_avx2`.
-    let mut _esc128 = [_mm_setzero_si128(); 4];
-    let mut _esc256 = [_mm256_setzero_si256(); 13];
-    let mut sum: u64 = 0;
-    mse_4xh_16bit_highbd_avx2_simd_1(&mut _esc128, &mut _esc256, &mut sum);
-    let [mut reg0_4x16, mut reg1_4x16, mut reg2_4x16, mut reg3_4x16] = _esc128;
-    let [mut src0_8x16, mut src1_8x16, mut src_16x16, mut dst0_8x16, mut dst1_8x16, mut dst_16x16, mut res0_4x64, mut res1_4x64, mut res2_4x64, mut res3_4x64, mut sub_result, mut zeros, mut square_result] =
-        _esc256;
     for i in (0..h).step_by(4) {
-        reg0_4x16 = _mm_loadl_epi64(dst.offset(((i + 0) * dstride) as isize) as *const __m128i);
-        reg1_4x16 = _mm_loadl_epi64(dst.offset(((i + 1) * dstride) as isize) as *const __m128i);
-        reg2_4x16 = _mm_loadl_epi64(dst.offset(((i + 2) * dstride) as isize) as *const __m128i);
-        reg3_4x16 = _mm_loadl_epi64(dst.offset(((i + 3) * dstride) as isize) as *const __m128i);
+        reg0_4x16 = _mm_cvtsi64_si128(_op0((((i + 0) * dstride) as isize) * 2_isize));
+        reg1_4x16 = _mm_cvtsi64_si128(_op0((((i + 1) * dstride) as isize) * 2_isize));
+        reg2_4x16 = _mm_cvtsi64_si128(_op0((((i + 2) * dstride) as isize) * 2_isize));
+        reg3_4x16 = _mm_cvtsi64_si128(_op0((((i + 3) * dstride) as isize) * 2_isize));
         dst0_8x16 = _mm256_castsi128_si256(_mm_unpacklo_epi64(reg0_4x16, reg1_4x16));
         dst1_8x16 = _mm256_castsi128_si256(_mm_unpacklo_epi64(reg2_4x16, reg3_4x16));
         dst_16x16 = _mm256_permute2x128_si256::<0x20>(dst0_8x16, dst1_8x16);
-        reg0_4x16 = _mm_loadl_epi64(src.offset(((i + 0) * sstride) as isize) as *const __m128i);
-        reg1_4x16 = _mm_loadl_epi64(src.offset(((i + 1) * sstride) as isize) as *const __m128i);
-        reg2_4x16 = _mm_loadl_epi64(src.offset(((i + 2) * sstride) as isize) as *const __m128i);
-        reg3_4x16 = _mm_loadl_epi64(src.offset(((i + 3) * sstride) as isize) as *const __m128i);
-        let mut _rw256 = [
-            dst_16x16,
-            res0_4x64,
-            res1_4x64,
-            res2_4x64,
-            res3_4x64,
+        reg0_4x16 = _mm_cvtsi64_si128(_op1((((i + 0) * sstride) as isize) * 2_isize));
+        reg1_4x16 = _mm_cvtsi64_si128(_op1((((i + 1) * sstride) as isize) * 2_isize));
+        reg2_4x16 = _mm_cvtsi64_si128(_op1((((i + 2) * sstride) as isize) * 2_isize));
+        reg3_4x16 = _mm_cvtsi64_si128(_op1((((i + 3) * sstride) as isize) * 2_isize));
+        src0_8x16 = _mm256_castsi128_si256(_mm_unpacklo_epi64(reg0_4x16, reg1_4x16));
+        src1_8x16 = _mm256_castsi128_si256(_mm_unpacklo_epi64(reg2_4x16, reg3_4x16));
+        src_16x16 = _mm256_permute2x128_si256::<0x20>(src0_8x16, src1_8x16);
+        sub_result = _mm256_abs_epi16(_mm256_sub_epi16(src_16x16, dst_16x16));
+        src_16x16 = _mm256_unpacklo_epi16(sub_result, zeros);
+        dst_16x16 = _mm256_unpackhi_epi16(sub_result, zeros);
+        src_16x16 = _mm256_madd_epi16(src_16x16, src_16x16);
+        dst_16x16 = _mm256_madd_epi16(dst_16x16, dst_16x16);
+        res0_4x64 = _mm256_unpacklo_epi32(src_16x16, zeros);
+        res1_4x64 = _mm256_unpackhi_epi32(src_16x16, zeros);
+        res2_4x64 = _mm256_unpacklo_epi32(dst_16x16, zeros);
+        res3_4x64 = _mm256_unpackhi_epi32(dst_16x16, zeros);
+        square_result = _mm256_add_epi64(
             square_result,
-            src0_8x16,
-            src1_8x16,
-            src_16x16,
-            sub_result,
-        ];
-        mse_4xh_16bit_highbd_avx2_simd_2(
-            zeros,
-            [reg0_4x16, reg1_4x16, reg2_4x16, reg3_4x16],
-            &mut _rw256,
+            _mm256_add_epi64(
+                _mm256_add_epi64(_mm256_add_epi64(res0_4x64, res1_4x64), res2_4x64),
+                res3_4x64,
+            ),
         );
-        [
-            dst_16x16,
-            res0_4x64,
-            res1_4x64,
-            res2_4x64,
-            res3_4x64,
-            square_result,
-            src0_8x16,
-            src1_8x16,
-            src_16x16,
-            sub_result,
-        ] = _rw256;
     }
     let sum_2x64: __m128i = _mm_add_epi64(
         _mm256_castsi256_si128(square_result),
         _mm256_extracti128_si256::<1>(square_result),
     );
     let sum_1x64: __m128i = _mm_add_epi64(sum_2x64, _mm_srli_si128::<8>(sum_2x64));
-    xx_storel_64(&raw mut sum as *mut core::ffi::c_void, sum_1x64);
+    {
+        sum = _mm_cvtsi128_si64(sum_1x64) as u64;
+    };
     return sum;
 }
 
 #[inline]
 #[target_feature(enable = "avx2")]
-fn mse_8xh_16bit_highbd_avx2_simd_1(_esc256: &mut [__m256i; 13], sum_out: &mut u64) {
+fn mse_8xh_16bit_highbd_avx2_body(
+    (dstride, sstride, h): (i32, i32, i32),
+    _op0: impl Fn(isize) -> __m128i,
+    _op1: impl Fn(isize) -> __m128i,
+) -> u64 {
     let mut sum: u64 = 0;
-    let mut src0_8x16: __m256i = _mm256_setzero_si256();
-    let mut src1_8x16: __m256i = _mm256_setzero_si256();
-    let mut src_16x16: __m256i = _mm256_setzero_si256();
-    let mut dst0_8x16: __m256i = _mm256_setzero_si256();
-    let mut dst1_8x16: __m256i = _mm256_setzero_si256();
-    let mut dst_16x16: __m256i = _mm256_setzero_si256();
-    let mut res0_4x64: __m256i = _mm256_setzero_si256();
-    let mut res1_4x64: __m256i = _mm256_setzero_si256();
-    let mut res2_4x64: __m256i = _mm256_setzero_si256();
-    let mut res3_4x64: __m256i = _mm256_setzero_si256();
-    let mut sub_result: __m256i = _mm256_setzero_si256();
+    let mut src0_8x16: __m256i;
+    let mut src1_8x16: __m256i;
+    let mut src_16x16: __m256i;
+    let mut dst0_8x16: __m256i;
+    let mut dst1_8x16: __m256i;
+    let mut dst_16x16: __m256i;
+    let mut res0_4x64: __m256i;
+    let mut res1_4x64: __m256i;
+    let mut res2_4x64: __m256i;
+    let mut res3_4x64: __m256i;
+    let mut sub_result: __m256i;
     let zeros: __m256i = _mm256_broadcastsi128_si256(_mm_setzero_si128());
     let mut square_result: __m256i = _mm256_broadcastsi128_si256(_mm_setzero_si128());
-    *_esc256 = [
-        src0_8x16,
-        src1_8x16,
-        src_16x16,
-        dst0_8x16,
-        dst1_8x16,
-        dst_16x16,
-        res0_4x64,
-        res1_4x64,
-        res2_4x64,
-        res3_4x64,
-        sub_result,
-        zeros,
-        square_result,
-    ];
-    *sum_out = sum;
-}
-
-#[inline]
-#[target_feature(enable = "avx2")]
-fn mse_8xh_16bit_highbd_avx2_simd_2(_in256: [__m256i; 3], _rw256: &mut [__m256i; 8]) {
-    let [src0_8x16, src1_8x16, zeros] = _in256;
-    let [mut dst_16x16, mut res0_4x64, mut res1_4x64, mut res2_4x64, mut res3_4x64, mut square_result, mut src_16x16, mut sub_result] =
-        *_rw256;
-    src_16x16 = _mm256_permute2x128_si256::<0x20>(src0_8x16, src1_8x16);
-    sub_result = _mm256_abs_epi16(_mm256_sub_epi16(src_16x16, dst_16x16));
-    src_16x16 = _mm256_unpacklo_epi16(sub_result, zeros);
-    dst_16x16 = _mm256_unpackhi_epi16(sub_result, zeros);
-    src_16x16 = _mm256_madd_epi16(src_16x16, src_16x16);
-    dst_16x16 = _mm256_madd_epi16(dst_16x16, dst_16x16);
-    res0_4x64 = _mm256_unpacklo_epi32(src_16x16, zeros);
-    res1_4x64 = _mm256_unpackhi_epi32(src_16x16, zeros);
-    res2_4x64 = _mm256_unpacklo_epi32(dst_16x16, zeros);
-    res3_4x64 = _mm256_unpackhi_epi32(dst_16x16, zeros);
-    square_result = _mm256_add_epi64(
-        square_result,
-        _mm256_add_epi64(
-            _mm256_add_epi64(_mm256_add_epi64(res0_4x64, res1_4x64), res2_4x64),
-            res3_4x64,
-        ),
-    );
-    *_rw256 = [
-        dst_16x16,
-        res0_4x64,
-        res1_4x64,
-        res2_4x64,
-        res3_4x64,
-        square_result,
-        src_16x16,
-        sub_result,
-    ];
-}
-
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn mse_8xh_16bit_highbd_avx2(
-    dst: *mut u16,
-    dstride: i32,
-    src: *mut u16,
-    sstride: i32,
-    h: i32,
-) -> u64 {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `src`) are valid for the region and alignment accessed by `mse_8xh_16bit_highbd_avx2`.
-    let mut _esc256 = [_mm256_setzero_si256(); 13];
-    let mut sum: u64 = 0;
-    mse_8xh_16bit_highbd_avx2_simd_1(&mut _esc256, &mut sum);
-    let [mut src0_8x16, mut src1_8x16, mut src_16x16, mut dst0_8x16, mut dst1_8x16, mut dst_16x16, mut res0_4x64, mut res1_4x64, mut res2_4x64, mut res3_4x64, mut sub_result, mut zeros, mut square_result] =
-        _esc256;
     for i in (0..h).step_by(2) {
-        dst0_8x16 = _mm256_castsi128_si256(_mm_loadu_si128(dst.offset((i * dstride) as isize)
-            as *mut __m128i
-            as *const __m128i));
-        dst1_8x16 =
-            _mm256_castsi128_si256(_mm_loadu_si128(dst.offset(((i + 1) * dstride) as isize)
-                as *mut __m128i
-                as *const __m128i));
+        dst0_8x16 = _mm256_castsi128_si256(_op0(((i * dstride) as isize) * 2_isize));
+        dst1_8x16 = _mm256_castsi128_si256(_op0((((i + 1) * dstride) as isize) * 2_isize));
         dst_16x16 = _mm256_permute2x128_si256::<0x20>(dst0_8x16, dst1_8x16);
-        src0_8x16 = _mm256_castsi128_si256(_mm_loadu_si128(src.offset((i * sstride) as isize)
-            as *mut __m128i
-            as *const __m128i));
-        src1_8x16 =
-            _mm256_castsi128_si256(_mm_loadu_si128(src.offset(((i + 1) * sstride) as isize)
-                as *mut __m128i
-                as *const __m128i));
-        let mut _rw256 = [
-            dst_16x16,
-            res0_4x64,
-            res1_4x64,
-            res2_4x64,
-            res3_4x64,
+        src0_8x16 = _mm256_castsi128_si256(_op1(((i * sstride) as isize) * 2_isize));
+        src1_8x16 = _mm256_castsi128_si256(_op1((((i + 1) * sstride) as isize) * 2_isize));
+        src_16x16 = _mm256_permute2x128_si256::<0x20>(src0_8x16, src1_8x16);
+        sub_result = _mm256_abs_epi16(_mm256_sub_epi16(src_16x16, dst_16x16));
+        src_16x16 = _mm256_unpacklo_epi16(sub_result, zeros);
+        dst_16x16 = _mm256_unpackhi_epi16(sub_result, zeros);
+        src_16x16 = _mm256_madd_epi16(src_16x16, src_16x16);
+        dst_16x16 = _mm256_madd_epi16(dst_16x16, dst_16x16);
+        res0_4x64 = _mm256_unpacklo_epi32(src_16x16, zeros);
+        res1_4x64 = _mm256_unpackhi_epi32(src_16x16, zeros);
+        res2_4x64 = _mm256_unpacklo_epi32(dst_16x16, zeros);
+        res3_4x64 = _mm256_unpackhi_epi32(dst_16x16, zeros);
+        square_result = _mm256_add_epi64(
             square_result,
-            src_16x16,
-            sub_result,
-        ];
-        mse_8xh_16bit_highbd_avx2_simd_2([src0_8x16, src1_8x16, zeros], &mut _rw256);
-        [
-            dst_16x16,
-            res0_4x64,
-            res1_4x64,
-            res2_4x64,
-            res3_4x64,
-            square_result,
-            src_16x16,
-            sub_result,
-        ] = _rw256;
+            _mm256_add_epi64(
+                _mm256_add_epi64(_mm256_add_epi64(res0_4x64, res1_4x64), res2_4x64),
+                res3_4x64,
+            ),
+        );
     }
     let sum_2x64: __m128i = _mm_add_epi64(
         _mm256_castsi256_si128(square_result),
         _mm256_extracti128_si256::<1>(square_result),
     );
     let sum_1x64: __m128i = _mm_add_epi64(sum_2x64, _mm_srli_si128::<8>(sum_2x64));
-    xx_storel_64(&raw mut sum as *mut core::ffi::c_void, sum_1x64);
+    {
+        sum = _mm_cvtsi128_si64(sum_1x64) as u64;
+    };
     return sum;
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn aom_mse_wxh_16bit_highbd_avx2_body<
+    _F0: Fn(usize, isize) -> i64,
+    _F1: Fn(usize, isize) -> __m128i,
+>(
+    (_op0, dstride): (_F0, i32),
+    (_op2, sstride): (_F1, i32),
+    (w, h): (i32, i32),
+) -> u64 {
+    debug_assert!(
+        (w == 8 || w == 4) && (h == 8 || h == 4),
+        "w=8/4 and h=8/4 must satisfy"
+    );
+    match w {
+        4 => {
+            return mse_4xh_16bit_highbd_avx2_body(
+                (dstride, sstride, h),
+                |_r0| _op0(0, _r0),
+                |_r0| _op0(1, _r0),
+            );
+        }
+        8 => {
+            return mse_8xh_16bit_highbd_avx2_body(
+                (dstride, sstride, h),
+                |_r0| _op2(0, _r0),
+                |_r0| _op2(1, _r0),
+            );
+        }
+        _ => {
+            debug_assert!(0 != 0, "unsupported width");
+            return (-1_i32) as u64;
+        }
+    }
 }
 
 #[target_feature(enable = "avx2")]
@@ -1050,20 +1296,9 @@ pub unsafe extern "C-unwind" fn aom_mse_wxh_16bit_highbd_avx2(
     h: i32,
 ) -> u64 {
     // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `src`) are valid for the region and alignment accessed by `aom_mse_wxh_16bit_highbd_avx2`.
-    debug_assert!(
-        (w == 8 || w == 4) && (h == 8 || h == 4),
-        "w=8/4 and h=8/4 must satisfy"
+    return aom_mse_wxh_16bit_highbd_avx2_body(
+        (_rdu_bn([dst.cast_const(), src.cast_const()]), dstride),
+        (_rdu_bn([dst.cast_const(), src.cast_const()]), sstride),
+        (w, h),
     );
-    match w {
-        4 => {
-            return mse_4xh_16bit_highbd_avx2(dst, dstride, src, sstride, h);
-        }
-        8 => {
-            return mse_8xh_16bit_highbd_avx2(dst, dstride, src, sstride, h);
-        }
-        _ => {
-            debug_assert!(0 != 0, "unsupported width");
-            return (-1_i32) as u64;
-        }
-    }
 }

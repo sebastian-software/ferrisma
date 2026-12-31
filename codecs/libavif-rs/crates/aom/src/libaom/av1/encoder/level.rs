@@ -16,10 +16,8 @@ use core::ffi::CStr;
 use core::mem::MaybeUninit;
 
 use crate::aom::aom_codec::aom_internal_error;
-use crate::av1::common::resize::av1_superres_scaled;
 use crate::av1::encoder::encoder::av1_get_compression_ratio;
 use crate::av1::encoder::types::*;
-use crate::platform::c_assert;
 use crate::types::*;
 
 pub type TARGET_LEVEL_FAIL_ID = u32;
@@ -1331,6 +1329,133 @@ pub(crate) mod core_impl {
             out[op].write(val);
         }
     }
+
+    pub(super) fn assert_level_info_non_null(non_null: bool, line: u32, func: &core::ffi::CStr) {
+        c_assert!(
+            non_null,
+            c"level_info != NULL",
+            c"upstream/aom/av1/encoder/level.c",
+            line,
+            func
+        );
+    }
+
+    pub(super) fn init_level_info_for_op(
+        info: &mut AV1LevelInfo,
+        upscaled_width: i32,
+        height: i32,
+        timing: &aom_timing_info_t,
+        timing_info_present: bool,
+        profile: BITSTREAM_PROFILE,
+        framerate: f64,
+        tier: u8,
+        initial_display_delay: i32,
+    ) {
+        let input = DecoderModelInitInput {
+            tier: i32::from(tier),
+            profile,
+            timing_info_present,
+            num_ticks_per_picture: timing.num_ticks_per_picture,
+            num_units_in_display_tick: timing.num_units_in_display_tick,
+            time_scale: timing.time_scale,
+            framerate,
+            initial_display_delay,
+        };
+        init_level_info_entry(info, upscaled_width, height, &input);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn build_frame_level_update(
+        size: usize,
+        ts_start: i64,
+        ts_end: i64,
+        ts: &TimeStamps,
+        upscaled_width: i32,
+        width: i32,
+        height: i32,
+        tiles: &CommonTileParams,
+        frame_header_count: i32,
+        show_frame: i32,
+        show_existing_frame: i32,
+        tile_stats: TileStats,
+        compression_ratio: f64,
+        max_dims: (i32, i32),
+        cur_frame: &CurrentFrame,
+        existing_fb_idx_to_show: usize,
+    ) -> FrameLevelUpdate {
+        FrameLevelUpdate {
+            size,
+            ts_start,
+            ts_end,
+            prev_ts_start: ts.prev_ts_start,
+            prev_ts_end: ts.prev_ts_end,
+            upscaled_width,
+            width,
+            height,
+            tile_cols: tiles.cols,
+            tile_rows: tiles.rows,
+            frame_header_count,
+            show_frame,
+            show_existing_frame,
+            tile_stats,
+            compression_ratio,
+            decode_input: FrameDecodeInput {
+                superres_upscaled_width: upscaled_width,
+                height,
+                max_frame_width: max_dims.0,
+                max_frame_height: max_dims.1,
+                frame_type: cur_frame.frame_type,
+                show_frame: show_frame != 0,
+                show_existing_frame: show_existing_frame != 0,
+                existing_fb_idx_to_show,
+                refresh_frame_flags: cur_frame.refresh_frame_flags,
+            },
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn build_frame_level_update_pack(
+        size: usize,
+        ts_pair: [i64; 2],
+        ts: &TimeStamps,
+        dims: [i32; 8],
+        tiles: &CommonTileParams,
+        tile_stats: TileStats,
+        cr: f64,
+        cf: &CurrentFrame,
+        efb: usize,
+    ) -> FrameLevelUpdate {
+        let [uw, w, h, fhc, sf, sef, mw, mh] = dims;
+        build_frame_level_update(
+            size,
+            ts_pair[0],
+            ts_pair[1],
+            ts,
+            uw,
+            w,
+            h,
+            tiles,
+            fhc,
+            sf,
+            sef,
+            tile_stats,
+            cr,
+            (mw, mh),
+            cf,
+            efb,
+        )
+    }
+
+    pub(super) fn level_fail_parts(
+        lvl: AV1_LEVEL,
+        fail_id: TARGET_LEVEL_FAIL_ID,
+    ) -> (i32, i32, *const core::ffi::c_char) {
+        (
+            2 + (lvl as i32 >> 2),
+            lvl as i32 & 3,
+            LEVEL_FAIL_MESSAGES[fail_id as usize].as_ptr(),
+        )
+    }
 }
 
 #[inline]
@@ -1356,6 +1481,94 @@ pub extern "C-unwind" fn av1_get_max_bitrate_for_level(
     core_impl::get_max_bitrate_for_level(level_index, tier, profile)
 }
 
+struct SeqLevelFields<'a> {
+    cnt: usize,
+    idc: &'a [i32; 32],
+    tier: &'a [u8; 32],
+    still: i32,
+    profile: BITSTREAM_PROFILE,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_level_upd(
+    size: usize,
+    ts_se: [i64; 2],
+    ts: &TimeStamps,
+    d: [i32; 10],
+    efb: usize,
+    tiles: &CommonTileParams,
+    tis: impl Iterator<Item = TileInfo>,
+    cr: f64,
+    cf: &CurrentFrame,
+) -> core_impl::FrameLevelUpdate {
+    let [uw, w, h, fhc, sf, sef, mc, sd, mfw, mfh] = d;
+    let tst = core_impl::compute_tile_stats(tis, w, h, mc, sd, w != uw);
+    let pack = [uw, w, h, fhc, sf, sef, mfw, mfh];
+    core_impl::build_frame_level_update_pack(size, ts_se, ts, pack, tiles, tst, cr, cf, efb)
+}
+
+fn update_op_level_from_sp(
+    info: &mut AV1LevelInfo,
+    upd: &core_impl::FrameLevelUpdate,
+    sp: &SeqLevelFields<'_>,
+    tlvl: AV1_LEVEL,
+    strict: bool,
+    op: usize,
+) -> Option<(i32, i32, *const core::ffi::c_char)> {
+    let tr = i32::from(sp.tier[op]);
+    core_impl::update_operating_point_level_info(info, upd, tlvl, strict, tr, sp.still, sp.profile)
+        .map(|(l, f)| core_impl::level_fail_parts(l, f))
+}
+
+fn op_is_active(sp: &SeqLevelFields<'_>, keep: u32, tl: i32, sl: i32, i: usize) -> bool {
+    is_in_operating_point(sp.idc[i], tl, sl) != 0 && ((keep >> i) & 1) != 0
+}
+
+fn update_active_ops<'a>(
+    sp: &SeqLevelFields<'_>,
+    keep: u32,
+    tl: i32,
+    sl: i32,
+    upd: &core_impl::FrameLevelUpdate,
+    strict: bool,
+    mut on_op: impl FnMut(usize) -> Option<(AV1_LEVEL, &'a mut AV1LevelInfo)>,
+) -> Option<(i32, i32, *const core::ffi::c_char)> {
+    for i in 0..sp.cnt {
+        if !op_is_active(sp, keep, tl, sl, i) {
+            continue;
+        }
+        let Some((tlvl, info)) = on_op(i) else {
+            core_impl::assert_level_info_non_null(false, 1297, c"av1_update_level_info");
+            continue;
+        };
+        if let Some(fail) = update_op_level_from_sp(info, upd, sp, tlvl, strict, i) {
+            return Some(fail);
+        }
+    }
+    None
+}
+
+fn fill_seq_levels<'a>(
+    tier: &[u8; 32],
+    still: i32,
+    profile: BITSTREAM_PROFILE,
+    keep: u32,
+    out: &mut [MaybeUninit<i32>],
+    mut get_info: impl FnMut(usize) -> Option<&'a AV1LevelInfo>,
+) {
+    for (op, s) in out.iter_mut().enumerate() {
+        if ((keep >> op) & 1) == 0 {
+            s.write(SEQ_LEVEL_MAX as i32);
+        } else {
+            let info = get_info(op);
+            core_impl::assert_level_info_non_null(info.is_some(), 1376, c"av1_get_seq_level_idx");
+            let v =
+                core_impl::select_seq_level_idx(info.unwrap(), i32::from(tier[op]), still, profile);
+            s.write(v);
+        }
+    }
+}
+
 // SAFETY: caller guarantees `max_tiles` and `max_tile_cols` point to writable
 // (possibly uninitialized) `i32` slots.
 pub unsafe extern "C-unwind" fn av1_get_max_tiles_for_level(
@@ -1363,9 +1576,8 @@ pub unsafe extern "C-unwind" fn av1_get_max_tiles_for_level(
     max_tiles: *mut i32,
     max_tile_cols: *mut i32,
 ) {
-    let (tiles, tile_cols) = core_impl::get_max_tiles_for_level(level_index);
-    max_tiles.write(tiles);
-    max_tile_cols.write(tile_cols);
+    let (t, tc) = core_impl::get_max_tiles_for_level(level_index);
+    (max_tiles.write(t), max_tile_cols.write(tc));
 }
 
 // SAFETY: caller guarantees `cpi` points to a valid `AV1_COMP` and `decoder_model`
@@ -1375,46 +1587,37 @@ pub unsafe extern "C-unwind" fn av1_decoder_model_try_smooth_buf(
     coded_bits: usize,
     decoder_model: *const DECODER_MODEL,
 ) -> DECODER_MODEL_STATUS {
-    if decoder_model.is_null() {
+    let Some(dm) = decoder_model.as_ref() else {
         return DECODER_MODEL_OK as DECODER_MODEL_STATUS;
-    }
-    let show_existing_frame = (*cpi).common.show_existing_frame != 0;
-    core_impl::decoder_model_try_smooth_buf(show_existing_frame, coded_bits, &*decoder_model)
+    };
+    let sef = *(&raw const (*cpi).common.show_existing_frame) != 0;
+    core_impl::decoder_model_try_smooth_buf(sef, coded_bits, dm)
 }
 
 // SAFETY: caller guarantees `cpi` points to a valid `AV1_COMP` with valid
 // `common.seq_params` and `ppi`, and each non-null `ppi.level_params.level_info[i]`
 // points to an exclusively owned `AV1LevelInfo` allocation (which may be uninitialized).
 pub unsafe extern "C-unwind" fn av1_init_level_info(cpi: *mut AV1_COMP) {
-    let cm = &raw const (*cpi).common;
-    let seq_params = (*cm).seq_params;
-    let upscaled_width = (*cm).superres_upscaled_width;
-    let height = (*cm).height;
-    let timing_info_present = (*seq_params).timing_info_present != 0;
-    let num_ticks_per_picture = (*seq_params).timing_info.num_ticks_per_picture;
-    let num_units_in_display_tick = (*seq_params).timing_info.num_units_in_display_tick;
-    let time_scale = (*seq_params).timing_info.time_scale;
-    let profile = (*seq_params).profile;
-    let framerate = (*cpi).framerate;
-    let ppi = (*cpi).ppi;
-
-    for op_index in 0..(MAX_NUM_OPERATING_POINTS as usize) {
-        let info_ptr = (*ppi).level_params.level_info[op_index];
-        if info_ptr.is_null() {
-            continue;
+    let (cm, ppi) = (&raw const (*cpi).common, *(&raw const (*cpi).ppi));
+    let sp = *(&raw const (*cm).seq_params);
+    let ti = &*(&raw const (*sp).timing_info);
+    let (tip, prof) = (
+        *(&raw const (*sp).timing_info_present) != 0,
+        *(&raw const (*sp).profile),
+    );
+    let (uw, h, fr) = (
+        *(&raw const (*cm).superres_upscaled_width),
+        *(&raw const (*cm).height),
+        *(&raw const (*cpi).framerate),
+    );
+    for op in 0..(MAX_NUM_OPERATING_POINTS as usize) {
+        let p = *(&raw const (*ppi).level_params.level_info[op]);
+        if !p.is_null() {
+            core::ptr::write_bytes(p, 0, 1);
+            let tr = *(&raw const (*sp).tier[op]);
+            let idd = *(&raw const (*sp).op_params[op].initial_display_delay);
+            core_impl::init_level_info_for_op(&mut *p, uw, h, ti, tip, prof, fr, tr, idd);
         }
-        core::ptr::write_bytes(info_ptr, 0, 1);
-        let input = core_impl::DecoderModelInitInput {
-            tier: i32::from((*seq_params).tier[op_index]),
-            profile,
-            timing_info_present,
-            num_ticks_per_picture,
-            num_units_in_display_tick,
-            time_scale,
-            framerate,
-            initial_display_delay: (*seq_params).op_params[op_index].initial_display_delay,
-        };
-        core_impl::init_level_info_entry(&mut *info_ptr, upscaled_width, height, &input);
     }
 }
 
@@ -1435,108 +1638,53 @@ pub unsafe extern "C-unwind" fn av1_update_level_info(
     ts_start: i64,
     ts_end: i64,
 ) {
-    let cm = &raw const (*cpi).common;
-    let ppi = (*cpi).ppi;
-    let level_params = &raw const (*ppi).level_params;
-    let upscaled_width = (*cm).superres_upscaled_width;
-    let width = (*cm).width;
-    let height = (*cm).height;
-    let tile_cols = (*cm).tiles.cols;
-    let tile_rows = (*cm).tiles.rows;
-    let tile_count = (tile_rows * tile_cols).max(0) as usize;
-    // Read only `tile_info` via raw field projections: `TileDataEnc.inter_mode_rd_models`
-    // may remain uninitialized when `use_nonrd_pick_mode != 0`.
-    let tile_infos = (0..tile_count).map(|i| {
-        let td = (*cpi).tile_data.add(i);
-        *(&raw const (*td).tile_info)
-    });
-    let tile_stats = core_impl::compute_tile_stats(
-        tile_infos,
-        width,
-        height,
-        (*cm).mi_params.mi_cols,
-        i32::from((*cm).superres_scale_denominator),
-        av1_superres_scaled(cm) != 0,
+    let (cm, ppi) = (&raw const (*cpi).common, *(&raw const (*cpi).ppi));
+    let (lp, sp) = (
+        &raw const (*ppi).level_params,
+        *(&raw const (*cm).seq_params),
     );
-    let compression_ratio = av1_get_compression_ratio(cm, size);
-    let seq_params = (*cm).seq_params;
-    let temporal_layer_id = (*cm).temporal_layer_id;
-    let spatial_layer_id = (*cm).spatial_layer_id;
-    let profile = (*seq_params).profile;
-    let is_still_picture = i32::from((*seq_params).still_picture);
-    let strict_level_conformance = (*cpi).oxcf.strict_level_conformance != 0;
-
-    let update = core_impl::FrameLevelUpdate {
-        size,
-        ts_start,
-        ts_end,
-        prev_ts_start: (*cpi).time_stamps.prev_ts_start,
-        prev_ts_end: (*cpi).time_stamps.prev_ts_end,
-        upscaled_width,
-        width,
-        height,
-        tile_cols,
-        tile_rows,
-        frame_header_count: (*cpi).frame_header_count,
-        show_frame: (*cm).show_frame,
-        show_existing_frame: (*cm).show_existing_frame,
-        tile_stats,
-        compression_ratio,
-        decode_input: core_impl::FrameDecodeInput {
-            superres_upscaled_width: upscaled_width,
-            height,
-            max_frame_width: (*seq_params).max_frame_width,
-            max_frame_height: (*seq_params).max_frame_height,
-            frame_type: (*cm).current_frame.frame_type,
-            show_frame: (*cm).show_frame != 0,
-            show_existing_frame: (*cm).show_existing_frame != 0,
-            existing_fb_idx_to_show: (*cpi).existing_fb_idx_to_show as usize,
-            refresh_frame_flags: (*cm).current_frame.refresh_frame_flags,
-        },
+    let (tiles, tdb) = (&*(&raw const (*cm).tiles), *(&raw const (*cpi).tile_data));
+    let tn = (tiles.rows * tiles.cols).max(0) as usize;
+    let tis = (0..tn).map(|i| *(&raw const (*tdb.add(i)).tile_info));
+    let d = [
+        *(&raw const (*cm).superres_upscaled_width),
+        *(&raw const (*cm).width),
+        *(&raw const (*cm).height),
+        *(&raw const (*cpi).frame_header_count),
+        *(&raw const (*cm).show_frame),
+        *(&raw const (*cm).show_existing_frame),
+        *(&raw const (*cm).mi_params.mi_cols),
+        i32::from(*(&raw const (*cm).superres_scale_denominator)),
+        *(&raw const (*sp).max_frame_width),
+        *(&raw const (*sp).max_frame_height),
+    ];
+    let (ts, cf) = (
+        &*(&raw const (*cpi).time_stamps),
+        &*(&raw const (*cm).current_frame),
+    );
+    let cr = av1_get_compression_ratio(cm, size);
+    let efb = *(&raw const (*cpi).existing_fb_idx_to_show) as usize;
+    let upd = build_level_upd(size, [ts_start, ts_end], ts, d, efb, tiles, tis, cr, cf);
+    let sf = SeqLevelFields {
+        cnt: (*(&raw const (*sp).operating_points_cnt_minus_1) + 1) as usize,
+        idc: &*(&raw const (*sp).operating_point_idc),
+        tier: &*(&raw const (*sp).tier),
+        still: i32::from(*(&raw const (*sp).still_picture)),
+        profile: *(&raw const (*sp).profile),
     };
-
-    let op_cnt = ((*seq_params).operating_points_cnt_minus_1 + 1) as usize;
-    let keep_level_stats = (*level_params).keep_level_stats;
-    for i in 0..op_cnt {
-        if is_in_operating_point(
-            (*seq_params).operating_point_idc[i],
-            temporal_layer_id,
-            spatial_layer_id,
-        ) == 0
-            || ((keep_level_stats >> i) & 1) == 0
-        {
-            continue;
-        }
-        let info_ptr = (*level_params).level_info[i];
-        c_assert!(
-            !info_ptr.is_null(),
-            c"level_info != NULL",
-            c"upstream/aom/av1/encoder/level.c",
-            1297,
-            c"av1_update_level_info"
-        );
-        let target_level = (*level_params).target_seq_level_idx[i];
-        let tier = i32::from((*seq_params).tier[i]);
-        if let Some((lvl, fail_id)) = core_impl::update_operating_point_level_info(
-            &mut *info_ptr,
-            &update,
-            target_level,
-            strict_level_conformance,
-            tier,
-            is_still_picture,
-            profile,
-        ) {
-            let target_level_major = 2 + (lvl as i32 >> 2);
-            let target_level_minor = lvl as i32 & 3;
-            aom_internal_error(
-                (*cm).error,
-                AOM_CODEC_ERROR,
-                c"Failed to encode to the target level %d_%d. %s".as_ptr(),
-                target_level_major,
-                target_level_minor,
-                LEVEL_FAIL_MESSAGES[fail_id as usize].as_ptr(),
-            );
-        }
+    let (tl, sl) = (
+        *(&raw const (*cm).temporal_layer_id),
+        *(&raw const (*cm).spatial_layer_id),
+    );
+    let strict = *(&raw const (*cpi).oxcf.strict_level_conformance) != 0;
+    let keep = *(&raw const (*lp).keep_level_stats);
+    let on_op = |i: usize| {
+        let p = *(&raw const (*lp).level_info[i]);
+        (!p.is_null()).then(|| (*(&raw const (*lp).target_seq_level_idx[i]), &mut *p))
+    };
+    if let Some((mj, mn, msg)) = update_active_ops(&sf, keep, tl, sl, &upd, strict, on_op) {
+        let fmt = c"Failed to encode to the target level %d_%d. %s".as_ptr();
+        aom_internal_error(*(&raw const (*cm).error), AOM_CODEC_ERROR, fmt, mj, mn, msg);
     }
 }
 
@@ -1549,32 +1697,15 @@ pub unsafe extern "C-unwind" fn av1_get_seq_level_idx(
     level_params: *const AV1LevelParams,
     seq_level_idx: *mut i32,
 ) -> aom_codec_err_t {
-    let is_still_picture = i32::from((*seq_params).still_picture);
-    let profile = (*seq_params).profile;
-    let op_cnt = ((*seq_params).operating_points_cnt_minus_1 + 1) as usize;
-    let keep_level_stats = (*level_params).keep_level_stats;
-    let out = core::slice::from_raw_parts_mut(seq_level_idx.cast::<MaybeUninit<i32>>(), op_cnt);
-    for (op, slot) in out.iter_mut().enumerate() {
-        if ((keep_level_stats >> op) & 1) == 0 {
-            slot.write(SEQ_LEVEL_MAX as i32);
-        } else {
-            let info_ptr = (*level_params).level_info[op];
-            c_assert!(
-                !info_ptr.is_null(),
-                c"level_info != NULL",
-                c"upstream/aom/av1/encoder/level.c",
-                1376,
-                c"av1_get_seq_level_idx"
-            );
-            let tier = i32::from((*seq_params).tier[op]);
-            slot.write(core_impl::select_seq_level_idx(
-                &*info_ptr,
-                tier,
-                is_still_picture,
-                profile,
-            ));
-        }
-    }
+    let n = (*(&raw const (*seq_params).operating_points_cnt_minus_1) + 1) as usize;
+    let tier = &*(&raw const (*seq_params).tier);
+    let still = i32::from(*(&raw const (*seq_params).still_picture));
+    let profile = *(&raw const (*seq_params).profile);
+    let keep = *(&raw const (*level_params).keep_level_stats);
+    let out = core::slice::from_raw_parts_mut(seq_level_idx.cast::<MaybeUninit<i32>>(), n);
+    fill_seq_levels(tier, still, profile, keep, out, |op| {
+        (*(&raw const (*level_params).level_info[op])).as_ref()
+    });
     AOM_CODEC_OK
 }
 
@@ -1586,15 +1717,11 @@ pub unsafe extern "C-unwind" fn av1_get_target_seq_level_idx(
     level_params: *const AV1LevelParams,
     target_seq_level_idx: *mut i32,
 ) -> aom_codec_err_t {
-    let op_cnt = ((*seq_params).operating_points_cnt_minus_1 + 1) as usize;
-    let out =
-        core::slice::from_raw_parts_mut(target_seq_level_idx.cast::<MaybeUninit<i32>>(), op_cnt);
-    core_impl::fill_target_seq_level_idx(
-        op_cnt,
-        (*level_params).keep_level_stats,
-        &(*level_params).target_seq_level_idx,
-        out,
-    );
+    let n = (*(&raw const (*seq_params).operating_points_cnt_minus_1) + 1) as usize;
+    let out = core::slice::from_raw_parts_mut(target_seq_level_idx.cast::<MaybeUninit<i32>>(), n);
+    let keep = *(&raw const (*level_params).keep_level_stats);
+    let tgt = &*(&raw const (*level_params).target_seq_level_idx);
+    core_impl::fill_target_seq_level_idx(n, keep, tgt, out);
     AOM_CODEC_OK
 }
 

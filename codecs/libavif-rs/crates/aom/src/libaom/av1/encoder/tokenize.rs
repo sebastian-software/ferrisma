@@ -12,17 +12,11 @@
 // Ported from upstream/aom/av1/encoder/tokenize.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
-use core::mem::MaybeUninit;
-
 use crate::aom_mem::aom_mem::aom_free;
-use crate::av1::common::av1_common_int::{av1_num_planes, max_block_high, max_block_wide};
-use crate::av1::common::blockd::{
-    av1_get_block_dimensions, av1_get_max_uv_txsize, av1_reset_entropy_context,
-    get_plane_block_size, get_vartx_max_txsize,
-};
+use crate::av1::common::av1_common_int::av1_num_planes;
+use crate::av1::common::blockd::{av1_get_block_dimensions, av1_reset_entropy_context};
 use crate::av1::encoder::encodetxb::{av1_record_txb_context, av1_update_and_record_txb_context};
 use crate::av1::encoder::types::*;
-use crate::platform::c_assert;
 use crate::types::*;
 
 pub const INVALID_COLOR_IDX: i32 = 255;
@@ -32,10 +26,13 @@ pub(crate) mod core_impl {
     use core::mem::MaybeUninit;
 
     use crate::aom_dsp::prob::update_cdf_slice;
-    use crate::av1::common::blockd::{av1_get_txb_size_index, get_plane_block_size};
+    use crate::av1::common::blockd::{
+        av1_get_adjusted_tx_size, av1_get_max_uv_txsize, av1_get_txb_size_index,
+        get_plane_block_size,
+    };
     use crate::av1::common::common_data::{
-        mi_size_high, mi_size_wide, sub_tx_size_map, tx_size_high_unit, tx_size_wide_unit,
-        txsize_to_bsize,
+        max_txsize_rect_lookup, mi_size_high, mi_size_wide, sub_tx_size_map, tx_size_high_unit,
+        tx_size_wide_unit, txsize_to_bsize,
     };
     use crate::av1::encoder::types::*;
     use crate::platform::c_assert;
@@ -397,6 +394,157 @@ pub(crate) mod core_impl {
             idy += mu_blocks_high;
         }
     }
+
+    pub(super) fn validate_color_map_args(
+        plane: i32,
+        type_0: COLOR_MAP_TYPE,
+        line: u32,
+        func: &core::ffi::CStr,
+    ) -> bool {
+        c_assert!(
+            plane == 0 || plane == 1,
+            c"plane == 0 || plane == 1",
+            c"upstream/aom/av1/encoder/tokenize.c",
+            line,
+            func
+        );
+        if type_0 != 0 {
+            c_assert!(
+                false,
+                c"0 && \"Invalid color map type\"",
+                c"upstream/aom/av1/encoder/tokenize.c",
+                253,
+                c"get_color_map_params"
+            );
+            return false;
+        }
+        true
+    }
+
+    pub(super) fn color_map_dims(
+        rows: i32,
+        cols: i32,
+        plane_width: i32,
+    ) -> (usize, usize, usize, usize) {
+        let rows = usize::try_from(rows).expect("non-negative rows");
+        let cols = usize::try_from(cols).expect("non-negative cols");
+        let stride = usize::try_from(plane_width).expect("non-negative plane_width");
+        let map_len = if rows > 0 && cols > 0 {
+            (rows - 1)
+                .checked_mul(stride)
+                .and_then(|v| v.checked_add(cols))
+                .expect("color map size overflow")
+        } else {
+            0
+        };
+        (rows, cols, stride, map_len)
+    }
+
+    pub(super) fn assert_vartx_bsize(bsize: BLOCK_SIZE) {
+        c_assert!(
+            (bsize as i32) < BLOCK_SIZES_ALL as i32,
+            c"bsize < BLOCK_SIZES_ALL",
+            c"upstream/aom/av1/encoder/tokenize.c",
+            339,
+            c"av1_tokenize_sb_vartx"
+        );
+    }
+
+    pub(super) fn build_vartx_plane_bsize(bsize: BLOCK_SIZE, ss_x: i32, ss_y: i32) -> BLOCK_SIZE {
+        let plane_bsize = get_plane_block_size(bsize, ss_x, ss_y);
+        c_assert!(
+            (plane_bsize as i32) < BLOCK_SIZES_ALL as i32,
+            c"plane_bsize < BLOCK_SIZES_ALL",
+            c"upstream/aom/av1/encoder/tokenize.c",
+            363,
+            c"av1_tokenize_sb_vartx"
+        );
+        plane_bsize
+    }
+
+    pub(super) fn build_vartx_walk_spec<'a>(
+        plane: i32,
+        plane_bsize: BLOCK_SIZE,
+        mbmi_bsize: BLOCK_SIZE,
+        ss_x: i32,
+        ss_y: i32,
+        max_blocks_high: i32,
+        max_blocks_wide: i32,
+        inter_tx_size: &'a [TX_SIZE; 16],
+    ) -> VartxWalkSpec<'a> {
+        let leaf_plane_bsize = get_plane_block_size(mbmi_bsize, ss_x, ss_y);
+        let chroma_tx_size = if plane != 0 {
+            av1_get_max_uv_txsize(mbmi_bsize, ss_x, ss_y)
+        } else {
+            TX_4X4 as TX_SIZE
+        };
+        VartxWalkSpec {
+            plane,
+            plane_bsize,
+            leaf_plane_bsize,
+            max_blocks_high,
+            max_blocks_wide,
+            chroma_tx_size,
+            inter_tx_size,
+        }
+    }
+    pub(super) fn run_sb_vartx_planes(
+        bsize: BLOCK_SIZE,
+        mbmi_bsize: BLOCK_SIZE,
+        num_planes: i32,
+        is_chroma_ref: bool,
+        lossless_seg: bool,
+        mb_to_bottom_edge: i32,
+        mb_to_right_edge: i32,
+        ss: [(i32, i32); 3],
+        inter_tx_size: &[TX_SIZE; 16],
+        mut record: impl FnMut(i32, i32, i32, i32, BLOCK_SIZE, TX_SIZE),
+    ) {
+        for plane in 0..num_planes {
+            if plane != 0 && !is_chroma_ref {
+                break;
+            }
+            let (ss_x, ss_y) = ss[plane as usize];
+            let pb = build_vartx_plane_bsize(bsize, ss_x, ss_y);
+            let max_tx = if lossless_seg {
+                TX_4X4 as TX_SIZE
+            } else {
+                let mt = max_txsize_rect_lookup[pb as usize];
+                if plane == 0 {
+                    mt
+                } else {
+                    av1_get_adjusted_tx_size(mt)
+                }
+            };
+            let bh = crate::av1::common::av1_common_int::max_block_high_for_plane(
+                mb_to_bottom_edge,
+                ss_y,
+                pb,
+            );
+            let bw = crate::av1::common::av1_common_int::max_block_wide_for_plane(
+                mb_to_right_edge,
+                ss_x,
+                pb,
+            );
+            let spec =
+                build_vartx_walk_spec(plane, pb, mbmi_bsize, ss_x, ss_y, bh, bw, inter_tx_size);
+            walk_sb_vartx_plane(&spec, ss_x, ss_y, max_tx, |b, r, c, lb, ts| {
+                record(plane, b, r, c, lb, ts);
+            });
+        }
+    }
+}
+
+type RecordTxbFn =
+    unsafe extern "C-unwind" fn(i32, i32, i32, i32, BLOCK_SIZE, TX_SIZE, *mut core::ffi::c_void);
+
+#[inline]
+fn select_record_txb_fn(allow_update_cdf: u8) -> RecordTxbFn {
+    if allow_update_cdf != 0 {
+        av1_update_and_record_txb_context
+    } else {
+        av1_record_txb_context
+    }
 }
 
 // SAFETY: caller guarantees `x` points to a valid `MACROBLOCK` with `e_mbd.mi[0]`
@@ -410,52 +558,30 @@ pub unsafe extern "C-unwind" fn av1_cost_color_map(
     _tx_size: TX_SIZE,
     type_0: COLOR_MAP_TYPE,
 ) -> i32 {
-    c_assert!(
-        plane == 0 || plane == 1,
-        c"plane == 0 || plane == 1",
-        c"upstream/aom/av1/encoder/tokenize.c",
-        259,
-        c"av1_cost_color_map"
-    );
-    if type_0 != 0 {
-        c_assert!(
-            false,
-            c"0 && \"Invalid color map type\"",
-            c"upstream/aom/av1/encoder/tokenize.c",
-            253,
-            c"get_color_map_params"
-        );
+    if !core_impl::validate_color_map_args(plane, type_0, 259, c"av1_cost_color_map") {
         return 0;
     }
-    let xd = &raw const (*x).e_mbd;
-    let mbmi = *(*xd).mi;
-    let n_colors = (*mbmi).palette_mode_info.palette_size[plane as usize] as usize;
-    let mut plane_width = 0i32;
-    let mut rows = 0i32;
-    let mut cols = 0i32;
+    let (xd, p) = (&raw const (*x).e_mbd, plane as usize);
+    let n = (*(&raw const (**(*(&raw const (*xd).mi))).palette_mode_info.palette_size))[p] as usize;
+    let (mut pw, mut r, mut c) = (0, 0, 0);
     av1_get_block_dimensions(
         bsize,
         plane,
         xd,
-        &raw mut plane_width,
+        &raw mut pw,
         core::ptr::null_mut(),
-        &raw mut rows,
-        &raw mut cols,
+        &raw mut r,
+        &raw mut c,
     );
-    let (rows, cols, stride) = (rows as usize, cols as usize, plane_width as usize);
-    let map_len = if rows > 0 && cols > 0 {
-        (rows - 1) * stride + cols
+    let (rows, cols, st, len) = core_impl::color_map_dims(r, c, pw);
+    let map = core::slice::from_raw_parts(*(&raw const (*xd).plane[p].color_index_map), len);
+    let mc = &raw const (*x).mode_costs;
+    let cost: &[[[i32; 8]; 5]] = if plane != 0 {
+        &*(&raw const (*mc).palette_uv_color_cost)
     } else {
-        0
+        &*(&raw const (*mc).palette_y_color_cost)
     };
-    let color_map =
-        core::slice::from_raw_parts((*xd).plane[plane as usize].color_index_map, map_len);
-    let color_cost: &[[[i32; 8]; 5]] = if plane != 0 {
-        &(*x).mode_costs.palette_uv_color_cost
-    } else {
-        &(*x).mode_costs.palette_y_color_cost
-    };
-    core_impl::cost_color_map(color_map, stride, rows, cols, n_colors, color_cost)
+    core_impl::cost_color_map(map, st, rows, cols, n, cost)
 }
 
 // SAFETY: caller guarantees `x` points to a valid `MACROBLOCK` with palette state
@@ -473,68 +599,34 @@ pub unsafe extern "C-unwind" fn av1_tokenize_color_map(
     allow_update_cdf: i32,
     _counts: *mut FRAME_COUNTS,
 ) {
-    c_assert!(
-        plane == 0 || plane == 1,
-        c"plane == 0 || plane == 1",
-        c"upstream/aom/av1/encoder/tokenize.c",
-        269,
-        c"av1_tokenize_color_map"
-    );
-    if type_0 != 0 {
-        c_assert!(
-            false,
-            c"0 && \"Invalid color map type\"",
-            c"upstream/aom/av1/encoder/tokenize.c",
-            253,
-            c"get_color_map_params"
-        );
+    if !core_impl::validate_color_map_args(plane, type_0, 269, c"av1_tokenize_color_map") {
         return;
     }
-    let xd = &raw const (*x).e_mbd;
-    let mbmi = *(*xd).mi;
-    let n_colors = (*mbmi).palette_mode_info.palette_size[plane as usize] as usize;
-    let mut plane_width = 0i32;
-    let mut rows = 0i32;
-    let mut cols = 0i32;
+    let (xd, p) = (&raw const (*x).e_mbd, plane as usize);
+    let n = (*(&raw const (**(*(&raw const (*xd).mi))).palette_mode_info.palette_size))[p] as usize;
+    let (mut pw, mut r, mut c) = (0, 0, 0);
     av1_get_block_dimensions(
         bsize,
         plane,
         xd,
-        &raw mut plane_width,
+        &raw mut pw,
         core::ptr::null_mut(),
-        &raw mut rows,
-        &raw mut cols,
+        &raw mut r,
+        &raw mut c,
     );
-    let (rows, cols, stride) = (rows as usize, cols as usize, plane_width as usize);
-    let map_len = if rows > 0 && cols > 0 {
-        (rows - 1) * stride + cols
-    } else {
-        0
-    };
-    let color_map =
-        core::slice::from_raw_parts((*xd).plane[plane as usize].color_index_map, map_len);
-    let token_slice =
-        core::slice::from_raw_parts_mut((*t).cast::<MaybeUninit<TokenExtra>>(), rows * cols);
-    let map_cdf = if allow_update_cdf != 0 {
-        let tile_ctx = (*xd).tile_ctx;
-        Some(if plane != 0 {
-            &mut (&mut (*tile_ctx).palette_uv_color_index_cdf)[..]
+    let (rows, cols, st, len) = core_impl::color_map_dims(r, c, pw);
+    let map = core::slice::from_raw_parts(*(&raw const (*xd).plane[p].color_index_map), len);
+    let toks = core::slice::from_raw_parts_mut((*t).cast(), rows * cols);
+    let tc = *(&raw const (*xd).tile_ctx);
+    let cdf = (allow_update_cdf != 0).then(|| {
+        if plane != 0 {
+            (&mut *(&raw mut (*tc).palette_uv_color_index_cdf)).as_mut_slice()
         } else {
-            &mut (&mut (*tile_ctx).palette_y_color_index_cdf)[..]
-        })
-    } else {
-        None
-    };
-    let written = core_impl::tokenize_color_map(
-        color_map,
-        stride,
-        rows,
-        cols,
-        n_colors,
-        token_slice,
-        map_cdf,
-    );
-    *t = (*t).add(written);
+            (&mut *(&raw mut (*tc).palette_y_color_index_cdf)).as_mut_slice()
+        }
+    });
+    let adv = core_impl::tokenize_color_map(map, st, rows, cols, n, toks, cdf);
+    *t = (*t).add(adv);
 }
 
 // SAFETY: caller guarantees `cpi` and `td` point to valid encoder/thread state for
@@ -548,23 +640,18 @@ pub unsafe extern "C-unwind" fn av1_tokenize_sb_vartx(
     rate: *mut i32,
     allow_update_cdf: u8,
 ) {
-    c_assert!(
-        (bsize as i32) < BLOCK_SIZES_ALL as i32,
-        c"bsize < BLOCK_SIZES_ALL",
-        c"upstream/aom/av1/encoder/tokenize.c",
-        339,
-        c"av1_tokenize_sb_vartx"
-    );
-    let cm = &raw const (*cpi).common;
-    let x = &raw mut (*td).mb;
-    let xd = &raw mut (*x).e_mbd;
-    let mi_row = (*xd).mi_row;
-    let mi_col = (*xd).mi_col;
-    if mi_row >= (*cm).mi_params.mi_rows || mi_col >= (*cm).mi_params.mi_cols {
+    core_impl::assert_vartx_bsize(bsize);
+    let (cm, xd) = (&raw const (*cpi).common, &raw mut (*td).mb.e_mbd);
+    if *(&raw const (*xd).mi_row) >= *(&raw const (*cm).mi_params.mi_rows)
+        || *(&raw const (*xd).mi_col) >= *(&raw const (*cm).mi_params.mi_cols)
+    {
         return;
     }
-    let num_planes = av1_num_planes(cm);
-    let mbmi = *(*xd).mi;
+    let (np, m) = (av1_num_planes(cm), *(*(&raw const (*xd).mi)));
+    if *(&raw const (*m).skip_txfm) != 0 {
+        av1_reset_entropy_context(xd, bsize, np);
+        return;
+    }
     let mut arg = tokenize_b_args {
         cpi,
         td,
@@ -572,60 +659,29 @@ pub unsafe extern "C-unwind" fn av1_tokenize_sb_vartx(
         allow_update_cdf,
         dry_run,
     };
-    if (*mbmi).skip_txfm != 0 {
-        av1_reset_entropy_context(xd, bsize, num_planes);
-        return;
-    }
-    for plane in 0..num_planes {
-        if plane != 0 && !(*xd).is_chroma_ref {
-            break;
-        }
-        let pd = &raw const (*xd).plane[plane as usize];
-        let ss_x = (*pd).subsampling_x;
-        let ss_y = (*pd).subsampling_y;
-        let plane_bsize = get_plane_block_size(bsize, ss_x, ss_y);
-        c_assert!(
-            (plane_bsize as i32) < BLOCK_SIZES_ALL as i32,
-            c"plane_bsize < BLOCK_SIZES_ALL",
-            c"upstream/aom/av1/encoder/tokenize.c",
-            363,
-            c"av1_tokenize_sb_vartx"
-        );
-        let max_tx_size = get_vartx_max_txsize(xd, plane_bsize, plane) as TX_SIZE;
-        let leaf_plane_bsize = get_plane_block_size((*mbmi).bsize, ss_x, ss_y);
-        let chroma_tx_size = if plane != 0 {
-            av1_get_max_uv_txsize((*mbmi).bsize, ss_x, ss_y)
-        } else {
-            TX_4X4 as TX_SIZE
-        };
-        let spec = core_impl::VartxWalkSpec {
-            plane,
-            plane_bsize,
-            leaf_plane_bsize,
-            max_blocks_high: max_block_high(xd, plane_bsize, plane),
-            max_blocks_wide: max_block_wide(xd, plane_bsize, plane),
-            chroma_tx_size,
-            inter_tx_size: &(*mbmi).inter_tx_size,
-        };
-        let arg_ptr = (&raw mut arg).cast::<core::ffi::c_void>();
-        core_impl::walk_sb_vartx_plane(
-            &spec,
-            ss_x,
-            ss_y,
-            max_tx_size,
-            |block, blk_row, blk_col, leaf_bsize, tx_size| {
-                if allow_update_cdf != 0 {
-                    av1_update_and_record_txb_context(
-                        plane, block, blk_row, blk_col, leaf_bsize, tx_size, arg_ptr,
-                    );
-                } else {
-                    av1_record_txb_context(
-                        plane, block, blk_row, blk_col, leaf_bsize, tx_size, arg_ptr,
-                    );
-                }
-            },
-        );
-    }
+    let rec = select_record_txb_fn(allow_update_cdf);
+    let ap = (&raw mut arg).cast();
+    let ss = [
+        (
+            *(&raw const (*xd).plane[0].subsampling_x),
+            *(&raw const (*xd).plane[0].subsampling_y),
+        ),
+        (
+            *(&raw const (*xd).plane[1].subsampling_x),
+            *(&raw const (*xd).plane[1].subsampling_y),
+        ),
+        (
+            *(&raw const (*xd).plane[2].subsampling_x),
+            *(&raw const (*xd).plane[2].subsampling_y),
+        ),
+    ];
+    let mb = *(&raw const (*xd).mb_to_bottom_edge);
+    let mr = *(&raw const (*xd).mb_to_right_edge);
+    let (mbs, itx) = (*(&raw const (*m).bsize), &*(&raw const (*m).inter_tx_size));
+    let chr = *(&raw const (*xd).is_chroma_ref);
+    let ll = *(&raw const (*xd).lossless[(*m).segment_id() as usize]) != 0;
+    let f = |p, b, r, c, lb, ts| rec(p, b, r, c, lb, ts, ap);
+    core_impl::run_sb_vartx_planes(bsize, mbs, np, chr, ll, mb, mr, ss, itx, f);
     if !rate.is_null() {
         *rate += arg.this_rate;
     }
@@ -636,11 +692,11 @@ pub unsafe extern "C-unwind" fn av1_tokenize_sb_vartx(
 // by `aom_malloc`/`aom_calloc` and are not aliased elsewhere.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn free_token_info(token_info: *mut TokenInfo) {
-    aom_free((*token_info).tile_tok[0][0].cast::<core::ffi::c_void>());
-    (*token_info).tile_tok[0][0] = core::ptr::null_mut();
-    aom_free((*token_info).tplist[0][0].cast::<core::ffi::c_void>());
-    (*token_info).tplist[0][0] = core::ptr::null_mut();
-    (*token_info).tokens_allocated = 0;
+    aom_free((*(&raw const (*token_info).tile_tok[0][0])).cast());
+    *(&raw mut (*token_info).tile_tok[0][0]) = core::ptr::null_mut();
+    aom_free((*(&raw const (*token_info).tplist[0][0])).cast());
+    *(&raw mut (*token_info).tplist[0][0]) = core::ptr::null_mut();
+    *(&raw mut (*token_info).tokens_allocated) = 0;
 }
 
 // SAFETY: caller guarantees `token_info` points to a readable `TokenInfo`.
@@ -648,7 +704,8 @@ pub(crate) unsafe extern "C-unwind" fn free_token_info(token_info: *mut TokenInf
 pub(crate) unsafe extern "C-unwind" fn is_token_info_allocated(
     token_info: *const TokenInfo,
 ) -> bool {
-    !(*token_info).tile_tok[0][0].is_null() && !(*token_info).tplist[0][0].is_null()
+    !(*(&raw const (*token_info).tile_tok[0][0])).is_null()
+        && !(*(&raw const (*token_info).tplist[0][0])).is_null()
 }
 
 #[cfg(test)]
@@ -746,5 +803,244 @@ mod tests {
                 (3, 1, 1, TX_4X4 as TX_SIZE),
             ]
         );
+    }
+
+    #[test]
+    #[should_panic(expected = "non-negative rows")]
+    fn color_map_dims_rejects_negative_rows() {
+        let _ = core_impl::color_map_dims(-1, 4, 4);
+    }
+
+    #[test]
+    #[should_panic(expected = "non-negative plane_width")]
+    fn color_map_dims_rejects_negative_width() {
+        let _ = core_impl::color_map_dims(4, 4, -4);
+    }
+
+    #[test]
+    fn color_map_dims_matches_av1_get_block_dimensions_for_all_block_sizes() {
+        use crate::av1::common::blockd::av1_get_block_dimensions;
+        use crate::av1::common::common_data::{block_size_high, block_size_wide};
+
+        // SAFETY: `MACROBLOCKD` is a C POD struct where all-zeros is valid.
+        let mut xd: MACROBLOCKD = unsafe { MaybeUninit::zeroed().assume_init() };
+        for (ss_x, ss_y) in [(0, 0), (1, 0), (1, 1)] {
+            xd.plane[0].subsampling_x = 0;
+            xd.plane[0].subsampling_y = 0;
+            xd.plane[1].subsampling_x = ss_x;
+            xd.plane[1].subsampling_y = ss_y;
+            for bs_idx in 0..(BLOCK_SIZES_ALL as usize) {
+                let bsize = bs_idx as BLOCK_SIZE;
+                let bw = i32::from(block_size_wide[bs_idx]);
+                let bh = i32::from(block_size_high[bs_idx]);
+                // Check interior (unclipped) and partial edge-clipped positions.
+                let edges = [
+                    (64, 64),
+                    (if bh > 4 { -(4 << 3) } else { 0 }, 64),
+                    (64, if bw > 4 { -(4 << 3) } else { 0 }),
+                ];
+                for (mb_bottom, mb_right) in edges {
+                    xd.mb_to_bottom_edge = mb_bottom;
+                    xd.mb_to_right_edge = mb_right;
+                    for plane in [0, 1] {
+                        let (mut w, mut h, mut r, mut c) = (0, 0, 0, 0);
+                        // SAFETY: `xd` is initialized and all out pointers are valid.
+                        unsafe {
+                            av1_get_block_dimensions(
+                                bsize,
+                                plane,
+                                &raw const xd,
+                                &raw mut w,
+                                &raw mut h,
+                                &raw mut r,
+                                &raw mut c,
+                            );
+                        }
+                        let (rows, cols, stride, len) = core_impl::color_map_dims(r, c, w);
+                        assert_eq!(
+                            rows, r as usize,
+                            "rows mismatch bs={bs_idx} p={plane} ss=({ss_x},{ss_y})"
+                        );
+                        assert_eq!(
+                            cols, c as usize,
+                            "cols mismatch bs={bs_idx} p={plane} ss=({ss_x},{ss_y})"
+                        );
+                        assert_eq!(
+                            stride, w as usize,
+                            "stride mismatch bs={bs_idx} p={plane} ss=({ss_x},{ss_y})"
+                        );
+                        assert_eq!(
+                            len,
+                            if rows > 0 && cols > 0 {
+                                (rows - 1) * stride + cols
+                            } else {
+                                0
+                            }
+                        );
+                    }
+                }
+            }
+        }
+        // Explicitly verify sub-8x8 4:2:0 chroma expansion (4x16 -> cols=4, 16x4 -> rows=4).
+        xd.mb_to_bottom_edge = 64;
+        xd.mb_to_right_edge = 64;
+        xd.plane[1].subsampling_x = 1;
+        xd.plane[1].subsampling_y = 1;
+        let query_dims = |bsize: BLOCK_SIZE| -> (usize, usize, usize, usize) {
+            let (mut w, mut r, mut c) = (0, 0, 0);
+            // SAFETY: `xd` is initialized and out pointers are valid.
+            unsafe {
+                av1_get_block_dimensions(
+                    bsize,
+                    1,
+                    &raw const xd,
+                    &raw mut w,
+                    core::ptr::null_mut(),
+                    &raw mut r,
+                    &raw mut c,
+                );
+            }
+            core_impl::color_map_dims(r, c, w)
+        };
+        assert_eq!(query_dims(BLOCK_4X16), (8, 4, 4, 32));
+        assert_eq!(query_dims(BLOCK_16X4), (4, 8, 8, 32));
+    }
+
+    #[cfg(all(not(miri), feature = "encode"))]
+    #[test]
+    fn allintra_420_speed4_screen_content_8_and_10bit_roundtrip() {
+        use crate::{
+            EncodeConfig, EncodeFlags, Encoder, EncoderControl, Frame, Packet, PixelFormat, Usage,
+        };
+
+        let (w, h, cw, ch) = (128usize, 128usize, 64usize, 64usize);
+        for bit_depth in [8u32, 10u32] {
+            let mut cfg = EncodeConfig::default_for(Usage::AllIntra).expect("default all-intra");
+            cfg.set_size(w as u32, h as u32)
+                .set_profile(0)
+                .set_bit_depth(bit_depth)
+                .set_input_bit_depth(bit_depth)
+                .set_lag_in_frames(0)
+                .set_threads(1);
+
+            let mut enc = Encoder::open(&cfg).expect("open all-intra encoder");
+            enc.set_control(EncoderControl::TuneContent(AOM_CONTENT_SCREEN as i32))
+                .expect("set screen content");
+            enc.set_control(EncoderControl::CpuUsed(4))
+                .expect("set cpu-used=4");
+
+            // Sharp narrow 4x16 / 16x4 synthetic UI bars in Y, U, and V
+            // to trigger 4:2:0 sub-8x8 chroma palette color-map tokenization.
+            let max_val = (1u16 << bit_depth) - 1;
+            let mut packets_out: Vec<Vec<u8>> = Vec::new();
+            if bit_depth == 8 {
+                let mut y = vec![0u8; w * h];
+                let mut u = vec![0u8; cw * ch];
+                let mut v = vec![0u8; cw * ch];
+                for r in 0..h {
+                    for c in 0..w {
+                        let pat = ((c / 4) ^ (r / 16)) & 3;
+                        y[r * w + c] = ((pat as u16) * (max_val / 3)).min(max_val) as u8;
+                    }
+                }
+                for r in 0..ch {
+                    for c in 0..cw {
+                        let pu = ((c / 2) + (r / 8)) & 3;
+                        let pv = ((r / 2) + (c / 8)) & 3;
+                        u[r * cw + c] = ((pu as u16) * (max_val / 3)).min(max_val) as u8;
+                        v[r * cw + c] = ((pv as u16) * (max_val / 3)).min(max_val) as u8;
+                    }
+                }
+                let frame = Frame::from_u8(
+                    w as u32,
+                    h as u32,
+                    PixelFormat::I420,
+                    [&y, &u, &v],
+                    [w, cw, cw],
+                )
+                .expect("build 8-bit frame");
+                let mut pkts = enc
+                    .encode(&frame, 0, 1, EncodeFlags::FORCE_KEYFRAME)
+                    .expect("encode 8-bit screen content");
+                while let Some(pkt) = pkts.next_packet() {
+                    if let Packet::Frame(fp) = pkt {
+                        packets_out.push(fp.data.to_vec());
+                    }
+                }
+            } else {
+                let mut y = vec![0u16; w * h];
+                let mut u = vec![0u16; cw * ch];
+                let mut v = vec![0u16; cw * ch];
+                for r in 0..h {
+                    for c in 0..w {
+                        let pat = ((c / 4) ^ (r / 16)) & 3;
+                        y[r * w + c] = ((pat as u16) * (max_val / 3)).min(max_val);
+                    }
+                }
+                for r in 0..ch {
+                    for c in 0..cw {
+                        let pu = ((c / 2) + (r / 8)) & 3;
+                        let pv = ((r / 2) + (c / 8)) & 3;
+                        u[r * cw + c] = ((pu as u16) * (max_val / 3)).min(max_val);
+                        v[r * cw + c] = ((pv as u16) * (max_val / 3)).min(max_val);
+                    }
+                }
+                let frame = Frame::from_u16(
+                    w as u32,
+                    h as u32,
+                    PixelFormat::I420,
+                    [&y, &u, &v],
+                    [w, cw, cw],
+                )
+                .expect("build 10-bit frame");
+                let mut pkts = enc
+                    .encode(&frame, 0, 1, EncodeFlags::FORCE_KEYFRAME)
+                    .expect("encode 10-bit screen content");
+                while let Some(pkt) = pkts.next_packet() {
+                    if let Packet::Frame(fp) = pkt {
+                        packets_out.push(fp.data.to_vec());
+                    }
+                }
+            }
+            loop {
+                let mut emitted = 0usize;
+                {
+                    let mut pkts = enc.flush(-1, 0, EncodeFlags::NONE).expect("flush encoder");
+                    while let Some(pkt) = pkts.next_packet() {
+                        if let Packet::Frame(fp) = pkt {
+                            packets_out.push(fp.data.to_vec());
+                            emitted += 1;
+                        }
+                    }
+                }
+                if emitted == 0 {
+                    break;
+                }
+            }
+            assert_eq!(
+                packets_out.len(),
+                1,
+                "expected 1 AV1 frame packet for bit_depth={bit_depth}"
+            );
+            assert!(!packets_out[0].is_empty());
+
+            #[cfg(feature = "decode")]
+            {
+                use crate::{DecodeConfig, Decoder};
+                let mut dec = Decoder::open(DecodeConfig {
+                    threads: 1,
+                    allow_lowbitdepth: true,
+                })
+                .expect("open decoder");
+                dec.decode(&packets_out[0]).expect("decode frame");
+                let pic = dec
+                    .next_picture()
+                    .expect("next picture")
+                    .expect("decoded picture");
+                assert_eq!(pic.width(), w as u32);
+                assert_eq!(pic.height(), h as u32);
+                assert_eq!(pic.bit_depth(), bit_depth);
+            }
+        }
     }
 }

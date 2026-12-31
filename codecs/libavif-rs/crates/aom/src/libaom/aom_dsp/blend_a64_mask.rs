@@ -11,18 +11,19 @@
 
 // Ported from upstream/aom/aom_dsp/blend_a64_mask.c.
 
-use ::core::mem::MaybeUninit;
-
+use crate::aom_dsp::aom_convolve::{BlendPlanes, Plane2DMut};
+use crate::aom_dsp::variance::Plane2D;
 use crate::aom_ports::mem::CONVERT_TO_SHORTPTR;
-use crate::platform::c_assert;
 use crate::types::*;
 
 #[forbid(unsafe_code)]
 mod core {
     use ::core::mem::MaybeUninit;
 
+    use crate::aom_dsp::aom_convolve::{BlendPlanes, Plane2DMut};
     use crate::aom_dsp::aom_dsp_common::{clip_pixel, negative_to_zero};
     use crate::aom_dsp::blend_a64_hmask::core::{blend_a64_pixel, BlendPixel};
+    use crate::aom_dsp::variance::Plane2D;
     use crate::platform::c_assert;
     use crate::types::*;
 
@@ -86,7 +87,29 @@ mod core {
     }
 
     #[inline]
-    pub(super) fn validate_lowbd_d16_dims(w: i32, h: i32) {
+    pub(super) fn validate_lowbd_d16(
+        eq0: bool,
+        eq1: bool,
+        dst_stride: u32,
+        src0_stride: u32,
+        src1_stride: u32,
+        w: i32,
+        h: i32,
+    ) {
+        c_assert!(
+            !eq0 || src0_stride == dst_stride,
+            c"IMPLIES((void *)src0 == dst, src0_stride == dst_stride)",
+            c"upstream/aom/aom_dsp/blend_a64_mask.c",
+            49,
+            c"aom_lowbd_blend_a64_d16_mask_c"
+        );
+        c_assert!(
+            !eq1 || src1_stride == dst_stride,
+            c"IMPLIES((void *)src1 == dst, src1_stride == dst_stride)",
+            c"upstream/aom/aom_dsp/blend_a64_mask.c",
+            50,
+            c"aom_lowbd_blend_a64_d16_mask_c"
+        );
         c_assert!(
             h >= 4,
             c"h >= 4",
@@ -118,7 +141,29 @@ mod core {
     }
 
     #[inline]
-    pub(super) fn validate_highbd_d16_dims(w: i32, h: i32) {
+    pub(super) fn validate_highbd_d16(
+        eq0: bool,
+        eq1: bool,
+        dst_stride: u32,
+        src0_stride: u32,
+        src1_stride: u32,
+        w: i32,
+        h: i32,
+    ) {
+        c_assert!(
+            !eq0 || src0_stride == dst_stride,
+            c"IMPLIES(src0 == dst, src0_stride == dst_stride)",
+            c"upstream/aom/aom_dsp/blend_a64_mask.c",
+            136,
+            c"aom_highbd_blend_a64_d16_mask_c"
+        );
+        c_assert!(
+            !eq1 || src1_stride == dst_stride,
+            c"IMPLIES(src1 == dst, src1_stride == dst_stride)",
+            c"upstream/aom/aom_dsp/blend_a64_mask.c",
+            137,
+            c"aom_highbd_blend_a64_d16_mask_c"
+        );
         c_assert!(
             h >= 1,
             c"h >= 1",
@@ -150,8 +195,31 @@ mod core {
     }
 
     #[inline]
-    pub(super) fn validate_mask_dims(w: i32, h: i32, bd: Option<i32>) {
+    pub(super) fn validate_mask_args(
+        eq0: bool,
+        eq1: bool,
+        dst_stride: u32,
+        src0_stride: u32,
+        src1_stride: u32,
+        w: i32,
+        h: i32,
+        bd: Option<i32>,
+    ) {
         if let Some(bd) = bd {
+            c_assert!(
+                !eq0 || src0_stride == dst_stride,
+                c"IMPLIES(src0 == dst, src0_stride == dst_stride)",
+                c"upstream/aom/aom_dsp/blend_a64_mask.c",
+                298,
+                c"aom_highbd_blend_a64_mask_c"
+            );
+            c_assert!(
+                !eq1 || src1_stride == dst_stride,
+                c"IMPLIES(src1 == dst, src1_stride == dst_stride)",
+                c"upstream/aom/aom_dsp/blend_a64_mask.c",
+                299,
+                c"aom_highbd_blend_a64_mask_c"
+            );
             c_assert!(
                 h >= 1,
                 c"h >= 1",
@@ -188,6 +256,20 @@ mod core {
                 c"aom_highbd_blend_a64_mask_c"
             );
         } else {
+            c_assert!(
+                !eq0 || src0_stride == dst_stride,
+                c"IMPLIES(src0 == dst, src0_stride == dst_stride)",
+                c"upstream/aom/aom_dsp/blend_a64_mask.c",
+                236,
+                c"aom_blend_a64_mask_c"
+            );
+            c_assert!(
+                !eq1 || src1_stride == dst_stride,
+                c"IMPLIES(src1 == dst, src1_stride == dst_stride)",
+                c"upstream/aom/aom_dsp/blend_a64_mask.c",
+                237,
+                c"aom_blend_a64_mask_c"
+            );
             c_assert!(
                 h >= 1,
                 c"h >= 1",
@@ -240,9 +322,25 @@ mod core {
                 Self::Sub01
             }
         }
-    }
 
-    // ---- Row helpers for d16 blend (disjoint output) ----
+        #[inline]
+        pub(super) fn mask_dims(self, w: usize, h: usize) -> (usize, usize) {
+            match self {
+                Self::Sub00 => (w, h),
+                Self::Sub11 => (2 * w, 2 * h),
+                Self::Sub10 => (2 * w, h),
+                Self::Sub01 => (w, 2 * h),
+            }
+        }
+
+        #[inline]
+        fn y_step(self) -> usize {
+            match self {
+                Self::Sub11 | Self::Sub01 => 2,
+                Self::Sub00 | Self::Sub10 => 1,
+            }
+        }
+    }
 
     #[inline]
     pub(super) fn blend_d16_row_00<T: D16Output>(
@@ -316,6 +414,54 @@ mod core {
     }
 
     #[inline]
+    pub(super) fn blend_d16_disjoint<T: D16Output>(
+        mut dst: Plane2DMut<'_, MaybeUninit<T>>,
+        src0: Plane2D<'_, CONV_BUF_TYPE>,
+        src1: Plane2D<'_, CONV_BUF_TYPE>,
+        mask: Plane2D<'_, u8>,
+        sub: MaskSubsampling,
+        rp: D16RoundParams,
+    ) {
+        let h = dst.height();
+        match sub {
+            MaskSubsampling::Sub00 => {
+                for i in 0..h {
+                    blend_d16_row_00(dst.row_mut(i), src0.row(i), src1.row(i), mask.row(i), rp);
+                }
+            }
+            MaskSubsampling::Sub11 => {
+                for i in 0..h {
+                    blend_d16_row_11(
+                        dst.row_mut(i),
+                        src0.row(i),
+                        src1.row(i),
+                        mask.row(2 * i),
+                        mask.row(2 * i + 1),
+                        rp,
+                    );
+                }
+            }
+            MaskSubsampling::Sub10 => {
+                for i in 0..h {
+                    blend_d16_row_10(dst.row_mut(i), src0.row(i), src1.row(i), mask.row(i), rp);
+                }
+            }
+            MaskSubsampling::Sub01 => {
+                for i in 0..h {
+                    blend_d16_row_01(
+                        dst.row_mut(i),
+                        src0.row(i),
+                        src1.row(i),
+                        mask.row(2 * i),
+                        mask.row(2 * i + 1),
+                        rp,
+                    );
+                }
+            }
+        }
+    }
+
+    #[inline]
     pub(super) fn blend_d16_u16_row_in_place(
         dst: &mut [u16],
         other: Option<&[u16]>,
@@ -373,10 +519,67 @@ mod core {
         }
     }
 
-    // ---- Row helpers for 8-bit / highbd direct pixel blend ----
+    #[inline]
+    pub(super) fn blend_d16_u16(
+        planes: BlendPlanes<'_, u16>,
+        mask: Plane2D<'_, u8>,
+        sub: MaskSubsampling,
+        rp: D16RoundParams,
+    ) {
+        match planes {
+            BlendPlanes::Disjoint { dst, src0, src1 } => {
+                blend_d16_disjoint(dst, src0, src1, mask, sub, rp);
+            }
+            BlendPlanes::InPlaceSrc0 { mut dst, src1 } => {
+                let step = sub.y_step();
+                for i in 0..dst.height() {
+                    let m1 = (step == 2).then(|| mask.row(2 * i + 1));
+                    blend_d16_u16_row_in_place(
+                        dst.row_mut(i),
+                        Some(src1.row(i)),
+                        true,
+                        mask.row(i * step),
+                        m1,
+                        sub,
+                        rp,
+                    );
+                }
+            }
+            BlendPlanes::InPlaceSrc1 { mut dst, src0 } => {
+                let step = sub.y_step();
+                for i in 0..dst.height() {
+                    let m1 = (step == 2).then(|| mask.row(2 * i + 1));
+                    blend_d16_u16_row_in_place(
+                        dst.row_mut(i),
+                        Some(src0.row(i)),
+                        false,
+                        mask.row(i * step),
+                        m1,
+                        sub,
+                        rp,
+                    );
+                }
+            }
+            BlendPlanes::InPlaceBoth { mut dst } => {
+                let step = sub.y_step();
+                for i in 0..dst.height() {
+                    let m1 = (step == 2).then(|| mask.row(2 * i + 1));
+                    blend_d16_u16_row_in_place(
+                        dst.row_mut(i),
+                        None,
+                        true,
+                        mask.row(i * step),
+                        m1,
+                        sub,
+                        rp,
+                    );
+                }
+            }
+        }
+    }
 
     #[inline]
-    pub(super) fn blend_mask_row_00<T: BlendPixel>(
+    fn blend_mask_row_00<T: BlendPixel>(
         dst: &mut [MaybeUninit<T>],
         src0: &[T],
         src1: &[T],
@@ -388,7 +591,7 @@ mod core {
     }
 
     #[inline]
-    pub(super) fn blend_mask_row_11<T: BlendPixel>(
+    fn blend_mask_row_11<T: BlendPixel>(
         dst: &mut [MaybeUninit<T>],
         src0: &[T],
         src1: &[T],
@@ -409,7 +612,7 @@ mod core {
     }
 
     #[inline]
-    pub(super) fn blend_mask_row_10<T: BlendPixel>(
+    fn blend_mask_row_10<T: BlendPixel>(
         dst: &mut [MaybeUninit<T>],
         src0: &[T],
         src1: &[T],
@@ -427,7 +630,7 @@ mod core {
     }
 
     #[inline]
-    pub(super) fn blend_mask_row_01<T: BlendPixel>(
+    fn blend_mask_row_01<T: BlendPixel>(
         dst: &mut [MaybeUninit<T>],
         src0: &[T],
         src1: &[T],
@@ -443,7 +646,7 @@ mod core {
     }
 
     #[inline]
-    pub(super) fn blend_mask_row_in_place<T: BlendPixel>(
+    fn blend_mask_row_in_place<T: BlendPixel>(
         dst: &mut [T],
         other: Option<&[T]>,
         dst_is_src0: bool,
@@ -498,177 +701,183 @@ mod core {
             }
         }
     }
-}
 
-macro_rules! dispatch_d16_disjoint_rows {
-    ($T:ty, $dst:expr, $dst_stride:expr, $src0:expr, $src0_stride:expr, $src1:expr, $src1_stride:expr, $mask:expr, $mask_stride:expr, $w:expr, $h:expr, $sub:expr, $rp:expr) => {{
-        let dst_stride = $dst_stride as usize;
-        let src0_stride = $src0_stride as usize;
-        let src1_stride = $src1_stride as usize;
-        let mask_stride = $mask_stride as usize;
-        match $sub {
-            core::MaskSubsampling::Sub00 => {
-                for i in 0..$h {
-                    let d = ::core::slice::from_raw_parts_mut(
-                        $dst.add(i * dst_stride).cast::<MaybeUninit<$T>>(),
-                        $w,
-                    );
-                    let s0 = ::core::slice::from_raw_parts($src0.add(i * src0_stride), $w);
-                    let s1 = ::core::slice::from_raw_parts($src1.add(i * src1_stride), $w);
-                    let m0 = ::core::slice::from_raw_parts($mask.add(i * mask_stride), $w);
-                    core::blend_d16_row_00(d, s0, s1, m0, $rp);
+    #[inline]
+    pub(super) fn blend_mask<T: BlendPixel>(
+        planes: BlendPlanes<'_, T>,
+        mask: Plane2D<'_, u8>,
+        sub: MaskSubsampling,
+    ) {
+        match planes {
+            BlendPlanes::Disjoint {
+                mut dst,
+                src0,
+                src1,
+            } => {
+                let h = dst.height();
+                match sub {
+                    MaskSubsampling::Sub00 => {
+                        for i in 0..h {
+                            blend_mask_row_00(
+                                dst.row_mut(i),
+                                src0.row(i),
+                                src1.row(i),
+                                mask.row(i),
+                            );
+                        }
+                    }
+                    MaskSubsampling::Sub11 => {
+                        for i in 0..h {
+                            blend_mask_row_11(
+                                dst.row_mut(i),
+                                src0.row(i),
+                                src1.row(i),
+                                mask.row(2 * i),
+                                mask.row(2 * i + 1),
+                            );
+                        }
+                    }
+                    MaskSubsampling::Sub10 => {
+                        for i in 0..h {
+                            blend_mask_row_10(
+                                dst.row_mut(i),
+                                src0.row(i),
+                                src1.row(i),
+                                mask.row(i),
+                            );
+                        }
+                    }
+                    MaskSubsampling::Sub01 => {
+                        for i in 0..h {
+                            blend_mask_row_01(
+                                dst.row_mut(i),
+                                src0.row(i),
+                                src1.row(i),
+                                mask.row(2 * i),
+                                mask.row(2 * i + 1),
+                            );
+                        }
+                    }
                 }
             }
-            core::MaskSubsampling::Sub11 => {
-                for i in 0..$h {
-                    let d = ::core::slice::from_raw_parts_mut(
-                        $dst.add(i * dst_stride).cast::<MaybeUninit<$T>>(),
-                        $w,
+            BlendPlanes::InPlaceSrc0 { mut dst, src1 } => {
+                let step = sub.y_step();
+                for i in 0..dst.height() {
+                    let m1 = (step == 2).then(|| mask.row(2 * i + 1));
+                    blend_mask_row_in_place(
+                        dst.row_mut(i),
+                        Some(src1.row(i)),
+                        true,
+                        mask.row(i * step),
+                        m1,
+                        sub,
                     );
-                    let s0 = ::core::slice::from_raw_parts($src0.add(i * src0_stride), $w);
-                    let s1 = ::core::slice::from_raw_parts($src1.add(i * src1_stride), $w);
-                    let m0 =
-                        ::core::slice::from_raw_parts($mask.add((2 * i) * mask_stride), 2 * $w);
-                    let m1 =
-                        ::core::slice::from_raw_parts($mask.add((2 * i + 1) * mask_stride), 2 * $w);
-                    core::blend_d16_row_11(d, s0, s1, m0, m1, $rp);
                 }
             }
-            core::MaskSubsampling::Sub10 => {
-                for i in 0..$h {
-                    let d = ::core::slice::from_raw_parts_mut(
-                        $dst.add(i * dst_stride).cast::<MaybeUninit<$T>>(),
-                        $w,
+            BlendPlanes::InPlaceSrc1 { mut dst, src0 } => {
+                let step = sub.y_step();
+                for i in 0..dst.height() {
+                    let m1 = (step == 2).then(|| mask.row(2 * i + 1));
+                    blend_mask_row_in_place(
+                        dst.row_mut(i),
+                        Some(src0.row(i)),
+                        false,
+                        mask.row(i * step),
+                        m1,
+                        sub,
                     );
-                    let s0 = ::core::slice::from_raw_parts($src0.add(i * src0_stride), $w);
-                    let s1 = ::core::slice::from_raw_parts($src1.add(i * src1_stride), $w);
-                    let m0 = ::core::slice::from_raw_parts($mask.add(i * mask_stride), 2 * $w);
-                    core::blend_d16_row_10(d, s0, s1, m0, $rp);
                 }
             }
-            core::MaskSubsampling::Sub01 => {
-                for i in 0..$h {
-                    let d = ::core::slice::from_raw_parts_mut(
-                        $dst.add(i * dst_stride).cast::<MaybeUninit<$T>>(),
-                        $w,
+            BlendPlanes::InPlaceBoth { mut dst } => {
+                let step = sub.y_step();
+                for i in 0..dst.height() {
+                    let m1 = (step == 2).then(|| mask.row(2 * i + 1));
+                    blend_mask_row_in_place(
+                        dst.row_mut(i),
+                        None,
+                        true,
+                        mask.row(i * step),
+                        m1,
+                        sub,
                     );
-                    let s0 = ::core::slice::from_raw_parts($src0.add(i * src0_stride), $w);
-                    let s1 = ::core::slice::from_raw_parts($src1.add(i * src1_stride), $w);
-                    let m0 = ::core::slice::from_raw_parts($mask.add((2 * i) * mask_stride), $w);
-                    let m1 =
-                        ::core::slice::from_raw_parts($mask.add((2 * i + 1) * mask_stride), $w);
-                    core::blend_d16_row_01(d, s0, s1, m0, m1, $rp);
                 }
             }
         }
-    }};
-}
+    }
+    #[derive(Clone, Copy)]
+    pub(super) struct MaskPrep {
+        pub w: usize,
+        pub h: usize,
+        pub mw: usize,
+        pub mh: usize,
+        pub sub: MaskSubsampling,
+        pub rp: D16RoundParams,
+    }
 
-macro_rules! dispatch_blend_mask_rows {
-    ($T:ty, $dst:expr, $dst_stride:expr, $src0:expr, $src0_stride:expr, $src1:expr, $src1_stride:expr, $mask:expr, $mask_stride:expr, $w:expr, $h:expr, $sub:expr) => {{
-        let dst_stride = $dst_stride as usize;
-        let src0_stride = $src0_stride as usize;
-        let src1_stride = $src1_stride as usize;
-        let mask_stride = $mask_stride as usize;
-        let eq0 = $src0 == $dst.cast_const();
-        let eq1 = $src1 == $dst.cast_const();
-        if !eq0 && !eq1 {
-            match $sub {
-                core::MaskSubsampling::Sub00 => {
-                    for i in 0..$h {
-                        let d = ::core::slice::from_raw_parts_mut(
-                            $dst.add(i * dst_stride).cast::<MaybeUninit<$T>>(),
-                            $w,
-                        );
-                        let s0 = ::core::slice::from_raw_parts($src0.add(i * src0_stride), $w);
-                        let s1 = ::core::slice::from_raw_parts($src1.add(i * src1_stride), $w);
-                        let m0 = ::core::slice::from_raw_parts($mask.add(i * mask_stride), $w);
-                        core::blend_mask_row_00(d, s0, s1, m0);
-                    }
-                }
-                core::MaskSubsampling::Sub11 => {
-                    for i in 0..$h {
-                        let d = ::core::slice::from_raw_parts_mut(
-                            $dst.add(i * dst_stride).cast::<MaybeUninit<$T>>(),
-                            $w,
-                        );
-                        let s0 = ::core::slice::from_raw_parts($src0.add(i * src0_stride), $w);
-                        let s1 = ::core::slice::from_raw_parts($src1.add(i * src1_stride), $w);
-                        let m0 =
-                            ::core::slice::from_raw_parts($mask.add((2 * i) * mask_stride), 2 * $w);
-                        let m1 = ::core::slice::from_raw_parts(
-                            $mask.add((2 * i + 1) * mask_stride),
-                            2 * $w,
-                        );
-                        core::blend_mask_row_11(d, s0, s1, m0, m1);
-                    }
-                }
-                core::MaskSubsampling::Sub10 => {
-                    for i in 0..$h {
-                        let d = ::core::slice::from_raw_parts_mut(
-                            $dst.add(i * dst_stride).cast::<MaybeUninit<$T>>(),
-                            $w,
-                        );
-                        let s0 = ::core::slice::from_raw_parts($src0.add(i * src0_stride), $w);
-                        let s1 = ::core::slice::from_raw_parts($src1.add(i * src1_stride), $w);
-                        let m0 = ::core::slice::from_raw_parts($mask.add(i * mask_stride), 2 * $w);
-                        core::blend_mask_row_10(d, s0, s1, m0);
-                    }
-                }
-                core::MaskSubsampling::Sub01 => {
-                    for i in 0..$h {
-                        let d = ::core::slice::from_raw_parts_mut(
-                            $dst.add(i * dst_stride).cast::<MaybeUninit<$T>>(),
-                            $w,
-                        );
-                        let s0 = ::core::slice::from_raw_parts($src0.add(i * src0_stride), $w);
-                        let s1 = ::core::slice::from_raw_parts($src1.add(i * src1_stride), $w);
-                        let m0 =
-                            ::core::slice::from_raw_parts($mask.add((2 * i) * mask_stride), $w);
-                        let m1 =
-                            ::core::slice::from_raw_parts($mask.add((2 * i + 1) * mask_stride), $w);
-                        core::blend_mask_row_01(d, s0, s1, m0, m1);
-                    }
-                }
-            }
-        } else {
-            let mask_w = match $sub {
-                core::MaskSubsampling::Sub11 | core::MaskSubsampling::Sub10 => 2 * $w,
-                core::MaskSubsampling::Sub00 | core::MaskSubsampling::Sub01 => $w,
-            };
-            let mask_y_step = match $sub {
-                core::MaskSubsampling::Sub11 | core::MaskSubsampling::Sub01 => 2,
-                core::MaskSubsampling::Sub00 | core::MaskSubsampling::Sub10 => 1,
-            };
-            for i in 0..$h {
-                let d = ::core::slice::from_raw_parts_mut($dst.add(i * dst_stride), $w);
-                let other = match (eq0, eq1) {
-                    (true, false) => Some(::core::slice::from_raw_parts(
-                        $src1.add(i * src1_stride),
-                        $w,
-                    )),
-                    (false, true) => Some(::core::slice::from_raw_parts(
-                        $src0.add(i * src0_stride),
-                        $w,
-                    )),
-                    _ => None,
-                };
-                let m0 = ::core::slice::from_raw_parts(
-                    $mask.add((i * mask_y_step) * mask_stride),
-                    mask_w,
-                );
-                let m1 = if mask_y_step == 2 {
-                    Some(::core::slice::from_raw_parts(
-                        $mask.add((i * 2 + 1) * mask_stride),
-                        mask_w,
-                    ))
-                } else {
-                    None
-                };
-                core::blend_mask_row_in_place(d, other, eq0, m0, m1, $sub);
+    #[inline]
+    pub(super) fn prep_d16(
+        eq: (bool, bool),
+        strides: (u32, u32, u32),
+        dims: (i32, i32, i32, i32),
+        rounds: (i32, i32),
+        bd: Option<i32>,
+    ) -> MaskPrep {
+        match bd {
+            None => validate_lowbd_d16(eq.0, eq.1, strides.0, strides.1, strides.2, dims.0, dims.1),
+            Some(_) => {
+                validate_highbd_d16(eq.0, eq.1, strides.0, strides.1, strides.2, dims.0, dims.1)
             }
         }
-    }};
+        let sub = MaskSubsampling::from_flags(dims.2, dims.3);
+        let (w, h) = (dims.0 as usize, dims.1 as usize);
+        let (mw, mh) = sub.mask_dims(w, h);
+        MaskPrep {
+            w,
+            h,
+            mw,
+            mh,
+            sub,
+            rp: d16_round_params(rounds.0, rounds.1, bd.unwrap_or(8)),
+        }
+    }
+
+    #[inline]
+    pub(super) fn prep_mask(
+        eq: (bool, bool),
+        strides: (u32, u32, u32),
+        dims: (i32, i32, i32, i32),
+        bd: Option<i32>,
+    ) -> MaskPrep {
+        validate_mask_args(
+            eq.0, eq.1, strides.0, strides.1, strides.2, dims.0, dims.1, bd,
+        );
+        let sub = MaskSubsampling::from_flags(dims.2, dims.3);
+        let (w, h) = (dims.0 as usize, dims.1 as usize);
+        let (mw, mh) = sub.mask_dims(w, h);
+        MaskPrep {
+            w,
+            h,
+            mw,
+            mh,
+            sub,
+            rp: d16_round_params(0, 0, 8),
+        }
+    }
+    #[inline]
+    pub(super) fn run_d16_lowbd(
+        dst: Plane2DMut<'_, MaybeUninit<u8>>,
+        s0: Plane2D<'_, CONV_BUF_TYPE>,
+        s1: Plane2D<'_, CONV_BUF_TYPE>,
+        mask: Plane2D<'_, u8>,
+        p: MaskPrep,
+    ) {
+        blend_d16_disjoint(dst, s0, s1, mask, p.sub, p.rp);
+    }
+
+    #[inline]
+    pub(super) fn run_d16_highbd(pl: BlendPlanes<'_, u16>, mask: Plane2D<'_, u8>, p: MaskPrep) {
+        blend_d16_u16(pl, mask, p.sub, p.rp);
+    }
 }
 
 // SAFETY: caller guarantees `conv_params` is valid and readable, `w` and `h`
@@ -678,56 +887,33 @@ macro_rules! dispatch_blend_mask_rows {
 // `CONV_BUF_TYPE` values at their strides, and `mask` points to `(h << subh)`
 // rows of `(w << subw)` initialized `u8` weights at `mask_stride`.
 pub unsafe extern "C-unwind" fn aom_lowbd_blend_a64_d16_mask_c(
-    dst: *mut u8,
-    dst_stride: u32,
-    src0: *const CONV_BUF_TYPE,
-    src0_stride: u32,
-    src1: *const CONV_BUF_TYPE,
-    src1_stride: u32,
-    mask: *const u8,
-    mask_stride: u32,
+    d: *mut u8,
+    ds: u32,
+    s0: *const CONV_BUF_TYPE,
+    s0s: u32,
+    s1: *const CONV_BUF_TYPE,
+    s1s: u32,
+    m: *const u8,
+    ms: u32,
     w: i32,
     h: i32,
-    subw: i32,
-    subh: i32,
-    conv_params: *mut ConvolveParams,
+    sw: i32,
+    sh: i32,
+    cp: *mut ConvolveParams,
 ) {
-    let round_0 = *(&raw const (*conv_params).round_0);
-    let round_1 = *(&raw const (*conv_params).round_1);
-    let rp = core::d16_round_params(round_0, round_1, 8);
-    c_assert!(
-        src0.cast::<::core::ffi::c_void>() != dst.cast::<::core::ffi::c_void>()
-            || src0_stride == dst_stride,
-        c"IMPLIES((void *)src0 == dst, src0_stride == dst_stride)",
-        c"upstream/aom/aom_dsp/blend_a64_mask.c",
-        49,
-        c"aom_lowbd_blend_a64_d16_mask_c"
+    let eq = (s0.cast() == d.cast_const(), s1.cast() == d.cast_const());
+    let p = core::prep_d16(
+        eq,
+        (ds, s0s, s1s),
+        (w, h, sw, sh),
+        ((*cp).round_0, (*cp).round_1),
+        None,
     );
-    c_assert!(
-        src1.cast::<::core::ffi::c_void>() != dst.cast::<::core::ffi::c_void>()
-            || src1_stride == dst_stride,
-        c"IMPLIES((void *)src1 == dst, src1_stride == dst_stride)",
-        c"upstream/aom/aom_dsp/blend_a64_mask.c",
-        50,
-        c"aom_lowbd_blend_a64_d16_mask_c"
-    );
-    core::validate_lowbd_d16_dims(w, h);
-    let sub = core::MaskSubsampling::from_flags(subw, subh);
-    dispatch_d16_disjoint_rows!(
-        u8,
-        dst,
-        dst_stride,
-        src0,
-        src0_stride,
-        src1,
-        src1_stride,
-        mask,
-        mask_stride,
-        w as usize,
-        h as usize,
-        sub,
-        rp
-    );
+    let dp = Plane2DMut::from_raw(d.cast(), ds as isize, p.w, p.h);
+    let p0 = Plane2D::from_raw(s0, s0s as isize, p.w, p.h);
+    let p1 = Plane2D::from_raw(s1, s1s as isize, p.w, p.h);
+    let mp = Plane2D::from_raw(m, ms as isize, p.mw, p.mh);
+    core::run_d16_lowbd(dp, p0, p1, mp, p);
 }
 
 // SAFETY: caller guarantees `conv_params` is valid and readable, `dst_8` is a
@@ -738,99 +924,33 @@ pub unsafe extern "C-unwind" fn aom_lowbd_blend_a64_d16_mask_c(
 // `CONV_BUF_TYPE` values, and `mask` points to `(h << subh)` rows of
 // `(w << subw)` initialized `u8` weights not overlapping `dst`.
 pub unsafe extern "C-unwind" fn aom_highbd_blend_a64_d16_mask_c(
-    dst_8: *mut u8,
-    dst_stride: u32,
-    src0: *const CONV_BUF_TYPE,
-    src0_stride: u32,
-    src1: *const CONV_BUF_TYPE,
-    src1_stride: u32,
-    mask: *const u8,
-    mask_stride: u32,
+    d8: *mut u8,
+    ds: u32,
+    s0: *const CONV_BUF_TYPE,
+    s0s: u32,
+    s1: *const CONV_BUF_TYPE,
+    s1s: u32,
+    m: *const u8,
+    ms: u32,
     w: i32,
     h: i32,
-    subw: i32,
-    subh: i32,
-    conv_params: *mut ConvolveParams,
+    sw: i32,
+    sh: i32,
+    cp: *mut ConvolveParams,
     bd: i32,
 ) {
-    let round_0 = *(&raw const (*conv_params).round_0);
-    let round_1 = *(&raw const (*conv_params).round_1);
-    let rp = core::d16_round_params(round_0, round_1, bd);
-    let dst = CONVERT_TO_SHORTPTR(dst_8);
-    c_assert!(
-        src0 != dst.cast_const() || src0_stride == dst_stride,
-        c"IMPLIES(src0 == dst, src0_stride == dst_stride)",
-        c"upstream/aom/aom_dsp/blend_a64_mask.c",
-        136,
-        c"aom_highbd_blend_a64_d16_mask_c"
+    let d = CONVERT_TO_SHORTPTR(d8);
+    let r = ((*cp).round_0, (*cp).round_1);
+    let p = core::prep_d16(
+        (s0 == d, s1 == d),
+        (ds, s0s, s1s),
+        (w, h, sw, sh),
+        r,
+        Some(bd),
     );
-    c_assert!(
-        src1 != dst.cast_const() || src1_stride == dst_stride,
-        c"IMPLIES(src1 == dst, src1_stride == dst_stride)",
-        c"upstream/aom/aom_dsp/blend_a64_mask.c",
-        137,
-        c"aom_highbd_blend_a64_d16_mask_c"
-    );
-    core::validate_highbd_d16_dims(w, h);
-    let sub = core::MaskSubsampling::from_flags(subw, subh);
-    let w_usize = w as usize;
-    let h_usize = h as usize;
-    let eq0 = src0 == dst.cast_const();
-    let eq1 = src1 == dst.cast_const();
-    if !eq0 && !eq1 {
-        dispatch_d16_disjoint_rows!(
-            u16,
-            dst,
-            dst_stride,
-            src0,
-            src0_stride,
-            src1,
-            src1_stride,
-            mask,
-            mask_stride,
-            w_usize,
-            h_usize,
-            sub,
-            rp
-        );
-        return;
-    }
-    let dst_stride = dst_stride as usize;
-    let src0_stride = src0_stride as usize;
-    let src1_stride = src1_stride as usize;
-    let mask_stride = mask_stride as usize;
-    let mask_w = match sub {
-        core::MaskSubsampling::Sub11 | core::MaskSubsampling::Sub10 => 2 * w_usize,
-        core::MaskSubsampling::Sub00 | core::MaskSubsampling::Sub01 => w_usize,
-    };
-    let mask_y_step = match sub {
-        core::MaskSubsampling::Sub11 | core::MaskSubsampling::Sub01 => 2,
-        core::MaskSubsampling::Sub00 | core::MaskSubsampling::Sub10 => 1,
-    };
-    for i in 0..h_usize {
-        let d = ::core::slice::from_raw_parts_mut(dst.add(i * dst_stride), w_usize);
-        let other = match (eq0, eq1) {
-            (true, false) => Some(::core::slice::from_raw_parts(
-                src1.add(i * src1_stride),
-                w_usize,
-            )),
-            (false, true) => Some(::core::slice::from_raw_parts(
-                src0.add(i * src0_stride),
-                w_usize,
-            )),
-            _ => None,
-        };
-        let m0 = ::core::slice::from_raw_parts(mask.add((i * mask_y_step) * mask_stride), mask_w);
-        let m1 = if mask_y_step == 2 {
-            Some(::core::slice::from_raw_parts(
-                mask.add((i * 2 + 1) * mask_stride),
-                mask_w,
-            ))
-        } else {
-            None
-        };
-        core::blend_d16_u16_row_in_place(d, other, eq0, m0, m1, sub, rp);
-    }
+    let pl = BlendPlanes::from_raw((d, ds), (s0, s0s), (s1, s1s), p.w, p.h);
+    let mp = Plane2D::from_raw(m, ms as isize, p.mw, p.mh);
+    core::run_d16_highbd(pl, mp, p);
 }
 
 // SAFETY: caller guarantees `w` and `h` are positive powers of two, `dst` has
@@ -840,49 +960,23 @@ pub unsafe extern "C-unwind" fn aom_highbd_blend_a64_d16_mask_c(
 // has `(h << subh)` rows of `(w << subw)` initialized `u8` weights not
 // overlapping `dst`.
 pub unsafe extern "C-unwind" fn aom_blend_a64_mask_c(
-    dst: *mut u8,
-    dst_stride: u32,
-    src0: *const u8,
-    src0_stride: u32,
-    src1: *const u8,
-    src1_stride: u32,
-    mask: *const u8,
-    mask_stride: u32,
+    d: *mut u8,
+    ds: u32,
+    s0: *const u8,
+    s0s: u32,
+    s1: *const u8,
+    s1s: u32,
+    m: *const u8,
+    ms: u32,
     w: i32,
     h: i32,
-    subw: i32,
-    subh: i32,
+    sw: i32,
+    sh: i32,
 ) {
-    c_assert!(
-        src0 != dst.cast_const() || src0_stride == dst_stride,
-        c"IMPLIES(src0 == dst, src0_stride == dst_stride)",
-        c"upstream/aom/aom_dsp/blend_a64_mask.c",
-        236,
-        c"aom_blend_a64_mask_c"
-    );
-    c_assert!(
-        src1 != dst.cast_const() || src1_stride == dst_stride,
-        c"IMPLIES(src1 == dst, src1_stride == dst_stride)",
-        c"upstream/aom/aom_dsp/blend_a64_mask.c",
-        237,
-        c"aom_blend_a64_mask_c"
-    );
-    core::validate_mask_dims(w, h, None);
-    let sub = core::MaskSubsampling::from_flags(subw, subh);
-    dispatch_blend_mask_rows!(
-        u8,
-        dst,
-        dst_stride,
-        src0,
-        src0_stride,
-        src1,
-        src1_stride,
-        mask,
-        mask_stride,
-        w as usize,
-        h as usize,
-        sub
-    );
+    let p = core::prep_mask((s0 == d, s1 == d), (ds, s0s, s1s), (w, h, sw, sh), None);
+    let pl = BlendPlanes::from_raw((d, ds), (s0, s0s), (s1, s1s), p.w, p.h);
+    let mp = Plane2D::from_raw(m, ms as isize, p.mw, p.mh);
+    core::blend_mask(pl, mp, p.sub);
 }
 
 // SAFETY: caller guarantees `dst_8`, `src0_8`, and `src1_8` are
@@ -892,57 +986,33 @@ pub unsafe extern "C-unwind" fn aom_blend_a64_mask_c(
 // two, `bd` is 8/10/12, and `mask` has `(h << subh)` rows of `(w << subw)`
 // initialized `u8` weights not overlapping `dst`.
 pub unsafe extern "C-unwind" fn aom_highbd_blend_a64_mask_c(
-    dst_8: *mut u8,
-    dst_stride: u32,
-    src0_8: *const u8,
-    src0_stride: u32,
-    src1_8: *const u8,
-    src1_stride: u32,
-    mask: *const u8,
-    mask_stride: u32,
+    d8: *mut u8,
+    ds: u32,
+    s0_8: *const u8,
+    s0s: u32,
+    s1_8: *const u8,
+    s1s: u32,
+    m: *const u8,
+    ms: u32,
     w: i32,
     h: i32,
-    subw: i32,
-    subh: i32,
+    sw: i32,
+    sh: i32,
     bd: i32,
 ) {
-    let dst = CONVERT_TO_SHORTPTR(dst_8);
-    let src0 = CONVERT_TO_SHORTPTR(src0_8).cast_const();
-    let src1 = CONVERT_TO_SHORTPTR(src1_8).cast_const();
-    c_assert!(
-        src0 != dst.cast_const() || src0_stride == dst_stride,
-        c"IMPLIES(src0 == dst, src0_stride == dst_stride)",
-        c"upstream/aom/aom_dsp/blend_a64_mask.c",
-        298,
-        c"aom_highbd_blend_a64_mask_c"
-    );
-    c_assert!(
-        src1 != dst.cast_const() || src1_stride == dst_stride,
-        c"IMPLIES(src1 == dst, src1_stride == dst_stride)",
-        c"upstream/aom/aom_dsp/blend_a64_mask.c",
-        299,
-        c"aom_highbd_blend_a64_mask_c"
-    );
-    core::validate_mask_dims(w, h, Some(bd));
-    let sub = core::MaskSubsampling::from_flags(subw, subh);
-    dispatch_blend_mask_rows!(
-        u16,
-        dst,
-        dst_stride,
-        src0,
-        src0_stride,
-        src1,
-        src1_stride,
-        mask,
-        mask_stride,
-        w as usize,
-        h as usize,
-        sub
-    );
+    let d = CONVERT_TO_SHORTPTR(d8);
+    let s0 = CONVERT_TO_SHORTPTR(s0_8);
+    let s1 = CONVERT_TO_SHORTPTR(s1_8);
+    let p = core::prep_mask((s0 == d, s1 == d), (ds, s0s, s1s), (w, h, sw, sh), Some(bd));
+    let pl = BlendPlanes::from_raw((d, ds), (s0, s0s), (s1, s1s), p.w, p.h);
+    let mp = Plane2D::from_raw(m, ms as isize, p.mw, p.mh);
+    core::blend_mask(pl, mp, p.sub);
 }
 
 #[cfg(test)]
 mod tests {
+    use ::core::mem::MaybeUninit;
+
     use super::*;
 
     #[test]

@@ -30,7 +30,7 @@ pub const ITX_TYPES_1D: i32 = 3;
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-fn get_eobx_eoby_scan_default_val(tx_size: TX_SIZE, eob: i32) -> (i32, i32) {
+pub(crate) fn get_eobx_eoby_scan_default_val(tx_size: TX_SIZE, eob: i32) -> (i32, i32) {
     if eob == 1 {
         return (0, 0);
     }
@@ -53,7 +53,7 @@ pub unsafe fn get_eobx_eoby_scan_default(eobx: *mut i32, eoby: *mut i32, tx_size
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-fn get_eobx_eoby_scan_h_identity_val(tx_size: TX_SIZE, mut eob: i32) -> (i32, i32) {
+pub(crate) fn get_eobx_eoby_scan_h_identity_val(tx_size: TX_SIZE, mut eob: i32) -> (i32, i32) {
     eob -= 1;
     let txfm_size_col: i32 = tx_size_wide[tx_size as usize];
     let eobx_max: i32 = AOMMIN(32, txfm_size_col) - 1;
@@ -76,7 +76,7 @@ pub unsafe fn get_eobx_eoby_scan_h_identity(eobx: *mut i32, eoby: *mut i32, tx_s
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-fn get_eobx_eoby_scan_v_identity_val(tx_size: TX_SIZE, mut eob: i32) -> (i32, i32) {
+pub(crate) fn get_eobx_eoby_scan_v_identity_val(tx_size: TX_SIZE, mut eob: i32) -> (i32, i32) {
     eob -= 1;
     let txfm_size_row: i32 = tx_size_high[tx_size as usize];
     let eoby_max: i32 = AOMMIN(32, txfm_size_row) - 1;

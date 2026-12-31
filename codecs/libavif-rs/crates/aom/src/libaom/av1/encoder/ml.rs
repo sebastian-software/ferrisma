@@ -11,10 +11,7 @@
 
 // Ported from upstream/aom/av1/encoder/ml.c.
 
-use core::mem::MaybeUninit;
-
 use crate::av1::encoder::types::*;
-use crate::platform::c_assert;
 
 #[forbid(unsafe_code)]
 mod safe {
@@ -22,10 +19,66 @@ mod safe {
 
     use crate::aom_dsp::mathutils::approx_exp;
 
+    #[derive(Clone, Copy)]
     pub(super) struct Layer<'a> {
         pub(super) weights: &'a [f32],
         pub(super) bias: &'a [f32],
         pub(super) num_outputs: usize,
+    }
+
+    impl<'a> Layer<'a> {
+        pub(super) const EMPTY: Self = Self {
+            weights: &[],
+            bias: &[],
+            num_outputs: 0,
+        };
+
+        #[inline]
+        pub(super) fn new(weights: &'a [f32], bias: &'a [f32]) -> Self {
+            Self {
+                weights,
+                bias,
+                num_outputs: bias.len(),
+            }
+        }
+    }
+
+    pub(super) fn nn_layer_plan(
+        num_layers: i32,
+        num_inputs: i32,
+        num_hidden_nodes: &[i32; 10],
+        num_outputs: i32,
+    ) -> (usize, usize, [(usize, usize); 10], (usize, usize)) {
+        crate::platform::c_assert!(
+            num_layers <= 10,
+            c"num_layers <= NN_MAX_HIDDEN_LAYERS",
+            c"upstream/aom/av1/encoder/ml.c",
+            40,
+            c"av1_nn_predict_c"
+        );
+        let n_hidden = usize::try_from(num_layers).expect("non-negative num_hidden_layers");
+        assert!(n_hidden <= 10, "num_hidden_layers out of bounds");
+        let n_in = usize::try_from(num_inputs).expect("non-negative num_inputs");
+        let mut hidden_dims = [(0usize, 0usize); 10];
+        let mut prev = n_in;
+        for l in 0..n_hidden {
+            let num_out = num_hidden_nodes[l];
+            crate::platform::c_assert!(
+                num_out < 128,
+                c"num_output_nodes < NN_MAX_NODES_PER_LAYER",
+                c"upstream/aom/av1/encoder/ml.c",
+                46,
+                c"av1_nn_predict_c"
+            );
+            let out_u = usize::try_from(num_out).expect("non-negative hidden width");
+            assert!(out_u < 128, "hidden width out of bounds");
+            let w_len = out_u.checked_mul(prev).expect("weight len overflow");
+            hidden_dims[l] = (w_len, out_u);
+            prev = out_u;
+        }
+        let n_out = usize::try_from(num_outputs).expect("non-negative num_outputs");
+        let out_w_len = n_out.checked_mul(prev).expect("output weight len overflow");
+        (n_hidden, n_in, hidden_dims, (out_w_len, n_out))
     }
 
     #[inline]
@@ -172,10 +225,9 @@ mod safe {
 // SAFETY: caller guarantees that when `num_output > 0`, `output` points to
 // `num_output` initialized, exclusively accessible `f32` values.
 pub unsafe extern "C-unwind" fn av1_nn_output_prec_reduce(output: *mut f32, num_output: i32) {
-    if num_output <= 0 {
-        return;
+    if num_output > 0 {
+        safe::nn_output_prec_reduce(core::slice::from_raw_parts_mut(output, num_output as usize));
     }
-    safe::nn_output_prec_reduce(core::slice::from_raw_parts_mut(output, num_output as usize));
 }
 
 // SAFETY: caller guarantees `nn_config` points to a valid `NN_CONFIG` with
@@ -190,114 +242,52 @@ pub unsafe extern "C-unwind" fn av1_nn_predict_c(
     reduce_prec: i32,
     output: *mut f32,
 ) {
-    let cfg = &*nn_config;
-    let num_layers = cfg.num_hidden_layers;
-    c_assert!(
-        num_layers <= 10,
-        c"num_layers <= NN_MAX_HIDDEN_LAYERS",
-        c"upstream/aom/av1/encoder/ml.c",
-        40,
-        c"av1_nn_predict_c"
+    let c = &*nn_config;
+    let p = safe::nn_layer_plan(
+        c.num_hidden_layers,
+        c.num_inputs,
+        &c.num_hidden_nodes,
+        c.num_outputs,
     );
-
-    let num_inputs = cfg.num_inputs as usize;
-    let input_slice = if num_inputs == 0 {
-        &[]
-    } else {
-        core::slice::from_raw_parts(input_nodes, num_inputs)
+    let (nh, ni, hd, (owl, no)) = p;
+    let sl = |p, n| {
+        if n == 0 {
+            &[][..]
+        } else {
+            core::slice::from_raw_parts(p, n)
+        }
     };
-
-    let mut hidden_storage: [MaybeUninit<safe::Layer<'_>>; 10] =
-        [const { MaybeUninit::uninit() }; 10];
-    let mut prev_nodes = num_inputs;
-    let n_hidden = num_layers as usize;
-    for l in 0..n_hidden {
-        let num_out = cfg.num_hidden_nodes[l];
-        c_assert!(
-            num_out < 128,
-            c"num_output_nodes < NN_MAX_NODES_PER_LAYER",
-            c"upstream/aom/av1/encoder/ml.c",
-            46,
-            c"av1_nn_predict_c"
-        );
-        let num_out_u = num_out as usize;
-        let w_len = num_out_u * prev_nodes;
-        let weights = if w_len == 0 {
-            &[]
-        } else {
-            core::slice::from_raw_parts(cfg.weights[l], w_len)
-        };
-        let bias = if num_out_u == 0 {
-            &[]
-        } else {
-            core::slice::from_raw_parts(cfg.bias[l], num_out_u)
-        };
-        hidden_storage[l].write(safe::Layer {
-            weights,
-            bias,
-            num_outputs: num_out_u,
-        });
-        prev_nodes = num_out_u;
+    let mut hid = [safe::Layer::EMPTY; 10];
+    for l in 0..nh {
+        hid[l] = safe::Layer::new(sl(c.weights[l], hd[l].0), sl(c.bias[l], hd[l].1));
     }
-
-    let hidden_layers =
-        core::slice::from_raw_parts(hidden_storage.as_ptr().cast::<safe::Layer<'_>>(), n_hidden);
-
-    let num_outputs = cfg.num_outputs as usize;
-    let out_w_len = num_outputs * prev_nodes;
-    let out_layer = safe::Layer {
-        weights: if out_w_len == 0 {
-            &[]
-        } else {
-            core::slice::from_raw_parts(cfg.weights[n_hidden], out_w_len)
-        },
-        bias: if num_outputs == 0 {
-            &[]
-        } else {
-            core::slice::from_raw_parts(cfg.bias[n_hidden], num_outputs)
-        },
-        num_outputs,
-    };
-
-    let out_slice = if num_outputs == 0 {
+    let ol = safe::Layer::new(sl(c.weights[nh], owl), sl(c.bias[nh], no));
+    let out = if no == 0 {
         &mut []
     } else {
-        core::slice::from_raw_parts_mut(output.cast::<MaybeUninit<f32>>(), num_outputs)
+        core::slice::from_raw_parts_mut(output.cast(), no)
     };
-
-    safe::nn_predict(
-        input_slice,
-        hidden_layers,
-        &out_layer,
-        reduce_prec != 0,
-        out_slice,
-    );
+    safe::nn_predict(sl(input_nodes, ni), &hid[..nh], &ol, reduce_prec != 0, out);
 }
 
 // SAFETY: caller guarantees `n >= 1`, `input` points to `n` readable `f32`
 // values, and `output` points to `n` writable `f32` values (either identical to
 // `input` for in-place operation, or disjoint and possibly uninitialized).
 pub unsafe extern "C-unwind" fn av1_nn_softmax(input: *const f32, output: *mut f32, n: i32) {
-    let len = n as usize;
-    let exp_fn = |x: f32| {
-        #[cfg(miri)]
-        {
-            x.exp()
-        }
-        #[cfg(not(miri))]
-        {
-            crate::platform::libm::expf(x)
-        }
-    };
+    let len = usize::try_from(n).expect("non-negative softmax len");
+    #[cfg(miri)]
+    let f = f32::exp;
+    #[cfg(not(miri))]
+    let f = |x: f32| crate::platform::libm::expf(x);
     if core::ptr::eq(input, output) {
-        safe::nn_softmax_in_place(core::slice::from_raw_parts_mut(output, len), exp_fn);
+        safe::nn_softmax_in_place(core::slice::from_raw_parts_mut(output, len), f);
     } else {
-        let inp = core::slice::from_raw_parts(input, len);
-        let out_uninit = core::slice::from_raw_parts_mut(output.cast::<MaybeUninit<f32>>(), len);
-        let sum_out = safe::nn_softmax_exp(inp, out_uninit, exp_fn);
-        // All `len` entries were initialized by `nn_softmax_exp`.
-        let out_init = core::slice::from_raw_parts_mut(output, len);
-        safe::nn_softmax_scale(out_init, sum_out);
+        let s = safe::nn_softmax_exp(
+            core::slice::from_raw_parts(input, len),
+            core::slice::from_raw_parts_mut(output.cast(), len),
+            f,
+        );
+        safe::nn_softmax_scale(core::slice::from_raw_parts_mut(output, len), s);
     }
 }
 
@@ -305,13 +295,16 @@ pub unsafe extern "C-unwind" fn av1_nn_softmax(input: *const f32, output: *mut f
 // `output` points to 16 writable (possibly uninitialized) `f32` values.
 // `input` and `output` may alias (e.g., in-place softmax).
 pub unsafe extern "C-unwind" fn av1_nn_fast_softmax_16_c(input: *const f32, output: *mut f32) {
-    let inp: [f32; 16] = input.cast::<[f32; 16]>().read();
-    let out = safe::nn_fast_softmax_16(&inp);
-    output.cast::<[f32; 16]>().write(out);
+    let x = input.cast::<[f32; 16]>().read();
+    output
+        .cast::<[f32; 16]>()
+        .write(safe::nn_fast_softmax_16(&x));
 }
 
 #[cfg(test)]
 mod tests {
+    use core::mem::MaybeUninit;
+
     use super::*;
 
     #[test]
@@ -389,5 +382,31 @@ mod tests {
         let sum: f32 = out.iter().sum();
         assert!((sum - 1.0).abs() < 1e-4);
         assert!(out[15] > out[0]);
+    }
+
+    #[test]
+    #[should_panic(expected = "non-negative num_hidden_layers")]
+    fn nn_layer_plan_rejects_negative_hidden_layers() {
+        let _ = safe::nn_layer_plan(-1, 4, &[4; 10], 2);
+    }
+
+    #[test]
+    #[should_panic(expected = "non-negative num_inputs")]
+    fn nn_layer_plan_rejects_negative_inputs() {
+        let _ = safe::nn_layer_plan(0, -1, &[4; 10], 2);
+    }
+
+    #[test]
+    #[should_panic(expected = "non-negative hidden width")]
+    fn nn_layer_plan_rejects_negative_hidden_width() {
+        let mut nodes = [4; 10];
+        nodes[0] = -1;
+        let _ = safe::nn_layer_plan(1, 4, &nodes, 2);
+    }
+
+    #[test]
+    #[should_panic(expected = "non-negative num_outputs")]
+    fn nn_layer_plan_rejects_negative_outputs() {
+        let _ = safe::nn_layer_plan(0, 4, &[4; 10], -1);
     }
 }

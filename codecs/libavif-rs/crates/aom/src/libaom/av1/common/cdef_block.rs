@@ -11,49 +11,14 @@
 
 // Ported from upstream/aom/av1/common/cdef_block.c.
 
-use core::mem::MaybeUninit;
+use core::ffi::c_void;
+use core::slice::{from_raw_parts, from_raw_parts_mut};
 
-use crate::aom_dsp::aom_dsp_common::clamp;
-use crate::aom_ports::bitops::get_msb;
 use crate::av1::common::av1_rtcd::{
     cdef_filter_16_0, cdef_filter_16_1, cdef_filter_16_2, cdef_filter_16_3, cdef_filter_8_0,
     cdef_filter_8_1, cdef_filter_8_2, cdef_filter_8_3, cdef_find_dir, cdef_find_dir_dual,
 };
 use crate::types::*;
-
-#[inline]
-fn sign(i: i32) -> i32 {
-    if i < 0 {
-        -1
-    } else {
-        1
-    }
-}
-
-#[inline]
-fn constrain(diff: i32, threshold: i32, damping: i32) -> i32 {
-    if threshold == 0 {
-        return 0;
-    }
-    let shift = (damping - get_msb(threshold as u32)).max(0);
-    let adiff = diff.abs();
-    sign(diff) * clamp(threshold - (adiff >> shift), 0, adiff)
-}
-
-const CDEF_DIR_OFFSETS: [[(isize, isize); 2]; 12] = [
-    [(1, 0), (2, 0)],
-    [(1, 0), (2, -1)],
-    [(-1, 1), (-2, 2)],
-    [(0, 1), (-1, 2)],
-    [(0, 1), (0, 2)],
-    [(0, 1), (1, 2)],
-    [(1, 1), (2, 2)],
-    [(1, 0), (2, 1)],
-    [(1, 0), (2, 0)],
-    [(1, 0), (2, -1)],
-    [(-1, 1), (-2, 2)],
-    [(0, 1), (-1, 2)],
-];
 
 #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 static CDEF_DIRECTIONS_PADDED: crate::platform::Aligned16<[[i32; 2]; 12]> =
@@ -83,63 +48,438 @@ pub(crate) fn cdef_dir(i: i32, j: usize) -> i32 {
 pub static cdef_pri_taps: [[i32; 2]; 2] = [[4, 2], [3, 3]];
 pub static cdef_sec_taps: [i32; 2] = [2, 1];
 
-#[inline]
-fn cdef_find_dir_rows(rows: [&[u16; 8]; 8], coeff_shift: i32) -> (i32, i32) {
-    const DIV_TABLE: [i32; 9] = [0, 840, 420, 280, 210, 168, 140, 120, 105];
-    let mut cost = [0i32; 8];
-    let mut partial = [[0i32; 15]; 8];
+#[forbid(unsafe_code)]
+mod core_impl {
+    use core::mem::MaybeUninit;
 
-    for (i, row) in rows.iter().enumerate() {
-        for (j, &px) in row.iter().enumerate() {
-            let x = (i32::from(px) >> coeff_shift) - 128;
-            partial[0][i + j] += x;
-            partial[1][i + j / 2] += x;
-            partial[2][i] += x;
-            partial[3][3 + i - j / 2] += x;
-            partial[4][7 + i - j] += x;
-            partial[5][3 - i / 2 + j] += x;
-            partial[6][j] += x;
-            partial[7][i / 2 + j] += x;
+    use crate::aom_dsp::aom_dsp_common::clamp;
+    use crate::aom_ports::bitops::get_msb;
+    use crate::types::*;
+
+    use super::{cdef_pri_taps, cdef_sec_taps};
+
+    pub(super) const CDEF_DIR_OFFSETS: [[(isize, isize); 2]; 12] = [
+        [(1, 0), (2, 0)],
+        [(1, 0), (2, -1)],
+        [(-1, 1), (-2, 2)],
+        [(0, 1), (-1, 2)],
+        [(0, 1), (0, 2)],
+        [(0, 1), (1, 2)],
+        [(1, 1), (2, 2)],
+        [(1, 0), (2, 1)],
+        [(1, 0), (2, 0)],
+        [(1, 0), (2, -1)],
+        [(-1, 1), (-2, 2)],
+        [(0, 1), (-1, 2)],
+    ];
+
+    #[inline]
+    fn sign(i: i32) -> i32 {
+        if i < 0 {
+            -1
+        } else {
+            1
         }
     }
 
-    for i in 0..8 {
-        cost[2] += partial[2][i] * partial[2][i];
-        cost[6] += partial[6][i] * partial[6][i];
-    }
-    cost[2] *= DIV_TABLE[8];
-    cost[6] *= DIV_TABLE[8];
-
-    for i in 0..7 {
-        cost[0] += (partial[0][i] * partial[0][i] + partial[0][14 - i] * partial[0][14 - i])
-            * DIV_TABLE[i + 1];
-        cost[4] += (partial[4][i] * partial[4][i] + partial[4][14 - i] * partial[4][14 - i])
-            * DIV_TABLE[i + 1];
-    }
-    cost[0] += partial[0][7] * partial[0][7] * DIV_TABLE[8];
-    cost[4] += partial[4][7] * partial[4][7] * DIV_TABLE[8];
-
-    for i in (1..8).step_by(2) {
-        for j in 0..5 {
-            cost[i] += partial[i][3 + j] * partial[i][3 + j];
+    #[inline]
+    fn constrain(diff: i32, threshold: i32, damping: i32) -> i32 {
+        if threshold == 0 {
+            return 0;
         }
-        cost[i] *= DIV_TABLE[8];
-        for j in 0..3 {
-            cost[i] += (partial[i][j] * partial[i][j] + partial[i][10 - j] * partial[i][10 - j])
-                * DIV_TABLE[2 * j + 2];
-        }
+        let shift = (damping - get_msb(threshold as u32)).max(0);
+        let adiff = diff.abs();
+        sign(diff) * clamp(threshold - (adiff >> shift), 0, adiff)
     }
 
-    let mut best_cost = 0i32;
-    let mut best_dir = 0i32;
-    for (i, &c) in cost.iter().enumerate() {
-        if c > best_cost {
-            best_cost = c;
-            best_dir = i as i32;
+    #[inline]
+    pub(super) fn cdef_find_dir_rows(rows: [&[u16; 8]; 8], coeff_shift: i32) -> (i32, i32) {
+        const DIV_TABLE: [i32; 9] = [0, 840, 420, 280, 210, 168, 140, 120, 105];
+        let mut cost = [0i32; 8];
+        let mut partial = [[0i32; 15]; 8];
+
+        for (i, row) in rows.iter().enumerate() {
+            for (j, &px) in row.iter().enumerate() {
+                let x = (i32::from(px) >> coeff_shift) - 128;
+                partial[0][i + j] += x;
+                partial[1][i + j / 2] += x;
+                partial[2][i] += x;
+                partial[3][3 + i - j / 2] += x;
+                partial[4][7 + i - j] += x;
+                partial[5][3 - i / 2 + j] += x;
+                partial[6][j] += x;
+                partial[7][i / 2 + j] += x;
+            }
+        }
+
+        for i in 0..8 {
+            cost[2] += partial[2][i] * partial[2][i];
+            cost[6] += partial[6][i] * partial[6][i];
+        }
+        cost[2] *= DIV_TABLE[8];
+        cost[6] *= DIV_TABLE[8];
+
+        for i in 0..7 {
+            cost[0] += (partial[0][i] * partial[0][i] + partial[0][14 - i] * partial[0][14 - i])
+                * DIV_TABLE[i + 1];
+            cost[4] += (partial[4][i] * partial[4][i] + partial[4][14 - i] * partial[4][14 - i])
+                * DIV_TABLE[i + 1];
+        }
+        cost[0] += partial[0][7] * partial[0][7] * DIV_TABLE[8];
+        cost[4] += partial[4][7] * partial[4][7] * DIV_TABLE[8];
+
+        for i in (1..8).step_by(2) {
+            for j in 0..5 {
+                cost[i] += partial[i][3 + j] * partial[i][3 + j];
+            }
+            cost[i] *= DIV_TABLE[8];
+            for j in 0..3 {
+                cost[i] += (partial[i][j] * partial[i][j]
+                    + partial[i][10 - j] * partial[i][10 - j])
+                    * DIV_TABLE[2 * j + 2];
+            }
+        }
+
+        let mut best_cost = 0i32;
+        let mut best_dir = 0i32;
+        for (i, &c) in cost.iter().enumerate() {
+            if c > best_cost {
+                best_cost = c;
+                best_dir = i as i32;
+            }
+        }
+        let var = (best_cost - cost[((best_dir + 4) & 7) as usize]) >> 10;
+        (best_dir, var)
+    }
+
+    pub(super) trait CdefPixel: Copy {
+        fn from_i16(v: i16) -> Self;
+    }
+
+    impl CdefPixel for u8 {
+        #[inline(always)]
+        fn from_i16(v: i16) -> Self {
+            v as u8
         }
     }
-    let var = (best_cost - cost[((best_dir + 4) & 7) as usize]) >> 10;
-    (best_dir, var)
+
+    impl CdefPixel for u16 {
+        #[inline(always)]
+        fn from_i16(v: i16) -> Self {
+            v as u16
+        }
+    }
+
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn cdef_filter_row<T: CdefPixel, const ENABLE_PRI: bool, const ENABLE_SEC: bool>(
+        dst_row: &mut [MaybeUninit<T>],
+        src_rows: [&[u16]; 5],
+        pri_strength: i32,
+        sec_strength: i32,
+        dir: i32,
+        pri_damping: i32,
+        sec_damping: i32,
+        coeff_shift: i32,
+    ) {
+        let clipping_required = ENABLE_PRI && ENABLE_SEC;
+        let pri_taps = cdef_pri_taps[((pri_strength >> coeff_shift) & 1) as usize];
+        let sec_taps = cdef_sec_taps;
+        let pri_off = CDEF_DIR_OFFSETS[(dir + 2) as usize];
+        let sec1_off = CDEF_DIR_OFFSETS[(dir + 4) as usize];
+        let sec2_off = CDEF_DIR_OFFSETS[dir as usize];
+
+        let center_row = src_rows[2];
+        let bw = dst_row.len();
+
+        let p_plus = [
+            (src_rows[(2 + pri_off[0].0) as usize], pri_off[0].1),
+            (src_rows[(2 + pri_off[1].0) as usize], pri_off[1].1),
+        ];
+        let p_minus = [
+            (src_rows[(2 - pri_off[0].0) as usize], -pri_off[0].1),
+            (src_rows[(2 - pri_off[1].0) as usize], -pri_off[1].1),
+        ];
+        let s1_plus = [
+            (src_rows[(2 + sec1_off[0].0) as usize], sec1_off[0].1),
+            (src_rows[(2 + sec1_off[1].0) as usize], sec1_off[1].1),
+        ];
+        let s1_minus = [
+            (src_rows[(2 - sec1_off[0].0) as usize], -sec1_off[0].1),
+            (src_rows[(2 - sec1_off[1].0) as usize], -sec1_off[1].1),
+        ];
+        let s2_plus = [
+            (src_rows[(2 + sec2_off[0].0) as usize], sec2_off[0].1),
+            (src_rows[(2 + sec2_off[1].0) as usize], sec2_off[1].1),
+        ];
+        let s2_minus = [
+            (src_rows[(2 - sec2_off[0].0) as usize], -sec2_off[0].1),
+            (src_rows[(2 - sec2_off[1].0) as usize], -sec2_off[1].1),
+        ];
+
+        for (j, dst_px) in dst_row.iter_mut().enumerate().take(bw) {
+            let cx = j as isize + 2;
+            let x = center_row[cx as usize] as i16;
+            let xi = i32::from(x);
+            let mut sum: i16 = 0;
+            let mut max = xi;
+            let mut min = xi;
+
+            for k in 0..2 {
+                if ENABLE_PRI {
+                    let p0 = p_plus[k].0[(cx + p_plus[k].1) as usize] as i16;
+                    let p1 = p_minus[k].0[(cx + p_minus[k].1) as usize] as i16;
+                    let p0i = i32::from(p0);
+                    let p1i = i32::from(p1);
+                    sum = (i32::from(sum)
+                        + pri_taps[k] * constrain(p0i - xi, pri_strength, pri_damping))
+                        as i16;
+                    sum = (i32::from(sum)
+                        + pri_taps[k] * constrain(p1i - xi, pri_strength, pri_damping))
+                        as i16;
+                    if clipping_required {
+                        if p0i != CDEF_VERY_LARGE {
+                            max = max.max(p0i);
+                        }
+                        if p1i != CDEF_VERY_LARGE {
+                            max = max.max(p1i);
+                        }
+                        min = min.min(p0i).min(p1i);
+                    }
+                }
+                if ENABLE_SEC {
+                    let s0 = s1_plus[k].0[(cx + s1_plus[k].1) as usize] as i16;
+                    let s1 = s1_minus[k].0[(cx + s1_minus[k].1) as usize] as i16;
+                    let s2 = s2_plus[k].0[(cx + s2_plus[k].1) as usize] as i16;
+                    let s3 = s2_minus[k].0[(cx + s2_minus[k].1) as usize] as i16;
+                    let s0i = i32::from(s0);
+                    let s1i = i32::from(s1);
+                    let s2i = i32::from(s2);
+                    let s3i = i32::from(s3);
+                    if clipping_required {
+                        if s0i != CDEF_VERY_LARGE {
+                            max = max.max(s0i);
+                        }
+                        if s1i != CDEF_VERY_LARGE {
+                            max = max.max(s1i);
+                        }
+                        if s2i != CDEF_VERY_LARGE {
+                            max = max.max(s2i);
+                        }
+                        if s3i != CDEF_VERY_LARGE {
+                            max = max.max(s3i);
+                        }
+                        min = min.min(s0i).min(s1i).min(s2i).min(s3i);
+                    }
+                    sum = (i32::from(sum)
+                        + sec_taps[k] * constrain(s0i - xi, sec_strength, sec_damping))
+                        as i16;
+                    sum = (i32::from(sum)
+                        + sec_taps[k] * constrain(s1i - xi, sec_strength, sec_damping))
+                        as i16;
+                    sum = (i32::from(sum)
+                        + sec_taps[k] * constrain(s2i - xi, sec_strength, sec_damping))
+                        as i16;
+                    sum = (i32::from(sum)
+                        + sec_taps[k] * constrain(s3i - xi, sec_strength, sec_damping))
+                        as i16;
+                }
+            }
+
+            let mut y = (xi + ((8 + i32::from(sum) - i32::from(sum < 0)) >> 4)) as i16;
+            if clipping_required {
+                y = clamp(i32::from(y), min, max) as i16;
+            }
+            dst_px.write(T::from_i16(y));
+        }
+    }
+
+    #[inline]
+    pub(super) fn cdef_copy_row<T: CdefPixel>(dst_row: &mut [MaybeUninit<T>], src_row: &[u16]) {
+        for (dst_px, &src_px) in dst_row.iter_mut().zip(src_row) {
+            dst_px.write(T::from_i16(src_px as i16));
+        }
+    }
+
+    #[inline]
+    pub(super) fn adjust_strength(strength: i32, var: i32) -> i32 {
+        let i = if var >> 6 != 0 {
+            get_msb((var >> 6) as u32).min(12)
+        } else {
+            0
+        };
+        if var != 0 {
+            (strength * (4 + i) + 8) >> 4
+        } else {
+            0
+        }
+    }
+
+    #[inline]
+    pub(super) fn convert_chroma_directions(dlist: &[cdef_list], dir: &mut [[i32; 16]], xdec: i32) {
+        const CONV422: [i32; 8] = [7, 0, 2, 4, 5, 6, 6, 6];
+        const CONV440: [i32; 8] = [1, 2, 2, 2, 3, 4, 6, 0];
+        let table = if xdec != 0 { &CONV422 } else { &CONV440 };
+        for entry in dlist {
+            let by = usize::from(entry.by);
+            let bx = usize::from(entry.bx);
+            dir[by][bx] = table[dir[by][bx] as usize];
+        }
+    }
+
+    #[inline]
+    pub(super) fn cdef_strength_index(pri_strength: i32, sec_strength: i32) -> usize {
+        usize::from(sec_strength == 0) | (usize::from(pri_strength == 0) << 1)
+    }
+
+    #[inline]
+    pub(super) fn copy_u16_to_uninit(src: &[u16], dst: &mut [MaybeUninit<u16>]) {
+        for (d, &s) in dst.iter_mut().zip(src) {
+            d.write(s);
+        }
+    }
+
+    #[inline]
+    pub(super) fn fill_rect_row(dst: &mut [MaybeUninit<u16>], x: u16) {
+        dst.fill(MaybeUninit::new(x));
+    }
+
+    #[derive(Clone, Copy)]
+    pub(super) struct FbParams {
+        pub pri: i32,
+        pub sec: i32,
+        pub damp: i32,
+        pub bw_l2: i32,
+        pub bh_l2: i32,
+        pub bw: usize,
+        pub bh: usize,
+        pub block_w: i32,
+        pub block_h: i32,
+    }
+
+    impl FbParams {
+        #[inline]
+        pub(super) fn new(
+            xdec: i32,
+            ydec: i32,
+            pli: i32,
+            level: i32,
+            sec_strength: i32,
+            damping: i32,
+            coeff_shift: i32,
+        ) -> Self {
+            let (bw_l2, bh_l2) = (3 - xdec, 3 - ydec);
+            Self {
+                pri: level << coeff_shift,
+                sec: sec_strength << coeff_shift,
+                damp: damping + coeff_shift - i32::from(pli != AOM_PLANE_Y),
+                bw_l2,
+                bh_l2,
+                bw: 1usize << bw_l2,
+                bh: 1usize << bh_l2,
+                block_w: 8 >> xdec,
+                block_h: 8 >> ydec,
+            }
+        }
+
+        #[inline]
+        pub(super) fn dir_pos(e: cdef_list) -> (usize, usize, isize) {
+            let (by, bx) = (usize::from(e.by), usize::from(e.bx));
+            (
+                by,
+                bx,
+                (8 * by as isize) * CDEF_BSTRIDE as isize + 8 * bx as isize,
+            )
+        }
+
+        #[inline]
+        pub(super) fn block_offsets(
+            &self,
+            bi: usize,
+            e: cdef_list,
+            dstride: isize,
+            packed: bool,
+        ) -> (isize, isize) {
+            let (by, bx) = (usize::from(e.by), usize::from(e.bx));
+            let in_off =
+                ((by << self.bh_l2) as isize) * CDEF_BSTRIDE as isize + (bx << self.bw_l2) as isize;
+            let dst_off = if packed {
+                (bi << (self.bw_l2 + self.bh_l2)) as isize
+            } else {
+                ((by << self.bh_l2) as isize) * dstride + (bx << self.bw_l2) as isize
+            };
+            (dst_off, in_off)
+        }
+    }
+
+    pub(super) fn run_filter_fb_phase1_and_2(
+        fp: FbParams,
+        dl: &[cdef_list],
+        ds: i32,
+        pli: i32,
+        has_dirinit: bool,
+        dirinit_is_zero: bool,
+        mut copy_row: impl FnMut(isize, isize, usize),
+        mut find_dir: impl FnMut(isize, usize, usize, Option<(isize, usize, usize)>),
+    ) -> (bool, bool) {
+        if has_dirinit && fp.pri == 0 && fp.sec == 0 {
+            for (bi, &e) in dl.iter().enumerate() {
+                let (bd, bs) = fp.block_offsets(bi, e, ds as isize, true);
+                for iy in 0..fp.bh {
+                    copy_row(
+                        bd + (iy << fp.bw_l2) as isize,
+                        bs + iy as isize * CDEF_BSTRIDE as isize,
+                        fp.bw,
+                    );
+                }
+            }
+            return (true, false);
+        }
+        let ran_dir = pli == 0 && (!has_dirinit || dirinit_is_zero);
+        if ran_dir {
+            let mut bi = 0usize;
+            while bi + 1 < dl.len() {
+                let ((y1, x1, p1), (y2, x2, p2)) =
+                    (FbParams::dir_pos(dl[bi]), FbParams::dir_pos(dl[bi + 1]));
+                find_dir(p1, y1, x1, Some((p2, y2, x2)));
+                bi += 2;
+            }
+            if bi < dl.len() {
+                let (by, bx, pos) = FbParams::dir_pos(dl[bi]);
+                find_dir(pos, by, bx, None);
+            }
+        }
+        (false, ran_dir && has_dirinit)
+    }
+
+    pub(super) fn run_filter_fb_phase3(
+        fp: FbParams,
+        dl: &[cdef_list],
+        ds: i32,
+        xdec: i32,
+        ydec: i32,
+        pli: i32,
+        packed: bool,
+        dir: &mut [[i32; 16]],
+        var: &[[i32; 16]],
+        mut filter: impl FnMut(isize, isize, i32, i32, i32, usize),
+    ) {
+        if pli == 1 && xdec != ydec && !dl.is_empty() {
+            convert_chroma_directions(dl, dir, xdec);
+        }
+        let out_s = if packed { 1 << fp.bw_l2 } else { ds };
+        for (bi, &e) in dl.iter().enumerate() {
+            let (by, bx) = (usize::from(e.by), usize::from(e.bx));
+            let t = if pli != 0 {
+                fp.pri
+            } else {
+                adjust_strength(fp.pri, var[by][bx])
+            };
+            let (doff, ioff) = fp.block_offsets(bi, e, ds as isize, packed);
+            let bdir = if fp.pri != 0 { dir[by][bx] } else { 0 };
+            filter(doff, ioff, out_s, t, bdir, cdef_strength_index(t, fp.sec));
+        }
+    }
 }
 
 // SAFETY: caller guarantees `img` is aligned for `u16` and points to 8 readable
@@ -149,12 +489,11 @@ pub unsafe extern "C-unwind" fn cdef_find_dir_c(
     img: *const u16,
     stride: i32,
     var: *mut i32,
-    coeff_shift: i32,
+    cs: i32,
 ) -> i32 {
-    let stride = stride as isize;
     let rows: [&[u16; 8]; 8] =
-        core::array::from_fn(|i| &*(img.offset(i as isize * stride) as *const [u16; 8]));
-    let (best_dir, var_out) = cdef_find_dir_rows(rows, coeff_shift);
+        core::array::from_fn(|i| &*(img.offset(i as isize * stride as isize) as *const [u16; 8]));
+    let (best_dir, var_out) = core_impl::cdef_find_dir_rows(rows, cs);
     var.write(var_out);
     best_dir
 }
@@ -168,542 +507,197 @@ pub unsafe extern "C-unwind" fn cdef_find_dir_dual_c(
     stride: i32,
     var1: *mut i32,
     var2: *mut i32,
-    coeff_shift: i32,
+    cs: i32,
     out1: *mut i32,
     out2: *mut i32,
 ) {
-    out1.write(cdef_find_dir_c(img1, stride, var1, coeff_shift));
-    out2.write(cdef_find_dir_c(img2, stride, var2, coeff_shift));
+    out1.write(cdef_find_dir_c(img1, stride, var1, cs));
+    out2.write(cdef_find_dir_c(img2, stride, var2, cs));
 }
 
-trait CdefPixel: Copy {
-    fn from_i16(v: i16) -> Self;
-}
-
-impl CdefPixel for u8 {
-    #[inline(always)]
-    fn from_i16(v: i16) -> Self {
-        v as u8
-    }
-}
-
-impl CdefPixel for u16 {
-    #[inline(always)]
-    fn from_i16(v: i16) -> Self {
-        v as u16
-    }
-}
-
-#[inline]
-#[allow(clippy::too_many_arguments)]
-fn cdef_filter_row<T: CdefPixel, const ENABLE_PRI: bool, const ENABLE_SEC: bool>(
-    dst_row: &mut [MaybeUninit<T>],
-    src_rows: [&[u16]; 5],
-    pri_strength: i32,
-    sec_strength: i32,
-    dir: i32,
-    pri_damping: i32,
-    sec_damping: i32,
-    coeff_shift: i32,
-) {
-    let clipping_required = ENABLE_PRI && ENABLE_SEC;
-    let pri_taps = cdef_pri_taps[((pri_strength >> coeff_shift) & 1) as usize];
-    let sec_taps = cdef_sec_taps;
-    let pri_off = CDEF_DIR_OFFSETS[(dir + 2) as usize];
-    let sec1_off = CDEF_DIR_OFFSETS[(dir + 4) as usize];
-    let sec2_off = CDEF_DIR_OFFSETS[dir as usize];
-
-    let center_row = src_rows[2];
-    let bw = dst_row.len();
-
-    let p_plus = [
-        (src_rows[(2 + pri_off[0].0) as usize], pri_off[0].1),
-        (src_rows[(2 + pri_off[1].0) as usize], pri_off[1].1),
-    ];
-    let p_minus = [
-        (src_rows[(2 - pri_off[0].0) as usize], -pri_off[0].1),
-        (src_rows[(2 - pri_off[1].0) as usize], -pri_off[1].1),
-    ];
-    let s1_plus = [
-        (src_rows[(2 + sec1_off[0].0) as usize], sec1_off[0].1),
-        (src_rows[(2 + sec1_off[1].0) as usize], sec1_off[1].1),
-    ];
-    let s1_minus = [
-        (src_rows[(2 - sec1_off[0].0) as usize], -sec1_off[0].1),
-        (src_rows[(2 - sec1_off[1].0) as usize], -sec1_off[1].1),
-    ];
-    let s2_plus = [
-        (src_rows[(2 + sec2_off[0].0) as usize], sec2_off[0].1),
-        (src_rows[(2 + sec2_off[1].0) as usize], sec2_off[1].1),
-    ];
-    let s2_minus = [
-        (src_rows[(2 - sec2_off[0].0) as usize], -sec2_off[0].1),
-        (src_rows[(2 - sec2_off[1].0) as usize], -sec2_off[1].1),
-    ];
-
-    for (j, dst_px) in dst_row.iter_mut().enumerate().take(bw) {
-        let cx = j as isize + 2;
-        let x = center_row[cx as usize] as i16;
-        let xi = i32::from(x);
-        let mut sum: i16 = 0;
-        let mut max = xi;
-        let mut min = xi;
-
-        for k in 0..2 {
-            if ENABLE_PRI {
-                let p0 = p_plus[k].0[(cx + p_plus[k].1) as usize] as i16;
-                let p1 = p_minus[k].0[(cx + p_minus[k].1) as usize] as i16;
-                let p0i = i32::from(p0);
-                let p1i = i32::from(p1);
-                sum = (i32::from(sum)
-                    + pri_taps[k] * constrain(p0i - xi, pri_strength, pri_damping))
-                    as i16;
-                sum = (i32::from(sum)
-                    + pri_taps[k] * constrain(p1i - xi, pri_strength, pri_damping))
-                    as i16;
-                if clipping_required {
-                    if p0i != CDEF_VERY_LARGE {
-                        max = max.max(p0i);
-                    }
-                    if p1i != CDEF_VERY_LARGE {
-                        max = max.max(p1i);
-                    }
-                    min = min.min(p0i).min(p1i);
-                }
-            }
-            if ENABLE_SEC {
-                let s0 = s1_plus[k].0[(cx + s1_plus[k].1) as usize] as i16;
-                let s1 = s1_minus[k].0[(cx + s1_minus[k].1) as usize] as i16;
-                let s2 = s2_plus[k].0[(cx + s2_plus[k].1) as usize] as i16;
-                let s3 = s2_minus[k].0[(cx + s2_minus[k].1) as usize] as i16;
-                let s0i = i32::from(s0);
-                let s1i = i32::from(s1);
-                let s2i = i32::from(s2);
-                let s3i = i32::from(s3);
-                if clipping_required {
-                    if s0i != CDEF_VERY_LARGE {
-                        max = max.max(s0i);
-                    }
-                    if s1i != CDEF_VERY_LARGE {
-                        max = max.max(s1i);
-                    }
-                    if s2i != CDEF_VERY_LARGE {
-                        max = max.max(s2i);
-                    }
-                    if s3i != CDEF_VERY_LARGE {
-                        max = max.max(s3i);
-                    }
-                    min = min.min(s0i).min(s1i).min(s2i).min(s3i);
-                }
-                sum = (i32::from(sum)
-                    + sec_taps[k] * constrain(s0i - xi, sec_strength, sec_damping))
-                    as i16;
-                sum = (i32::from(sum)
-                    + sec_taps[k] * constrain(s1i - xi, sec_strength, sec_damping))
-                    as i16;
-                sum = (i32::from(sum)
-                    + sec_taps[k] * constrain(s2i - xi, sec_strength, sec_damping))
-                    as i16;
-                sum = (i32::from(sum)
-                    + sec_taps[k] * constrain(s3i - xi, sec_strength, sec_damping))
-                    as i16;
-            }
-        }
-
-        let mut y = (xi + ((8 + i32::from(sum) - i32::from(sum < 0)) >> 4)) as i16;
-        if clipping_required {
-            y = clamp(i32::from(y), min, max) as i16;
-        }
-        dst_px.write(T::from_i16(y));
-    }
-}
-
-#[inline]
-fn cdef_copy_row<T: CdefPixel>(dst_row: &mut [MaybeUninit<T>], src_row: &[u16]) {
-    for (dst_px, &src_px) in dst_row.iter_mut().zip(src_row) {
-        dst_px.write(T::from_i16(src_px as i16));
-    }
-}
-
-// SAFETY: caller guarantees `dst` is aligned for `T` and points to
-// `block_height` writable (possibly uninitialized) rows of `block_width` `T`
-// elements at element stride `dstride` (not aliasing `in_0`), `in_0` is aligned
-// for `u16` and points to `block_height` readable initialized rows of
-// `block_width` `u16` elements at stride `CDEF_BSTRIDE` (plus a 2-pixel
-// readable border on all four sides whenever `ENABLE_PRI || ENABLE_SEC`), and
-// `dir` is in `0..8` whenever `ENABLE_PRI || ENABLE_SEC`.
-#[allow(clippy::too_many_arguments)]
-unsafe fn cdef_filter_block_raw<T: CdefPixel, const ENABLE_PRI: bool, const ENABLE_SEC: bool>(
+// SAFETY: caller guarantees `dst` is aligned for `T` and points to `p[7]`
+// writable rows of `p[6]` `T` elements at `dstride` (not aliasing `in_0`),
+// `in_0` covers `p[7] x p[6]` `u16` at `CDEF_BSTRIDE` (plus 2-pixel border on
+// all sides when `PRI || SEC`), and `p[2]` (`dir`) is in `0..8` when `PRI || SEC`.
+#[inline(always)]
+unsafe fn cdef_filter_block_raw<T: core_impl::CdefPixel, const PRI: bool, const SEC: bool>(
     dst: *mut T,
-    dstride: i32,
+    ds: i32,
     in_0: *const u16,
-    pri_strength: i32,
-    sec_strength: i32,
-    dir: i32,
-    pri_damping: i32,
-    sec_damping: i32,
-    coeff_shift: i32,
-    block_width: i32,
-    block_height: i32,
+    p: [i32; 8],
 ) {
-    if block_width <= 0 || block_height <= 0 {
-        return;
-    }
-    let bw = block_width as usize;
-    let bh = block_height as usize;
-    let dstride = dstride as isize;
-    let s = CDEF_BSTRIDE as isize;
-
-    if !ENABLE_PRI && !ENABLE_SEC {
-        for i in 0..bh {
-            let src_row = core::slice::from_raw_parts(in_0.offset(i as isize * s), bw);
-            let dst_row = core::slice::from_raw_parts_mut(
-                dst.offset(i as isize * dstride).cast::<MaybeUninit<T>>(),
-                bw,
-            );
-            cdef_copy_row(dst_row, src_row);
+    let (bw, bh, ds, s) = (
+        p[6].max(0) as usize,
+        p[7].max(0) as usize,
+        ds as isize,
+        CDEF_BSTRIDE as isize,
+    );
+    for i in 0..bh as isize {
+        let dr = from_raw_parts_mut(dst.offset(i * ds).cast(), bw);
+        if !PRI && !SEC {
+            core_impl::cdef_copy_row::<T>(dr, from_raw_parts(in_0.offset(i * s), bw));
+        } else {
+            let sr = core::array::from_fn(|r| {
+                from_raw_parts(in_0.offset((i + r as isize - 2) * s - 2), bw + 4)
+            });
+            core_impl::cdef_filter_row::<T, PRI, SEC>(dr, sr, p[0], p[1], p[2], p[3], p[4], p[5]);
         }
-        return;
-    }
-
-    let padded_w = bw + 4;
-    for i in 0..bh {
-        let row_i = i as isize;
-        let src_rows: [&[u16]; 5] = core::array::from_fn(|r| {
-            let dy = r as isize - 2;
-            core::slice::from_raw_parts(in_0.offset((row_i + dy) * s - 2), padded_w)
-        });
-        let dst_row = core::slice::from_raw_parts_mut(
-            dst.offset(row_i * dstride).cast::<MaybeUninit<T>>(),
-            bw,
-        );
-        cdef_filter_row::<T, ENABLE_PRI, ENABLE_SEC>(
-            dst_row,
-            src_rows,
-            pri_strength,
-            sec_strength,
-            dir,
-            pri_damping,
-            sec_damping,
-            coeff_shift,
-        );
     }
 }
 
-// SAFETY: caller guarantees `dst8` has `block_height` writable (possibly
-// uninitialized) rows of `block_width` `u8` at `dstride`, `in_0` has a 2-pixel
-// padded `u16` neighborhood around `block_width x block_height` at stride
-// `CDEF_BSTRIDE` not aliasing `dst8`, and `dir` is in `0..8`.
+// SAFETY: caller guarantees `d` has `bh` writable rows of `bw` `u8` at `ds`,
+// `s` has a 2-pixel padded `u16` neighborhood at `CDEF_BSTRIDE` not aliasing `d`, and `dir` in `0..8`.
 pub unsafe extern "C-unwind" fn cdef_filter_8_0_c(
-    dst8: *mut core::ffi::c_void,
-    dstride: i32,
-    in_0: *const u16,
-    pri_strength: i32,
-    sec_strength: i32,
+    d: *mut core::ffi::c_void,
+    ds: i32,
+    s: *const u16,
+    ps: i32,
+    ss: i32,
     dir: i32,
-    pri_damping: i32,
-    sec_damping: i32,
-    coeff_shift: i32,
-    block_width: i32,
-    block_height: i32,
+    pd: i32,
+    sd: i32,
+    cs: i32,
+    bw: i32,
+    bh: i32,
 ) {
-    cdef_filter_block_raw::<u8, true, true>(
-        dst8 as *mut u8,
-        dstride,
-        in_0,
-        pri_strength,
-        sec_strength,
-        dir,
-        pri_damping,
-        sec_damping,
-        coeff_shift,
-        block_width,
-        block_height,
-    );
+    cdef_filter_block_raw::<u8, true, true>(d.cast(), ds, s, [ps, ss, dir, pd, sd, cs, bw, bh]);
 }
 
-// SAFETY: caller guarantees `dst8` has `block_height` writable (possibly
-// uninitialized) rows of `block_width` `u8` at `dstride`, `in_0` has a 2-pixel
-// padded `u16` neighborhood around `block_width x block_height` at stride
-// `CDEF_BSTRIDE` not aliasing `dst8`, and `dir` is in `0..8`.
+// SAFETY: caller guarantees `d` has `bh` writable rows of `bw` `u8` at `ds`,
+// `s` has a 2-pixel padded `u16` neighborhood at `CDEF_BSTRIDE` not aliasing `d`, and `dir` in `0..8`.
 pub unsafe extern "C-unwind" fn cdef_filter_8_1_c(
-    dst8: *mut core::ffi::c_void,
-    dstride: i32,
-    in_0: *const u16,
-    pri_strength: i32,
-    sec_strength: i32,
+    d: *mut core::ffi::c_void,
+    ds: i32,
+    s: *const u16,
+    ps: i32,
+    ss: i32,
     dir: i32,
-    pri_damping: i32,
-    sec_damping: i32,
-    coeff_shift: i32,
-    block_width: i32,
-    block_height: i32,
+    pd: i32,
+    sd: i32,
+    cs: i32,
+    bw: i32,
+    bh: i32,
 ) {
-    cdef_filter_block_raw::<u8, true, false>(
-        dst8 as *mut u8,
-        dstride,
-        in_0,
-        pri_strength,
-        sec_strength,
-        dir,
-        pri_damping,
-        sec_damping,
-        coeff_shift,
-        block_width,
-        block_height,
-    );
+    cdef_filter_block_raw::<u8, true, false>(d.cast(), ds, s, [ps, ss, dir, pd, sd, cs, bw, bh]);
 }
 
-// SAFETY: caller guarantees `dst8` has `block_height` writable (possibly
-// uninitialized) rows of `block_width` `u8` at `dstride`, `in_0` has a 2-pixel
-// padded `u16` neighborhood around `block_width x block_height` at stride
-// `CDEF_BSTRIDE` not aliasing `dst8`, and `dir` is in `0..8`.
+// SAFETY: caller guarantees `d` has `bh` writable rows of `bw` `u8` at `ds`,
+// `s` has a 2-pixel padded `u16` neighborhood at `CDEF_BSTRIDE` not aliasing `d`, and `dir` in `0..8`.
 pub unsafe extern "C-unwind" fn cdef_filter_8_2_c(
-    dst8: *mut core::ffi::c_void,
-    dstride: i32,
-    in_0: *const u16,
-    pri_strength: i32,
-    sec_strength: i32,
+    d: *mut core::ffi::c_void,
+    ds: i32,
+    s: *const u16,
+    ps: i32,
+    ss: i32,
     dir: i32,
-    pri_damping: i32,
-    sec_damping: i32,
-    coeff_shift: i32,
-    block_width: i32,
-    block_height: i32,
+    pd: i32,
+    sd: i32,
+    cs: i32,
+    bw: i32,
+    bh: i32,
 ) {
-    cdef_filter_block_raw::<u8, false, true>(
-        dst8 as *mut u8,
-        dstride,
-        in_0,
-        pri_strength,
-        sec_strength,
-        dir,
-        pri_damping,
-        sec_damping,
-        coeff_shift,
-        block_width,
-        block_height,
-    );
+    cdef_filter_block_raw::<u8, false, true>(d.cast(), ds, s, [ps, ss, dir, pd, sd, cs, bw, bh]);
 }
 
-// SAFETY: caller guarantees `dst8` has `block_height` writable (possibly
-// uninitialized) rows of `block_width` `u8` at `dstride`, and `in_0` has
-// `block_height` readable `u16` rows of `block_width` at stride `CDEF_BSTRIDE`
-// not aliasing `dst8`.
+// SAFETY: caller guarantees `d` has `bh` writable rows of `bw` `u8` at `ds`,
+// and `s` has `bh` readable `u16` rows of `bw` at `CDEF_BSTRIDE` not aliasing `d`.
 pub unsafe extern "C-unwind" fn cdef_filter_8_3_c(
-    dst8: *mut core::ffi::c_void,
-    dstride: i32,
-    in_0: *const u16,
-    pri_strength: i32,
-    sec_strength: i32,
+    d: *mut core::ffi::c_void,
+    ds: i32,
+    s: *const u16,
+    ps: i32,
+    ss: i32,
     dir: i32,
-    pri_damping: i32,
-    sec_damping: i32,
-    coeff_shift: i32,
-    block_width: i32,
-    block_height: i32,
+    pd: i32,
+    sd: i32,
+    cs: i32,
+    bw: i32,
+    bh: i32,
 ) {
-    cdef_filter_block_raw::<u8, false, false>(
-        dst8 as *mut u8,
-        dstride,
-        in_0,
-        pri_strength,
-        sec_strength,
-        dir,
-        pri_damping,
-        sec_damping,
-        coeff_shift,
-        block_width,
-        block_height,
-    );
+    cdef_filter_block_raw::<u8, false, false>(d.cast(), ds, s, [ps, ss, dir, pd, sd, cs, bw, bh]);
 }
 
-// SAFETY: caller guarantees `dst16` is aligned for `u16` and has `block_height`
-// writable (possibly uninitialized) rows of `block_width` `u16` at `dstride`,
-// `in_0` has a 2-pixel padded `u16` neighborhood around `block_width x
-// block_height` at stride `CDEF_BSTRIDE` not aliasing `dst16`, and `dir` is in
-// `0..8`.
+// SAFETY: caller guarantees `d` is aligned for `u16` with `bh x bw` writable at `ds`,
+// `s` has a 2-pixel padded `u16` neighborhood at `CDEF_BSTRIDE` not aliasing `d`, and `dir` in `0..8`.
 pub unsafe extern "C-unwind" fn cdef_filter_16_0_c(
-    dst16: *mut core::ffi::c_void,
-    dstride: i32,
-    in_0: *const u16,
-    pri_strength: i32,
-    sec_strength: i32,
+    d: *mut core::ffi::c_void,
+    ds: i32,
+    s: *const u16,
+    ps: i32,
+    ss: i32,
     dir: i32,
-    pri_damping: i32,
-    sec_damping: i32,
-    coeff_shift: i32,
-    block_width: i32,
-    block_height: i32,
+    pd: i32,
+    sd: i32,
+    cs: i32,
+    bw: i32,
+    bh: i32,
 ) {
-    cdef_filter_block_raw::<u16, true, true>(
-        dst16 as *mut u16,
-        dstride,
-        in_0,
-        pri_strength,
-        sec_strength,
-        dir,
-        pri_damping,
-        sec_damping,
-        coeff_shift,
-        block_width,
-        block_height,
-    );
+    cdef_filter_block_raw::<u16, true, true>(d.cast(), ds, s, [ps, ss, dir, pd, sd, cs, bw, bh]);
 }
 
-// SAFETY: caller guarantees `dst16` is aligned for `u16` and has `block_height`
-// writable (possibly uninitialized) rows of `block_width` `u16` at `dstride`,
-// `in_0` has a 2-pixel padded `u16` neighborhood around `block_width x
-// block_height` at stride `CDEF_BSTRIDE` not aliasing `dst16`, and `dir` is in
-// `0..8`.
+// SAFETY: caller guarantees `d` is aligned for `u16` with `bh x bw` writable at `ds`,
+// `s` has a 2-pixel padded `u16` neighborhood at `CDEF_BSTRIDE` not aliasing `d`, and `dir` in `0..8`.
 pub unsafe extern "C-unwind" fn cdef_filter_16_1_c(
-    dst16: *mut core::ffi::c_void,
-    dstride: i32,
-    in_0: *const u16,
-    pri_strength: i32,
-    sec_strength: i32,
+    d: *mut core::ffi::c_void,
+    ds: i32,
+    s: *const u16,
+    ps: i32,
+    ss: i32,
     dir: i32,
-    pri_damping: i32,
-    sec_damping: i32,
-    coeff_shift: i32,
-    block_width: i32,
-    block_height: i32,
+    pd: i32,
+    sd: i32,
+    cs: i32,
+    bw: i32,
+    bh: i32,
 ) {
-    cdef_filter_block_raw::<u16, true, false>(
-        dst16 as *mut u16,
-        dstride,
-        in_0,
-        pri_strength,
-        sec_strength,
-        dir,
-        pri_damping,
-        sec_damping,
-        coeff_shift,
-        block_width,
-        block_height,
-    );
+    cdef_filter_block_raw::<u16, true, false>(d.cast(), ds, s, [ps, ss, dir, pd, sd, cs, bw, bh]);
 }
 
-// SAFETY: caller guarantees `dst16` is aligned for `u16` and has `block_height`
-// writable (possibly uninitialized) rows of `block_width` `u16` at `dstride`,
-// `in_0` has a 2-pixel padded `u16` neighborhood around `block_width x
-// block_height` at stride `CDEF_BSTRIDE` not aliasing `dst16`, and `dir` is in
-// `0..8`.
+// SAFETY: caller guarantees `d` is aligned for `u16` with `bh x bw` writable at `ds`,
+// `s` has a 2-pixel padded `u16` neighborhood at `CDEF_BSTRIDE` not aliasing `d`, and `dir` in `0..8`.
 pub unsafe extern "C-unwind" fn cdef_filter_16_2_c(
-    dst16: *mut core::ffi::c_void,
-    dstride: i32,
-    in_0: *const u16,
-    pri_strength: i32,
-    sec_strength: i32,
+    d: *mut core::ffi::c_void,
+    ds: i32,
+    s: *const u16,
+    ps: i32,
+    ss: i32,
     dir: i32,
-    pri_damping: i32,
-    sec_damping: i32,
-    coeff_shift: i32,
-    block_width: i32,
-    block_height: i32,
+    pd: i32,
+    sd: i32,
+    cs: i32,
+    bw: i32,
+    bh: i32,
 ) {
-    cdef_filter_block_raw::<u16, false, true>(
-        dst16 as *mut u16,
-        dstride,
-        in_0,
-        pri_strength,
-        sec_strength,
-        dir,
-        pri_damping,
-        sec_damping,
-        coeff_shift,
-        block_width,
-        block_height,
-    );
+    cdef_filter_block_raw::<u16, false, true>(d.cast(), ds, s, [ps, ss, dir, pd, sd, cs, bw, bh]);
 }
 
-// SAFETY: caller guarantees `dst16` is aligned for `u16` and has `block_height`
-// writable (possibly uninitialized) rows of `block_width` `u16` at `dstride`,
-// and `in_0` has `block_height` readable `u16` rows of `block_width` at stride
-// `CDEF_BSTRIDE` not aliasing `dst16`.
+// SAFETY: caller guarantees `d` is aligned for `u16` with `bh x bw` writable at `ds`,
+// and `s` has `bh` readable `u16` rows of `bw` at `CDEF_BSTRIDE` not aliasing `d`.
 pub unsafe extern "C-unwind" fn cdef_filter_16_3_c(
-    dst16: *mut core::ffi::c_void,
-    dstride: i32,
-    in_0: *const u16,
-    pri_strength: i32,
-    sec_strength: i32,
+    d: *mut core::ffi::c_void,
+    ds: i32,
+    s: *const u16,
+    ps: i32,
+    ss: i32,
     dir: i32,
-    pri_damping: i32,
-    sec_damping: i32,
-    coeff_shift: i32,
-    block_width: i32,
-    block_height: i32,
+    pd: i32,
+    sd: i32,
+    cs: i32,
+    bw: i32,
+    bh: i32,
 ) {
-    cdef_filter_block_raw::<u16, false, false>(
-        dst16 as *mut u16,
-        dstride,
-        in_0,
-        pri_strength,
-        sec_strength,
-        dir,
-        pri_damping,
-        sec_damping,
-        coeff_shift,
-        block_width,
-        block_height,
-    );
+    cdef_filter_block_raw::<u16, false, false>(d.cast(), ds, s, [ps, ss, dir, pd, sd, cs, bw, bh]);
 }
 
-#[inline]
-fn adjust_strength(strength: i32, var: i32) -> i32 {
-    let i = if var >> 6 != 0 {
-        get_msb((var >> 6) as u32).min(12)
-    } else {
-        0
-    };
-    if var != 0 {
-        (strength * (4 + i) + 8) >> 4
-    } else {
-        0
-    }
-}
-
-#[inline]
-fn convert_chroma_directions(dlist: &[cdef_list], dir: &mut [[i32; 16]], xdec: i32) {
-    const CONV422: [i32; 8] = [7, 0, 2, 4, 5, 6, 6, 6];
-    const CONV440: [i32; 8] = [1, 2, 2, 2, 3, 4, 6, 0];
-    let table = if xdec != 0 { &CONV422 } else { &CONV440 };
-    for entry in dlist {
-        let by = usize::from(entry.by);
-        let bx = usize::from(entry.bx);
-        dir[by][bx] = table[dir[by][bx] as usize];
-    }
-}
-
-#[inline]
-fn cdef_strength_index(pri_strength: i32, sec_strength: i32) -> usize {
-    usize::from(sec_strength == 0) | (usize::from(pri_strength == 0) << 1)
-}
-
-#[inline]
-fn copy_u16_to_uninit(src: &[u16], dst: &mut [MaybeUninit<u16>]) {
-    for (d, &s) in dst.iter_mut().zip(src) {
-        d.write(s);
-    }
-}
-
-#[inline]
-fn fill_rect_row(dst: &mut [MaybeUninit<u16>], x: u16) {
-    dst.fill(MaybeUninit::new(x));
-}
-
-// SAFETY: caller guarantees `dlist` points to `cdef_count` valid `cdef_list`
-// entries with `by, bx < 16`, `dir` and `var` point to `[[i32; 16]; 16]`
-// grids, `dirinit` is either null or valid for read/write, `in_0` is 16-byte
-// aligned (for SIMD dispatch) and points to the padded CDEF input buffer with
-// stride `CDEF_BSTRIDE`, exactly one of `dst8` or `dst16` is non-null and
-// covers all listed blocks at stride `dstride` (or packed contiguous blocks
-// when `dirinit` is non-null and `dst16` is used), and the CDEF RTCD pointers
-// have been initialized.
+// SAFETY: caller guarantees `dlist` points to `cnt` valid `cdef_list` entries
+// with `by, bx < 16`, `dir` and `var` point to `[[i32; 16]; 16]` grids,
+// `dirinit` is null or valid for read/write, `in_0` is 16-byte aligned for SIMD
+// and covers the padded CDEF input at `CDEF_BSTRIDE`, exactly one of `dst8` or
+// `dst16` is non-null and covers all listed blocks, and CDEF RTCD is initialized.
 pub unsafe extern "C-unwind" fn av1_cdef_filter_fb(
     dst8: *mut u8,
     dst16: *mut u16,
-    dstride: i32,
+    ds: i32,
     in_0: *const u16,
     xdec: i32,
     ydec: i32,
@@ -712,202 +706,128 @@ pub unsafe extern "C-unwind" fn av1_cdef_filter_fb(
     var: *mut [i32; 16],
     pli: i32,
     dlist: *mut cdef_list,
-    cdef_count: i32,
+    cnt: i32,
     level: i32,
-    mut sec_strength: i32,
-    mut damping: i32,
-    coeff_shift: i32,
+    sec: i32,
+    damp: i32,
+    cs: i32,
 ) {
-    let pri_strength = level << coeff_shift;
-    sec_strength <<= coeff_shift;
-    damping += coeff_shift - i32::from(pli != AOM_PLANE_Y);
-    let bw_log2 = 3 - xdec;
-    let bh_log2 = 3 - ydec;
-    let bw = 1usize << bw_log2;
-    let bh = 1usize << bh_log2;
-    let dlist_slice = if cdef_count > 0 {
-        core::slice::from_raw_parts(dlist, cdef_count as usize)
+    let fp = core_impl::FbParams::new(xdec, ydec, pli, level, sec, damp, cs);
+    let dl = if cnt > 0 {
+        from_raw_parts(dlist, cnt as usize)
     } else {
         &[]
     };
-
-    if !dirinit.is_null() && pri_strength == 0 && sec_strength == 0 {
-        for (bi, entry) in dlist_slice.iter().enumerate() {
-            let by = i32::from(entry.by);
-            let bx = i32::from(entry.bx);
-            for iy in 0..bh {
-                let dst_off = ((bi << (bw_log2 + bh_log2)) + (iy << bw_log2)) as isize;
-                let src_off = ((by << bh_log2) + iy as i32) as isize * CDEF_BSTRIDE as isize
-                    + (bx << bw_log2) as isize;
-                let src_row = core::slice::from_raw_parts(in_0.offset(src_off), bw);
-                let dst_row = core::slice::from_raw_parts_mut(
-                    dst16.offset(dst_off).cast::<MaybeUninit<u16>>(),
-                    bw,
-                );
-                copy_u16_to_uninit(src_row, dst_row);
-            }
-        }
-        return;
-    }
-
-    if pli == 0 && (dirinit.is_null() || *dirinit == 0) {
-        let mut bi = 0usize;
-        while bi + 1 < dlist_slice.len() {
-            let by1 = usize::from(dlist_slice[bi].by);
-            let bx1 = usize::from(dlist_slice[bi].bx);
-            let by2 = usize::from(dlist_slice[bi + 1].by);
-            let bx2 = usize::from(dlist_slice[bi + 1].bx);
-            let pos1 = (8 * by1 as isize) * CDEF_BSTRIDE as isize + 8 * bx1 as isize;
-            let pos2 = (8 * by2 as isize) * CDEF_BSTRIDE as isize + 8 * bx2 as isize;
-            cdef_find_dir_dual.expect("non-null function pointer")(
-                in_0.offset(pos1),
-                in_0.offset(pos2),
-                CDEF_BSTRIDE,
-                var.add(by1).cast::<i32>().add(bx1),
-                var.add(by2).cast::<i32>().add(bx2),
-                coeff_shift,
-                dir.add(by1).cast::<i32>().add(bx1),
-                dir.add(by2).cast::<i32>().add(bx2),
-            );
-            bi += 2;
-        }
-        if bi < dlist_slice.len() {
-            let by = usize::from(dlist_slice[bi].by);
-            let bx = usize::from(dlist_slice[bi].bx);
-            let pos = (8 * by as isize) * CDEF_BSTRIDE as isize + 8 * bx as isize;
-            let d = cdef_find_dir.expect("non-null function pointer")(
-                in_0.offset(pos),
-                CDEF_BSTRIDE,
-                var.add(by).cast::<i32>().add(bx),
-                coeff_shift,
-            );
-            dir.add(by).cast::<i32>().add(bx).write(d);
-        }
-        if !dirinit.is_null() {
-            *dirinit = 1;
-        }
-    }
-
-    if pli == 1 && xdec != ydec && !dlist_slice.is_empty() {
-        let dir_rows = core::slice::from_raw_parts_mut(dir, 16);
-        convert_chroma_directions(dlist_slice, dir_rows, xdec);
-    }
-
-    let block_width = 8 >> xdec;
-    let block_height = 8 >> ydec;
-    let dstride_isize = dstride as isize;
-    if !dst8.is_null() {
-        let cdef_filter_fn: [cdef_filter_block_func; 4] = [
+    let (is8, has_di) = (!dst8.is_null(), !dirinit.is_null());
+    let fns = if is8 {
+        [
             *cdef_filter_8_0,
             *cdef_filter_8_1,
             *cdef_filter_8_2,
             *cdef_filter_8_3,
-        ];
-        for entry in dlist_slice {
-            let by = usize::from(entry.by);
-            let bx = usize::from(entry.bx);
-            let t = if pli != 0 {
-                pri_strength
-            } else {
-                adjust_strength(pri_strength, var.add(by).cast::<i32>().add(bx).read())
-            };
-            let strength_index = cdef_strength_index(t, sec_strength);
-            let dst_off = ((by << bh_log2) as isize) * dstride_isize + (bx << bw_log2) as isize;
-            let in_off =
-                ((by << bh_log2) as isize) * CDEF_BSTRIDE as isize + (bx << bw_log2) as isize;
-            let block_dir = if pri_strength != 0 {
-                dir.add(by).cast::<i32>().add(bx).read()
-            } else {
-                0
-            };
-            cdef_filter_fn[strength_index].expect("non-null function pointer")(
-                dst8.offset(dst_off) as *mut core::ffi::c_void,
-                dstride,
-                in_0.offset(in_off),
-                t,
-                sec_strength,
-                block_dir,
-                damping,
-                damping,
-                coeff_shift,
-                block_width,
-                block_height,
-            );
-        }
+        ]
     } else {
-        let cdef_filter_fn: [cdef_filter_block_func; 4] = [
+        [
             *cdef_filter_16_0,
             *cdef_filter_16_1,
             *cdef_filter_16_2,
             *cdef_filter_16_3,
-        ];
-        let packed = !dirinit.is_null();
-        let out_stride = if packed { 1 << bw_log2 } else { dstride };
-        for (bi, entry) in dlist_slice.iter().enumerate() {
-            let by = usize::from(entry.by);
-            let bx = usize::from(entry.bx);
-            let t = if pli != 0 {
-                pri_strength
-            } else {
-                adjust_strength(pri_strength, var.add(by).cast::<i32>().add(bx).read())
-            };
-            let strength_index = cdef_strength_index(t, sec_strength);
-            let dst_off = if packed {
-                (bi << (bw_log2 + bh_log2)) as isize
-            } else {
-                ((by << bh_log2) as isize) * dstride_isize + (bx << bw_log2) as isize
-            };
-            let in_off =
-                ((by << bh_log2) as isize) * CDEF_BSTRIDE as isize + (bx << bw_log2) as isize;
-            let block_dir = if pri_strength != 0 {
-                dir.add(by).cast::<i32>().add(bx).read()
-            } else {
-                0
-            };
-            cdef_filter_fn[strength_index].expect("non-null function pointer")(
-                dst16.offset(dst_off) as *mut core::ffi::c_void,
-                out_stride,
-                in_0.offset(in_off),
-                t,
-                sec_strength,
-                block_dir,
-                damping,
-                damping,
-                coeff_shift,
-                block_width,
-                block_height,
-            );
-        }
+        ]
+    };
+    let di0 = !has_di || *dirinit == 0;
+    let at = |m: *mut [i32; 16], y, x| m.add(y).cast::<i32>().add(x);
+    let (done, mark) = core_impl::run_filter_fb_phase1_and_2(
+        fp,
+        dl,
+        ds,
+        pli,
+        has_di,
+        di0,
+        |d, s, n| {
+            core_impl::copy_u16_to_uninit(
+                from_raw_parts(in_0.offset(s), n),
+                from_raw_parts_mut(dst16.offset(d).cast(), n),
+            )
+        },
+        |p1, y1, x1, p2| match p2 {
+            Some((p2, y2, x2)) => cdef_find_dir_dual.expect("non-null")(
+                in_0.offset(p1),
+                in_0.offset(p2),
+                CDEF_BSTRIDE,
+                at(var, y1, x1),
+                at(var, y2, x2),
+                cs,
+                at(dir, y1, x1),
+                at(dir, y2, x2),
+            ),
+            None => at(dir, y1, x1).write(cdef_find_dir.expect("non-null")(
+                in_0.offset(p1),
+                CDEF_BSTRIDE,
+                at(var, y1, x1),
+                cs,
+            )),
+        },
+    );
+    if done {
+        return;
     }
+    if mark {
+        *dirinit = 1;
+    }
+    let (ds_sl, vs_sl) = (from_raw_parts_mut(dir, 16), from_raw_parts(var, 16));
+    core_impl::run_filter_fb_phase3(
+        fp,
+        dl,
+        ds,
+        xdec,
+        ydec,
+        pli,
+        !is8 && has_di,
+        ds_sl,
+        vs_sl,
+        |doff, ioff, os, t, bd, fi| {
+            let dp = if is8 {
+                dst8.offset(doff).cast::<c_void>()
+            } else {
+                dst16.offset(doff).cast::<c_void>()
+            };
+            fns[fi].expect("non-null")(
+                dp,
+                os,
+                in_0.offset(ioff),
+                t,
+                fp.sec,
+                bd,
+                fp.damp,
+                fp.damp,
+                cs,
+                fp.block_w,
+                fp.block_h,
+            );
+        },
+    );
 }
 
 // SAFETY: caller guarantees `dst` is aligned for `u16` and, when `v > 0 && h >
 // 0`, points to `v` writable (possibly uninitialized) rows of `h` `u16`
 // elements at element stride `dstride`.
 #[inline]
-pub(crate) unsafe extern "C-unwind" fn fill_rect(
-    dst: *mut u16,
-    dstride: i32,
-    v: i32,
-    h: i32,
-    x: u16,
-) {
+pub(crate) unsafe extern "C-unwind" fn fill_rect(dst: *mut u16, ds: i32, v: i32, h: i32, x: u16) {
     if v <= 0 || h <= 0 {
         return;
     }
-    let dstride = dstride as isize;
-    let h = h as usize;
     for i in 0..v as usize {
-        let row = core::slice::from_raw_parts_mut(
-            dst.offset(i as isize * dstride).cast::<MaybeUninit<u16>>(),
-            h,
+        core_impl::fill_rect_row(
+            from_raw_parts_mut(dst.offset(i as isize * ds as isize).cast(), h as usize),
+            x,
         );
-        fill_rect_row(row, x);
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use core::mem::MaybeUninit;
+
     use super::*;
     use crate::av1::common::av1_rtcd::av1_rtcd;
 
@@ -920,7 +840,7 @@ mod tests {
     fn cdef_dir_matches_offsets_and_wraps() {
         for d in -2..=9 {
             for k in 0..2 {
-                let (dy, dx) = CDEF_DIR_OFFSETS[(d + 2) as usize][k];
+                let (dy, dx) = core_impl::CDEF_DIR_OFFSETS[(d + 2) as usize][k];
                 assert_eq!(cdef_dir(d, k), (dy * CDEF_BSTRIDE as isize + dx) as i32);
             }
         }
@@ -1012,19 +932,14 @@ mod tests {
             // SAFETY: both output arrays have 8 rows of 8 writable `u8` at stride `DSTRIDE`;
             // negative stride starts at row 7.
             unsafe {
-                let run = |dst: *mut u8, stride: i32| match idx {
-                    0 => cdef_filter_block_raw::<u8, true, true>(
-                        dst, stride, in_ptr, pri, sec, idx as i32, 5, 5, 0, 8, 8,
-                    ),
-                    1 => cdef_filter_block_raw::<u8, true, false>(
-                        dst, stride, in_ptr, pri, sec, idx as i32, 5, 5, 0, 8, 8,
-                    ),
-                    2 => cdef_filter_block_raw::<u8, false, true>(
-                        dst, stride, in_ptr, pri, sec, idx as i32, 5, 5, 0, 8, 8,
-                    ),
-                    _ => cdef_filter_block_raw::<u8, false, false>(
-                        dst, stride, in_ptr, pri, sec, idx as i32, 5, 5, 0, 8, 8,
-                    ),
+                let run = |dst: *mut u8, stride: i32| {
+                    let p = [pri, sec, idx as i32, 5, 5, 0, 8, 8];
+                    match idx {
+                        0 => cdef_filter_block_raw::<u8, true, true>(dst, stride, in_ptr, p),
+                        1 => cdef_filter_block_raw::<u8, true, false>(dst, stride, in_ptr, p),
+                        2 => cdef_filter_block_raw::<u8, false, true>(dst, stride, in_ptr, p),
+                        _ => cdef_filter_block_raw::<u8, false, false>(dst, stride, in_ptr, p),
+                    }
                 };
                 run(pos_out.as_mut_ptr().cast(), DSTRIDE as i32);
                 run(
@@ -1063,59 +978,14 @@ mod tests {
                 let damp = 5 + coeff_shift;
                 // SAFETY: both output arrays have 8 rows of 8 writable `u16` at stride `DSTRIDE`.
                 unsafe {
-                    let run = |dst: *mut u16, stride: i32| match idx {
-                        0 => cdef_filter_block_raw::<u16, true, true>(
-                            dst,
-                            stride,
-                            in_ptr,
-                            ps,
-                            ss,
-                            idx as i32,
-                            damp,
-                            damp,
-                            coeff_shift,
-                            8,
-                            8,
-                        ),
-                        1 => cdef_filter_block_raw::<u16, true, false>(
-                            dst,
-                            stride,
-                            in_ptr,
-                            ps,
-                            ss,
-                            idx as i32,
-                            damp,
-                            damp,
-                            coeff_shift,
-                            8,
-                            8,
-                        ),
-                        2 => cdef_filter_block_raw::<u16, false, true>(
-                            dst,
-                            stride,
-                            in_ptr,
-                            ps,
-                            ss,
-                            idx as i32,
-                            damp,
-                            damp,
-                            coeff_shift,
-                            8,
-                            8,
-                        ),
-                        _ => cdef_filter_block_raw::<u16, false, false>(
-                            dst,
-                            stride,
-                            in_ptr,
-                            ps,
-                            ss,
-                            idx as i32,
-                            damp,
-                            damp,
-                            coeff_shift,
-                            8,
-                            8,
-                        ),
+                    let run = |dst: *mut u16, stride: i32| {
+                        let p = [ps, ss, idx as i32, damp, damp, coeff_shift, 8, 8];
+                        match idx {
+                            0 => cdef_filter_block_raw::<u16, true, true>(dst, stride, in_ptr, p),
+                            1 => cdef_filter_block_raw::<u16, true, false>(dst, stride, in_ptr, p),
+                            2 => cdef_filter_block_raw::<u16, false, true>(dst, stride, in_ptr, p),
+                            _ => cdef_filter_block_raw::<u16, false, false>(dst, stride, in_ptr, p),
+                        }
                     };
                     run(pos_out.as_mut_ptr().cast(), DSTRIDE as i32);
                     run(

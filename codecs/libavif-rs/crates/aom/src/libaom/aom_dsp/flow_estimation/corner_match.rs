@@ -16,7 +16,6 @@ use crate::aom_dsp::flow_estimation::corner_detect::av1_compute_corner_list;
 use crate::aom_dsp::flow_estimation::disflow::aom_compute_flow_at_point_c;
 use crate::aom_dsp::flow_estimation::ransac::ransac;
 use crate::aom_dsp::pyramid::aom_compute_pyramid;
-use crate::platform::c_assert;
 use crate::types::*;
 
 #[derive(Copy, Clone)]
@@ -250,26 +249,108 @@ mod core {
             }
         }
     }
+
+    #[inline]
+    pub(super) fn patch_window_len(stride: i32) -> (usize, usize) {
+        let s = stride as usize;
+        (s, (MATCH_SZ_U - 1) * s + MATCH_SZ_U)
+    }
+
+    #[inline]
+    pub(super) fn patch_base_offset(x: i32, y: i32, stride: i32) -> isize {
+        ((y - MATCH_SZ_BY2) * stride + (x - MATCH_SZ_BY2)) as isize
+    }
+
+    pub(super) fn prepare_feature_match_layers(
+        src_layer0: &crate::types::PyramidLayer,
+        ref_layer0: &crate::types::PyramidLayer,
+        num_src: usize,
+        mem_alloc_failed: &mut bool,
+    ) -> Option<(Vec<Correspondence>, usize, usize)> {
+        crate::platform::c_assert!(
+            ref_layer0.width == src_layer0.width,
+            c"ref_pyramid->layers[0].width == src_width",
+            c"upstream/aom/aom_dsp/flow_estimation/corner_match.c",
+            289,
+            c"av1_compute_global_motion_feature_match"
+        );
+        crate::platform::c_assert!(
+            ref_layer0.height == src_layer0.height,
+            c"ref_pyramid->layers[0].height == src_height",
+            c"upstream/aom/aom_dsp/flow_estimation/corner_match.c",
+            290,
+            c"av1_compute_global_motion_feature_match"
+        );
+        if crate::platform::faults::fails() {
+            *mem_alloc_failed = true;
+            return None;
+        }
+        let mut correspondences = Vec::new();
+        if correspondences.try_reserve_exact(num_src).is_err() {
+            *mem_alloc_failed = true;
+            return None;
+        }
+        let (w, h) = (src_layer0.width as usize, src_layer0.height as usize);
+        let has_area = src_layer0.width > 2 * MATCH_SZ_BY2 && src_layer0.height > 2 * MATCH_SZ_BY2;
+        let src_len = if has_area {
+            h * src_layer0.stride as usize + w + 1
+        } else {
+            0
+        };
+        let ref_len = if has_area {
+            h * ref_layer0.stride as usize + w + 1
+        } else {
+            0
+        };
+        Some((correspondences, src_len, ref_len))
+    }
+    pub(super) fn run_feature_match<F>(
+        sl: &crate::types::PyramidLayer,
+        rl: &crate::types::PyramidLayer,
+        s_p: &[u8],
+        s_xy: &[i32],
+        r_p: &[u8],
+        r_xy: &[i32],
+        cs: &mut Vec<Correspondence>,
+        flow: F,
+    ) where
+        F: FnMut(i32, i32, &mut f64, &mut f64),
+    {
+        determine_correspondence(
+            s_p,
+            s_xy,
+            s_xy.len() / 2,
+            r_p,
+            r_xy,
+            r_xy.len() / 2,
+            sl.width,
+            sl.height,
+            sl.stride as usize,
+            rl.stride as usize,
+            cs,
+            flow,
+        );
+    }
 }
+
+use ::core::slice::from_raw_parts as sl;
 
 // SAFETY: caller guarantees `frame` is readable over the `MATCH_SZ x MATCH_SZ`
 // window centered at `(x, y)` with non-negative `stride`, and `mean` and
 // `one_over_stddev` are valid for writes.
 pub unsafe extern "C-unwind" fn aom_compute_mean_stddev_c(
-    frame: *const u8,
-    stride: i32,
+    f: *const u8,
+    st: i32,
     x: i32,
     y: i32,
     mean: *mut f64,
-    one_over_stddev: *mut f64,
+    inv_sd: *mut f64,
 ) -> bool {
-    let s = stride as usize;
-    let base = frame.offset(((y - MATCH_SZ_BY2) * stride + (x - MATCH_SZ_BY2)) as isize);
-    let patch =
-        ::core::slice::from_raw_parts(base, (MATCH_SZ as usize - 1) * s + MATCH_SZ as usize);
-    let (m, inv_sd, ok) = core::compute_mean_stddev_patch(patch, s);
+    let (s, len) = core::patch_window_len(st);
+    let p = sl(f.offset(core::patch_base_offset(x, y, st)), len);
+    let (m, isd, ok) = core::compute_mean_stddev_patch(p, s);
     *mean = m;
-    *one_over_stddev = inv_sd;
+    *inv_sd = isd;
     ok
 }
 
@@ -277,37 +358,23 @@ pub unsafe extern "C-unwind" fn aom_compute_mean_stddev_c(
 // respective `MATCH_SZ x MATCH_SZ` windows centered at `(x1, y1)` and
 // `(x2, y2)` with non-negative strides `stride1` and `stride2`.
 pub unsafe extern "C-unwind" fn aom_compute_correlation_c(
-    frame1: *const u8,
-    stride1: i32,
+    f1: *const u8,
+    s1: i32,
     x1: i32,
     y1: i32,
-    mean1: f64,
-    one_over_stddev1: f64,
-    frame2: *const u8,
-    stride2: i32,
+    m1: f64,
+    is1: f64,
+    f2: *const u8,
+    s2: i32,
     x2: i32,
     y2: i32,
-    mean2: f64,
-    one_over_stddev2: f64,
+    m2: f64,
+    is2: f64,
 ) -> f64 {
-    let s1 = stride1 as usize;
-    let s2 = stride2 as usize;
-    let base1 = frame1.offset(((y1 - MATCH_SZ_BY2) * stride1 + (x1 - MATCH_SZ_BY2)) as isize);
-    let base2 = frame2.offset(((y2 - MATCH_SZ_BY2) * stride2 + (x2 - MATCH_SZ_BY2)) as isize);
-    let patch1 =
-        ::core::slice::from_raw_parts(base1, (MATCH_SZ as usize - 1) * s1 + MATCH_SZ as usize);
-    let patch2 =
-        ::core::slice::from_raw_parts(base2, (MATCH_SZ as usize - 1) * s2 + MATCH_SZ as usize);
-    core::compute_correlation_patch(
-        patch1,
-        s1,
-        mean1,
-        one_over_stddev1,
-        patch2,
-        s2,
-        mean2,
-        one_over_stddev2,
-    )
+    let ((u1, l1), (u2, l2)) = (core::patch_window_len(s1), core::patch_window_len(s2));
+    let p1 = sl(f1.offset(core::patch_base_offset(x1, y1, s1)), l1);
+    let p2 = sl(f2.offset(core::patch_base_offset(x2, y2, s2)), l2);
+    core::compute_correlation_patch(p1, u1, m1, is1, p2, u2, m2, is2)
 }
 
 // SAFETY: caller guarantees `src` and `ref_0` point to valid
@@ -320,135 +387,51 @@ pub unsafe extern "C-unwind" fn aom_compute_correlation_c(
 // and `mem_alloc_failed` is valid for writes. Shared pyramid/corner reads avoid
 // forming `&mut` references to shared structs.
 pub unsafe extern "C-unwind" fn av1_compute_global_motion_feature_match(
-    type_0: TransformationType,
+    ty: TransformationType,
     src: *mut YV12_BUFFER_CONFIG,
     ref_0: *mut YV12_BUFFER_CONFIG,
-    bit_depth: i32,
-    downsample_level: i32,
-    motion_models: *mut MotionModel,
-    num_motion_models: i32,
-    mem_alloc_failed: *mut bool,
+    bd: i32,
+    dl: i32,
+    mm: *mut MotionModel,
+    nm: i32,
+    oom: *mut bool,
 ) -> bool {
-    let src_pyramid = (*src).y_pyramid;
-    let src_corners = (*src).corners;
-    let ref_pyramid = (*ref_0).y_pyramid;
-    let ref_corners = (*ref_0).corners;
-    if aom_compute_pyramid(src, bit_depth, 1, src_pyramid) < 0 {
-        *mem_alloc_failed = true;
-        return false;
-    }
-    if !av1_compute_corner_list(src, bit_depth, downsample_level, src_corners) {
-        *mem_alloc_failed = true;
-        return false;
-    }
-    if aom_compute_pyramid(ref_0, bit_depth, 1, ref_pyramid) < 0 {
-        *mem_alloc_failed = true;
-        return false;
-    }
-    // Preserve upstream libaom's exact call (passing `src` for `ref_corners`).
-    if !av1_compute_corner_list(src, bit_depth, downsample_level, ref_corners) {
-        *mem_alloc_failed = true;
-        return false;
-    }
-
-    let src_layer0 = *(*src_pyramid).layers;
-    let ref_layer0 = *(*ref_pyramid).layers;
-    let src_width = src_layer0.width;
-    let src_height = src_layer0.height;
-    let src_stride = src_layer0.stride;
-    let ref_stride = ref_layer0.stride;
-    c_assert!(
-        ref_layer0.width == src_width,
-        c"ref_pyramid->layers[0].width == src_width",
-        c"upstream/aom/aom_dsp/flow_estimation/corner_match.c",
-        289,
-        c"av1_compute_global_motion_feature_match"
+    let (sp, sc, rp, rc) = (
+        (*src).y_pyramid,
+        (*src).corners,
+        (*ref_0).y_pyramid,
+        (*ref_0).corners,
     );
-    c_assert!(
-        ref_layer0.height == src_height,
-        c"ref_pyramid->layers[0].height == src_height",
-        c"upstream/aom/aom_dsp/flow_estimation/corner_match.c",
-        290,
-        c"av1_compute_global_motion_feature_match"
+    let ok = aom_compute_pyramid(src, bd, 1, sp) >= 0 && av1_compute_corner_list(src, bd, dl, sc);
+    // Preserve upstream libaom's exact call (passing `src` for `ref_corners`,
+    // matching `upstream/aom/aom_dsp/flow_estimation/corner_match.c:278`).
+    let ok = ok
+        && aom_compute_pyramid(ref_0, bd, 1, rp) >= 0
+        && av1_compute_corner_list(src, bd, dl, rc);
+    if !ok {
+        *oom = true;
+        return false;
+    }
+    let (s0, r0) = (*(*sp).layers, *(*rp).layers);
+    let (ns, nr) = (
+        (*sc).num_corners.max(0) as usize,
+        (*rc).num_corners.max(0) as usize,
     );
-
-    let num_src = (*src_corners).num_corners.max(0) as usize;
-    let num_ref = (*ref_corners).num_corners.max(0) as usize;
-    if crate::platform::faults::fails() {
-        *mem_alloc_failed = true;
+    let Some((mut cs, sn, rn)) = core::prepare_feature_match_layers(&s0, &r0, ns, &mut *oom) else {
         return false;
-    }
-    let mut correspondences = Vec::new();
-    if correspondences.try_reserve_exact(num_src).is_err() {
-        *mem_alloc_failed = true;
-        return false;
-    }
-
-    let w = src_width as usize;
-    let h = src_height as usize;
-    let s_stride = src_stride as usize;
-    let r_stride = ref_stride as usize;
-    // `is_eligible_point` requires `x >= MATCH_SZ_BY2` and `x + MATCH_SZ_BY2 < width`
-    // (likewise for `y`). With `MATCH_SZ = 16` and `MATCH_SZ_BY2 = 7`, a valid corner
-    // at `(width - 8, height - 8)` reads rows `height - 15..=height` and columns
-    // `width - 15..=width` (1 sample into the right and bottom frame borders).
-    let has_eligible_area = src_width > 2 * MATCH_SZ_BY2 && src_height > 2 * MATCH_SZ_BY2;
-    let src_len = if has_eligible_area {
-        h * s_stride + w + 1
-    } else {
-        0
     };
-    let ref_len = if has_eligible_area {
-        h * r_stride + w + 1
-    } else {
-        0
+    let (s_p, r_p) = (sl(s0.buffer, sn), sl(r0.buffer, rn));
+    let (s_xy, r_xy) = (
+        sl((&raw const (*sc).corners).cast(), 2 * ns),
+        sl((&raw const (*rc).corners).cast(), 2 * nr),
+    );
+    let flow = |px, py, u: &mut f64, v: &mut f64| {
+        aom_compute_flow_at_point_c(
+            s0.buffer, r0.buffer, px, py, s0.width, s0.height, s0.stride, u, v,
+        )
     };
-    let src_plane = ::core::slice::from_raw_parts(src_layer0.buffer, src_len);
-    let ref_plane = ::core::slice::from_raw_parts(ref_layer0.buffer, ref_len);
-    let src_xy = ::core::slice::from_raw_parts(
-        (&raw const (*src_corners).corners).cast::<i32>(),
-        2 * num_src,
-    );
-    let ref_xy = ::core::slice::from_raw_parts(
-        (&raw const (*ref_corners).corners).cast::<i32>(),
-        2 * num_ref,
-    );
-
-    core::determine_correspondence(
-        src_plane,
-        src_xy,
-        num_src,
-        ref_plane,
-        ref_xy,
-        num_ref,
-        src_width,
-        src_height,
-        s_stride,
-        r_stride,
-        &mut correspondences,
-        |patch_tl_x, patch_tl_y, u, v| {
-            aom_compute_flow_at_point_c(
-                src_layer0.buffer,
-                ref_layer0.buffer,
-                patch_tl_x,
-                patch_tl_y,
-                src_width,
-                src_height,
-                src_stride,
-                u as *mut f64,
-                v as *mut f64,
-            );
-        },
-    );
-
-    ransac(
-        correspondences.as_ptr(),
-        correspondences.len() as i32,
-        type_0,
-        motion_models,
-        num_motion_models,
-        mem_alloc_failed,
-    )
+    core::run_feature_match(&s0, &r0, s_p, s_xy, r_p, r_xy, &mut cs, flow);
+    ransac(cs.as_ptr(), cs.len() as i32, ty, mm, nm, oom)
 }
 
 #[cfg(test)]
@@ -543,5 +526,93 @@ mod tests {
         assert_eq!(correspondences.len(), 1);
         assert_eq!(correspondences[0].x, (W - 8) as f64);
         assert_eq!(correspondences[0].y, (H - 8) as f64);
+    }
+
+    #[test]
+    fn feature_match_computes_ref_corners_from_src_matching_upstream_c() {
+        use crate::aom_dsp::flow_estimation::corner_detect::{
+            av1_alloc_corner_list, av1_free_corner_list,
+        };
+        use crate::aom_dsp::pyramid::{aom_alloc_pyramid, aom_free_pyramid};
+
+        const W: i32 = 32;
+        const H: i32 = 32;
+        const BORDER: usize = 16;
+        const STRIDE: usize = W as usize + 2 * BORDER;
+
+        // `src` has a bright gradient square that produces FAST-9 corners;
+        // `ref_0` is completely flat (0 corners of its own).
+        let mut src_buf = vec![10u8; (H as usize + 2 * BORDER) * STRIDE];
+        for y in 12..22 {
+            for x in 12..22 {
+                src_buf[(BORDER + y) * STRIDE + (BORDER + x)] =
+                    (200 + (x - 12) * 3 + (y - 12) * 2) as u8;
+            }
+        }
+        let mut ref_buf = vec![128u8; (H as usize + 2 * BORDER) * STRIDE];
+
+        // SAFETY: zeroed `YV12_BUFFER_CONFIG` and `MotionModel` are valid for
+        // the fields populated below; pyramids and corner lists are freed before
+        // returning.
+        unsafe {
+            let mut src_cfg: YV12_BUFFER_CONFIG = ::core::mem::zeroed();
+            src_cfg.c2rust_unnamed_1.c2rust_unnamed.y_crop_width = W;
+            src_cfg.c2rust_unnamed_2.c2rust_unnamed.y_crop_height = H;
+            src_cfg.c2rust_unnamed_3.c2rust_unnamed.y_stride = STRIDE as i32;
+            src_cfg.c2rust_unnamed_4.c2rust_unnamed.y_buffer =
+                src_buf.as_mut_ptr().add(BORDER * STRIDE + BORDER);
+            src_cfg.y_pyramid = aom_alloc_pyramid(W, H, false);
+            src_cfg.corners = av1_alloc_corner_list();
+
+            let mut ref_cfg: YV12_BUFFER_CONFIG = ::core::mem::zeroed();
+            ref_cfg.c2rust_unnamed_1.c2rust_unnamed.y_crop_width = W;
+            ref_cfg.c2rust_unnamed_2.c2rust_unnamed.y_crop_height = H;
+            ref_cfg.c2rust_unnamed_3.c2rust_unnamed.y_stride = STRIDE as i32;
+            ref_cfg.c2rust_unnamed_4.c2rust_unnamed.y_buffer =
+                ref_buf.as_mut_ptr().add(BORDER * STRIDE + BORDER);
+            ref_cfg.y_pyramid = aom_alloc_pyramid(W, H, false);
+            ref_cfg.corners = av1_alloc_corner_list();
+
+            let mut inliers = vec![0i32; 2 * MAX_CORNERS as usize];
+            let mut model = MotionModel {
+                params: [0.0; 6],
+                inliers: inliers.as_mut_ptr(),
+                num_inliers: 0,
+            };
+            let mut oom = false;
+            let _ = av1_compute_global_motion_feature_match(
+                ROTZOOM as TransformationType,
+                &raw mut src_cfg,
+                &raw mut ref_cfg,
+                8,
+                0,
+                &raw mut model,
+                1,
+                &raw mut oom,
+            );
+            assert!(!oom);
+            let src_n = (*src_cfg.corners).num_corners;
+            let ref_n = (*ref_cfg.corners).num_corners;
+            assert!(src_n > 0, "src must produce corners");
+            // Upstream `corner_match.c:278` passes `src` when computing
+            // `ref_corners`, so `ref_cfg.corners` receives `src`'s corners even
+            // though `ref_buf` is flat.
+            assert_eq!(ref_n, src_n);
+            assert_eq!(
+                sl(
+                    (&raw const (*ref_cfg.corners).corners).cast::<i32>(),
+                    (2 * ref_n) as usize
+                ),
+                sl(
+                    (&raw const (*src_cfg.corners).corners).cast::<i32>(),
+                    (2 * src_n) as usize
+                )
+            );
+
+            aom_free_pyramid(src_cfg.y_pyramid);
+            av1_free_corner_list(src_cfg.corners);
+            aom_free_pyramid(ref_cfg.y_pyramid);
+            av1_free_corner_list(ref_cfg.corners);
+        }
     }
 }

@@ -12,16 +12,15 @@
 // Ported from upstream/aom/av1/common/frame_buffers.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
-use ::core::mem::MaybeUninit;
-
 use crate::aom_mem::aom_mem::{aom_calloc, aom_free};
-use crate::platform::c_assert;
 use crate::types::*;
 
 #[forbid(unsafe_code)]
 mod core {
+    use ::core::ffi::CStr;
     use ::core::mem::MaybeUninit;
 
+    use crate::platform::c_assert;
     use crate::types::{
         aom_codec_frame_buffer_t, InternalFrameBuffer, InternalFrameBufferList,
         AOM_MAXIMUM_REF_BUFFERS, AOM_MAXIMUM_WORK_BUFFERS,
@@ -29,6 +28,17 @@ mod core {
 
     pub(super) const INTERNAL_FRAME_BUFFER_COUNT: i32 =
         AOM_MAXIMUM_REF_BUFFERS + AOM_MAXIMUM_WORK_BUFFERS;
+
+    #[inline]
+    pub(super) fn assert_list_non_null(is_null: bool, line: u32, func: &CStr) {
+        c_assert!(
+            !is_null,
+            c"list != NULL",
+            c"upstream/aom/av1/common/frame_buffers.c",
+            line,
+            func
+        );
+    }
 
     #[inline]
     pub(super) fn slot_count(num_internal_frame_buffers: i32) -> usize {
@@ -68,15 +78,10 @@ mod core {
     }
 
     #[inline]
-    pub(super) fn claim_slot(
-        slot: &mut InternalFrameBuffer,
-        slot_priv: *mut ::core::ffi::c_void,
-        fb: &mut aom_codec_frame_buffer_t,
-    ) {
+    pub(super) fn claim_slot(slot: &mut InternalFrameBuffer, fb: &mut aom_codec_frame_buffer_t) {
         fb.data = slot.data;
         fb.size = slot.size;
         slot.in_use = 1;
-        fb.priv_0 = slot_priv;
     }
 
     #[inline]
@@ -108,26 +113,19 @@ mod core {
     }
 }
 
+use ::core::ptr::{null_mut as nm, replace};
+use ::core::slice::{from_raw_parts as sl, from_raw_parts_mut as slm};
+
 // SAFETY: caller guarantees `list` points to a valid `InternalFrameBufferList`
 // (either zero-initialized or previously allocated by this module).
 pub unsafe extern "C-unwind" fn av1_alloc_internal_frame_buffers(
     list: *mut InternalFrameBufferList,
 ) -> i32 {
-    c_assert!(
-        !list.is_null(),
-        c"list != NULL",
-        c"upstream/aom/av1/common/frame_buffers.c",
-        18,
-        c"av1_alloc_internal_frame_buffers"
-    );
+    core::assert_list_non_null(list.is_null(), 18, c"av1_alloc_internal_frame_buffers");
     av1_free_internal_frame_buffers(list);
-    let count = core::INTERNAL_FRAME_BUFFER_COUNT;
-    let allocated = aom_calloc(
-        count as usize,
-        ::core::mem::size_of::<InternalFrameBuffer>(),
-    )
-    .cast::<InternalFrameBuffer>();
-    core::finish_pool_alloc(&mut *list, allocated, count)
+    let n = core::INTERNAL_FRAME_BUFFER_COUNT;
+    let p = aom_calloc(n as usize, ::core::mem::size_of::<InternalFrameBuffer>()).cast();
+    core::finish_pool_alloc(&mut *list, p, n)
 }
 
 // SAFETY: caller guarantees `list` points to a valid `InternalFrameBufferList`
@@ -137,25 +135,18 @@ pub unsafe extern "C-unwind" fn av1_alloc_internal_frame_buffers(
 pub unsafe extern "C-unwind" fn av1_free_internal_frame_buffers(
     list: *mut InternalFrameBufferList,
 ) {
-    c_assert!(
-        !list.is_null(),
-        c"list != NULL",
-        c"upstream/aom/av1/common/frame_buffers.c",
-        35,
-        c"av1_free_internal_frame_buffers"
+    core::assert_list_non_null(list.is_null(), 35, c"av1_free_internal_frame_buffers");
+    let (b, n) = (
+        (*list).int_fb,
+        core::slot_count((*list).num_internal_frame_buffers),
     );
-    let count = core::slot_count((*list).num_internal_frame_buffers);
-    let base = (*list).int_fb;
-    if !base.is_null() {
-        for i in 0..count {
-            let slot = &mut *base.add(i);
-            let data = slot.data;
-            slot.data = ::core::ptr::null_mut();
-            aom_free(data.cast());
-        }
-        aom_free(base.cast());
-    }
     core::clear_list_metadata(&mut *list);
+    if !b.is_null() {
+        slm(b, n)
+            .iter_mut()
+            .for_each(|s| aom_free(replace(&mut s.data, nm()).cast()));
+        aom_free(b.cast());
+    }
 }
 
 // SAFETY: caller guarantees `list` points to a valid `InternalFrameBufferList`
@@ -164,24 +155,21 @@ pub unsafe extern "C-unwind" fn av1_free_internal_frame_buffers(
 pub unsafe extern "C-unwind" fn av1_zero_unused_internal_frame_buffers(
     list: *mut InternalFrameBufferList,
 ) {
-    c_assert!(
-        !list.is_null(),
-        c"list != NULL",
-        c"upstream/aom/av1/common/frame_buffers.c",
+    core::assert_list_non_null(
+        list.is_null(),
         49,
-        c"av1_zero_unused_internal_frame_buffers"
+        c"av1_zero_unused_internal_frame_buffers",
     );
-    let count = core::slot_count((*list).num_internal_frame_buffers);
-    let base = (*list).int_fb;
-    if count == 0 || base.is_null() {
-        return;
-    }
-    let slots = ::core::slice::from_raw_parts(base.cast_const(), count);
-    for slot in slots {
-        if core::slot_is_unused_with_buffer(slot) {
-            let buf =
-                ::core::slice::from_raw_parts_mut(slot.data.cast::<MaybeUninit<u8>>(), slot.size);
-            core::zero_frame_buffer_bytes(buf);
+    let (b, n) = (
+        (*list).int_fb,
+        core::slot_count((*list).num_internal_frame_buffers),
+    );
+    if n > 0 && !b.is_null() {
+        for s in sl(b, n)
+            .iter()
+            .filter(|s| core::slot_is_unused_with_buffer(s))
+        {
+            core::zero_frame_buffer_bytes(slm(s.data.cast(), s.size));
         }
     }
 }
@@ -191,41 +179,33 @@ pub unsafe extern "C-unwind" fn av1_zero_unused_internal_frame_buffers(
 // `num_internal_frame_buffers` entries, and `fb` is valid for writes when
 // non-null and does not alias `cb_priv` or its `int_fb` array.
 pub unsafe extern "C-unwind" fn av1_get_frame_buffer(
-    cb_priv: *mut ::core::ffi::c_void,
-    min_size: usize,
+    cb: *mut ::core::ffi::c_void,
+    sz: usize,
     fb: *mut aom_codec_frame_buffer_t,
 ) -> i32 {
-    let int_fb_list = cb_priv.cast::<InternalFrameBufferList>();
-    if int_fb_list.is_null() || fb.is_null() {
+    let (Some(l), Some(fb)) = (cb.cast::<InternalFrameBufferList>().as_ref(), fb.as_mut()) else {
         return -1;
-    }
-    let count = core::slot_count((*int_fb_list).num_internal_frame_buffers);
-    let base = (*int_fb_list).int_fb;
-    if count == 0 || base.is_null() {
-        return -1;
-    }
-    let idx = {
-        let slots = ::core::slice::from_raw_parts(base.cast_const(), count);
-        match core::find_free_slot(slots) {
-            Some(i) => i,
-            None => return -1,
-        }
     };
-    let slot_ptr = base.add(idx);
-    {
-        let slot = &mut *slot_ptr;
-        if core::needs_reallocation(slot, min_size) {
-            let old_data = slot.data;
-            core::reset_slot_storage(slot);
-            aom_free(old_data.cast());
-            let new_data = aom_calloc(1, min_size).cast::<u8>();
-            if new_data.is_null() {
-                return -1;
-            }
-            core::commit_slot_storage(slot, new_data, min_size);
+    let (b, n) = (l.int_fb, core::slot_count(l.num_internal_frame_buffers));
+    let Some(i) = (n > 0 && !b.is_null())
+        .then(|| core::find_free_slot(sl(b, n)))
+        .flatten()
+    else {
+        return -1;
+    };
+    let sp = b.add(i);
+    let slot = &mut *sp;
+    if core::needs_reallocation(slot, sz) {
+        aom_free(replace(&mut slot.data, nm()).cast());
+        core::reset_slot_storage(slot);
+        let nd = aom_calloc(1, sz).cast::<u8>();
+        if nd.is_null() {
+            return -1;
         }
-        core::claim_slot(slot, slot_ptr.cast(), &mut *fb);
+        core::commit_slot_storage(slot, nd, sz);
     }
+    core::claim_slot(slot, fb);
+    fb.priv_0 = sp.cast();
     0
 }
 
@@ -233,16 +213,12 @@ pub unsafe extern "C-unwind" fn av1_get_frame_buffer(
 // `aom_codec_frame_buffer_t` whose non-null `priv_0` was previously returned by
 // `av1_get_frame_buffer` on a still-live `InternalFrameBufferList`.
 pub unsafe extern "C-unwind" fn av1_release_frame_buffer(
-    _cb_priv: *mut ::core::ffi::c_void,
+    _cb: *mut ::core::ffi::c_void,
     fb: *mut aom_codec_frame_buffer_t,
 ) -> i32 {
-    if fb.is_null() {
-        return 0;
-    }
-    let int_fb = (*fb).priv_0.cast::<InternalFrameBuffer>();
-    if !int_fb.is_null() {
-        core::release_slot(&mut *int_fb);
-    }
+    fb.as_ref()
+        .and_then(|f| f.priv_0.cast::<InternalFrameBuffer>().as_mut())
+        .map(core::release_slot);
     0
 }
 
@@ -366,6 +342,33 @@ mod tests {
             assert_eq!(av1_get_frame_buffer(priv_ptr, 16, &raw mut extra), 0);
             assert_eq!(av1_release_frame_buffer(priv_ptr, &raw mut extra), 0);
 
+            av1_free_internal_frame_buffers(&raw mut list);
+        }
+    }
+
+    #[test]
+    fn negative_count_and_null_fb_are_rejected_safely() {
+        assert_eq!(core::slot_count(-1), 0);
+        assert_eq!(core::slot_count(i32::MIN), 0);
+
+        let mut list = InternalFrameBufferList {
+            num_internal_frame_buffers: -5,
+            int_fb: ::core::ptr::null_mut(),
+        };
+        let mut fb = empty_fb();
+        // SAFETY: exercises negative slot count and null `fb` defensive paths.
+        unsafe {
+            let priv_ptr = (&raw mut list).cast::<::core::ffi::c_void>();
+            assert_eq!(av1_get_frame_buffer(priv_ptr, 64, &raw mut fb), -1);
+            assert_eq!(
+                av1_get_frame_buffer(priv_ptr, 64, ::core::ptr::null_mut()),
+                -1
+            );
+            assert_eq!(
+                av1_release_frame_buffer(priv_ptr, ::core::ptr::null_mut()),
+                0
+            );
+            av1_zero_unused_internal_frame_buffers(&raw mut list);
             av1_free_internal_frame_buffers(&raw mut list);
         }
     }

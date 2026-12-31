@@ -11,9 +11,10 @@
 
 // Ported from upstream/aom/av1/common/av1_common_int.h: the functions and tables that more than one module uses.
 
-use core::ffi::{c_char, c_void};
+use core::ffi::{c_char, CStr};
 use core::mem::{size_of, MaybeUninit};
 use core::ptr;
+use core::slice::{from_raw_parts, from_raw_parts_mut};
 
 use crate::aom::aom_codec::aom_internal_error;
 use crate::aom_dsp::flow_estimation::corner_detect::av1_invalidate_corner_list;
@@ -39,64 +40,68 @@ pub(crate) unsafe extern "C-unwind" fn assign_cur_frame_new_fb(
     cm: *mut AV1_COMMON,
 ) -> *mut RefCntBuffer {
     if !(*cm).cur_frame.is_null() {
-        (*(*cm).cur_frame).ref_count -= 1;
-        (*cm).cur_frame = ptr::null_mut();
+        (
+            (*(*cm).cur_frame).ref_count -= 1,
+            (*cm).cur_frame = ptr::null_mut(),
+        );
     }
-    let new_fb_idx = get_free_fb(cm);
-    if new_fb_idx == INVALID_IDX {
+    let idx = get_free_fb(cm);
+    if idx == INVALID_IDX {
         return ptr::null_mut();
     }
-    let cur = (*(*cm).buffer_pool).frame_bufs.offset(new_fb_idx as isize);
-    (*cm).cur_frame = cur;
-    aom_invalidate_pyramid((*cur).buf.y_pyramid);
-    av1_invalidate_corner_list((*cur).buf.corners);
-    (*cur).interp_filter_selected = [0; 4];
+    let cur = (*(*cm).buffer_pool).frame_bufs.offset(idx as isize);
+    (
+        (*cm).cur_frame = cur,
+        (*cur).interp_filter_selected = [0; 4],
+    );
+    (
+        aom_invalidate_pyramid((*cur).buf.y_pyramid),
+        av1_invalidate_corner_list((*cur).buf.corners),
+    );
     cur
 }
 
-// SAFETY: caller guarantees `lhs_ptr` points to a valid writable
-// `*mut RefCntBuffer` slot whose current value is null or points to a live
-// `RefCntBuffer` with `ref_count > 0`, and `rhs_ptr` points to a live
-// `RefCntBuffer`.
 #[inline]
-pub(crate) unsafe extern "C-unwind" fn assign_frame_buffer_p(
-    lhs_ptr: *mut *mut RefCntBuffer,
-    rhs_ptr: *mut RefCntBuffer,
-) {
-    let old_ptr = *lhs_ptr;
-    if !old_ptr.is_null() {
-        c_assert!(
-            (*old_ptr).ref_count > 0,
-            c"old_ptr->ref_count > 0",
-            c"upstream/aom/av1/common/av1_common_int.h",
-            1166,
-            c"assign_frame_buffer_p"
-        );
-        (*old_ptr).ref_count -= 1;
-    }
-    *lhs_ptr = rhs_ptr;
-    (*rhs_ptr).ref_count += 1;
+fn assert_ref_count_pos(rc: i32) {
+    c_assert!(
+        rc > 0,
+        c"old_ptr->ref_count > 0",
+        c"upstream/aom/av1/common/av1_common_int.h",
+        1166,
+        c"assign_frame_buffer_p"
+    );
 }
 
-// SAFETY: caller guarantees `above_contexts` and `xd` point to initialized
-// structs, `num_planes` is in `0..=MAX_MB_PLANE`, and each row-pointer array
-// (`entropy[0..num_planes]`, `partition`, `txfm`) has a readable entry at
-// `tile_row`.
+// SAFETY: caller guarantees `lhs_ptr` points to a valid writable `*mut RefCntBuffer`
+// slot (null or live with `ref_count > 0`), and `rhs_ptr` points to a live `RefCntBuffer`.
+#[inline]
+pub(crate) unsafe extern "C-unwind" fn assign_frame_buffer_p(
+    lhs: *mut *mut RefCntBuffer,
+    rhs: *mut RefCntBuffer,
+) {
+    let old = *lhs;
+    if !old.is_null() {
+        assert_ref_count_pos((*old).ref_count);
+        (*old).ref_count -= 1;
+    }
+    (*lhs = rhs, (*rhs).ref_count += 1);
+}
+
+// SAFETY: caller guarantees `ctx` and `xd` are valid, `np` in `0..=MAX_MB_PLANE`,
+// and each row-pointer array has a readable entry at `row`.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn av1_init_above_context(
-    above_contexts: *mut CommonContexts,
-    num_planes: i32,
-    tile_row: i32,
+    ctx: *mut CommonContexts,
+    np: i32,
+    row: i32,
     xd: *mut MACROBLOCKD,
 ) {
-    let ctx = &*above_contexts;
-    let xd_ref = &mut *xd;
-    let row = tile_row as isize;
-    for i in 0..(num_planes as usize) {
-        xd_ref.above_entropy_context[i] = *ctx.entropy[i].offset(row);
+    let r = row as isize;
+    for i in 0..np as usize {
+        (*xd).above_entropy_context[i] = *(*ctx).entropy[i].offset(r);
     }
-    xd_ref.above_partition_context = *ctx.partition.offset(row);
-    xd_ref.above_txfm_context = *ctx.txfm.offset(row);
+    ((*xd).above_partition_context, (*xd).above_txfm_context) =
+        (*(*ctx).partition.offset(r), *(*ctx).txfm.offset(r));
 }
 
 #[inline]
@@ -108,25 +113,35 @@ pub(crate) fn num_planes_from_seq(seq_params: &SequenceHeader) -> i32 {
     }
 }
 
-// SAFETY: caller guarantees `cm` and `cm.seq_params` point to initialized
-// structs.
+// SAFETY: caller guarantees `cm` and `cm.seq_params` point to initialized structs.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn av1_num_planes(cm: *const AV1_COMMON) -> i32 {
-    num_planes_from_seq(&*(*cm).seq_params)
+    if (*(*cm).seq_params).monochrome != 0 {
+        1
+    } else {
+        MAX_MB_PLANE
+    }
 }
 
 #[inline]
-pub(crate) fn zero_left_context(xd: &mut MACROBLOCKD) {
-    xd.left_entropy_context = [[0; 32]; 3];
-    xd.left_partition_context = [0; 32];
-    xd.left_txfm_context_buffer
-        .fill(tx_size_high[TX_SIZES_LARGEST as usize] as TXFM_CONTEXT);
+fn zero_left_context_fields(
+    ent: &mut [[ENTROPY_CONTEXT; 32]; 3],
+    part: &mut [PARTITION_CONTEXT; 32],
+    txfm: &mut [TXFM_CONTEXT; 32],
+) {
+    *ent = [[0; 32]; 3];
+    *part = [0; 32];
+    txfm.fill(tx_size_high[TX_SIZES_LARGEST as usize] as TXFM_CONTEXT);
 }
 
 // SAFETY: caller guarantees `xd` points to a valid writable `MACROBLOCKD`.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn av1_zero_left_context(xd: *mut MACROBLOCKD) {
-    zero_left_context(&mut *xd);
+    zero_left_context_fields(
+        &mut *(&raw mut (*xd).left_entropy_context),
+        &mut *(&raw mut (*xd).left_partition_context),
+        &mut *(&raw mut (*xd).left_txfm_context_buffer),
+    );
 }
 
 #[inline]
@@ -152,117 +167,101 @@ pub(crate) fn mv_buffer_counts(mi_rows: i32, mi_cols: i32, mi_stride: i32) -> (u
     (mvs_count, seg_map_count, tpl_mem_size)
 }
 
-// SAFETY: caller guarantees `buf` and `cm` point to initialized writable
-// structs, `cm.error` points to a valid `aom_internal_error_info` with an
-// active `setjmp` frame when allocations occur, and any existing `buf.mvs`,
-// `buf.seg_map`, or `cm.tpl_mvs` pointers were allocated by `aom_calloc` (or
-// are null).
+struct MvOomSpec {
+    dbg: &'static CStr,
+    rel: &'static CStr,
+    line: u32,
+}
+const OOM_MVS: MvOomSpec = MvOomSpec {
+    dbg: c"Failed to allocate buf->mvs at %s:%d",
+    rel: c"Failed to allocate buf->mvs",
+    line: 1250,
+};
+const OOM_SEG: MvOomSpec = MvOomSpec {
+    dbg: c"Failed to allocate buf->seg_map at %s:%d",
+    rel: c"Failed to allocate buf->seg_map",
+    line: 1255,
+};
+const OOM_TPL: MvOomSpec = MvOomSpec {
+    dbg: c"Failed to allocate cm->tpl_mvs at %s:%d",
+    rel: c"Failed to allocate cm->tpl_mvs",
+    line: 1264,
+};
+
+#[inline]
+fn ensure_mv_buffer_plan(
+    need_buf: bool,
+    need_tpl: bool,
+    rows: i32,
+    cols: i32,
+    stride: i32,
+    mut step: impl FnMut(usize, usize, usize, MvOomSpec),
+) {
+    let (mvs_n, seg_n, tpl_sz) = mv_buffer_counts(rows, cols, stride);
+    if need_buf {
+        step(0, mvs_n, size_of::<MV_REF>(), OOM_MVS);
+        step(1, seg_n, size_of::<u8>(), OOM_SEG);
+    }
+    if need_tpl {
+        step(2, tpl_sz as usize, size_of::<TPL_MV_REF>(), OOM_TPL);
+    }
+}
+
+#[inline]
+fn assert_mv_setjmp(setjmp: i32, line: u32) {
+    c_assert!(
+        setjmp != 0,
+        c"((cm)->error)->setjmp",
+        c"upstream/aom/av1/common/av1_common_int.h",
+        line,
+        c"ensure_mv_buffer"
+    );
+}
+
+// SAFETY: caller guarantees `buf` and `cm` point to initialized writable structs,
+// `cm.error` has an active `setjmp` frame when allocating, and any existing
+// `buf.mvs`, `buf.seg_map`, or `cm.tpl_mvs` were allocated by `aom_calloc` (or null).
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn ensure_mv_buffer(
     buf: *mut RefCntBuffer,
     cm: *mut AV1_COMMON,
 ) {
-    let buf_ref = &mut *buf;
-    let cm_ref = &mut *cm;
-    let mi_rows = cm_ref.mi_params.mi_rows;
-    let mi_cols = cm_ref.mi_params.mi_cols;
-    let mi_stride = cm_ref.mi_params.mi_stride;
-    let (mvs_count, seg_map_count, mem_size) = mv_buffer_counts(mi_rows, mi_cols, mi_stride);
-
-    if buf_ref.mvs.is_null()
-        || buf_ref.seg_map.is_null()
-        || buf_ref.mi_rows != mi_rows
-        || buf_ref.mi_cols != mi_cols
-    {
-        aom_free(buf_ref.mvs.cast::<c_void>());
-        buf_ref.mvs = ptr::null_mut();
-        buf_ref.mi_rows = mi_rows;
-        buf_ref.mi_cols = mi_cols;
-        c_assert!(
-            (*cm_ref.error).setjmp != 0,
-            c"((cm)->error)->setjmp",
-            c"upstream/aom/av1/common/av1_common_int.h",
-            1250,
-            c"ensure_mv_buffer"
-        );
-        buf_ref.mvs = aom_calloc(mvs_count, size_of::<MV_REF>()).cast::<MV_REF>();
-        if buf_ref.mvs.is_null() {
+    let (r, c, st) = (
+        (*cm).mi_params.mi_rows,
+        (*cm).mi_params.mi_cols,
+        (*cm).mi_params.mi_stride,
+    );
+    let nb = (*buf).mvs.is_null()
+        || (*buf).seg_map.is_null()
+        || (*buf).mi_rows != r
+        || (*buf).mi_cols != c;
+    let tpl_sz = mv_buffer_counts(r, c, st).2;
+    let nt = (*cm).tpl_mvs.is_null() || (*cm).tpl_mvs_mem_size < tpl_sz;
+    ensure_mv_buffer_plan(nb, nt, r, c, st, |k, n, sz, s| {
+        let slot: *mut *mut core::ffi::c_void = match k {
+            0 => {
+                ((*buf).mi_rows, (*buf).mi_cols) = (r, c);
+                (&raw mut (*buf).mvs).cast()
+            }
+            1 => (&raw mut (*buf).seg_map).cast(),
+            _ => (&raw mut (*cm).tpl_mvs).cast(),
+        };
+        (aom_free(*slot), *slot = ptr::null_mut());
+        assert_mv_setjmp((*(*cm).error).setjmp, s.line);
+        let p = aom_calloc(n, sz);
+        if p.is_null() {
+            let f = c"upstream/aom/av1/common/av1_common_int.h".as_ptr();
             if cfg!(debug_assertions) {
-                aom_internal_error(
-                    cm_ref.error,
-                    AOM_CODEC_MEM_ERROR,
-                    c"Failed to allocate buf->mvs at %s:%d".as_ptr(),
-                    c"upstream/aom/av1/common/av1_common_int.h".as_ptr(),
-                    1250,
-                );
+                aom_internal_error((*cm).error, AOM_CODEC_MEM_ERROR, s.dbg.as_ptr(), f, s.line);
             } else {
-                aom_internal_error(
-                    cm_ref.error,
-                    AOM_CODEC_MEM_ERROR,
-                    c"Failed to allocate buf->mvs".as_ptr(),
-                );
+                aom_internal_error((*cm).error, AOM_CODEC_MEM_ERROR, s.rel.as_ptr());
             }
         }
-        aom_free(buf_ref.seg_map.cast::<c_void>());
-        buf_ref.seg_map = ptr::null_mut();
-        c_assert!(
-            (*cm_ref.error).setjmp != 0,
-            c"((cm)->error)->setjmp",
-            c"upstream/aom/av1/common/av1_common_int.h",
-            1255,
-            c"ensure_mv_buffer"
-        );
-        buf_ref.seg_map = aom_calloc(seg_map_count, size_of::<u8>()).cast::<u8>();
-        if buf_ref.seg_map.is_null() {
-            if cfg!(debug_assertions) {
-                aom_internal_error(
-                    cm_ref.error,
-                    AOM_CODEC_MEM_ERROR,
-                    c"Failed to allocate buf->seg_map at %s:%d".as_ptr(),
-                    c"upstream/aom/av1/common/av1_common_int.h".as_ptr(),
-                    1255,
-                );
-            } else {
-                aom_internal_error(
-                    cm_ref.error,
-                    AOM_CODEC_MEM_ERROR,
-                    c"Failed to allocate buf->seg_map".as_ptr(),
-                );
-            }
+        *slot = p;
+        if k == 2 {
+            (*cm).tpl_mvs_mem_size = tpl_sz;
         }
-    }
-
-    if cm_ref.tpl_mvs.is_null() || cm_ref.tpl_mvs_mem_size < mem_size {
-        aom_free(cm_ref.tpl_mvs.cast::<c_void>());
-        cm_ref.tpl_mvs = ptr::null_mut();
-        c_assert!(
-            (*cm_ref.error).setjmp != 0,
-            c"((cm)->error)->setjmp",
-            c"upstream/aom/av1/common/av1_common_int.h",
-            1264,
-            c"ensure_mv_buffer"
-        );
-        cm_ref.tpl_mvs =
-            aom_calloc(mem_size as usize, size_of::<TPL_MV_REF>()).cast::<TPL_MV_REF>();
-        if cm_ref.tpl_mvs.is_null() {
-            if cfg!(debug_assertions) {
-                aom_internal_error(
-                    cm_ref.error,
-                    AOM_CODEC_MEM_ERROR,
-                    c"Failed to allocate cm->tpl_mvs at %s:%d".as_ptr(),
-                    c"upstream/aom/av1/common/av1_common_int.h".as_ptr(),
-                    1264,
-                );
-            } else {
-                aom_internal_error(
-                    cm_ref.error,
-                    AOM_CODEC_MEM_ERROR,
-                    c"Failed to allocate cm->tpl_mvs".as_ptr(),
-                );
-            }
-        }
-        cm_ref.tpl_mvs_mem_size = mem_size;
-    }
+    });
 }
 
 #[inline]
@@ -276,7 +275,10 @@ pub(crate) fn is_intra_only_frame(cm: &AV1_COMMON) -> bool {
 // SAFETY: caller guarantees `cm` points to an initialized `AV1_COMMON`.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn frame_is_intra_only(cm: *const AV1_COMMON) -> i32 {
-    i32::from(is_intra_only_frame(&*cm))
+    i32::from(matches!(
+        u32::from((*cm).current_frame.frame_type),
+        KEY_FRAME | INTRA_ONLY_FRAME
+    ))
 }
 
 #[inline]
@@ -287,7 +289,7 @@ pub(crate) fn is_sframe(cm: &AV1_COMMON) -> bool {
 // SAFETY: caller guarantees `cm` points to an initialized `AV1_COMMON`.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn frame_is_sframe(cm: *const AV1_COMMON) -> i32 {
-    i32::from(is_sframe(&*cm))
+    i32::from(u32::from((*cm).current_frame.frame_type) == S_FRAME)
 }
 
 #[inline]
@@ -298,18 +300,18 @@ pub(crate) fn might_allow_ref_frame_mvs(cm: &AV1_COMMON, seq_params: &SequenceHe
         && !is_intra_only_frame(cm)
 }
 
-// SAFETY: caller guarantees `cm` points to an initialized `AV1_COMMON` and,
-// when `!cm.features.error_resilient_mode`, `cm.seq_params` points to an
-// initialized `SequenceHeader`.
+// SAFETY: caller guarantees `cm` is initialized and `cm.seq_params` is valid when not error-resilient.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn frame_might_allow_ref_frame_mvs(
     cm: *const AV1_COMMON,
 ) -> i32 {
-    let cm_ref = &*cm;
-    if cm_ref.features.error_resilient_mode {
+    if (*cm).features.error_resilient_mode {
         return 0;
     }
-    i32::from(might_allow_ref_frame_mvs(cm_ref, &*cm_ref.seq_params))
+    let oh = (*(*cm).seq_params).order_hint_info;
+    i32::from(
+        oh.enable_ref_frame_mvs != 0 && oh.enable_order_hint != 0 && frame_is_intra_only(cm) == 0,
+    )
 }
 
 #[inline]
@@ -319,94 +321,76 @@ pub(crate) fn might_allow_warped_motion(cm: &AV1_COMMON, seq_params: &SequenceHe
         && seq_params.enable_warped_motion != 0
 }
 
-// SAFETY: caller guarantees `cm` points to an initialized `AV1_COMMON` and,
-// when `!cm.features.error_resilient_mode && !is_intra_only_frame(cm)`,
-// `cm.seq_params` points to an initialized `SequenceHeader`.
+// SAFETY: caller guarantees `cm` is initialized and `cm.seq_params` is valid when checked.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn frame_might_allow_warped_motion(
     cm: *const AV1_COMMON,
 ) -> i32 {
-    let cm_ref = &*cm;
-    if cm_ref.features.error_resilient_mode || is_intra_only_frame(cm_ref) {
-        return 0;
-    }
-    i32::from(might_allow_warped_motion(cm_ref, &*cm_ref.seq_params))
+    i32::from(
+        !(*cm).features.error_resilient_mode
+            && frame_is_intra_only(cm) == 0
+            && (*(*cm).seq_params).enable_warped_motion != 0,
+    )
 }
 
-#[inline]
-pub(crate) fn alloc_mi_idx(mi_params: &CommonModeInfoParams, mi_row: i32, mi_col: i32) -> i32 {
-    let mi_alloc_size_1d = i32::from(mi_size_wide[mi_params.mi_alloc_bsize as usize]);
-    let mi_alloc_row = mi_row / mi_alloc_size_1d;
-    let mi_alloc_col = mi_col / mi_alloc_size_1d;
-    mi_alloc_row * mi_params.mi_alloc_stride + mi_alloc_col
-}
-
-// SAFETY: caller guarantees `mi_params` points to an initialized
-// `CommonModeInfoParams`.
+// SAFETY: caller guarantees `mp` points to an initialized `CommonModeInfoParams`.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn get_alloc_mi_idx(
-    mi_params: *const CommonModeInfoParams,
-    mi_row: i32,
-    mi_col: i32,
+    mp: *const CommonModeInfoParams,
+    r: i32,
+    c: i32,
 ) -> i32 {
-    alloc_mi_idx(&*mi_params, mi_row, mi_col)
+    let d = i32::from(mi_size_wide[(*mp).mi_alloc_bsize as usize]);
+    (r / d) * (*mp).mi_alloc_stride + (c / d)
 }
 
-// SAFETY: caller guarantees `cm` points to an initialized `AV1_COMMON` whose
-// `buffer_pool` points to an initialized `BufferPool` with `num_frame_bufs`
-// entries in `frame_bufs` and an initialized `pool_mutex`.
+#[inline]
+fn claim_free_fb(bufs: &mut [RefCntBuffer]) -> i32 {
+    for (idx, fb) in bufs.iter_mut().enumerate() {
+        if fb.ref_count == 0 {
+            if fb.buf.use_external_reference_buffers != 0 {
+                fb.buf.c2rust_unnamed_4 = yv12_buffer_config_buffers {
+                    buffers: fb.buf.store_buf_adr,
+                };
+                fb.buf.use_external_reference_buffers = 0;
+            }
+            fb.ref_count = 1;
+            return idx as i32;
+        }
+    }
+    c_assert!(
+        false,
+        c"0 && \"Ran out of free frame buffers. Likely a reference leak.\"",
+        c"upstream/aom/av1/common/av1_common_int.h",
+        1131,
+        c"get_free_fb"
+    );
+    INVALID_IDX
+}
+
+// SAFETY: caller guarantees `cm` has an initialized `buffer_pool` with `num_frame_bufs` entries.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn get_free_fb(cm: *mut AV1_COMMON) -> i32 {
     let pool = (*cm).buffer_pool;
     lock_buffer_pool(pool);
-    let num_frame_bufs = usize::from((*pool).num_frame_bufs);
-    let bufs = if num_frame_bufs == 0 {
-        &mut [][..]
+    let n = usize::from((*pool).num_frame_bufs);
+    let found = claim_free_fb(if n == 0 {
+        &mut []
     } else {
-        core::slice::from_raw_parts_mut((*pool).frame_bufs, num_frame_bufs)
-    };
-    let mut found = INVALID_IDX;
-    for (idx, fb) in bufs.iter_mut().enumerate() {
-        if fb.ref_count == 0 {
-            if fb.buf.use_external_reference_buffers != 0 {
-                let ybf = &mut fb.buf;
-                ybf.c2rust_unnamed_4.c2rust_unnamed.y_buffer = ybf.store_buf_adr[0];
-                ybf.c2rust_unnamed_4.c2rust_unnamed.u_buffer = ybf.store_buf_adr[1];
-                ybf.c2rust_unnamed_4.c2rust_unnamed.v_buffer = ybf.store_buf_adr[2];
-                ybf.use_external_reference_buffers = 0;
-            }
-            fb.ref_count = 1;
-            found = idx as i32;
-            break;
-        }
-    }
-    if found == INVALID_IDX {
-        c_assert!(
-            false,
-            c"0 && \"Ran out of free frame buffers. Likely a reference leak.\"",
-            c"upstream/aom/av1/common/av1_common_int.h",
-            1131,
-            c"get_free_fb"
-        );
-    }
+        from_raw_parts_mut((*pool).frame_bufs, n)
+    });
     unlock_buffer_pool(pool);
     found
 }
 
-#[inline]
-pub(crate) fn mi_grid_idx(mi_params: &CommonModeInfoParams, mi_row: i32, mi_col: i32) -> i32 {
-    mi_row * mi_params.mi_stride + mi_col
-}
-
-// SAFETY: caller guarantees `mi_params` points to an initialized
-// `CommonModeInfoParams`.
+// SAFETY: caller guarantees `mp` points to an initialized `CommonModeInfoParams`.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn get_mi_grid_idx(
-    mi_params: *const CommonModeInfoParams,
-    mi_row: i32,
-    mi_col: i32,
+    mp: *const CommonModeInfoParams,
+    r: i32,
+    c: i32,
 ) -> i32 {
-    mi_grid_idx(&*mi_params, mi_row, mi_col)
+    r * (*mp).mi_stride + c
 }
 
 #[inline]
@@ -498,52 +482,49 @@ pub(crate) fn classify_partition(
     BASE_PARTITIONS[split_idx]
 }
 
-// SAFETY: caller guarantees `cm` points to an initialized `AV1_COMMON` and,
-// when `mi_row < mi_rows && mi_col < mi_cols`, `cm.mi_params.mi_grid_base`
-// contains a valid `MB_MODE_INFO` pointer at `(mi_row, mi_col)` and valid
-// pointers at the half-block right/below offsets whenever required by the
-// block's partition shape.
 #[inline]
-pub(crate) unsafe extern "C-unwind" fn get_partition(
-    cm: *const AV1_COMMON,
-    mi_row: i32,
-    mi_col: i32,
+fn partition_ext_check(
     bsize: BLOCK_SIZE,
-) -> PARTITION_TYPE {
-    let mi_params = &(*cm).mi_params;
-    if mi_row >= mi_params.mi_rows || mi_col >= mi_params.mi_cols {
-        return PARTITION_INVALID as PARTITION_TYPE;
-    }
-    let stride = mi_params.mi_stride as isize;
-    let offset = (mi_row as isize) * stride + (mi_col as isize);
-    let mi = mi_params.mi_grid_base.offset(offset);
-    let subsize = (**mi).bsize;
-    let bhigh = i32::from(mi_size_high[bsize as usize]);
-    let bwide = i32::from(mi_size_wide[bsize as usize]);
-    let check_ext = (bsize as i32) > BLOCK_8X8 as i32
-        && (mi_row + bwide / 2) < mi_params.mi_rows
-        && (mi_col + bhigh / 2) < mi_params.mi_cols;
-    classify_partition(
-        bsize,
-        subsize,
-        check_ext,
-        || (**mi.offset((bwide / 2) as isize)).bsize,
-        || (**mi.offset(((bhigh / 2) as isize) * stride)).bsize,
+    r: i32,
+    c: i32,
+    rows: i32,
+    cols: i32,
+) -> (i32, i32, bool) {
+    let (bh, bw) = (
+        i32::from(mi_size_high[bsize as usize]),
+        i32::from(mi_size_wide[bsize as usize]),
+    );
+    (
+        bh,
+        bw,
+        (bsize as i32) > BLOCK_8X8 as i32 && (r + bw / 2) < rows && (c + bh / 2) < cols,
     )
 }
 
+// SAFETY: caller guarantees `cm` is initialized and `mi_grid_base` covers `(r, c)` and half-block offsets.
 #[inline]
-pub(crate) fn primary_ref_frame_buf(cm: &AV1_COMMON) -> *mut RefCntBuffer {
-    let primary_ref_frame = cm.features.primary_ref_frame;
-    if primary_ref_frame == PRIMARY_REF_NONE {
-        return ptr::null_mut();
+pub(crate) unsafe extern "C-unwind" fn get_partition(
+    cm: *const AV1_COMMON,
+    r: i32,
+    c: i32,
+    bs: BLOCK_SIZE,
+) -> PARTITION_TYPE {
+    let mp = &raw const (*cm).mi_params;
+    if r >= (*mp).mi_rows || c >= (*mp).mi_cols {
+        return PARTITION_INVALID as PARTITION_TYPE;
     }
-    let map_idx = ref_frame_map_idx(cm, (primary_ref_frame + 1) as MV_REFERENCE_FRAME);
-    if map_idx != INVALID_IDX {
-        cm.ref_frame_map[map_idx as usize]
-    } else {
-        ptr::null_mut()
-    }
+    let (st, (bh, bw, ext)) = (
+        (*mp).mi_stride as isize,
+        partition_ext_check(bs, r, c, (*mp).mi_rows, (*mp).mi_cols),
+    );
+    let mi = (*mp).mi_grid_base.offset(r as isize * st + c as isize);
+    classify_partition(
+        bs,
+        (**mi).bsize,
+        ext,
+        || (**mi.offset((bw / 2) as isize)).bsize,
+        || (**mi.offset((bh / 2) as isize * st)).bsize,
+    )
 }
 
 // SAFETY: caller guarantees `cm` points to an initialized `AV1_COMMON`.
@@ -551,33 +532,28 @@ pub(crate) fn primary_ref_frame_buf(cm: &AV1_COMMON) -> *mut RefCntBuffer {
 pub(crate) unsafe extern "C-unwind" fn get_primary_ref_frame_buf(
     cm: *const AV1_COMMON,
 ) -> *mut RefCntBuffer {
-    primary_ref_frame_buf(&*cm)
+    let p = (*cm).features.primary_ref_frame;
+    if p == PRIMARY_REF_NONE {
+        ptr::null_mut()
+    } else {
+        get_ref_frame_buf(cm, (p + 1) as MV_REFERENCE_FRAME)
+    }
 }
 
-// SAFETY: caller guarantees `cm` points to an initialized `AV1_COMMON` and any
-// non-null entry in `cm.ref_frame_map` points to a live `RefCntBuffer`.
+// SAFETY: caller guarantees `cm` is initialized and any non-null `ref_frame_map` entry is live.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn get_ref_frame(
     cm: *mut AV1_COMMON,
-    index: i32,
+    idx: i32,
 ) -> *mut YV12_BUFFER_CONFIG {
-    if index < 0 || index >= REF_FRAMES as i32 {
+    if !(0..REF_FRAMES as i32).contains(&idx) {
         return ptr::null_mut();
     }
-    let fb = (*cm).ref_frame_map[index as usize];
+    let fb = (*cm).ref_frame_map[idx as usize];
     if fb.is_null() {
-        return ptr::null_mut();
-    }
-    &raw mut (*fb).buf
-}
-
-#[inline]
-pub(crate) fn ref_frame_buf(cm: &AV1_COMMON, ref_frame: MV_REFERENCE_FRAME) -> *mut RefCntBuffer {
-    let map_idx = ref_frame_map_idx(cm, ref_frame);
-    if map_idx != INVALID_IDX {
-        cm.ref_frame_map[map_idx as usize]
-    } else {
         ptr::null_mut()
+    } else {
+        &raw mut (*fb).buf
     }
 }
 
@@ -585,16 +561,21 @@ pub(crate) fn ref_frame_buf(cm: &AV1_COMMON, ref_frame: MV_REFERENCE_FRAME) -> *
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn get_ref_frame_buf(
     cm: *const AV1_COMMON,
-    ref_frame: MV_REFERENCE_FRAME,
+    rf: MV_REFERENCE_FRAME,
 ) -> *mut RefCntBuffer {
-    ref_frame_buf(&*cm, ref_frame)
+    let i = get_ref_frame_map_idx(cm, rf);
+    if i != INVALID_IDX {
+        (*cm).ref_frame_map[i as usize]
+    } else {
+        ptr::null_mut()
+    }
 }
 
 #[inline]
 pub(crate) fn ref_frame_map_idx(cm: &AV1_COMMON, ref_frame: MV_REFERENCE_FRAME) -> i32 {
     let rf = i32::from(ref_frame);
-    if rf >= LAST_FRAME as i32 && rf <= EXTREF_FRAME as i32 {
-        cm.remapped_ref_idx[(rf - LAST_FRAME as i32) as usize]
+    if (LAST_FRAME..=EXTREF_FRAME).contains(&rf) {
+        cm.remapped_ref_idx[(rf - LAST_FRAME) as usize]
     } else {
         INVALID_IDX
     }
@@ -604,35 +585,27 @@ pub(crate) fn ref_frame_map_idx(cm: &AV1_COMMON, ref_frame: MV_REFERENCE_FRAME) 
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn get_ref_frame_map_idx(
     cm: *const AV1_COMMON,
-    ref_frame: MV_REFERENCE_FRAME,
+    rf: MV_REFERENCE_FRAME,
 ) -> i32 {
-    ref_frame_map_idx(&*cm, ref_frame)
+    let r = i32::from(rf);
+    if (LAST_FRAME..=EXTREF_FRAME).contains(&r) {
+        (*cm).remapped_ref_idx[(r - LAST_FRAME) as usize]
+    } else {
+        INVALID_IDX
+    }
 }
 
 // SAFETY: caller guarantees `cm` points to an initialized `AV1_COMMON`.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn get_ref_scale_factors(
     cm: *mut AV1_COMMON,
-    ref_frame: MV_REFERENCE_FRAME,
+    rf: MV_REFERENCE_FRAME,
 ) -> *mut scale_factors {
-    let map_idx = ref_frame_map_idx(&*cm, ref_frame);
-    if map_idx != INVALID_IDX {
-        &raw mut (*cm).ref_scale_factors[map_idx as usize]
+    let i = get_ref_frame_map_idx(cm, rf);
+    if i != INVALID_IDX {
+        &raw mut (*cm).ref_scale_factors[i as usize]
     } else {
         ptr::null_mut()
-    }
-}
-
-#[inline]
-pub(crate) fn ref_scale_factors_const(
-    cm: &AV1_COMMON,
-    ref_frame: MV_REFERENCE_FRAME,
-) -> *const scale_factors {
-    let map_idx = ref_frame_map_idx(cm, ref_frame);
-    if map_idx != INVALID_IDX {
-        &cm.ref_scale_factors[map_idx as usize]
-    } else {
-        ptr::null()
     }
 }
 
@@ -640,9 +613,14 @@ pub(crate) fn ref_scale_factors_const(
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn get_ref_scale_factors_const(
     cm: *const AV1_COMMON,
-    ref_frame: MV_REFERENCE_FRAME,
+    rf: MV_REFERENCE_FRAME,
 ) -> *const scale_factors {
-    ref_scale_factors_const(&*cm, ref_frame)
+    let i = get_ref_frame_map_idx(cm, rf);
+    if i != INVALID_IDX {
+        &raw const (*cm).ref_scale_factors[i as usize]
+    } else {
+        ptr::null()
+    }
 }
 
 #[inline]
@@ -656,29 +634,26 @@ pub(crate) extern "C-unwind" fn get_sqr_tx_size(tx_dim: i32) -> TX_SIZE {
     }) as TX_SIZE
 }
 
-// SAFETY: caller guarantees `tile_ctx` points to a valid `FRAME_CONTEXT` and
-// `above_mi`/`left_mi` are null or point to initialized `MB_MODE_INFO` structs.
+// SAFETY: caller guarantees `tile_ctx` is valid and `above_mi`/`left_mi` are null or valid.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn get_y_mode_cdf(
     tile_ctx: *mut FRAME_CONTEXT,
     above_mi: *const MB_MODE_INFO,
     left_mi: *const MB_MODE_INFO,
 ) -> *mut aom_cdf_prob {
-    let above = av1_above_block_mode(above_mi);
-    let left = av1_left_block_mode(left_mi);
-    let above_ctx = intra_mode_context[above as usize] as usize;
-    let left_ctx = intra_mode_context[left as usize] as usize;
-    (*tile_ctx).kf_y_cdf[above_ctx][left_ctx].as_mut_ptr()
+    let (ac, lc) = (
+        intra_mode_context[av1_above_block_mode(above_mi) as usize] as usize,
+        intra_mode_context[av1_left_block_mode(left_mi) as usize] as usize,
+    );
+    (&raw mut (*tile_ctx).kf_y_cdf[ac][lc]).cast()
 }
 
 #[inline]
-pub(crate) fn coded_lossless(cm: &AV1_COMMON, xd: &MACROBLOCKD) -> bool {
-    if cm.seg.enabled != 0 {
-        xd.lossless[..(MAX_SEGMENTS as usize)]
-            .iter()
-            .all(|&v| v != 0)
+fn coded_lossless_vals(seg_enabled: u8, lossless: &[i32; 8]) -> bool {
+    if seg_enabled != 0 {
+        lossless[..(MAX_SEGMENTS as usize)].iter().all(|&v| v != 0)
     } else {
-        xd.lossless[0] != 0
+        lossless[0] != 0
     }
 }
 
@@ -688,7 +663,7 @@ pub(crate) unsafe extern "C-unwind" fn is_coded_lossless(
     cm: *const AV1_COMMON,
     xd: *const MACROBLOCKD,
 ) -> i32 {
-    i32::from(coded_lossless(&*cm, &*xd))
+    i32::from(coded_lossless_vals((*cm).seg.enabled, &(*xd).lossless))
 }
 
 #[inline]
@@ -737,19 +712,17 @@ pub(crate) fn max_block_high_for_plane(
     max_blocks_high >> MI_SIZE_LOG2
 }
 
-// SAFETY: caller guarantees `xd` points to an initialized `MACROBLOCKD` and
-// `plane` is in `0..MAX_MB_PLANE`.
+// SAFETY: caller guarantees `xd` points to an initialized `MACROBLOCKD` and `p` is in `0..MAX_MB_PLANE`.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn max_block_high(
     xd: *const MACROBLOCKD,
-    bsize: BLOCK_SIZE,
-    plane: i32,
+    bs: BLOCK_SIZE,
+    p: i32,
 ) -> i32 {
-    let xd_ref = &*xd;
     max_block_high_for_plane(
-        xd_ref.mb_to_bottom_edge,
-        xd_ref.plane[plane as usize].subsampling_y,
-        bsize,
+        (*xd).mb_to_bottom_edge,
+        (*xd).plane[p as usize].subsampling_y,
+        bs,
     )
 }
 
@@ -773,19 +746,17 @@ pub(crate) fn max_block_wide_for_plane(
     max_blocks_wide >> MI_SIZE_LOG2
 }
 
-// SAFETY: caller guarantees `xd` points to an initialized `MACROBLOCKD` and
-// `plane` is in `0..MAX_MB_PLANE`.
+// SAFETY: caller guarantees `xd` points to an initialized `MACROBLOCKD` and `p` is in `0..MAX_MB_PLANE`.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn max_block_wide(
     xd: *const MACROBLOCKD,
-    bsize: BLOCK_SIZE,
-    plane: i32,
+    bs: BLOCK_SIZE,
+    p: i32,
 ) -> i32 {
-    let xd_ref = &*xd;
     max_block_wide_for_plane(
-        xd_ref.mb_to_right_edge,
-        xd_ref.plane[plane as usize].subsampling_x,
-        bsize,
+        (*xd).mb_to_right_edge,
+        (*xd).plane[p as usize].subsampling_x,
+        bs,
     )
 }
 
@@ -820,19 +791,19 @@ pub(crate) fn partition_gather_horz_alike_slice(
     out[1].write((CDF_PROB_TOP - (1 << 15)) as aom_cdf_prob);
 }
 
-// SAFETY: caller guarantees `out` points to 2 writable (possibly uninitialized)
-// `aom_cdf_prob` entries and `in_0` points to at least 8 (for `BLOCK_128X128`)
-// or 10 (otherwise) readable `aom_cdf_prob` entries.
+// SAFETY: caller guarantees `out` points to 2 writable `aom_cdf_prob` entries
+// and `in_0` points to at least 8 (`BLOCK_128X128`) or 10 readable entries.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn partition_gather_horz_alike(
     out: *mut aom_cdf_prob,
     in_0: *const aom_cdf_prob,
-    bsize: BLOCK_SIZE,
+    bs: BLOCK_SIZE,
 ) {
-    let in_len = if bsize == BLOCK_128X128 { 8 } else { 10 };
-    let in_slice = core::slice::from_raw_parts(in_0, in_len);
-    let out_arr = &mut *out.cast::<[MaybeUninit<aom_cdf_prob>; 2]>();
-    partition_gather_horz_alike_slice(out_arr, in_slice, bsize);
+    partition_gather_horz_alike_slice(
+        &mut *out.cast(),
+        from_raw_parts(in_0, if bs == BLOCK_128X128 { 8 } else { 10 }),
+        bs,
+    );
 }
 
 #[inline]
@@ -855,19 +826,19 @@ pub(crate) fn partition_gather_vert_alike_slice(
     out[1].write((CDF_PROB_TOP - (1 << 15)) as aom_cdf_prob);
 }
 
-// SAFETY: caller guarantees `out` points to 2 writable (possibly uninitialized)
-// `aom_cdf_prob` entries and `in_0` points to at least 8 (for `BLOCK_128X128`)
-// or 10 (otherwise) readable `aom_cdf_prob` entries.
+// SAFETY: caller guarantees `out` points to 2 writable `aom_cdf_prob` entries
+// and `in_0` points to at least 8 (`BLOCK_128X128`) or 10 readable entries.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn partition_gather_vert_alike(
     out: *mut aom_cdf_prob,
     in_0: *const aom_cdf_prob,
-    bsize: BLOCK_SIZE,
+    bs: BLOCK_SIZE,
 ) {
-    let in_len = if bsize == BLOCK_128X128 { 8 } else { 10 };
-    let in_slice = core::slice::from_raw_parts(in_0, in_len);
-    let out_arr = &mut *out.cast::<[MaybeUninit<aom_cdf_prob>; 2]>();
-    partition_gather_vert_alike_slice(out_arr, in_slice, bsize);
+    partition_gather_vert_alike_slice(
+        &mut *out.cast(),
+        from_raw_parts(in_0, if bs == BLOCK_128X128 { 8 } else { 10 }),
+        bs,
+    );
 }
 
 #[inline]
@@ -897,71 +868,89 @@ pub(crate) fn partition_plane_context_from_vals(
     left * 2 + above + bsl * PARTITION_PLOFFSET
 }
 
-// SAFETY: caller guarantees `xd` points to an initialized `MACROBLOCKD` and
-// `xd.above_partition_context.offset(mi_col as isize)` is readable.
+// SAFETY: caller guarantees `xd` is initialized and `above_partition_context.offset(c)` is readable.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn partition_plane_context(
     xd: *const MACROBLOCKD,
-    mi_row: i32,
-    mi_col: i32,
-    bsize: BLOCK_SIZE,
+    r: i32,
+    c: i32,
+    bs: BLOCK_SIZE,
 ) -> i32 {
-    let xd_ref = &*xd;
-    let above_val = *xd_ref.above_partition_context.offset(mi_col as isize);
-    let left_val = xd_ref.left_partition_context[(mi_row & MAX_MIB_MASK) as usize];
-    partition_plane_context_from_vals(above_val, left_val, bsize)
+    partition_plane_context_from_vals(
+        *(*xd).above_partition_context.offset(c as isize),
+        (*xd).left_partition_context[(r & MAX_MIB_MASK) as usize],
+        bs,
+    )
 }
 
-// SAFETY: caller guarantees `xd` points to an initialized `MACROBLOCKD`,
-// `*xd.mi` points to an initialized `MB_MODE_INFO`, `num_planes` is in
-// `0..=MAX_MB_PLANE`, and `xd.above_entropy_context[i]` has valid storage at
-// the plane's subsampled column offset.
+#[inline]
+fn entropy_ctx_step(
+    bsize: BLOCK_SIZE,
+    r: i32,
+    c: i32,
+    ss_x: i32,
+    ss_y: i32,
+    ro: &mut i32,
+    co: &mut i32,
+) -> (isize, usize) {
+    if ss_y != 0 && (r & 1) != 0 && mi_size_high[bsize as usize] == 1 {
+        *ro = r - 1;
+    }
+    if ss_x != 0 && (c & 1) != 0 && mi_size_wide[bsize as usize] == 1 {
+        *co = c - 1;
+    }
+    (
+        (*co >> ss_x) as isize,
+        ((*ro & MAX_MIB_MASK) >> ss_y) as usize,
+    )
+}
+
+// SAFETY: caller guarantees `xd` and `*xd.mi` are valid, `np` in `0..=MAX_MB_PLANE`,
+// and `above_entropy_context[i]` covers the plane's subsampled column offset.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn set_entropy_context(
     xd: *mut MACROBLOCKD,
-    mi_row: i32,
-    mi_col: i32,
-    num_planes: i32,
+    r: i32,
+    c: i32,
+    np: i32,
 ) {
-    let bsize = (**(*xd).mi).bsize;
-    let mut row_offset = mi_row;
-    let mut col_offset = mi_col;
-    for i in 0..(num_planes as usize) {
-        let ss_x = (*xd).plane[i].subsampling_x;
-        let ss_y = (*xd).plane[i].subsampling_y;
-        if ss_y != 0 && (mi_row & 0x1) != 0 && mi_size_high[bsize as usize] == 1 {
-            row_offset = mi_row - 1;
-        }
-        if ss_x != 0 && (mi_col & 0x1) != 0 && mi_size_wide[bsize as usize] == 1 {
-            col_offset = mi_col - 1;
-        }
-        let above_idx = (col_offset >> ss_x) as isize;
-        let left_idx = ((row_offset & MAX_MIB_MASK) >> ss_y) as usize;
-        (*xd).plane[i].above_entropy_context = (*xd).above_entropy_context[i].offset(above_idx);
-        (*xd).plane[i].left_entropy_context = (&raw mut (*xd).left_entropy_context[i])
-            .cast::<ENTROPY_CONTEXT>()
-            .add(left_idx);
+    let (bs, mut ro, mut co) = ((**(*xd).mi).bsize, r, c);
+    for i in 0..np as usize {
+        let pl = &raw mut (*xd).plane[i];
+        let (ai, li) = entropy_ctx_step(
+            bs,
+            r,
+            c,
+            (*pl).subsampling_x,
+            (*pl).subsampling_y,
+            &mut ro,
+            &mut co,
+        );
+        ((*pl).above_entropy_context, (*pl).left_entropy_context) = (
+            (*xd).above_entropy_context[i].offset(ai),
+            (&raw mut (*xd).left_entropy_context[i])
+                .cast::<ENTROPY_CONTEXT>()
+                .add(li),
+        );
     }
 }
 
-// SAFETY: caller guarantees `mi_params` and `xd` point to initialized structs,
-// and `mi_grid_base`, `mi_alloc`, and `tx_type_map` cover `(mi_row, mi_col)`.
+// SAFETY: caller guarantees `mp` and `xd` are valid and grid/alloc/tx_type_map cover `(r, c)`.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn set_mi_offsets(
-    mi_params: *const CommonModeInfoParams,
+    mp: *const CommonModeInfoParams,
     xd: *mut MACROBLOCKD,
-    mi_row: i32,
-    mi_col: i32,
+    r: i32,
+    c: i32,
 ) {
-    let mp = &*mi_params;
-    let xd_ref = &mut *xd;
-    let mi_grid_offset = (mi_row as isize) * (mp.mi_stride as isize) + (mi_col as isize);
-    let mi_alloc_offset = alloc_mi_idx(mp, mi_row, mi_col) as isize;
-    let grid_slot = mp.mi_grid_base.offset(mi_grid_offset);
-    *grid_slot = mp.mi_alloc.offset(mi_alloc_offset);
-    xd_ref.mi = grid_slot;
-    xd_ref.tx_type_map = mp.tx_type_map.offset(mi_grid_offset).cast::<u8>();
-    xd_ref.tx_type_map_stride = mp.mi_stride;
+    let (st, go, ao) = (
+        (*mp).mi_stride,
+        r as isize * (*mp).mi_stride as isize + c as isize,
+        get_alloc_mi_idx(mp, r, c) as isize,
+    );
+    let slot = (*mp).mi_grid_base.offset(go);
+    (*slot = (*mp).mi_alloc.offset(ao), (*xd).mi = slot);
+    ((*xd).tx_type_map, (*xd).tx_type_map_stride) = ((*mp).tx_type_map.offset(go).cast(), st);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1005,57 +994,43 @@ pub(crate) fn set_mi_row_col_fields(
 }
 
 // SAFETY: caller guarantees `xd` and `tile` point to initialized structs, and
-// `xd.mi` points into a valid MI grid with stride `xd.mi_stride` covering the
-// above, left, and chroma neighbor positions whenever the corresponding
-// availability flags hold.
+// `xd.mi` covers the above, left, and chroma neighbor positions when available.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn set_mi_row_col(
     xd: *mut MACROBLOCKD,
     tile: *const TileInfo,
-    mi_row: i32,
+    r: i32,
     bh: i32,
-    mi_col: i32,
+    c: i32,
     bw: i32,
-    mi_rows: i32,
-    mi_cols: i32,
+    rows: i32,
+    cols: i32,
 ) {
-    let xd_ref = &mut *xd;
-    let (ss_x, ss_y, chroma_ref) =
-        set_mi_row_col_fields(xd_ref, &*tile, mi_row, bh, mi_col, bw, mi_rows, mi_cols);
-    let stride = xd_ref.mi_stride as isize;
-    xd_ref.above_mbmi = if xd_ref.up_available {
-        *xd_ref.mi.offset(-stride)
-    } else {
-        ptr::null_mut()
-    };
-    xd_ref.left_mbmi = if xd_ref.left_available {
-        *xd_ref.mi.offset(-1)
-    } else {
-        ptr::null_mut()
-    };
-    if chroma_ref {
-        let base_off = -((mi_row & ss_y) as isize) * stride - ((mi_col & ss_x) as isize);
-        let base_mi = xd_ref.mi.offset(base_off);
-        xd_ref.chroma_above_mbmi = if xd_ref.chroma_up_available {
-            *base_mi.offset(-stride + ss_x as isize)
+    let x = &mut *xd;
+    let ((sx, sy, cref), st) = (
+        set_mi_row_col_fields(x, &*tile, r, bh, c, bw, rows, cols),
+        x.mi_stride as isize,
+    );
+    let rd = |ok, off| {
+        if ok {
+            *x.mi.offset(off)
         } else {
             ptr::null_mut()
-        };
-        xd_ref.chroma_left_mbmi = if xd_ref.chroma_left_available {
-            *base_mi.offset((ss_y as isize) * stride - 1)
-        } else {
-            ptr::null_mut()
-        };
+        }
+    };
+    (x.above_mbmi, x.left_mbmi) = (rd(x.up_available, -st), rd(x.left_available, -1));
+    if cref {
+        let base = -((r & sy) as isize) * st - ((c & sx) as isize);
+        x.chroma_above_mbmi = rd(x.chroma_up_available, base - st + sx as isize);
+        x.chroma_left_mbmi = rd(x.chroma_left_available, base + sy as isize * st - 1);
     }
 }
 
 #[inline]
-pub(crate) fn set_plane_n4_ref(xd: &mut MACROBLOCKD, bw: i32, bh: i32, num_planes: i32) {
-    for i in 0..(num_planes as usize) {
-        let w = ((bw * MI_SIZE) >> xd.plane[i].subsampling_x) as u8;
-        let h = ((bh * MI_SIZE) >> xd.plane[i].subsampling_y) as u8;
-        xd.plane[i].width = w.max(4);
-        xd.plane[i].height = h.max(4);
+fn set_plane_n4_arr(planes: &mut [macroblockd_plane; 3], bw: i32, bh: i32, num_planes: i32) {
+    for p in &mut planes[..(num_planes as usize)] {
+        p.width = (((bw * MI_SIZE) >> p.subsampling_x) as u8).max(4);
+        p.height = (((bh * MI_SIZE) >> p.subsampling_y) as u8).max(4);
     }
 }
 
@@ -1066,9 +1041,9 @@ pub(crate) unsafe extern "C-unwind" fn set_plane_n4(
     xd: *mut MACROBLOCKD,
     bw: i32,
     bh: i32,
-    num_planes: i32,
+    np: i32,
 ) {
-    set_plane_n4_ref(&mut *xd, bw, bh, num_planes);
+    set_plane_n4_arr(&mut *(&raw mut (*xd).plane), bw, bh, np);
 }
 
 #[inline]
@@ -1096,12 +1071,9 @@ pub(crate) unsafe extern "C-unwind" fn set_txfm_ctx(
     txs: u8,
     len: i32,
 ) {
-    if len <= 0 {
-        return;
+    if len > 0 {
+        txfm_ctx.write_bytes(txs, len as usize);
     }
-    let slice =
-        core::slice::from_raw_parts_mut(txfm_ctx.cast::<MaybeUninit<TXFM_CONTEXT>>(), len as usize);
-    slice.fill(MaybeUninit::new(txs as TXFM_CONTEXT));
 }
 
 #[inline]
@@ -1177,23 +1149,29 @@ pub(crate) unsafe extern "C-unwind" fn txfm_partition_context(
     txfm_partition_context_from_vals(*above_ctx, *left_ctx, bsize, tx_size)
 }
 
+#[inline]
+fn txfm_partition_update_dims(tx_size: TX_SIZE, txb_size: TX_SIZE) -> (u8, i32, u8, i32) {
+    let bsize = txsize_to_bsize[txb_size as usize];
+    (
+        tx_size_high[tx_size as usize] as u8,
+        i32::from(mi_size_high[bsize as usize]),
+        tx_size_wide[tx_size as usize] as u8,
+        i32::from(mi_size_wide[bsize as usize]),
+    )
+}
+
 // SAFETY: caller guarantees `above_ctx` has `mi_size_wide[txsize_to_bsize[txb_size]]`
 // writable entries and `left_ctx` has `mi_size_high[txsize_to_bsize[txb_size]]`
 // writable entries.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn txfm_partition_update(
-    above_ctx: *mut TXFM_CONTEXT,
-    left_ctx: *mut TXFM_CONTEXT,
-    tx_size: TX_SIZE,
-    txb_size: TX_SIZE,
+    above: *mut TXFM_CONTEXT,
+    left: *mut TXFM_CONTEXT,
+    ts: TX_SIZE,
+    tbs: TX_SIZE,
 ) {
-    let bsize = txsize_to_bsize[txb_size as usize];
-    let bh = i32::from(mi_size_high[bsize as usize]);
-    let bw = i32::from(mi_size_wide[bsize as usize]);
-    let txw = tx_size_wide[tx_size as usize] as u8;
-    let txh = tx_size_high[tx_size as usize] as u8;
-    set_txfm_ctx(left_ctx, txh, bh);
-    set_txfm_ctx(above_ctx, txw, bw);
+    let (txh, bh, txw, bw) = txfm_partition_update_dims(ts, tbs);
+    (set_txfm_ctx(left, txh, bh), set_txfm_ctx(above, txw, bw));
 }
 
 // SAFETY: caller guarantees `pool` points to an initialized `BufferPool` whose
@@ -1204,48 +1182,28 @@ pub(crate) unsafe extern "C-unwind" fn unlock_buffer_pool(pool: *mut BufferPool)
     ));
 }
 
-// SAFETY: caller guarantees `xd` points to an initialized writable
-// `MACROBLOCKD` whose `above_partition_context` covers `mi_col..mi_col + bw`
-// and `left_partition_context` covers `(mi_row & MAX_MIB_MASK)..+bh`.
 #[inline]
-pub(crate) unsafe extern "C-unwind" fn update_ext_partition_context(
-    xd: *mut MACROBLOCKD,
-    mi_row: i32,
-    mi_col: i32,
-    subsize: BLOCK_SIZE,
-    bsize: BLOCK_SIZE,
-    partition: PARTITION_TYPE,
-) {
-    if (bsize as i32) < BLOCK_8X8 as i32 {
-        return;
+fn ext_partition_updates(
+    r: i32,
+    c: i32,
+    sub: BLOCK_SIZE,
+    bs: BLOCK_SIZE,
+    part: PARTITION_TYPE,
+) -> [Option<(i32, i32, BLOCK_SIZE, BLOCK_SIZE)>; 2] {
+    if (bs as i32) < BLOCK_8X8 as i32 {
+        return [None, None];
     }
-    let hbs = i32::from(mi_size_wide[bsize as usize]) / 2;
-    let bsize2 = get_partition_subsize(bsize, PARTITION_SPLIT as PARTITION_TYPE);
-    match u32::from(partition) {
-        PARTITION_SPLIT => {
-            if bsize == BLOCK_8X8 {
-                update_partition_context(xd, mi_row, mi_col, subsize, bsize);
-            }
-        }
+    let hbs = i32::from(mi_size_wide[bs as usize]) / 2;
+    let bs2 = get_partition_subsize(bs, PARTITION_SPLIT as PARTITION_TYPE);
+    match u32::from(part) {
+        PARTITION_SPLIT => [(bs == BLOCK_8X8).then_some((r, c, sub, bs)), None],
         PARTITION_NONE | PARTITION_HORZ | PARTITION_VERT | PARTITION_HORZ_4 | PARTITION_VERT_4 => {
-            update_partition_context(xd, mi_row, mi_col, subsize, bsize);
+            [Some((r, c, sub, bs)), None]
         }
-        PARTITION_HORZ_A => {
-            update_partition_context(xd, mi_row, mi_col, bsize2, subsize);
-            update_partition_context(xd, mi_row + hbs, mi_col, subsize, subsize);
-        }
-        PARTITION_HORZ_B => {
-            update_partition_context(xd, mi_row, mi_col, subsize, subsize);
-            update_partition_context(xd, mi_row + hbs, mi_col, bsize2, subsize);
-        }
-        PARTITION_VERT_A => {
-            update_partition_context(xd, mi_row, mi_col, bsize2, subsize);
-            update_partition_context(xd, mi_row, mi_col + hbs, subsize, subsize);
-        }
-        PARTITION_VERT_B => {
-            update_partition_context(xd, mi_row, mi_col, subsize, subsize);
-            update_partition_context(xd, mi_row, mi_col + hbs, bsize2, subsize);
-        }
+        PARTITION_HORZ_A => [Some((r, c, bs2, sub)), Some((r + hbs, c, sub, sub))],
+        PARTITION_HORZ_B => [Some((r, c, sub, sub)), Some((r + hbs, c, bs2, sub))],
+        PARTITION_VERT_A => [Some((r, c, bs2, sub)), Some((r, c + hbs, sub, sub))],
+        PARTITION_VERT_B => [Some((r, c, sub, sub)), Some((r, c + hbs, bs2, sub))],
         _ => {
             c_assert!(
                 false,
@@ -1254,38 +1212,51 @@ pub(crate) unsafe extern "C-unwind" fn update_ext_partition_context(
                 1536,
                 c"update_ext_partition_context"
             );
+            [None, None]
         }
     }
 }
 
-// SAFETY: caller guarantees `xd` points to an initialized writable
-// `MACROBLOCKD`, `xd.above_partition_context.offset(mi_col as isize)` has
-// `mi_size_wide[bsize]` writable entries, and
-// `(mi_row & MAX_MIB_MASK) + mi_size_high[bsize] <= 32`.
+// SAFETY: caller guarantees `xd` is valid and `above_partition_context`/`left_partition_context` cover the block.
+#[inline]
+pub(crate) unsafe extern "C-unwind" fn update_ext_partition_context(
+    xd: *mut MACROBLOCKD,
+    r: i32,
+    c: i32,
+    sub: BLOCK_SIZE,
+    bs: BLOCK_SIZE,
+    part: PARTITION_TYPE,
+) {
+    for (mr, mc, s, b) in ext_partition_updates(r, c, sub, bs, part)
+        .into_iter()
+        .flatten()
+    {
+        update_partition_context(xd, mr, mc, s, b);
+    }
+}
+
+// SAFETY: caller guarantees `xd` is valid and `above_partition_context`/`left_partition_context` cover `bsize`.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn update_partition_context(
     xd: *mut MACROBLOCKD,
-    mi_row: i32,
-    mi_col: i32,
-    subsize: BLOCK_SIZE,
-    bsize: BLOCK_SIZE,
+    r: i32,
+    c: i32,
+    sub: BLOCK_SIZE,
+    bs: BLOCK_SIZE,
 ) {
-    let xd_ref = &mut *xd;
-    let bw = usize::from(mi_size_wide[bsize as usize]);
-    let bh = usize::from(mi_size_high[bsize as usize]);
-    let entry = partition_context_lookup[subsize as usize];
+    let (bw, bh, e, ls) = (
+        usize::from(mi_size_wide[bs as usize]),
+        usize::from(mi_size_high[bs as usize]),
+        partition_context_lookup[sub as usize],
+        (r & MAX_MIB_MASK) as usize,
+    );
     if bw > 0 {
-        let above = core::slice::from_raw_parts_mut(
-            xd_ref
-                .above_partition_context
-                .offset(mi_col as isize)
-                .cast::<MaybeUninit<PARTITION_CONTEXT>>(),
-            bw,
-        );
-        above.fill(MaybeUninit::new(entry.above as c_char));
+        (*xd)
+            .above_partition_context
+            .offset(c as isize)
+            .write_bytes(e.above as u8, bw);
     }
-    let left_start = (mi_row & MAX_MIB_MASK) as usize;
-    xd_ref.left_partition_context[left_start..left_start + bh].fill(entry.left as c_char);
+    (&mut *(&raw mut (*xd).left_partition_context))[ls..ls + bh].fill(e.left as c_char);
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -1320,88 +1291,82 @@ pub(crate) fn above_context_zero_layout(
     }
 }
 
-// SAFETY: caller guarantees `cm` (including `cm.seq_params`) and `xd` point to
-// initialized structs, and `cm.above_contexts` buffers for `tile_row` cover
-// the aligned tile column range `[mi_col_start, mi_col_start + aligned_width)`
-// (and subsampled range for chroma planes when `num_planes > 1` and non-null).
-// Only shared references to `seq_params` and `above_contexts` are formed so
-// concurrent tile workers may zero disjoint ranges in `cm.above_contexts`.
+#[inline]
+fn zero_above_context_plan(
+    col0: i32,
+    col1: i32,
+    monochrome: bool,
+    mib_size_log2: i32,
+    subsampling_x: i32,
+    mut exec: impl FnMut(usize, isize, usize, u8) -> bool,
+    mut on_invalid_planes: impl FnMut(),
+) {
+    let np = if monochrome { 1 } else { MAX_MB_PLANE };
+    let l = above_context_zero_layout(col0, col1, mib_size_log2, subsampling_x);
+    if l.width_y > 0 {
+        exec(0, l.offset_y, l.width_y, 0);
+    }
+    if np > 1 && !exec(1, l.offset_uv, l.width_uv, 0) {
+        on_invalid_planes();
+    }
+    if l.aligned_width > 0 {
+        let tv = tx_size_wide[TX_SIZES_LARGEST as usize] as u8;
+        exec(2, col0 as isize, l.aligned_width, tv);
+    }
+}
+
+// SAFETY: caller guarantees `cm` (`cm.seq_params`, `cm.above_contexts`) and `xd`
+// are valid, and `cm.above_contexts` buffers for `tile_row` cover the aligned
+// tile column range. Uses strictly per-field raw reads so concurrent tile
+// workers never form whole-struct borrows on `cm` or `above_contexts`.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn av1_zero_above_context(
     cm: *mut AV1_COMMON,
     xd: *const MACROBLOCKD,
-    mi_col_start: i32,
-    mi_col_end: i32,
-    tile_row: i32,
+    col0: i32,
+    col1: i32,
+    row: i32,
 ) {
-    let seq_params = &*(*cm).seq_params;
-    let num_planes = num_planes_from_seq(seq_params);
-    let layout = above_context_zero_layout(
-        mi_col_start,
-        mi_col_end,
-        seq_params.mib_size_log2,
-        seq_params.subsampling_x,
+    let (seq, r, ac) = (
+        (*cm).seq_params,
+        row as isize,
+        &raw const (*cm).above_contexts,
     );
-    let row = tile_row as isize;
-    let above_contexts = &(*cm).above_contexts;
-
-    if layout.width_y > 0 {
-        let y_ent = core::slice::from_raw_parts_mut(
-            (*above_contexts.entropy[0].offset(row))
-                .offset(layout.offset_y)
-                .cast::<MaybeUninit<ENTROPY_CONTEXT>>(),
-            layout.width_y,
-        );
-        y_ent.fill(MaybeUninit::new(0));
-    }
-
-    if num_planes > 1 {
-        let u_ptr = *above_contexts.entropy[1].offset(row);
-        let v_ptr = *above_contexts.entropy[2].offset(row);
-        if !u_ptr.is_null() && !v_ptr.is_null() {
-            if layout.width_uv > 0 {
-                let u_ent = core::slice::from_raw_parts_mut(
-                    u_ptr
-                        .offset(layout.offset_uv)
-                        .cast::<MaybeUninit<ENTROPY_CONTEXT>>(),
-                    layout.width_uv,
-                );
-                u_ent.fill(MaybeUninit::new(0));
-                let v_ent = core::slice::from_raw_parts_mut(
-                    v_ptr
-                        .offset(layout.offset_uv)
-                        .cast::<MaybeUninit<ENTROPY_CONTEXT>>(),
-                    layout.width_uv,
-                );
-                v_ent.fill(MaybeUninit::new(0));
+    zero_above_context_plan(
+        col0,
+        col1,
+        (*seq).monochrome != 0,
+        (*seq).mib_size_log2,
+        (*seq).subsampling_x,
+        |k, o, n, tv| match k {
+            0 => {
+                (*(*ac).entropy[0].offset(r)).offset(o).write_bytes(0, n);
+                true
             }
-        } else {
+            1 => {
+                let (u, v) = (*(*ac).entropy[1].offset(r), *(*ac).entropy[2].offset(r));
+                if u.is_null() || v.is_null() {
+                    return false;
+                }
+                if n > 0 {
+                    (u.offset(o).write_bytes(0, n), v.offset(o).write_bytes(0, n));
+                }
+                true
+            }
+            _ => {
+                (*(*ac).partition.offset(r)).offset(o).write_bytes(0, n);
+                (*(*ac).txfm.offset(r)).offset(o).write_bytes(tv, n);
+                true
+            }
+        },
+        || {
             aom_internal_error(
                 (*xd).error_info,
                 AOM_CODEC_CORRUPT_FRAME,
                 c"Invalid value of planes".as_ptr(),
-            );
-        }
-    }
-
-    if layout.aligned_width > 0 {
-        let part = core::slice::from_raw_parts_mut(
-            (*above_contexts.partition.offset(row))
-                .offset(mi_col_start as isize)
-                .cast::<MaybeUninit<PARTITION_CONTEXT>>(),
-            layout.aligned_width,
-        );
-        part.fill(MaybeUninit::new(0));
-        let txfm = core::slice::from_raw_parts_mut(
-            (*above_contexts.txfm.offset(row))
-                .offset(mi_col_start as isize)
-                .cast::<MaybeUninit<TXFM_CONTEXT>>(),
-            layout.aligned_width,
-        );
-        txfm.fill(MaybeUninit::new(
-            tx_size_wide[TX_SIZES_LARGEST as usize] as TXFM_CONTEXT,
-        ));
-    }
+            )
+        },
+    );
 }
 
 #[cfg(test)]

@@ -711,3 +711,136 @@ fn supported_tuning_modes_multithreaded_roundtrip() {
             .unwrap_or_else(|e| panic!("set_option(tune={option_name}) failed: {e}"));
     }
 }
+
+/// Regression test for decoder reuse after an `mc_buf` OOM failure (PR #842).
+///
+/// Lives in this serialized integration binary (not `--lib`) because
+/// `aom::faults::fail_after` uses a process-global atomic counter that would
+/// race with parallel unit tests.
+#[cfg(all(feature = "encode", feature = "decode", feature = "fault-injection"))]
+#[test]
+fn decoder_reuse_after_mc_buf_oom_decodes_cleanly() {
+    let _lock = WORKER_HOOK_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+    struct FaultResetGuard;
+    impl Drop for FaultResetGuard {
+        fn drop(&mut self) {
+            aom::faults::fail_after(u64::MAX, u64::MAX);
+        }
+    }
+    let _fault_guard = FaultResetGuard;
+
+    let (w, h) = (64usize, 64usize);
+    let mk_frame = |shift: usize| {
+        let mut y = vec![0u8; w * h];
+        let u = vec![128u8; (w / 2) * (h / 2)];
+        let v = vec![128u8; (w / 2) * (h / 2)];
+        for r in 0..h {
+            for c in 0..w {
+                y[r * w + c] = (((r + shift) * 5 + (c + shift) * 3) & 0xff) as u8;
+            }
+        }
+        (y, u, v)
+    };
+
+    let mut cfg = EncodeConfig::default_for(Usage::Realtime).expect("encode cfg");
+    cfg.set_size(w as u32, h as u32)
+        .set_threads(1)
+        .set_bit_depth(8);
+    let mut enc = Encoder::open(&cfg).expect("open enc");
+    enc.set_control(EncoderControl::CpuUsed(8)).unwrap();
+    let mut packets = Vec::<Vec<u8>>::new();
+    for i in 0..2 {
+        let (y, u, v) = mk_frame(i * 4);
+        let frame = Frame::from_u8(
+            w as u32,
+            h as u32,
+            PixelFormat::I420,
+            [&y, &u, &v],
+            [w, w / 2, w / 2],
+        )
+        .unwrap();
+        let mut pkts = enc.encode(&frame, i as i64, 1, EncodeFlags::NONE).unwrap();
+        while let Some(pkt) = pkts.next_packet() {
+            if let Packet::Frame(f) = pkt {
+                packets.push(f.data.to_vec());
+            }
+        }
+    }
+    {
+        let mut pkts = enc.flush(2, 1, EncodeFlags::NONE).unwrap();
+        while let Some(pkt) = pkts.next_packet() {
+            if let Packet::Frame(f) = pkt {
+                packets.push(f.data.to_vec());
+            }
+        }
+    }
+    assert!(packets.len() >= 2, "expected keyframe + inter frame");
+
+    let grab_luma = |dec: &mut Decoder| -> Vec<u8> {
+        let pic = dec.next_picture().unwrap().expect("decoded picture");
+        let pl = pic.plane(0).unwrap();
+        let mut out = Vec::with_capacity(pl.width() * pl.height());
+        for row in 0..pl.height() {
+            out.extend_from_slice(pl.row(row));
+        }
+        out
+    };
+
+    let mut ref_dec = Decoder::open(DecodeConfig {
+        threads: 1,
+        allow_lowbitdepth: true,
+    })
+    .unwrap();
+    let mut expected = Vec::new();
+    for pkt in &packets {
+        ref_dec.decode(pkt).unwrap();
+        expected.push(grab_luma(&mut ref_dec));
+    }
+
+    // Sweep allocation faults on a fresh Decoder's first frame (which allocates
+    // `td.mc_buf[0..2]`), verifying we hit OOM on both `mc_buf[0]` and
+    // `mc_buf[1]` and that reusing the exact same Decoder on the full keyframe
+    // + inter-frame sequence decodes bit-identically with no SIGSEGV.
+    let mut mc_buf_oom_hits = 0usize;
+    for k in 0..80u64 {
+        let mut dec = Decoder::open(DecodeConfig {
+            threads: 1,
+            allow_lowbitdepth: true,
+        })
+        .unwrap();
+
+        aom::faults::fail_after(k, u64::MAX);
+        let res = dec.decode(&packets[0]);
+        aom::faults::fail_after(u64::MAX, u64::MAX);
+        let hit_mc_buf = match &res {
+            Err(err) => {
+                err.code() == ErrorCode::OutOfMemory
+                    && err.detail().is_some_and(|d| d.contains("mc_buf"))
+            }
+            Ok(()) => {
+                let _ = dec.next_picture();
+                false
+            }
+        };
+        if !hit_mc_buf {
+            continue;
+        }
+        mc_buf_oom_hits += 1;
+
+        // Reuse the same Decoder across both keyframe and inter frame (which
+        // exercises `td.mc_buf` during motion compensation).
+        for (idx, pkt) in packets.iter().enumerate() {
+            dec.decode(pkt).unwrap_or_else(|e| {
+                panic!("reuse decode after mc_buf OOM (k={k}, idx={idx}): {e:?}")
+            });
+            assert_eq!(grab_luma(&mut dec), expected[idx]);
+        }
+    }
+    assert!(
+        mc_buf_oom_hits >= 2,
+        "expected OOM hits on both mc_buf[0] and mc_buf[1], got {mc_buf_oom_hits}"
+    );
+}

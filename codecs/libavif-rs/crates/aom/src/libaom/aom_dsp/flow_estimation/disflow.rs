@@ -18,7 +18,7 @@
 use crate::aom_dsp::flow_estimation::corner_detect::av1_compute_corner_list;
 use crate::aom_dsp::flow_estimation::ransac::ransac;
 use crate::aom_dsp::pyramid::aom_compute_pyramid;
-use crate::platform::c_assert;
+use crate::aom_dsp::variance::Plane2D;
 use crate::types::*;
 
 pub const DOWNSAMPLE_SHIFT: i32 = 3;
@@ -610,7 +610,92 @@ mod core {
         }
         Some(correspondences)
     }
+
+    #[inline]
+    pub(super) fn read_patch_10x10(plane: crate::aom_dsp::variance::Plane2D<'_, u8>) -> [u8; 100] {
+        let mut out = [0u8; 100];
+        for r in 0..10 {
+            out[r * 10..r * 10 + 10].copy_from_slice(plane.row(r));
+        }
+        out
+    }
+
+    #[inline]
+    pub(super) fn read_patch_11x11(plane: crate::aom_dsp::variance::Plane2D<'_, u8>) -> [u8; 121] {
+        let mut out = [0u8; 121];
+        for r in 0..11 {
+            out[r * 11..r * 11 + 11].copy_from_slice(plane.row(r));
+        }
+        out
+    }
+
+    pub(super) fn run_disflow_pipeline<F>(
+        src_layers: &[crate::types::PyramidLayer],
+        ref_layers: &[crate::types::PyramidLayer],
+        corners_xy: &[i32],
+        num_corners: usize,
+        mem_alloc_failed: &mut bool,
+        mut compute_point: F,
+    ) -> Option<Vec<Correspondence>>
+    where
+        F: FnMut(usize, i32, i32, &mut f64, &mut f64),
+    {
+        c_assert!(
+            src_layers.len() == ref_layers.len(),
+            c"src_layers == ref_layers",
+            c"upstream/aom/aom_dsp/flow_estimation/disflow.c",
+            788,
+            c"av1_compute_global_motion_disflow"
+        );
+        let src_width = src_layers[0].width;
+        let src_height = src_layers[0].height;
+        c_assert!(
+            ref_layers[0].width == src_width,
+            c"ref_pyramid->layers[0].width == src_width",
+            c"upstream/aom/aom_dsp/flow_estimation/disflow.c",
+            792,
+            c"av1_compute_global_motion_disflow"
+        );
+        c_assert!(
+            ref_layers[0].height == src_height,
+            c"ref_pyramid->layers[0].height == src_height",
+            c"upstream/aom/aom_dsp/flow_estimation/disflow.c",
+            793,
+            c"av1_compute_global_motion_disflow"
+        );
+        let Some(mut flow) = SafeFlowField::try_new(src_width, src_height) else {
+            *mem_alloc_failed = true;
+            return None;
+        };
+        let mut layer_dims = [(0i32, 0i32); 32];
+        for (lvl, layer) in src_layers.iter().enumerate() {
+            layer_dims[lvl] = (layer.width, layer.height);
+        }
+        if !compute_flow_field(
+            &layer_dims[..src_layers.len()],
+            &mut flow,
+            &mut compute_point,
+        ) {
+            *mem_alloc_failed = true;
+            return None;
+        }
+        let Some(corrs) =
+            determine_disflow_correspondence(corners_xy, num_corners, &flow, |px, py, u, v| {
+                compute_point(0, px, py, u, v)
+            })
+        else {
+            *mem_alloc_failed = true;
+            return None;
+        };
+        Some(corrs)
+    }
+    #[inline]
+    pub(super) fn patch_offset(x: i32, y: i32, stride: i32) -> isize {
+        ((y - 1) * stride + (x - 1)) as isize
+    }
 }
+
+use ::core::slice::from_raw_parts as sl;
 
 // SAFETY: caller guarantees `src` is readable over `[y - 1 .. y + 9] x [x - 1 .. x + 9]`
 // at `stride`, `ref_0` is readable over `[y0 - 1 .. y0 + 10] x [x0 - 1 .. x0 + 10]`
@@ -621,41 +706,19 @@ pub unsafe extern "C-unwind" fn aom_compute_flow_at_point_c(
     ref_0: *const u8,
     x: i32,
     y: i32,
-    width: i32,
-    height: i32,
-    stride: i32,
+    w: i32,
+    h: i32,
+    s: i32,
     u: *mut f64,
     v: *mut f64,
 ) {
-    let mut src_patch = [0u8; 100];
-    for r in 0..10usize {
-        let row_ptr = src.offset(((y - 1 + r as i32) * stride + (x - 1)) as isize);
-        let row = ::core::slice::from_raw_parts(row_ptr, 10);
-        src_patch[r * 10..r * 10 + 10].copy_from_slice(row);
-    }
-
-    let mut u_val = *u;
-    let mut v_val = *v;
-    core::compute_flow_at_point_with_reader(
-        &src_patch,
-        x,
-        y,
-        width,
-        height,
-        &mut u_val,
-        &mut v_val,
-        |x0, y0| {
-            let mut ref_patch = [0u8; 121];
-            for i in 0..11usize {
-                let row_ptr = ref_0.offset(((y0 - 1 + i as i32) * stride + (x0 - 1)) as isize);
-                let row = ::core::slice::from_raw_parts(row_ptr, 11);
-                ref_patch[i * 11..i * 11 + 11].copy_from_slice(row);
-            }
-            ref_patch
-        },
-    );
-    *u = u_val;
-    *v = v_val;
+    let sp = Plane2D::from_raw(src.offset(core::patch_offset(x, y, s)), s as _, 10, 10);
+    let patch = core::read_patch_10x10(sp);
+    let read_ref = |a, b| {
+        let rp = Plane2D::from_raw(ref_0.offset(core::patch_offset(a, b, s)), s as _, 11, 11);
+        core::read_patch_11x11(rp)
+    };
+    core::compute_flow_at_point_with_reader(&patch, x, y, w, h, &mut *u, &mut *v, read_ref);
 }
 
 // SAFETY: caller guarantees `src` and `ref_0` point to valid
@@ -664,123 +727,33 @@ pub unsafe extern "C-unwind" fn aom_compute_flow_at_point_c(
 // and `mem_alloc_failed` is valid for writes. Shared reads of `src`/`ref_0`
 // pyramids and corners never take `&mut` references to shared structs.
 pub unsafe extern "C-unwind" fn av1_compute_global_motion_disflow(
-    type_0: TransformationType,
+    ty: TransformationType,
     src: *mut YV12_BUFFER_CONFIG,
     ref_0: *mut YV12_BUFFER_CONFIG,
-    bit_depth: i32,
-    downsample_level: i32,
-    motion_models: *mut MotionModel,
-    num_motion_models: i32,
-    mem_alloc_failed: *mut bool,
+    bd: i32,
+    dl: i32,
+    mm: *mut MotionModel,
+    nm: i32,
+    oom: *mut bool,
 ) -> bool {
-    let src_pyramid = (*src).y_pyramid;
-    let src_corners = (*src).corners;
-    let ref_pyramid = (*ref_0).y_pyramid;
-    let src_layers = aom_compute_pyramid(src, bit_depth, DISFLOW_PYRAMID_LEVELS, src_pyramid);
-    let ref_layers = aom_compute_pyramid(ref_0, bit_depth, DISFLOW_PYRAMID_LEVELS, ref_pyramid);
-    if src_layers < 0 || ref_layers < 0 {
-        *mem_alloc_failed = true;
+    let (sp, sc, rp) = ((*src).y_pyramid, (*src).corners, (*ref_0).y_pyramid);
+    let slv = aom_compute_pyramid(src, bd, DISFLOW_PYRAMID_LEVELS, sp);
+    let rlv = aom_compute_pyramid(ref_0, bd, DISFLOW_PYRAMID_LEVELS, rp);
+    if slv < 0 || rlv < 0 || !av1_compute_corner_list(src, bd, dl, sc) {
+        *oom = true;
         return false;
     }
-    if !av1_compute_corner_list(src, bit_depth, downsample_level, src_corners) {
-        *mem_alloc_failed = true;
-        return false;
-    }
-    c_assert!(
-        src_layers == ref_layers,
-        c"src_layers == ref_layers",
-        c"upstream/aom/aom_dsp/flow_estimation/disflow.c",
-        788,
-        c"av1_compute_global_motion_disflow"
-    );
-
-    let n_levels = src_layers as usize;
-    let src_layer_slice = ::core::slice::from_raw_parts((*src_pyramid).layers, n_levels);
-    let ref_layer_slice = ::core::slice::from_raw_parts((*ref_pyramid).layers, n_levels);
-    let src_width = src_layer_slice[0].width;
-    let src_height = src_layer_slice[0].height;
-    c_assert!(
-        ref_layer_slice[0].width == src_width,
-        c"ref_pyramid->layers[0].width == src_width",
-        c"upstream/aom/aom_dsp/flow_estimation/disflow.c",
-        792,
-        c"av1_compute_global_motion_disflow"
-    );
-    c_assert!(
-        ref_layer_slice[0].height == src_height,
-        c"ref_pyramid->layers[0].height == src_height",
-        c"upstream/aom/aom_dsp/flow_estimation/disflow.c",
-        793,
-        c"av1_compute_global_motion_disflow"
-    );
-
-    let Some(mut flow) = core::SafeFlowField::try_new(src_width, src_height) else {
-        *mem_alloc_failed = true;
+    let (s_ls, r_ls) = (sl((*sp).layers, slv as _), sl((*rp).layers, rlv as _));
+    let nc = (*sc).num_corners.max(0) as usize;
+    let c_xy = sl((&raw const (*sc).corners).cast(), 2 * nc);
+    let flow = |l: usize, x, y, u: &mut f64, v: &mut f64| {
+        let (a, b) = (&s_ls[l], &r_ls[l]);
+        aom_compute_flow_at_point_c(a.buffer, b.buffer, x, y, a.width, a.height, a.stride, u, v);
+    };
+    let Some(c) = core::run_disflow_pipeline(s_ls, r_ls, c_xy, nc, &mut *oom, flow) else {
         return false;
     };
-
-    let mut layer_dims = [(0i32, 0i32); 32];
-    for (lvl, layer) in src_layer_slice.iter().enumerate() {
-        layer_dims[lvl] = (layer.width, layer.height);
-    }
-
-    let ok = core::compute_flow_field(&layer_dims[..n_levels], &mut flow, |level, x, y, u, v| {
-        let s = src_layer_slice[level];
-        let r = ref_layer_slice[level];
-        aom_compute_flow_at_point_c(
-            s.buffer,
-            r.buffer,
-            x,
-            y,
-            s.width,
-            s.height,
-            s.stride,
-            u as *mut f64,
-            v as *mut f64,
-        );
-    });
-    if !ok {
-        *mem_alloc_failed = true;
-        return false;
-    }
-
-    let num_corners = (*src_corners).num_corners.max(0) as usize;
-    let corners_xy = ::core::slice::from_raw_parts(
-        (&raw const (*src_corners).corners).cast::<i32>(),
-        2 * num_corners,
-    );
-    let s0 = src_layer_slice[0];
-    let r0 = ref_layer_slice[0];
-    let Some(correspondences) = core::determine_disflow_correspondence(
-        corners_xy,
-        num_corners,
-        &flow,
-        |patch_tl_x, patch_tl_y, flow_u, flow_v| {
-            aom_compute_flow_at_point_c(
-                s0.buffer,
-                r0.buffer,
-                patch_tl_x,
-                patch_tl_y,
-                s0.width,
-                s0.height,
-                s0.stride,
-                flow_u as *mut f64,
-                flow_v as *mut f64,
-            );
-        },
-    ) else {
-        *mem_alloc_failed = true;
-        return false;
-    };
-
-    ransac(
-        correspondences.as_ptr(),
-        correspondences.len() as i32,
-        type_0,
-        motion_models,
-        num_motion_models,
-        mem_alloc_failed,
-    )
+    ransac(c.as_ptr(), c.len() as i32, ty, mm, nm, oom)
 }
 
 #[cfg(test)]

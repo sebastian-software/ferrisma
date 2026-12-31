@@ -43,6 +43,7 @@ use crate::aom_mem::aom_mem::{aom_free, aom_memalign};
 use crate::av1::common::restoration::{
     av1_decode_xq, av1_one_by_x, av1_sgr_params, av1_x_by_xplus1,
 };
+use crate::simd::aom_dsp__x86__intrapred_avx2::ptr_ops::*;
 use crate::simd::aom_dsp__x86__synonyms::*;
 use crate::simd::aom_dsp__x86__synonyms_avx2::*;
 use crate::simd::av1__common__x86__selfguided_sse4::{
@@ -55,18 +56,16 @@ use core::arch::x86_64::*;
 // 32-bit precision and return them in an AVX2 register.
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn yy256_load_extend_8_32(p: *const core::ffi::c_void) -> __m256i {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`p`) are valid for the region and alignment accessed by `yy256_load_extend_8_32`.
-    return _mm256_cvtepu8_epi32(xx_loadl_64(p));
+fn yy256_load_extend_8_32_body(_op0: impl Fn(isize) -> i64) -> __m256i {
+    return _mm256_cvtepu8_epi32(_mm_cvtsi64_si128(_op0(0_isize)));
 }
 
 // Load 8 halfwords from the possibly-misaligned pointer p, extend each
 // halfword to 32-bit precision and return them in an AVX2 register.
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn yy256_load_extend_16_32(p: *const core::ffi::c_void) -> __m256i {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`p`) are valid for the region and alignment accessed by `yy256_load_extend_16_32`.
-    return _mm256_cvtepu16_epi32(xx_loadu_128(p));
+fn yy256_load_extend_16_32_body(_op0: impl Fn(isize) -> __m128i) -> __m256i {
+    return _mm256_cvtepu16_epi32(_op0(0_isize));
 }
 
 // Compute the scan of an AVX2 register holding 8 32-bit integers. If the
@@ -108,26 +107,26 @@ fn scan_32(x: __m256i) -> __m256i {
 // of 8.
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn memset_zero_avx(
+unsafe fn memset_zero_avx_ref(
     dest: *mut i32,
-    zero: *const __m256i,
+    zero: __m256i,
     count: usize,
 ) -> *mut core::ffi::c_void {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dest`, `zero`) are valid for the region and alignment accessed by `memset_zero_avx`.
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dest`) are valid for the region and alignment accessed by `memset_zero_avx_ref`.
     let mut i: u32 = 0;
     {
         i = 0;
         while (i as usize) < count & 0xffffffe0 {
-            _mm256_storeu_si256(dest.offset(i as isize) as *mut __m256i, *zero);
-            _mm256_storeu_si256(dest.offset(i as isize).offset(8) as *mut __m256i, *zero);
-            _mm256_storeu_si256(dest.offset(i as isize).offset(16) as *mut __m256i, *zero);
-            _mm256_storeu_si256(dest.offset(i as isize).offset(24) as *mut __m256i, *zero);
+            _mm256_storeu_si256(dest.offset(i as isize) as *mut __m256i, zero);
+            _mm256_storeu_si256(dest.offset(i as isize).offset(8) as *mut __m256i, zero);
+            _mm256_storeu_si256(dest.offset(i as isize).offset(16) as *mut __m256i, zero);
+            _mm256_storeu_si256(dest.offset(i as isize).offset(24) as *mut __m256i, zero);
             i += 32;
         }
     }
     {
         while (i as usize) < count & 0xfffffff8 {
-            _mm256_storeu_si256(dest.offset(i as isize) as *mut __m256i, *zero);
+            _mm256_storeu_si256(dest.offset(i as isize) as *mut __m256i, zero);
             i += 8;
         }
     }
@@ -142,54 +141,30 @@ unsafe fn memset_zero_avx(
 
 #[inline]
 #[target_feature(enable = "avx2")]
-fn integral_images_simd_1(_in256: [__m256i; 5], row1_out: &mut __m256i, row2_out: &mut __m256i) {
-    let [above1, above2, ldiff1, ldiff2, x1] = _in256;
-    let x2: __m256i = _mm256_madd_epi16(x1, x1);
-    let sc1: __m256i = scan_32(x1);
-    let sc2: __m256i = scan_32(x2);
-    let row1: __m256i = _mm256_add_epi32(_mm256_add_epi32(sc1, above1), ldiff1);
-    let row2: __m256i = _mm256_add_epi32(_mm256_add_epi32(sc2, above2), ldiff2);
-    *row1_out = row1;
-    *row2_out = row2;
-}
-
-#[inline]
-#[target_feature(enable = "avx2")]
-fn integral_images_simd_2(
-    ldiff1_out: &mut __m256i,
-    ldiff2_out: &mut __m256i,
-    _in256: [__m256i; 4],
+fn integral_images_body(
+    (src_stride, width, height, buf_stride): (i32, i32, i32, i32),
+    _op0: impl Fn(isize, __m256i, usize) -> *mut core::ffi::c_void,
+    _op1: impl Fn(isize, __m256i, usize) -> *mut core::ffi::c_void,
+    _op2: impl Fn(isize, i32),
+    _op3: impl Fn(isize) -> i32,
+    _op4: impl Fn(isize, i32),
+    _op5: impl Fn(isize) -> __m256i,
+    _op6: impl Fn(isize) -> __m256i,
+    _op7: impl Fn(isize) -> i64,
+    _op8: impl Fn(isize, __m256i),
+    _op9: impl Fn(isize, __m256i),
 ) {
-    let mut ldiff1: __m256i = *ldiff1_out;
-    let mut ldiff2: __m256i = *ldiff2_out;
-    let [above1, above2, row1, row2] = _in256;
-    // Calculate the new H - D.
-    ldiff1 = _mm256_set1_epi32(_mm256_extract_epi32::<7>(_mm256_sub_epi32(row1, above1)));
-    ldiff2 = _mm256_set1_epi32(_mm256_extract_epi32::<7>(_mm256_sub_epi32(row2, above2)));
-    *ldiff1_out = ldiff1;
-    *ldiff2_out = ldiff2;
-}
-
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn integral_images(
-    src: *const u8,
-    src_stride: i32,
-    width: i32,
-    height: i32,
-    A: *mut i32,
-    B: *mut i32,
-    buf_stride: i32,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`, `A`, `B`) are valid for the region and alignment accessed by `integral_images`.
     let zero: __m256i = _mm256_setzero_si256();
     // Write out the zero top row
-    memset_zero_avx(A, &raw const zero, (width + 8) as usize);
-    memset_zero_avx(B, &raw const zero, (width + 8) as usize);
+    _op0(0_isize, zero, (width + 8) as usize);
+    _op1(0_isize, zero, (width + 8) as usize);
     for i in 0..height {
         // Zero the left column.
-        *B.offset(((i + 1) * buf_stride) as isize) = 0;
-        *A.offset(((i + 1) * buf_stride) as isize) = *B.offset(((i + 1) * buf_stride) as isize);
+        _op2(((i + 1) * buf_stride) as isize, 0);
+        _op4(
+            ((i + 1) * buf_stride) as isize,
+            _op3(((i + 1) * buf_stride) as isize),
+        );
         // ldiff is the difference H - D where H is the output sample immediately
         // to the left and D is the output sample above it. These are scalars,
         // replicated across the eight lanes.
@@ -197,31 +172,21 @@ unsafe fn integral_images(
         let mut ldiff2: __m256i = zero;
         for j in (0..width).step_by(8) {
             let ABj: i32 = 1 + j;
-            let above1: __m256i =
-                yy_load_256(B.offset(ABj as isize).offset((i * buf_stride) as isize)
-                    as *const core::ffi::c_void);
-            let above2: __m256i =
-                yy_load_256(A.offset(ABj as isize).offset((i * buf_stride) as isize)
-                    as *const core::ffi::c_void);
-            let x1: __m256i =
-                yy256_load_extend_8_32(src.offset(j as isize).offset((i * src_stride) as isize)
-                    as *const core::ffi::c_void);
-            let mut row1: __m256i = _mm256_setzero_si256();
-            let mut row2: __m256i = _mm256_setzero_si256();
-            integral_images_simd_1([above1, above2, ldiff1, ldiff2, x1], &mut row1, &mut row2);
-            yy_store_256(
-                B.offset(ABj as isize)
-                    .offset(((i + 1) * buf_stride) as isize)
-                    as *mut core::ffi::c_void,
-                row1,
-            );
-            yy_store_256(
-                A.offset(ABj as isize)
-                    .offset(((i + 1) * buf_stride) as isize)
-                    as *mut core::ffi::c_void,
-                row2,
-            );
-            integral_images_simd_2(&mut ldiff1, &mut ldiff2, [above1, above2, row1, row2]);
+            let above1: __m256i = _op5((ABj as isize) + ((i * buf_stride) as isize));
+            let above2: __m256i = _op6((ABj as isize) + ((i * buf_stride) as isize));
+            let x1: __m256i = yy256_load_extend_8_32_body(|o| {
+                _op7(((j as isize) + ((i * src_stride) as isize)) + o)
+            });
+            let x2: __m256i = _mm256_madd_epi16(x1, x1);
+            let sc1: __m256i = scan_32(x1);
+            let sc2: __m256i = scan_32(x2);
+            let row1: __m256i = _mm256_add_epi32(_mm256_add_epi32(sc1, above1), ldiff1);
+            let row2: __m256i = _mm256_add_epi32(_mm256_add_epi32(sc2, above2), ldiff2);
+            _op8((ABj as isize) + (((i + 1) * buf_stride) as isize), row1);
+            _op9((ABj as isize) + (((i + 1) * buf_stride) as isize), row2);
+            // Calculate the new H - D.
+            ldiff1 = _mm256_set1_epi32(_mm256_extract_epi32::<7>(_mm256_sub_epi32(row1, above1)));
+            ldiff2 = _mm256_set1_epi32(_mm256_extract_epi32::<7>(_mm256_sub_epi32(row2, above2)));
         }
     }
 }
@@ -231,24 +196,30 @@ unsafe fn integral_images(
 // A and B should be aligned to 32 bytes. buf_stride should be a multiple of 8.
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn integral_images_highbd(
-    src: *const u16,
-    src_stride: i32,
-    width: i32,
-    height: i32,
-    A: *mut i32,
-    B: *mut i32,
-    buf_stride: i32,
+fn integral_images_highbd_body(
+    (src_stride, width, height, buf_stride): (i32, i32, i32, i32),
+    _op0: impl Fn(isize, __m256i, usize) -> *mut core::ffi::c_void,
+    _op1: impl Fn(isize, __m256i, usize) -> *mut core::ffi::c_void,
+    _op2: impl Fn(isize, i32),
+    _op3: impl Fn(isize) -> i32,
+    _op4: impl Fn(isize, i32),
+    _op5: impl Fn(isize) -> __m256i,
+    _op6: impl Fn(isize) -> __m256i,
+    _op7: impl Fn(isize) -> __m128i,
+    _op8: impl Fn(isize, __m256i),
+    _op9: impl Fn(isize, __m256i),
 ) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`, `A`, `B`) are valid for the region and alignment accessed by `integral_images_highbd`.
     let zero: __m256i = _mm256_setzero_si256();
     // Write out the zero top row
-    memset_zero_avx(A, &raw const zero, (width + 8) as usize);
-    memset_zero_avx(B, &raw const zero, (width + 8) as usize);
+    _op0(0_isize, zero, (width + 8) as usize);
+    _op1(0_isize, zero, (width + 8) as usize);
     for i in 0..height {
         // Zero the left column.
-        *B.offset(((i + 1) * buf_stride) as isize) = 0;
-        *A.offset(((i + 1) * buf_stride) as isize) = *B.offset(((i + 1) * buf_stride) as isize);
+        _op2(((i + 1) * buf_stride) as isize, 0);
+        _op4(
+            ((i + 1) * buf_stride) as isize,
+            _op3(((i + 1) * buf_stride) as isize),
+        );
         // ldiff is the difference H - D where H is the output sample immediately
         // to the left and D is the output sample above it. These are scalars,
         // replicated across the eight lanes.
@@ -256,31 +227,21 @@ unsafe fn integral_images_highbd(
         let mut ldiff2: __m256i = zero;
         for j in (0..width).step_by(8) {
             let ABj: i32 = 1 + j;
-            let above1: __m256i =
-                yy_load_256(B.offset(ABj as isize).offset((i * buf_stride) as isize)
-                    as *const core::ffi::c_void);
-            let above2: __m256i =
-                yy_load_256(A.offset(ABj as isize).offset((i * buf_stride) as isize)
-                    as *const core::ffi::c_void);
-            let x1: __m256i =
-                yy256_load_extend_16_32(src.offset(j as isize).offset((i * src_stride) as isize)
-                    as *const core::ffi::c_void);
-            let mut row1: __m256i = _mm256_setzero_si256();
-            let mut row2: __m256i = _mm256_setzero_si256();
-            integral_images_simd_1([above1, above2, ldiff1, ldiff2, x1], &mut row1, &mut row2);
-            yy_store_256(
-                B.offset(ABj as isize)
-                    .offset(((i + 1) * buf_stride) as isize)
-                    as *mut core::ffi::c_void,
-                row1,
-            );
-            yy_store_256(
-                A.offset(ABj as isize)
-                    .offset(((i + 1) * buf_stride) as isize)
-                    as *mut core::ffi::c_void,
-                row2,
-            );
-            integral_images_simd_2(&mut ldiff1, &mut ldiff2, [above1, above2, row1, row2]);
+            let above1: __m256i = _op5((ABj as isize) + ((i * buf_stride) as isize));
+            let above2: __m256i = _op6((ABj as isize) + ((i * buf_stride) as isize));
+            let x1: __m256i = yy256_load_extend_16_32_body(|o| {
+                _op7((((j as isize) + ((i * src_stride) as isize)) * 2_isize) + o)
+            });
+            let x2: __m256i = _mm256_madd_epi16(x1, x1);
+            let sc1: __m256i = scan_32(x1);
+            let sc2: __m256i = scan_32(x2);
+            let row1: __m256i = _mm256_add_epi32(_mm256_add_epi32(sc1, above1), ldiff1);
+            let row2: __m256i = _mm256_add_epi32(_mm256_add_epi32(sc2, above2), ldiff2);
+            _op8((ABj as isize) + (((i + 1) * buf_stride) as isize), row1);
+            _op9((ABj as isize) + (((i + 1) * buf_stride) as isize), row2);
+            // Calculate the new H - D.
+            ldiff1 = _mm256_set1_epi32(_mm256_extract_epi32::<7>(_mm256_sub_epi32(row1, above1)));
+            ldiff2 = _mm256_set1_epi32(_mm256_extract_epi32::<7>(_mm256_sub_epi32(row2, above2)));
         }
     }
 }
@@ -289,22 +250,11 @@ unsafe fn integral_images_highbd(
 // at the middle of the box (for the first value). r is the box radius.
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn boxsum_from_ii(ii: *const i32, stride: i32, r: i32) -> __m256i {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`ii`) are valid for the region and alignment accessed by `boxsum_from_ii`.
-    let tl: __m256i = yy_loadu_256(
-        ii.offset(-((r + 1) as isize))
-            .offset(-(((r + 1) * stride) as isize)) as *const core::ffi::c_void,
-    );
-    let tr: __m256i = yy_loadu_256(
-        ii.offset((r + 0) as isize)
-            .offset(-(((r + 1) * stride) as isize)) as *const core::ffi::c_void,
-    );
-    let bl: __m256i =
-        yy_loadu_256(ii.offset(-((r + 1) as isize)).offset((r * stride) as isize)
-            as *const core::ffi::c_void);
-    let br: __m256i = yy_loadu_256(
-        ii.offset((r + 0) as isize).offset((r * stride) as isize) as *const core::ffi::c_void
-    );
+fn boxsum_from_ii_body((stride, r): (i32, i32), _op0: impl Fn(isize) -> __m256i) -> __m256i {
+    let tl: __m256i = _op0(-((r + 1) as isize) - (((r + 1) * stride) as isize));
+    let tr: __m256i = _op0(((r + 0) as isize) - (((r + 1) * stride) as isize));
+    let bl: __m256i = _op0(-((r + 1) as isize) + ((r * stride) as isize));
+    let br: __m256i = _op0(((r + 0) as isize) + ((r * stride) as isize));
     let u: __m256i = _mm256_sub_epi32(tr, tl);
     let v: __m256i = _mm256_sub_epi32(br, bl);
     return _mm256_sub_epi32(v, u);
@@ -344,71 +294,27 @@ fn compute_p(sum1: __m256i, sum2: __m256i, bit_depth: i32, n: i32) -> __m256i {
 // on the sides. A, B, C, D point at logical position (0, 0).
 #[inline]
 #[target_feature(enable = "avx2")]
-fn calc_ab_simd_1(mask: &mut [__m256i; 8], ones32: __m128i) {
-    for idx in 0..8 {
-        let shift: __m128i = _mm_cvtsi32_si128(8 * (8 - idx));
-        mask[idx as usize] = _mm256_cvtepi8_epi32(_mm_srl_epi64(ones32, shift));
-    }
-}
-
-#[inline]
-#[target_feature(enable = "avx2")]
-fn calc_ab_simd_2(
-    j: i32,
-    mask: &[__m256i; 8],
-    sum1_out: &mut __m256i,
-    sum2_out: &mut __m256i,
-    width: i32,
+fn calc_ab_body(
+    (width, height, buf_stride, bit_depth, sgr_params_idx, radius_idx): (
+        i32,
+        i32,
+        i32,
+        i32,
+        i32,
+        i32,
+    ),
+    _op0: impl Fn(isize, usize) -> i32,
+    _op1: impl Fn(isize, usize) -> i32,
+    _op2: impl Fn(isize) -> __m256i,
+    _op3: impl Fn(isize) -> __m256i,
+    _op4: impl Fn(isize, __m256i) -> __m256i,
+    _op5: impl Fn(isize, __m256i),
+    _op6: impl Fn(isize, __m256i),
 ) {
-    let mut sum1: __m256i = *sum1_out;
-    let mut sum2: __m256i = *sum2_out;
-    // When width + 2 isn't a multiple of 8, sum1 and sum2 will contain
-    // some uninitialised data in their upper words. We use a mask to
-    // ensure that these bits are set to 0.
-    let mut idx: i32 = if 8 < width + 1 - j { 8 } else { width + 1 - j };
-    debug_assert!(idx >= 1);
-    if idx < 8 {
-        sum1 = _mm256_and_si256(mask[idx as usize], sum1);
-        sum2 = _mm256_and_si256(mask[idx as usize], sum2);
-    }
-    *sum1_out = sum1;
-    *sum2_out = sum2;
-}
-
-#[inline]
-#[target_feature(enable = "avx2")]
-fn calc_ab_simd_3(_in256: [__m256i; 4], b_res_out: &mut __m256i) {
-    let [a_res, one_over_n, rnd_res, sum1] = _in256;
-    let a_complement: __m256i = _mm256_sub_epi32(_mm256_set1_epi32(1 << 8), a_res);
-    // sum1 might have lanes greater than 2^15, so we can't use madd to do
-    // multiplication involving sum1. However, a_complement and one_over_n
-    // are both less than 256, so we can multiply them first.
-    let a_comp_over_n: __m256i = _mm256_madd_epi16(a_complement, one_over_n);
-    let b_int: __m256i = _mm256_mullo_epi32(a_comp_over_n, sum1);
-    let b_res: __m256i = _mm256_srli_epi32::<{ 12 }>(_mm256_add_epi32(b_int, rnd_res));
-    *b_res_out = b_res;
-}
-
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn calc_ab(
-    A: *mut i32,
-    B: *mut i32,
-    C: *const i32,
-    D: *const i32,
-    width: i32,
-    height: i32,
-    buf_stride: i32,
-    bit_depth: i32,
-    sgr_params_idx: i32,
-    radius_idx: i32,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`A`, `B`, `C`, `D`) are valid for the region and alignment accessed by `calc_ab`.
-    let mut params: *const sgr_params_type =
-        av1_sgr_params.as_ptr().offset(sgr_params_idx as isize);
-    let r: i32 = (*params).r[radius_idx as usize];
+    let mut params: isize = sgr_params_idx as isize;
+    let r: i32 = _op0(params, radius_idx as usize);
     let n: i32 = (2 * r + 1) * (2 * r + 1);
-    let s: __m256i = _mm256_set1_epi32((*params).s[radius_idx as usize]);
+    let s: __m256i = _mm256_set1_epi32(_op1(params, radius_idx as usize));
     // one_over_n[n-1] is 2^12/n, so easily fits in an int16
     let one_over_n: __m256i = _mm256_set1_epi32(av1_one_by_x[(n - 1) as usize]);
     let rnd_z: __m256i = round_for_shift(20);
@@ -416,30 +322,40 @@ unsafe fn calc_ab(
     // Set up masks
     let ones32: __m128i = _mm_set_epi32(0, 0, !0, !0);
     let mut mask: [__m256i; 8] = [_mm256_setzero_si256(); 8];
-    calc_ab_simd_1(&mut mask, ones32);
+    for idx in 0..8 {
+        let shift: __m128i = _mm_cvtsi32_si128(8 * (8 - idx));
+        mask[idx as usize] = _mm256_cvtepi8_epi32(_mm_srl_epi64(ones32, shift));
+    }
     for i in -1..height + 1 {
         for j in (-1..width + 1).step_by(8) {
-            let mut Cij: *const i32 = C.offset((i * buf_stride) as isize).offset(j as isize);
-            let mut Dij: *const i32 = D.offset((i * buf_stride) as isize).offset(j as isize);
-            let mut sum1: __m256i = boxsum_from_ii(Dij, buf_stride, r);
-            let mut sum2: __m256i = boxsum_from_ii(Cij, buf_stride, r);
-            calc_ab_simd_2(j, &mask, &mut sum1, &mut sum2, width);
+            let mut Cij: isize = ((i * buf_stride) as isize) + (j as isize);
+            let mut Dij: isize = ((i * buf_stride) as isize) + (j as isize);
+            let mut sum1: __m256i = boxsum_from_ii_body((buf_stride, r), |o| _op2((Dij) + o));
+            let mut sum2: __m256i = boxsum_from_ii_body((buf_stride, r), |o| _op3((Cij) + o));
+            // When width + 2 isn't a multiple of 8, sum1 and sum2 will contain
+            // some uninitialised data in their upper words. We use a mask to
+            // ensure that these bits are set to 0.
+            let mut idx: i32 = if 8 < width + 1 - j { 8 } else { width + 1 - j };
+            debug_assert!(idx >= 1);
+            if idx < 8 {
+                sum1 = _mm256_and_si256(mask[idx as usize], sum1);
+                sum2 = _mm256_and_si256(mask[idx as usize], sum2);
+            }
             let p: __m256i = compute_p(sum1, sum2, bit_depth, n);
             let z: __m256i = _mm256_min_epi32(
                 _mm256_srli_epi32::<{ 20 }>(_mm256_add_epi32(_mm256_mullo_epi32(p, s), rnd_z)),
                 _mm256_set1_epi32(255),
             );
-            let a_res: __m256i = _mm256_i32gather_epi32::<4>(av1_x_by_xplus1.as_ptr(), z);
-            yy_storeu_256(
-                A.offset((i * buf_stride) as isize).offset(j as isize) as *mut core::ffi::c_void,
-                a_res,
-            );
-            let mut b_res: __m256i = _mm256_setzero_si256();
-            calc_ab_simd_3([a_res, one_over_n, rnd_res, sum1], &mut b_res);
-            yy_storeu_256(
-                B.offset((i * buf_stride) as isize).offset(j as isize) as *mut core::ffi::c_void,
-                b_res,
-            );
+            let a_res: __m256i = _op4(0_isize, z);
+            _op5(((i * buf_stride) as isize) + (j as isize), a_res);
+            let a_complement: __m256i = _mm256_sub_epi32(_mm256_set1_epi32(1 << 8), a_res);
+            // sum1 might have lanes greater than 2^15, so we can't use madd to do
+            // multiplication involving sum1. However, a_complement and one_over_n
+            // are both less than 256, so we can multiply them first.
+            let a_comp_over_n: __m256i = _mm256_madd_epi16(a_complement, one_over_n);
+            let b_int: __m256i = _mm256_mullo_epi32(a_comp_over_n, sum1);
+            let b_res: __m256i = _mm256_srli_epi32::<{ 12 }>(_mm256_add_epi32(b_int, rnd_res));
+            _op6(((i * buf_stride) as isize) + (j as isize), b_res);
         }
     }
 }
@@ -462,21 +378,16 @@ unsafe fn calc_ab(
 //           = (fours + threes) << 2 - threes
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn cross_sum(buf: *const i32, stride: i32) -> __m256i {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`buf`) are valid for the region and alignment accessed by `cross_sum`.
-    let xtl: __m256i =
-        yy_loadu_256(buf.offset(-1).offset(-(stride as isize)) as *const core::ffi::c_void);
-    let xt: __m256i = yy_loadu_256(buf.offset(-(stride as isize)) as *const core::ffi::c_void);
-    let xtr: __m256i =
-        yy_loadu_256(buf.offset(1).offset(-(stride as isize)) as *const core::ffi::c_void);
-    let xl: __m256i = yy_loadu_256(buf.offset(-1) as *const core::ffi::c_void);
-    let x: __m256i = yy_loadu_256(buf as *const core::ffi::c_void);
-    let xr: __m256i = yy_loadu_256(buf.offset(1) as *const core::ffi::c_void);
-    let xbl: __m256i =
-        yy_loadu_256(buf.offset(-1).offset(stride as isize) as *const core::ffi::c_void);
-    let xb: __m256i = yy_loadu_256(buf.offset(stride as isize) as *const core::ffi::c_void);
-    let xbr: __m256i =
-        yy_loadu_256(buf.offset(1).offset(stride as isize) as *const core::ffi::c_void);
+fn cross_sum_body(stride: i32, _op0: impl Fn(isize) -> __m256i) -> __m256i {
+    let xtl: __m256i = _op0(-1_isize - (stride as isize));
+    let xt: __m256i = _op0(-(stride as isize));
+    let xtr: __m256i = _op0(1_isize - (stride as isize));
+    let xl: __m256i = _op0(-1_isize);
+    let x: __m256i = _op0(0_isize);
+    let xr: __m256i = _op0(1_isize);
+    let xbl: __m256i = _op0(-1_isize + (stride as isize));
+    let xb: __m256i = _op0(stride as isize);
+    let xbr: __m256i = _op0(1_isize + (stride as isize));
     let fours: __m256i = _mm256_add_epi32(
         xl,
         _mm256_add_epi32(xt, _mm256_add_epi32(xr, _mm256_add_epi32(xb, x))),
@@ -492,6 +403,45 @@ unsafe fn cross_sum(buf: *const i32, stride: i32) -> __m256i {
 // across A, B with "cross sums" (see cross_sum implementation above).
 #[inline]
 #[target_feature(enable = "avx2")]
+fn final_filter_body<_F0: Fn(usize, isize) -> __m256i, _F1: Fn(isize, __m256i)>(
+    (_op0, dst_stride, buf_stride, dgd_stride): (_F0, i32, i32, i32),
+    (_op3, height, highbd, width): (_F1, i32, i32, i32),
+    _op2: impl Fn((bool, isize)) -> __m128i,
+) {
+    let nb: i32 = 5;
+    let rounding: __m256i = round_for_shift((8 + nb - 4) as u32);
+    let mut dgd_real: (bool, isize) = if highbd != 0 {
+        (false, 0_isize)
+    } else {
+        (true, 0_isize)
+    };
+    for i in 0..height {
+        for j in (0..width).step_by(8) {
+            let a: __m256i = cross_sum_body(buf_stride, |o| {
+                _op0(0, (((i * buf_stride) as isize) + (j as isize)) + o)
+            });
+            let b: __m256i = cross_sum_body(buf_stride, |o| {
+                _op0(1, (((i * buf_stride) as isize) + (j as isize)) + o)
+            });
+            let raw: __m128i = _op2({
+                let _p = dgd_real;
+                (_p.0, _p.1 + (((i * dgd_stride + j) << highbd) as isize))
+            });
+            let src: __m256i = if highbd != 0 {
+                _mm256_cvtepu16_epi32(raw)
+            } else {
+                _mm256_cvtepu8_epi32(raw)
+            };
+            let mut v: __m256i = _mm256_add_epi32(_mm256_madd_epi16(a, src), b);
+            let mut w: __m256i =
+                _mm256_sra_epi32(_mm256_add_epi32(v, rounding), _mm_cvtsi32_si128(8 + nb - 4));
+            _op3(((i * dst_stride) as isize) + (j as isize), w);
+        }
+    }
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
 unsafe fn final_filter(
     dst: *mut i32,
     dst_stride: i32,
@@ -505,40 +455,19 @@ unsafe fn final_filter(
     highbd: i32,
 ) {
     // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `A`, `B`, `dgd8`) are valid for the region and alignment accessed by `final_filter`.
-    let nb: i32 = 5;
-    let rounding: __m256i = round_for_shift((8 + nb - 4) as u32);
-    let mut dgd_real: *const u8 = if highbd != 0 {
-        ((dgd8 as usize) << 1) as *mut u16 as *const u8
-    } else {
-        dgd8 as *const u8
-    };
-    for i in 0..height {
-        for j in (0..width).step_by(8) {
-            let a: __m256i = cross_sum(
-                A.offset((i * buf_stride) as isize).offset(j as isize),
-                buf_stride,
-            );
-            let b: __m256i = cross_sum(
-                B.offset((i * buf_stride) as isize).offset(j as isize),
-                buf_stride,
-            );
-            let raw: __m128i =
-                xx_loadu_128(dgd_real.offset(((i * dgd_stride + j) << highbd) as isize)
-                    as *const core::ffi::c_void);
-            let src: __m256i = if highbd != 0 {
-                _mm256_cvtepu16_epi32(raw)
-            } else {
-                _mm256_cvtepu8_epi32(raw)
-            };
-            let mut v: __m256i = _mm256_add_epi32(_mm256_madd_epi16(a, src), b);
-            let mut w: __m256i =
-                _mm256_sra_epi32(_mm256_add_epi32(v, rounding), _mm_cvtsi32_si128(8 + nb - 4));
-            yy_storeu_256(
-                dst.offset((i * dst_stride) as isize).offset(j as isize) as *mut core::ffi::c_void,
-                w,
-            );
+    let _b_4 = ((dgd8 as usize) << 1) as *mut u16;
+    let _s0 = |(s, o): (bool, isize)| unsafe {
+        if s {
+            dgd8.offset(o) as *const __m128i
+        } else {
+            _b_4.byte_offset(o) as *const __m128i
         }
-    }
+    };
+    final_filter_body(
+        (_rdu_n([A, B]), dst_stride, buf_stride, dgd_stride),
+        (_wru(dst), height, highbd, width),
+        |(s, o)| unsafe { core::ptr::read_unaligned(_s0((s, o))) },
+    );
 }
 
 // Assumes that C, D are integral images for the original buffer which has been
@@ -546,43 +475,27 @@ unsafe fn final_filter(
 // on the sides. A, B, C, D point at logical position (0, 0).
 #[inline]
 #[target_feature(enable = "avx2")]
-fn calc_ab_fast_simd_1(
-    idx: i32,
-    mask: &[__m256i; 8],
-    sum1_out: &mut __m256i,
-    sum2_out: &mut __m256i,
+fn calc_ab_fast_body(
+    (width, height, buf_stride, bit_depth, sgr_params_idx, radius_idx): (
+        i32,
+        i32,
+        i32,
+        i32,
+        i32,
+        i32,
+    ),
+    _op0: impl Fn(isize, usize) -> i32,
+    _op1: impl Fn(isize, usize) -> i32,
+    _op2: impl Fn(isize) -> __m256i,
+    _op3: impl Fn(isize) -> __m256i,
+    _op4: impl Fn(isize, __m256i) -> __m256i,
+    _op5: impl Fn(isize, __m256i),
+    _op6: impl Fn(isize, __m256i),
 ) {
-    let mut sum1: __m256i = *sum1_out;
-    let mut sum2: __m256i = *sum2_out;
-    debug_assert!(idx >= 1);
-    if idx < 8 {
-        sum1 = _mm256_and_si256(mask[idx as usize], sum1);
-        sum2 = _mm256_and_si256(mask[idx as usize], sum2);
-    }
-    *sum1_out = sum1;
-    *sum2_out = sum2;
-}
-
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn calc_ab_fast(
-    A: *mut i32,
-    B: *mut i32,
-    C: *const i32,
-    D: *const i32,
-    width: i32,
-    height: i32,
-    buf_stride: i32,
-    bit_depth: i32,
-    sgr_params_idx: i32,
-    radius_idx: i32,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`A`, `B`, `C`, `D`) are valid for the region and alignment accessed by `calc_ab_fast`.
-    let mut params: *const sgr_params_type =
-        av1_sgr_params.as_ptr().offset(sgr_params_idx as isize);
-    let r: i32 = (*params).r[radius_idx as usize];
+    let mut params: isize = sgr_params_idx as isize;
+    let r: i32 = _op0(params, radius_idx as usize);
     let n: i32 = (2 * r + 1) * (2 * r + 1);
-    let s: __m256i = _mm256_set1_epi32((*params).s[radius_idx as usize]);
+    let s: __m256i = _mm256_set1_epi32(_op1(params, radius_idx as usize));
     // one_over_n[n-1] is 2^12/n, so easily fits in an int16
     let one_over_n: __m256i = _mm256_set1_epi32(av1_one_by_x[(n - 1) as usize]);
     let rnd_z: __m256i = round_for_shift(20);
@@ -590,34 +503,40 @@ unsafe fn calc_ab_fast(
     // Set up masks
     let ones32: __m128i = _mm_set_epi32(0, 0, !0, !0);
     let mut mask: [__m256i; 8] = [_mm256_setzero_si256(); 8];
-    calc_ab_simd_1(&mut mask, ones32);
+    for idx in 0..8 {
+        let shift: __m128i = _mm_cvtsi32_si128(8 * (8 - idx));
+        mask[idx as usize] = _mm256_cvtepi8_epi32(_mm_srl_epi64(ones32, shift));
+    }
     for i in (-1..height + 1).step_by(2) {
         for j in (-1..width + 1).step_by(8) {
-            let mut Cij: *const i32 = C.offset((i * buf_stride) as isize).offset(j as isize);
-            let mut Dij: *const i32 = D.offset((i * buf_stride) as isize).offset(j as isize);
-            let mut sum1: __m256i = boxsum_from_ii(Dij, buf_stride, r);
-            let mut sum2: __m256i = boxsum_from_ii(Cij, buf_stride, r);
+            let mut Cij: isize = ((i * buf_stride) as isize) + (j as isize);
+            let mut Dij: isize = ((i * buf_stride) as isize) + (j as isize);
+            let mut sum1: __m256i = boxsum_from_ii_body((buf_stride, r), |o| _op2((Dij) + o));
+            let mut sum2: __m256i = boxsum_from_ii_body((buf_stride, r), |o| _op3((Cij) + o));
             // When width + 2 isn't a multiple of 8, sum1 and sum2 will contain
             // some uninitialised data in their upper words. We use a mask to
             // ensure that these bits are set to 0.
             let mut idx: i32 = if 8 < width + 1 - j { 8 } else { width + 1 - j };
-            calc_ab_fast_simd_1(idx, &mask, &mut sum1, &mut sum2);
+            debug_assert!(idx >= 1);
+            if idx < 8 {
+                sum1 = _mm256_and_si256(mask[idx as usize], sum1);
+                sum2 = _mm256_and_si256(mask[idx as usize], sum2);
+            }
             let p: __m256i = compute_p(sum1, sum2, bit_depth, n);
             let z: __m256i = _mm256_min_epi32(
                 _mm256_srli_epi32::<{ 20 }>(_mm256_add_epi32(_mm256_mullo_epi32(p, s), rnd_z)),
                 _mm256_set1_epi32(255),
             );
-            let a_res: __m256i = _mm256_i32gather_epi32::<4>(av1_x_by_xplus1.as_ptr(), z);
-            yy_storeu_256(
-                A.offset((i * buf_stride) as isize).offset(j as isize) as *mut core::ffi::c_void,
-                a_res,
-            );
-            let mut b_res: __m256i = _mm256_setzero_si256();
-            calc_ab_simd_3([a_res, one_over_n, rnd_res, sum1], &mut b_res);
-            yy_storeu_256(
-                B.offset((i * buf_stride) as isize).offset(j as isize) as *mut core::ffi::c_void,
-                b_res,
-            );
+            let a_res: __m256i = _op4(0_isize, z);
+            _op5(((i * buf_stride) as isize) + (j as isize), a_res);
+            let a_complement: __m256i = _mm256_sub_epi32(_mm256_set1_epi32(1 << 8), a_res);
+            // sum1 might have lanes greater than 2^15, so we can't use madd to do
+            // multiplication involving sum1. However, a_complement and one_over_n
+            // are both less than 256, so we can multiply them first.
+            let a_comp_over_n: __m256i = _mm256_madd_epi16(a_complement, one_over_n);
+            let b_int: __m256i = _mm256_mullo_epi32(a_comp_over_n, sum1);
+            let b_res: __m256i = _mm256_srli_epi32::<{ 12 }>(_mm256_add_epi32(b_int, rnd_res));
+            _op6(((i * buf_stride) as isize) + (j as isize), b_res);
         }
     }
 }
@@ -641,18 +560,13 @@ unsafe fn calc_ab_fast(
 //           = (fives + sixes) << 2 + (fives + sixes) + sixes
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn cross_sum_fast_even_row(buf: *const i32, stride: i32) -> __m256i {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`buf`) are valid for the region and alignment accessed by `cross_sum_fast_even_row`.
-    let xtl: __m256i =
-        yy_loadu_256(buf.offset(-1).offset(-(stride as isize)) as *const core::ffi::c_void);
-    let xt: __m256i = yy_loadu_256(buf.offset(-(stride as isize)) as *const core::ffi::c_void);
-    let xtr: __m256i =
-        yy_loadu_256(buf.offset(1).offset(-(stride as isize)) as *const core::ffi::c_void);
-    let xbl: __m256i =
-        yy_loadu_256(buf.offset(-1).offset(stride as isize) as *const core::ffi::c_void);
-    let xb: __m256i = yy_loadu_256(buf.offset(stride as isize) as *const core::ffi::c_void);
-    let xbr: __m256i =
-        yy_loadu_256(buf.offset(1).offset(stride as isize) as *const core::ffi::c_void);
+fn cross_sum_fast_even_row_body(stride: i32, _op0: impl Fn(isize) -> __m256i) -> __m256i {
+    let xtl: __m256i = _op0(-1_isize - (stride as isize));
+    let xt: __m256i = _op0(-(stride as isize));
+    let xtr: __m256i = _op0(1_isize - (stride as isize));
+    let xbl: __m256i = _op0(-1_isize + (stride as isize));
+    let xb: __m256i = _op0(stride as isize);
+    let xbr: __m256i = _op0(1_isize + (stride as isize));
     let fives: __m256i = _mm256_add_epi32(xtl, _mm256_add_epi32(xtr, _mm256_add_epi32(xbr, xbl)));
     let sixes: __m256i = _mm256_add_epi32(xt, xb);
     let fives_plus_sixes: __m256i = _mm256_add_epi32(fives, sixes);
@@ -682,11 +596,10 @@ unsafe fn cross_sum_fast_even_row(buf: *const i32, stride: i32) -> __m256i {
 //           = (fives + sixes) << 2 + (fives + sixes) + sixes
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn cross_sum_fast_odd_row(buf: *const i32) -> __m256i {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`buf`) are valid for the region and alignment accessed by `cross_sum_fast_odd_row`.
-    let xl: __m256i = yy_loadu_256(buf.offset(-1) as *const core::ffi::c_void);
-    let x: __m256i = yy_loadu_256(buf as *const core::ffi::c_void);
-    let xr: __m256i = yy_loadu_256(buf.offset(1) as *const core::ffi::c_void);
+fn cross_sum_fast_odd_row_body(_op0: impl Fn(isize) -> __m256i) -> __m256i {
+    let xl: __m256i = _op0(-1_isize);
+    let x: __m256i = _op0(0_isize);
+    let xr: __m256i = _op0(1_isize);
     let fives: __m256i = _mm256_add_epi32(xl, xr);
     let sixes: __m256i = x;
     let fives_plus_sixes: __m256i = _mm256_add_epi32(fives, sixes);
@@ -704,6 +617,77 @@ unsafe fn cross_sum_fast_odd_row(buf: *const i32) -> __m256i {
 // implementations above).
 #[inline]
 #[target_feature(enable = "avx2")]
+fn final_filter_fast_body<_F0: Fn(usize, isize) -> __m256i, _F1: Fn(isize, __m256i)>(
+    (_op0, dst_stride, buf_stride, dgd_stride): (_F0, i32, i32, i32),
+    (_op3, height, highbd, width): (_F1, i32, i32, i32),
+    _op2: impl Fn((bool, isize)) -> __m128i,
+) {
+    let nb0: i32 = 5;
+    let nb1: i32 = 4;
+    let rounding0: __m256i = round_for_shift((8 + nb0 - 4) as u32);
+    let rounding1: __m256i = round_for_shift((8 + nb1 - 4) as u32);
+    let mut dgd_real: (bool, isize) = if highbd != 0 {
+        (false, 0_isize)
+    } else {
+        (true, 0_isize)
+    };
+    for i in 0..height {
+        if !(i & 1 != 0) {
+            // even row
+            for j in (0..width).step_by(8) {
+                let a: __m256i = cross_sum_fast_even_row_body(buf_stride, |o| {
+                    _op0(0, (((i * buf_stride) as isize) + (j as isize)) + o)
+                });
+                let b: __m256i = cross_sum_fast_even_row_body(buf_stride, |o| {
+                    _op0(1, (((i * buf_stride) as isize) + (j as isize)) + o)
+                });
+                let raw: __m128i = _op2({
+                    let _p = dgd_real;
+                    (_p.0, _p.1 + (((i * dgd_stride + j) << highbd) as isize))
+                });
+                let src: __m256i = if highbd != 0 {
+                    _mm256_cvtepu16_epi32(raw)
+                } else {
+                    _mm256_cvtepu8_epi32(raw)
+                };
+                let mut v: __m256i = _mm256_add_epi32(_mm256_madd_epi16(a, src), b);
+                let mut w: __m256i = _mm256_sra_epi32(
+                    _mm256_add_epi32(v, rounding0),
+                    _mm_cvtsi32_si128(8 + nb0 - 4),
+                );
+                _op3(((i * dst_stride) as isize) + (j as isize), w);
+            }
+        } else {
+            // odd row
+            for j in (0..width).step_by(8) {
+                let a: __m256i = cross_sum_fast_odd_row_body(|o| {
+                    _op0(0, (((i * buf_stride) as isize) + (j as isize)) + o)
+                });
+                let b: __m256i = cross_sum_fast_odd_row_body(|o| {
+                    _op0(1, (((i * buf_stride) as isize) + (j as isize)) + o)
+                });
+                let raw: __m128i = _op2({
+                    let _p = dgd_real;
+                    (_p.0, _p.1 + (((i * dgd_stride + j) << highbd) as isize))
+                });
+                let src: __m256i = if highbd != 0 {
+                    _mm256_cvtepu16_epi32(raw)
+                } else {
+                    _mm256_cvtepu8_epi32(raw)
+                };
+                let mut v: __m256i = _mm256_add_epi32(_mm256_madd_epi16(a, src), b);
+                let mut w: __m256i = _mm256_sra_epi32(
+                    _mm256_add_epi32(v, rounding1),
+                    _mm_cvtsi32_si128(8 + nb1 - 4),
+                );
+                _op3(((i * dst_stride) as isize) + (j as isize), w);
+            }
+        }
+    }
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
 unsafe fn final_filter_fast(
     dst: *mut i32,
     dst_stride: i32,
@@ -717,74 +701,145 @@ unsafe fn final_filter_fast(
     highbd: i32,
 ) {
     // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `A`, `B`, `dgd8`) are valid for the region and alignment accessed by `final_filter_fast`.
-    let nb0: i32 = 5;
-    let nb1: i32 = 4;
-    let rounding0: __m256i = round_for_shift((8 + nb0 - 4) as u32);
-    let rounding1: __m256i = round_for_shift((8 + nb1 - 4) as u32);
-    let mut dgd_real: *const u8 = if highbd != 0 {
-        ((dgd8 as usize) << 1) as *mut u16 as *const u8
-    } else {
-        dgd8 as *const u8
-    };
-    for i in 0..height {
-        if !(i & 1 != 0) {
-            // even row
-            for j in (0..width).step_by(8) {
-                let a: __m256i = cross_sum_fast_even_row(
-                    A.offset((i * buf_stride) as isize).offset(j as isize),
-                    buf_stride,
-                );
-                let b: __m256i = cross_sum_fast_even_row(
-                    B.offset((i * buf_stride) as isize).offset(j as isize),
-                    buf_stride,
-                );
-                let raw: __m128i =
-                    xx_loadu_128(dgd_real.offset(((i * dgd_stride + j) << highbd) as isize)
-                        as *const core::ffi::c_void);
-                let src: __m256i = if highbd != 0 {
-                    _mm256_cvtepu16_epi32(raw)
-                } else {
-                    _mm256_cvtepu8_epi32(raw)
-                };
-                let mut v: __m256i = _mm256_add_epi32(_mm256_madd_epi16(a, src), b);
-                let mut w: __m256i = _mm256_sra_epi32(
-                    _mm256_add_epi32(v, rounding0),
-                    _mm_cvtsi32_si128(8 + nb0 - 4),
-                );
-                yy_storeu_256(
-                    dst.offset((i * dst_stride) as isize).offset(j as isize)
-                        as *mut core::ffi::c_void,
-                    w,
-                );
-            }
+    let _b_4 = ((dgd8 as usize) << 1) as *mut u16;
+    let _s0 = |(s, o): (bool, isize)| unsafe {
+        if s {
+            dgd8.offset(o) as *const __m128i
         } else {
-            // odd row
-            for j in (0..width).step_by(8) {
-                let a: __m256i =
-                    cross_sum_fast_odd_row(A.offset((i * buf_stride) as isize).offset(j as isize));
-                let b: __m256i =
-                    cross_sum_fast_odd_row(B.offset((i * buf_stride) as isize).offset(j as isize));
-                let raw: __m128i =
-                    xx_loadu_128(dgd_real.offset(((i * dgd_stride + j) << highbd) as isize)
-                        as *const core::ffi::c_void);
-                let src: __m256i = if highbd != 0 {
-                    _mm256_cvtepu16_epi32(raw)
-                } else {
-                    _mm256_cvtepu8_epi32(raw)
-                };
-                let mut v: __m256i = _mm256_add_epi32(_mm256_madd_epi16(a, src), b);
-                let mut w: __m256i = _mm256_sra_epi32(
-                    _mm256_add_epi32(v, rounding1),
-                    _mm_cvtsi32_si128(8 + nb1 - 4),
-                );
-                yy_storeu_256(
-                    dst.offset((i * dst_stride) as isize).offset(j as isize)
-                        as *mut core::ffi::c_void,
-                    w,
-                );
-            }
+            _b_4.byte_offset(o) as *const __m128i
         }
+    };
+    final_filter_fast_body(
+        (_rdu_n([A, B]), dst_stride, buf_stride, dgd_stride),
+        (_wru(dst), height, highbd, width),
+        |(s, o)| unsafe { core::ptr::read_unaligned(_s0((s, o))) },
+    );
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn av1_selfguided_restoration_avx2_body<
+    _F0: Fn(isize) -> __m128i,
+    _F1: Fn(isize) -> __m256i,
+    _F2: Fn(isize) -> __m256i,
+    _F3: Fn(isize) -> i32,
+    _F4: Fn(isize) -> i64,
+    _F5: Fn(isize, __m256i),
+    _F6: Fn(isize, __m256i),
+    _F7: Fn(isize, i32),
+>(
+    (_op4, _op3): (_F0, _F1),
+    (_op9, _op2, height): (_F2, _F3, i32),
+    (sgr_params_idx, dgd_stride, flt_stride, _op6): (i32, i32, i32, _F4),
+    (bit_depth, _op5, _op11, _op1, highbd): (i32, _F5, _F6, _F7, i32),
+    width: i32,
+    _op0: impl Fn(isize, __m256i, usize) -> *mut core::ffi::c_void,
+    _op7: impl Fn(isize, usize) -> i32,
+    _op8: impl Fn(isize, usize) -> i32,
+    _op10: impl Fn(isize, __m256i) -> __m256i,
+    _op12: impl Fn(i32, isize, isize, i32, i32, i32, i32, i32),
+    _op13: impl Fn(i32, isize, isize, i32, i32, i32, i32, i32),
+) -> i32 {
+    // The ALIGN_POWER_OF_TWO macro here ensures that column 1 of Atl, Btl,
+    // Ctl and Dtl is 32-byte aligned.
+    let buf_elts: i32 = ((64 + 3 * 2 + 20) * (64 + 3 * 2 + 20) + ((1 << 3) - 1)) & !((1 << 3) - 1);
+    let width_ext: i32 = width + 2 * 3;
+    let height_ext: i32 = height + 2 * 3;
+    // Adjusting the stride of A and B here appears to avoid bad cache effects,
+    // leading to a significant speed improvement.
+    // We also align the stride to a multiple of 32 bytes for efficiency.
+    let mut buf_stride: i32 = (width_ext + 16 + ((1 << 3) - 1)) & !((1 << 3) - 1);
+    // The "tl" pointers point at the top-left of the initialised data for the
+    // array.
+    let mut Atl: isize = ((0 * buf_elts) as isize) + 7_isize;
+    let mut Btl: isize = ((1 * buf_elts) as isize) + 7_isize;
+    let mut Ctl: isize = ((2 * buf_elts) as isize) + 7_isize;
+    let mut Dtl: isize = ((3 * buf_elts) as isize) + 7_isize;
+    // The "0" pointers are (- SGRPROJ_BORDER_VERT, -SGRPROJ_BORDER_HORZ). Note
+    // there's a zero row and column in A, B (integral images), so we move down
+    // and right one for them.
+    let buf_diag_border: i32 = 3 + buf_stride * 3;
+    let mut A0: isize = Atl + 1_isize + (buf_stride as isize);
+    let mut B0: isize = Btl + 1_isize + (buf_stride as isize);
+    let mut C0: isize = Ctl + 1_isize + (buf_stride as isize);
+    let mut D0: isize = Dtl + 1_isize + (buf_stride as isize);
+    // Finally, A, B, C, D point at position (0, 0).
+    let mut A: isize = A0 + (buf_diag_border as isize);
+    let mut B: isize = B0 + (buf_diag_border as isize);
+    let mut C: isize = C0 + (buf_diag_border as isize);
+    let mut D: isize = D0 + (buf_diag_border as isize);
+    let dgd_diag_border: i32 = 3 + dgd_stride * 3;
+    let mut dgd0: isize = -(dgd_diag_border as isize);
+    // Generate integral images from the input. C will contain sums of squares; D
+    // will contain just sums
+    if highbd != 0 {
+        integral_images_highbd_body(
+            (dgd_stride, width_ext, height_ext, buf_stride),
+            |o0, a1, a2| _op0((Ctl) + o0, a1, a2),
+            |o0, a1, a2| _op0((Dtl) + o0, a1, a2),
+            |o, v| _op1((Dtl) + o, v),
+            |o| _op2((Dtl) + o),
+            |o, v| _op1((Ctl) + o, v),
+            |o| _op3((Dtl) + o),
+            |o| _op3((Ctl) + o),
+            |o| _op4(((dgd0) * 2_isize) + o),
+            |o, v| _op5((Dtl) + o, v),
+            |o, v| _op5((Ctl) + o, v),
+        );
+    } else {
+        integral_images_body(
+            (dgd_stride, width_ext, height_ext, buf_stride),
+            |o0, a1, a2| _op0((Ctl) + o0, a1, a2),
+            |o0, a1, a2| _op0((Dtl) + o0, a1, a2),
+            |o, v| _op1((Dtl) + o, v),
+            |o| _op2((Dtl) + o),
+            |o, v| _op1((Ctl) + o, v),
+            |o| _op3((Dtl) + o),
+            |o| _op3((Ctl) + o),
+            |o| _op6((dgd0) + o),
+            |o, v| _op5((Dtl) + o, v),
+            |o, v| _op5((Ctl) + o, v),
+        );
     }
+    let mut params: isize = sgr_params_idx as isize;
+    // Write to flt0 and flt1
+    // If params->r == 0 we skip the corresponding filter. We only allow one of
+    // the radii to be 0, as having both equal to 0 would be equivalent to
+    // skipping SGR entirely.
+    debug_assert!(!(_op7(params, 0 as usize) == 0 && _op7(params, 1 as usize) == 0));
+    debug_assert!(_op7(params, 0 as usize) < (if 3 < 3 { 3 } else { 3 }));
+    debug_assert!(_op7(params, 1 as usize) < (if 3 < 3 { 3 } else { 3 }));
+    if _op7(params, 0 as usize) > 0 {
+        calc_ab_fast_body(
+            (width, height, buf_stride, bit_depth, sgr_params_idx, 0),
+            &_op7,
+            &_op8,
+            |o| _op9((D) + o),
+            |o| _op9((C) + o),
+            &_op10,
+            |o, v| _op11((A) + o, v),
+            |o, v| _op11((B) + o, v),
+        );
+        _op12(
+            flt_stride, A, B, buf_stride, dgd_stride, width, height, highbd,
+        );
+    }
+    if _op7(params, 1 as usize) > 0 {
+        calc_ab_body(
+            (width, height, buf_stride, bit_depth, sgr_params_idx, 1),
+            &_op7,
+            &_op8,
+            |o| _op9((D) + o),
+            |o| _op9((C) + o),
+            &_op10,
+            |o, v| _op11((A) + o, v),
+            |o, v| _op11((B) + o, v),
+        );
+        _op13(
+            flt_stride, A, B, buf_stride, dgd_stride, width, height, highbd,
+        );
+    }
+    return 0;
 }
 
 #[target_feature(enable = "avx2")]
@@ -801,123 +856,150 @@ pub unsafe extern "C-unwind" fn av1_selfguided_restoration_avx2(
     highbd: i32,
 ) -> i32 {
     // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dgd8`, `flt0`, `flt1`) are valid for the region and alignment accessed by `av1_selfguided_restoration_avx2`.
-    // The ALIGN_POWER_OF_TWO macro here ensures that column 1 of Atl, Btl,
-    // Ctl and Dtl is 32-byte aligned.
-    let buf_elts: i32 = ((64 + 3 * 2 + 20) * (64 + 3 * 2 + 20) + ((1 << 3) - 1)) & !((1 << 3) - 1);
-    let mut buf: *mut i32 = aom_memalign(
+    let buf: *mut i32 = aom_memalign(
         32,
         4 * core::mem::size_of::<i32>()
             * (((64 + 3 * 2 + 20) * (64 + 3 * 2 + 20) + ((1 << 3) - 1)) & !((1 << 3) - 1)) as usize,
     ) as *mut i32;
-    if !!buf.is_null() {
+    if buf.is_null() {
         return -1;
     }
-    let width_ext: i32 = width + 2 * 3;
-    let height_ext: i32 = height + 2 * 3;
-    // Adjusting the stride of A and B here appears to avoid bad cache effects,
-    // leading to a significant speed improvement.
-    // We also align the stride to a multiple of 32 bytes for efficiency.
-    let mut buf_stride: i32 = (width_ext + 16 + ((1 << 3) - 1)) & !((1 << 3) - 1);
-    // The "tl" pointers point at the top-left of the initialised data for the
-    // array.
-    let mut Atl: *mut i32 = buf.offset((0 * buf_elts) as isize).offset(7);
-    let mut Btl: *mut i32 = buf.offset((1 * buf_elts) as isize).offset(7);
-    let mut Ctl: *mut i32 = buf.offset((2 * buf_elts) as isize).offset(7);
-    let mut Dtl: *mut i32 = buf.offset((3 * buf_elts) as isize).offset(7);
-    // The "0" pointers are (- SGRPROJ_BORDER_VERT, -SGRPROJ_BORDER_HORZ). Note
-    // there's a zero row and column in A, B (integral images), so we move down
-    // and right one for them.
-    let buf_diag_border: i32 = 3 + buf_stride * 3;
-    let mut A0: *mut i32 = Atl.offset(1).offset(buf_stride as isize);
-    let mut B0: *mut i32 = Btl.offset(1).offset(buf_stride as isize);
-    let mut C0: *mut i32 = Ctl.offset(1).offset(buf_stride as isize);
-    let mut D0: *mut i32 = Dtl.offset(1).offset(buf_stride as isize);
-    // Finally, A, B, C, D point at position (0, 0).
-    let mut A: *mut i32 = A0.offset(buf_diag_border as isize);
-    let mut B: *mut i32 = B0.offset(buf_diag_border as isize);
-    let mut C: *mut i32 = C0.offset(buf_diag_border as isize);
-    let mut D: *mut i32 = D0.offset(buf_diag_border as isize);
-    let dgd_diag_border: i32 = 3 + dgd_stride * 3;
-    let mut dgd0: *const u8 = dgd8.offset(-(dgd_diag_border as isize));
-    // Generate integral images from the input. C will contain sums of squares; D
-    // will contain just sums
-    if highbd != 0 {
-        integral_images_highbd(
-            ((dgd0 as usize) << 1) as *mut u16 as *const u16,
-            dgd_stride,
-            width_ext,
-            height_ext,
-            Ctl,
-            Dtl,
-            buf_stride,
-        );
-    } else {
-        integral_images(
-            dgd0, dgd_stride, width_ext, height_ext, Ctl, Dtl, buf_stride,
-        );
-    }
-    let mut params: *const sgr_params_type =
-        av1_sgr_params.as_ptr().offset(sgr_params_idx as isize);
-    // Write to flt0 and flt1
-    // If params->r == 0 we skip the corresponding filter. We only allow one of
-    // the radii to be 0, as having both equal to 0 would be equivalent to
-    // skipping SGR entirely.
-    debug_assert!(!((*params).r[0] == 0 && (*params).r[1] == 0));
-    debug_assert!((*params).r[0] < (if 3 < 3 { 3 } else { 3 }));
-    debug_assert!((*params).r[1] < (if 3 < 3 { 3 } else { 3 }));
-    if (*params).r[0] > 0 {
-        calc_ab_fast(
-            A,
-            B,
-            C as *const i32,
-            D as *const i32,
-            width,
-            height,
-            buf_stride,
-            bit_depth,
-            sgr_params_idx,
-            0,
-        );
-        final_filter_fast(
-            flt0,
-            flt_stride,
-            A as *const i32,
-            B as *const i32,
-            buf_stride,
-            dgd8 as *const core::ffi::c_void,
-            dgd_stride,
-            width,
-            height,
-            highbd,
-        );
-    }
-    if (*params).r[1] > 0 {
-        calc_ab(
-            A,
-            B,
-            C as *const i32,
-            D as *const i32,
-            width,
-            height,
-            buf_stride,
-            bit_depth,
-            sgr_params_idx,
-            1,
-        );
-        final_filter(
-            flt1,
-            flt_stride,
-            A as *const i32,
-            B as *const i32,
-            buf_stride,
-            dgd8 as *const core::ffi::c_void,
-            dgd_stride,
-            width,
-            height,
-            highbd,
-        );
-    }
+    let _b_4 = ((dgd8 as usize) << 1) as *mut u16;
+    let _ret = av1_selfguided_restoration_avx2_body(
+        (_rdu_b(_b_4.cast_const()), _rda(buf.cast_const())),
+        (_rdu(buf.cast_const()), _rd(buf.cast_const()), height),
+        (sgr_params_idx, dgd_stride, flt_stride, _rdu(dgd8)),
+        (bit_depth, _wra(buf), _wru(buf), _wr(buf), highbd),
+        width,
+        |o0, a1, a2| unsafe { memset_zero_avx_ref(buf.offset(o0), a1, a2) },
+        |o, i| unsafe { (*av1_sgr_params.as_ptr().offset(o)).r[i] },
+        |o, i| unsafe { (*av1_sgr_params.as_ptr().offset(o)).s[i] },
+        |o0, a1| unsafe { _mm256_i32gather_epi32::<4>(av1_x_by_xplus1.as_ptr().offset(o0), a1) },
+        |a1, o2, o3, a4, a6, a7, a8, a9| unsafe {
+            final_filter_fast(
+                flt0,
+                a1,
+                buf.offset(o2) as *const _,
+                buf.offset(o3) as *const _,
+                a4,
+                dgd8 as *const _,
+                a6,
+                a7,
+                a8,
+                a9,
+            )
+        },
+        |a1, o2, o3, a4, a6, a7, a8, a9| unsafe {
+            final_filter(
+                flt1,
+                a1,
+                buf.offset(o2) as *const _,
+                buf.offset(o3) as *const _,
+                a4,
+                dgd8 as *const _,
+                a6,
+                a7,
+                a8,
+                a9,
+            )
+        },
+    );
     aom_free(buf as *mut core::ffi::c_void);
+    return _ret;
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn av1_apply_selfguided_restoration_avx2_body<
+    _F0: Fn(isize) -> __m256i,
+    _F1: Fn(isize) -> __m128i,
+    _F2: Fn(isize) -> __m128i,
+    _F3: Fn(isize, __m256i),
+    _F4: Fn(isize, __m128i),
+>(
+    (_op5, _op2): (_F0, _F1),
+    (dst_stride, _op3, _op6, _op7, height): (i32, _F2, _F3, _F4, i32),
+    (bit_depth, stride, highbd, width, eps): (i32, i32, i32, i32, i32),
+    _op0: impl Fn(i32, i32, i32, isize, isize, i32, i32, i32, i32) -> i32,
+    _op1: impl Fn(isize, &mut [i32], isize, isize),
+    _op4: impl Fn(isize, usize) -> i32,
+) -> i32 {
+    let mut flt0: isize = 0_isize;
+    let mut flt1: isize =
+        flt0 + (((256 * 3 / 2 + 2 * 3 + 16) * (256 * 3 / 2 + 2 * 3 + 8)) as isize);
+    debug_assert!(width * height <= (256 * 3 / 2 + 2 * 3 + 16) * (256 * 3 / 2 + 2 * 3 + 8));
+    let ret: i32 = _op0(
+        width, height, stride, flt0, flt1, width, eps, bit_depth, highbd,
+    );
+    if ret != 0 {
+        return ret;
+    }
+    let mut params: isize = eps as isize;
+    let mut xq: [i32; 2] = [0; 2];
+    _op1(0_isize, &mut xq[..], 0_isize, params);
+    let mut xq0: __m256i = _mm256_set1_epi32(xq[0]);
+    let mut xq1: __m256i = _mm256_set1_epi32(xq[1]);
+    for i in 0..height {
+        // Calculate output in batches of 16 pixels
+        for j in (0..width).step_by(16) {
+            let k: i32 = i * width + j;
+            let m: i32 = i * dst_stride + j;
+            let mut dat8ij: isize = ((i * stride) as isize) + (j as isize);
+            let mut ep_0: __m256i;
+            let mut ep_1: __m256i;
+            let mut src_0: __m128i;
+            let mut src_1: __m128i;
+            if highbd != 0 {
+                src_0 = _op2(dat8ij);
+                src_1 = _op2(dat8ij + 8_isize);
+                ep_0 = _mm256_cvtepu16_epi32(src_0);
+                ep_1 = _mm256_cvtepu16_epi32(src_1);
+            } else {
+                src_0 = _op3(dat8ij);
+                ep_0 = _mm256_cvtepu8_epi32(src_0);
+                ep_1 = _mm256_cvtepu8_epi32(_mm_srli_si128::<8>(src_0));
+            }
+            let u_0: __m256i = _mm256_slli_epi32::<{ 4 }>(ep_0);
+            let u_1: __m256i = _mm256_slli_epi32::<{ 4 }>(ep_1);
+            let mut v_0: __m256i = _mm256_slli_epi32::<{ 7 }>(u_0);
+            let mut v_1: __m256i = _mm256_slli_epi32::<{ 7 }>(u_1);
+            if _op4(params, 0 as usize) > 0 {
+                let f1_0: __m256i = _mm256_sub_epi32(_op5(flt0 + (k as isize)), u_0);
+                v_0 = _mm256_add_epi32(v_0, _mm256_mullo_epi32(xq0, f1_0));
+                let f1_1: __m256i = _mm256_sub_epi32(_op5(flt0 + ((k + 8) as isize)), u_1);
+                v_1 = _mm256_add_epi32(v_1, _mm256_mullo_epi32(xq0, f1_1));
+            }
+            if _op4(params, 1 as usize) > 0 {
+                let f2_0: __m256i = _mm256_sub_epi32(_op5(flt1 + (k as isize)), u_0);
+                v_0 = _mm256_add_epi32(v_0, _mm256_mullo_epi32(xq1, f2_0));
+                let f2_1: __m256i = _mm256_sub_epi32(_op5(flt1 + ((k + 8) as isize)), u_1);
+                v_1 = _mm256_add_epi32(v_1, _mm256_mullo_epi32(xq1, f2_1));
+            }
+            let rounding: __m256i = round_for_shift((7 + 4) as u32);
+            let w_0: __m256i = _mm256_srai_epi32::<{ 7 + 4 }>(_mm256_add_epi32(v_0, rounding));
+            let w_1: __m256i = _mm256_srai_epi32::<{ 7 + 4 }>(_mm256_add_epi32(v_1, rounding));
+            if highbd != 0 {
+                // Pack into 16 bits and clamp to [0, 2^bit_depth)
+                // Note that packing into 16 bits messes up the order of the bits,
+                // so we use a permute function to correct this
+                let tmp: __m256i = _mm256_packus_epi32(w_0, w_1);
+                let tmp2: __m256i = _mm256_permute4x64_epi64::<0xd8>(tmp);
+                let max: __m256i = _mm256_set1_epi16(((1 << bit_depth) - 1) as i16);
+                let res: __m256i = _mm256_min_epi16(tmp2, max);
+                _op6(m as isize, res);
+            } else {
+                // Pack into 8 bits and clamp to [0, 256)
+                // Note that each pack messes up the order of the bits,
+                // so we use a permute function to correct this
+                let tmp: __m256i = _mm256_packs_epi32(w_0, w_1);
+                let tmp2: __m256i = _mm256_permute4x64_epi64::<0xd8>(tmp);
+                let res: __m256i = _mm256_packus_epi16(tmp2, tmp2);
+                // "don't care" value
+                let res2: __m128i = _mm256_castsi256_si128(_mm256_permute4x64_epi64::<0xd8>(res));
+                _op7(m as isize, res2);
+            }
+        }
+    }
     return 0;
 }
 
@@ -936,99 +1018,33 @@ pub unsafe extern "C-unwind" fn av1_apply_selfguided_restoration_avx2(
     highbd: i32,
 ) -> i32 {
     // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dat8`, `xqd`, `dst8`, `tmpbuf`) are valid for the region and alignment accessed by `av1_apply_selfguided_restoration_avx2`.
-    let mut flt0: *mut i32 = tmpbuf;
-    let mut flt1: *mut i32 =
-        flt0.offset(((256 * 3 / 2 + 2 * 3 + 16) * (256 * 3 / 2 + 2 * 3 + 8)) as isize);
-    debug_assert!(width * height <= (256 * 3 / 2 + 2 * 3 + 16) * (256 * 3 / 2 + 2 * 3 + 8));
-    let ret: i32 = av1_selfguided_restoration_avx2(
-        dat8, width, height, stride, flt0, flt1, width, eps, bit_depth, highbd,
+    let _b_5 = ((dat8 as usize) << 1) as *mut u16;
+    let _b_6 = ((dst8 as usize) << 1) as *mut u16;
+    return av1_apply_selfguided_restoration_avx2_body(
+        (_rdu(tmpbuf.cast_const()), _rdu(_b_5.cast_const())),
+        (dst_stride, _rdu(dat8), _wru(_b_6), _wru(dst8), height),
+        (bit_depth, stride, highbd, width, eps),
+        |a1, a2, a3, o4, o5, a6, a7, a8, a9| unsafe {
+            av1_selfguided_restoration_avx2(
+                dat8,
+                a1,
+                a2,
+                a3,
+                tmpbuf.offset(o4),
+                tmpbuf.offset(o5),
+                a6,
+                a7,
+                a8,
+                a9,
+            )
+        },
+        |o0, a1, o1, o2| unsafe {
+            av1_decode_xq(
+                xqd.offset(o0),
+                a1.as_mut_ptr().offset(o1),
+                av1_sgr_params.as_ptr().offset(o2),
+            )
+        },
+        |o, i| unsafe { (*av1_sgr_params.as_ptr().offset(o)).r[i] },
     );
-    if ret != 0 {
-        return ret;
-    }
-    let mut params: *const sgr_params_type = av1_sgr_params.as_ptr().offset(eps as isize);
-    let mut xq: [i32; 2] = [0; 2];
-    av1_decode_xq(xqd, xq.as_mut_ptr(), params);
-    let mut xq0: __m256i = _mm256_set1_epi32(xq[0]);
-    let mut xq1: __m256i = _mm256_set1_epi32(xq[1]);
-    for i in 0..height {
-        // Calculate output in batches of 16 pixels
-        for j in (0..width).step_by(16) {
-            let k: i32 = i * width + j;
-            let m: i32 = i * dst_stride + j;
-            let mut dat8ij: *const u8 = dat8.offset((i * stride) as isize).offset(j as isize);
-            let mut ep_0: __m256i = _mm256_setzero_si256();
-            let mut ep_1: __m256i = _mm256_setzero_si256();
-            let mut src_0: __m128i = _mm_setzero_si128();
-            let mut src_1: __m128i = _mm_setzero_si128();
-            if highbd != 0 {
-                src_0 =
-                    xx_loadu_128(((dat8ij as usize) << 1) as *mut u16 as *const core::ffi::c_void);
-                src_1 = xx_loadu_128(
-                    ((dat8ij.offset(8) as usize) << 1) as *mut u16 as *const core::ffi::c_void,
-                );
-                ep_0 = _mm256_cvtepu16_epi32(src_0);
-                ep_1 = _mm256_cvtepu16_epi32(src_1);
-            } else {
-                src_0 = xx_loadu_128(dat8ij as *const core::ffi::c_void);
-                ep_0 = _mm256_cvtepu8_epi32(src_0);
-                ep_1 = _mm256_cvtepu8_epi32(_mm_srli_si128::<8>(src_0));
-            }
-            let u_0: __m256i = _mm256_slli_epi32::<{ 4 }>(ep_0);
-            let u_1: __m256i = _mm256_slli_epi32::<{ 4 }>(ep_1);
-            let mut v_0: __m256i = _mm256_slli_epi32::<{ 7 }>(u_0);
-            let mut v_1: __m256i = _mm256_slli_epi32::<{ 7 }>(u_1);
-            if (*params).r[0] > 0 {
-                let f1_0: __m256i = _mm256_sub_epi32(
-                    yy_loadu_256(flt0.offset(k as isize) as *const core::ffi::c_void),
-                    u_0,
-                );
-                v_0 = _mm256_add_epi32(v_0, _mm256_mullo_epi32(xq0, f1_0));
-                let f1_1: __m256i = _mm256_sub_epi32(
-                    yy_loadu_256(flt0.offset((k + 8) as isize) as *const core::ffi::c_void),
-                    u_1,
-                );
-                v_1 = _mm256_add_epi32(v_1, _mm256_mullo_epi32(xq0, f1_1));
-            }
-            if (*params).r[1] > 0 {
-                let f2_0: __m256i = _mm256_sub_epi32(
-                    yy_loadu_256(flt1.offset(k as isize) as *const core::ffi::c_void),
-                    u_0,
-                );
-                v_0 = _mm256_add_epi32(v_0, _mm256_mullo_epi32(xq1, f2_0));
-                let f2_1: __m256i = _mm256_sub_epi32(
-                    yy_loadu_256(flt1.offset((k + 8) as isize) as *const core::ffi::c_void),
-                    u_1,
-                );
-                v_1 = _mm256_add_epi32(v_1, _mm256_mullo_epi32(xq1, f2_1));
-            }
-            let rounding: __m256i = round_for_shift((7 + 4) as u32);
-            let w_0: __m256i = _mm256_srai_epi32::<{ 7 + 4 }>(_mm256_add_epi32(v_0, rounding));
-            let w_1: __m256i = _mm256_srai_epi32::<{ 7 + 4 }>(_mm256_add_epi32(v_1, rounding));
-            if highbd != 0 {
-                // Pack into 16 bits and clamp to [0, 2^bit_depth)
-                // Note that packing into 16 bits messes up the order of the bits,
-                // so we use a permute function to correct this
-                let tmp: __m256i = _mm256_packus_epi32(w_0, w_1);
-                let tmp2: __m256i = _mm256_permute4x64_epi64::<0xd8>(tmp);
-                let max: __m256i = _mm256_set1_epi16(((1 << bit_depth) - 1) as i16);
-                let res: __m256i = _mm256_min_epi16(tmp2, max);
-                yy_storeu_256(
-                    ((dst8.offset(m as isize) as usize) << 1) as *mut u16 as *mut core::ffi::c_void,
-                    res,
-                );
-            } else {
-                // Pack into 8 bits and clamp to [0, 256)
-                // Note that each pack messes up the order of the bits,
-                // so we use a permute function to correct this
-                let tmp: __m256i = _mm256_packs_epi32(w_0, w_1);
-                let tmp2: __m256i = _mm256_permute4x64_epi64::<0xd8>(tmp);
-                let res: __m256i = _mm256_packus_epi16(tmp2, tmp2);
-                // "don't care" value
-                let res2: __m128i = _mm256_castsi256_si128(_mm256_permute4x64_epi64::<0xd8>(res));
-                xx_storeu_128(dst8.offset(m as isize) as *mut core::ffi::c_void, res2);
-            }
-        }
-    }
-    return 0;
 }
