@@ -947,49 +947,6 @@ mod core_impl {
         (dims, tx_wd)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(super) struct YrdPlaneInfo {
-        pub bd: i32,
-        pub mb_to_right_edge: i32,
-        pub mb_to_bottom_edge: i32,
-        pub sd0: *mut i16,
-        pub clp: *mut i16,
-        pub zb: *const i16,
-        pub rfp: *const i16,
-        pub qfp: *const i16,
-        pub qs: *const i16,
-        pub dq: *const i16,
-        pub sb: *const u8,
-        pub ss: isize,
-        pub db: *const u8,
-        pub ds: isize,
-    }
-
-    impl YrdPlaneInfo {
-        pub(super) fn from_mb(x: &MACROBLOCK) -> Self {
-            let (p, pd) = (
-                &x.plane[AOM_PLANE_Y as usize],
-                &x.e_mbd.plane[AOM_PLANE_Y as usize],
-            );
-            Self {
-                bd: x.e_mbd.bd,
-                mb_to_right_edge: x.e_mbd.mb_to_right_edge,
-                mb_to_bottom_edge: x.e_mbd.mb_to_bottom_edge,
-                sd0: p.src_diff,
-                clp: p.coeff as *mut i16,
-                zb: p.zbin_QTX,
-                rfp: p.round_fp_QTX,
-                qfp: p.quant_fp_QTX,
-                qs: p.quant_shift_QTX,
-                dq: p.dequant_QTX,
-                sb: p.src.buf,
-                ss: p.src.stride as isize,
-                db: pd.dst.buf,
-                ds: pd.dst.stride as isize,
-            }
-        }
-    }
-
     pub(super) fn yrd_nq(tx_size: TX_SIZE) -> isize {
         match tx_size as i32 {
             2 => 256,
@@ -1190,40 +1147,8 @@ mod core_impl {
         }
     }
 
-    pub(super) fn prune_palette_from_refs(
-        ox: &AV1EncoderConfig,
-        rc: &RATE_CONTROL,
-        rt: &REAL_TIME_SPEED_FEATURES,
-        sv: u32,
-    ) -> bool {
-        prune_palette_testing_inter(
-            ox.tune_cfg.content,
-            ox.speed,
-            rc.high_source_sad,
-            rt.prune_palette_search_nonrd,
-            rt.rc_compute_spatial_var_sc_kf,
-            rc.frame_spatial_variance,
-            rc.perc_spatial_flat_blocks,
-            rc.percent_blocks_with_motion,
-            sv,
-        )
-    }
-
-    pub(super) fn model_rd_flag_from_refs(
-        ox: &AV1EncoderConfig,
-        base_qindex: i32,
-        bs: BLOCK_SIZE,
-        seg_id: u8,
-    ) -> i32 {
-        model_rd_flag(ox.rc_cfg.mode, bs, seg_id, base_qindex, ox.use_highbitdepth)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn prepare_find_predictors(
-        x: &mut MACROBLOCK,
-        mbmi: &mut MB_MODE_INFO,
-        fmv_newmv: &mut [int_mv; 8],
-        rfi: usize,
+    #[inline]
+    pub(super) fn classify_scaled_ref(
         r0_w: i32,
         r0_h: i32,
         cm_w: i32,
@@ -1231,12 +1156,62 @@ mod core_impl {
         has_scaled_ref: bool,
     ) -> (bool, bool) {
         let scaled = r0_h != cm_h || r0_w != cm_w;
-        x.pred_mv_sad[rfi] = i32::MAX;
-        x.pred_mv0_sad[rfi] = i32::MAX;
-        x.pred_mv1_sad[rfi] = i32::MAX;
-        fmv_newmv[rfi].as_int = INVALID_MV as u32;
-        mbmi.num_proj_ref = 1;
         (scaled, scaled && has_scaled_ref)
+    }
+
+    pub(super) fn intra_mode_indices() -> [(usize, Option<usize>); 4] {
+        let mut out = [(0usize, None); 4];
+        for midx in 0..RTC_INTRA_MODES as usize {
+            let tm = intra_mode_list[midx];
+            let mi_i = mode_idx[INTRA_FRAME as usize][rd_core::mode_offset(tm) as usize] as usize;
+            let dir =
+                (av1_is_directional_mode(tm) != 0).then(|| (tm as i32 - V_PRED as i32) as usize);
+            out[midx] = (mi_i, dir);
+        }
+        out
+    }
+
+    pub(super) struct IntraSearchSnapshot {
+        pub tune_content: aom_tune_content,
+        pub check_intra_pred_nonrd: i32,
+        pub svc_spatial_layer_id: i32,
+        pub svc_temporal_layer_id: i32,
+        pub svc_layer_kf: i32,
+        pub use_svc: i32,
+        pub use_nonrd_altref_frame: i32,
+        pub nonrd_prune_ref_frame_search: i32,
+        pub source_metrics_sb_nonrd: i32,
+        pub skip_intra_pred: i32,
+        pub max_intra_bsize: BLOCK_SIZE,
+        pub intra_y_mode_bsize_mask: i32,
+        pub prune_hv: bool,
+        pub high_source_sad: i32,
+        pub frame_source_sad: u64,
+        pub avg_source_sad: u64,
+        pub intra_cost_penalty: i32,
+        pub filter_intra_allowed: bool,
+        pub y_max_blocks_wide: i32,
+        pub y_max_blocks_high: i32,
+        pub rdmult: i32,
+        pub source_variance: u32,
+        pub source_sad_nonrd: SOURCE_SAD,
+        pub color_sensitivity: [u8; 2],
+        pub tx_mode_search_type: TX_MODE,
+        pub uv_subsampling_x: i32,
+        pub uv_subsampling_y: i32,
+        pub segment_id: u8,
+        pub mv0: MV,
+        pub best_rdcost: i64,
+        pub best_skip_txfm: u8,
+        pub best_ref_frame: MV_REFERENCE_FRAME,
+        pub best_mode: PREDICTION_MODE,
+        pub best_mode_initial_skip_flag: u8,
+        pub filter_cost: i32,
+        pub thresh_freq: [(i64, i32); 4],
+        pub angle_costs: [i32; 4],
+        pub bsize: BLOCK_SIZE,
+        pub best_early_term: i32,
+        pub ref_cost_intra: u32,
     }
 
     pub(super) struct IntraLoopMeta {
@@ -1263,112 +1238,78 @@ mod core_impl {
         pub mode_costs: [i32; 4],
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn prepare_intra_search(
-        ox: &AV1EncoderConfig,
-        sf: &SPEED_FEATURES,
-        rc: &RATE_CONTROL,
-        svc: &SVC,
-        rd: &RD_OPT,
-        use_svc: i32,
-        svc_layer_kf: i32,
-        intra_cost_penalty: i32,
-        filter_intra_allowed: bool,
-        y_max_blocks_wide: i32,
-        y_max_blocks_high: i32,
-        x: &MACROBLOCK,
-        mi: &MB_MODE_INFO,
-        mv0: MV,
-        best_rdc: &RD_STATS,
-        best_pm: &BEST_PICKMODE,
-        bsize: BLOCK_SIZE,
-        best_early_term: i32,
-        ref_cost_intra: u32,
+        s: &IntraSearchSnapshot,
     ) -> Option<(IntraModeSearchPlan, IntraLoopMeta)> {
-        let rt = &sf.rt_sf;
-        let is_screen_content = ox.tune_cfg.content as u32 == AOM_CONTENT_SCREEN as u32;
+        let is_screen_content = s.tune_content as u32 == AOM_CONTENT_SCREEN as u32;
         let plan = plan_intra_mode_search(&IntraModeSearchInputs {
-            bsize,
-            best_early_term,
-            ref_cost_intra,
+            bsize: s.bsize,
+            best_early_term: s.best_early_term,
+            ref_cost_intra: s.ref_cost_intra,
             is_screen_content,
-            rdmult: x.rdmult,
-            intra_cost_penalty,
-            check_intra_pred_nonrd: rt.check_intra_pred_nonrd,
-            svc_spatial_layer_id: svc.spatial_layer_id,
-            svc_temporal_layer_id: svc.temporal_layer_id,
-            svc_layer_is_key_frame: svc_layer_kf,
-            use_svc,
-            use_nonrd_altref_frame: rt.use_nonrd_altref_frame,
-            nonrd_prune_ref_frame_search: rt.nonrd_prune_ref_frame_search,
-            source_metrics_sb_nonrd: rt.source_metrics_sb_nonrd,
-            skip_intra_pred: rt.skip_intra_pred,
-            max_intra_bsize: sf.part_sf.max_intra_bsize,
-            best_rdcost: best_rdc.rdcost,
-            best_skip_txfm: best_rdc.skip_txfm,
-            best_ref_frame: best_pm.best_ref_frame,
-            best_mode: best_pm.best_mode,
-            best_mode_initial_skip_flag: best_pm.best_mode_initial_skip_flag,
-            mv0_row: mv0.row,
-            mv0_col: mv0.col,
-            source_variance: x.source_variance,
-            source_sad_nonrd: x.content_state_sb.source_sad_nonrd,
-            color_sensitivity_u: x.color_sensitivity[0],
-            color_sensitivity_v: x.color_sensitivity[1],
-            tx_mode_search_type: x.txfm_search_params.tx_mode_search_type,
-            high_source_sad: rc.high_source_sad,
+            rdmult: s.rdmult,
+            intra_cost_penalty: s.intra_cost_penalty,
+            check_intra_pred_nonrd: s.check_intra_pred_nonrd,
+            svc_spatial_layer_id: s.svc_spatial_layer_id,
+            svc_temporal_layer_id: s.svc_temporal_layer_id,
+            svc_layer_is_key_frame: s.svc_layer_kf,
+            use_svc: s.use_svc,
+            use_nonrd_altref_frame: s.use_nonrd_altref_frame,
+            nonrd_prune_ref_frame_search: s.nonrd_prune_ref_frame_search,
+            source_metrics_sb_nonrd: s.source_metrics_sb_nonrd,
+            skip_intra_pred: s.skip_intra_pred,
+            max_intra_bsize: s.max_intra_bsize,
+            best_rdcost: s.best_rdcost,
+            best_skip_txfm: s.best_skip_txfm,
+            best_ref_frame: s.best_ref_frame,
+            best_mode: s.best_mode,
+            best_mode_initial_skip_flag: s.best_mode_initial_skip_flag,
+            mv0_row: s.mv0.row,
+            mv0_col: s.mv0.col,
+            source_variance: s.source_variance,
+            source_sad_nonrd: s.source_sad_nonrd,
+            color_sensitivity_u: s.color_sensitivity[0],
+            color_sensitivity_v: s.color_sensitivity[1],
+            tx_mode_search_type: s.tx_mode_search_type,
+            high_source_sad: s.high_source_sad,
         })?;
-        let seg_id = mi.segment_id();
-        let uv_bsize = get_plane_block_size(
-            bsize,
-            x.e_mbd.plane[AOM_PLANE_U as usize].subsampling_x,
-            x.e_mbd.plane[AOM_PLANE_U as usize].subsampling_y,
-        );
-        let mut thresh_freq = [(0i64, 0i32); 4];
+        let uv_bsize = get_plane_block_size(s.bsize, s.uv_subsampling_x, s.uv_subsampling_y);
         let mut mode_costs = [0i32; 4];
-        let use_angle = av1_use_angle_delta(bsize) != 0;
-        let filter_cost = x.mode_costs.filter_intra_cost[bsize as usize][0];
-        let angle_idx = (MAX_ANGLE_DELTA + mi.angle_delta[0] as i32) as usize;
+        let use_angle = av1_use_angle_delta(s.bsize) != 0;
         for midx in 0..RTC_INTRA_MODES as usize {
             let tm = intra_mode_list[midx];
-            let mi_i = mode_idx[INTRA_FRAME as usize][rd_core::mode_offset(tm) as usize] as usize;
-            thresh_freq[midx] = (
-                rd.threshes[seg_id as usize][bsize as usize][mi_i] as i64,
-                x.thresh_freq_fact[bsize as usize][mi_i],
-            );
             let mut mc = 0i32;
             if av1_is_directional_mode(tm) != 0 && use_angle {
-                mc +=
-                    x.mode_costs.angle_delta_cost[(tm as i32 - V_PRED as i32) as usize][angle_idx];
+                mc += s.angle_costs[midx];
             }
-            if tm as i32 == DC_PRED as i32 && filter_intra_allowed {
-                mc += filter_cost;
+            if tm as i32 == DC_PRED as i32 && s.filter_intra_allowed {
+                mc += s.filter_cost;
             }
             mode_costs[midx] = mc;
         }
         Some((
             plan,
             IntraLoopMeta {
-                bsize,
-                segment_id: seg_id,
-                ref_cost_intra,
+                bsize: s.bsize,
+                segment_id: s.segment_id,
+                ref_cost_intra: s.ref_cost_intra,
                 is_screen_content,
-                source_metrics_sb_nonrd: rt.source_metrics_sb_nonrd,
-                high_source_sad: rc.high_source_sad,
-                source_variance: x.source_variance,
-                source_sad_nonrd: x.content_state_sb.source_sad_nonrd,
-                cs_u: x.color_sensitivity[0],
-                cs_v: x.color_sensitivity[1],
-                intra_mask: rt.intra_y_mode_bsize_mask_nrd[bsize as usize],
-                prune_hv: rt.prune_hv_pred_modes_using_src_sad,
-                frame_source_sad: rc.frame_source_sad,
-                avg_source_sad: rc.avg_source_sad,
-                rdmult: x.rdmult,
-                y_tx_size: max_txsize_lookup[bsize as usize],
-                y_max_blocks_wide,
-                y_max_blocks_high,
+                source_metrics_sb_nonrd: s.source_metrics_sb_nonrd,
+                high_source_sad: s.high_source_sad,
+                source_variance: s.source_variance,
+                source_sad_nonrd: s.source_sad_nonrd,
+                cs_u: s.color_sensitivity[0],
+                cs_v: s.color_sensitivity[1],
+                intra_mask: s.intra_y_mode_bsize_mask,
+                prune_hv: s.prune_hv,
+                frame_source_sad: s.frame_source_sad,
+                avg_source_sad: s.avg_source_sad,
+                rdmult: s.rdmult,
+                y_tx_size: max_txsize_lookup[s.bsize as usize],
+                y_max_blocks_wide: s.y_max_blocks_wide,
+                y_max_blocks_high: s.y_max_blocks_high,
                 uv_bsize,
-                thresh_freq,
+                thresh_freq: s.thresh_freq,
                 mode_costs,
             },
         ))
@@ -1489,7 +1430,17 @@ pub(crate) unsafe extern "C-unwind" fn prune_palette_testing_inter(
     cpi: *mut AV1_COMP,
     sv: u32,
 ) -> bool {
-    core_impl::prune_palette_from_refs(&(*cpi).oxcf, &(*cpi).rc, &(*cpi).sf.rt_sf, sv)
+    core_impl::prune_palette_testing_inter(
+        (*cpi).oxcf.tune_cfg.content,
+        (*cpi).oxcf.speed,
+        (*cpi).rc.high_source_sad,
+        (*cpi).sf.rt_sf.prune_palette_search_nonrd,
+        (*cpi).sf.rt_sf.rc_compute_spatial_var_sc_kf,
+        (*cpi).rc.frame_spatial_variance,
+        (*cpi).rc.perc_spatial_flat_blocks,
+        (*cpi).rc.percent_blocks_with_motion,
+        sv,
+    )
 }
 
 // SAFETY: caller guarantees `x` points to a valid `MACROBLOCK` with valid luma `src`/`dst`/
@@ -1502,10 +1453,30 @@ pub unsafe extern "C-unwind" fn av1_block_yrd(
     bsize: BLOCK_SIZE,
     tx_size: TX_SIZE,
 ) {
-    let (hbd, p, nq) = (
-        is_cur_buf_hbd(&raw const (*x).e_mbd) != 0,
-        core_impl::YrdPlaneInfo::from_mb(&*x),
+    let (xd, py, pdy) = (
+        &raw const (*x).e_mbd,
+        &raw const (*x).plane[AOM_PLANE_Y as usize],
+        &raw const (*x).e_mbd.plane[AOM_PLANE_Y as usize],
+    );
+    let (hbd, bd, nq) = (
+        is_cur_buf_hbd(xd) != 0,
+        (*xd).bd,
         core_impl::yrd_nq(tx_size),
+    );
+    let (sd0, clp, zb, rfp, qfp, qs, dq) = (
+        (*py).src_diff,
+        (*py).coeff as *mut i16,
+        (*py).zbin_QTX,
+        (*py).round_fp_QTX,
+        (*py).quant_fp_QTX,
+        (*py).quant_shift_QTX,
+        (*py).dequant_QTX,
+    );
+    let (sb, ss, db, ds) = (
+        (*py).src.buf,
+        (*py).src.stride as isize,
+        (*pdy).dst.buf,
+        (*pdy).dst.stride as isize,
     );
     let so = (&raw const av1_scan_orders)
         .cast::<[SCAN_ORDER; 16]>()
@@ -1515,8 +1486,8 @@ pub unsafe extern "C-unwind" fn av1_block_yrd(
     core_impl::block_yrd_safe(
         bsize,
         tx_size,
-        p.mb_to_right_edge,
-        p.mb_to_bottom_edge,
+        (*xd).mb_to_right_edge,
+        (*xd).mb_to_bottom_edge,
         hbd,
         &mut (*x).txfm_search_info.blk_skip,
         &mut *this_rdc,
@@ -1527,21 +1498,21 @@ pub unsafe extern "C-unwind" fn av1_block_yrd(
             } else {
                 *aom_subtract_block
             })
-            .expect("non-null")(bh, bw, p.sd0, bw as isize, p.sb, p.ss, p.db, p.ds)
+            .expect("non-null")(bh, bw, sd0, bw as isize, sb, ss, db, ds)
         },
         |so, bw, co| {
-            aom_hadamard_lp_8x8_dual.expect("non-null")(p.sd0.offset(so), bw, p.clp.offset(co))
+            aom_hadamard_lp_8x8_dual.expect("non-null")(sd0.offset(so), bw, clp.offset(co))
         },
         |soff, bw, doff, nel, sc_p, cb, qb, dqb| {
             let (sd, co, qc, dqc) = (
-                p.sd0.offset(soff),
+                sd0.offset(soff),
                 cb.as_mut_ptr(),
                 qb.as_mut_ptr(),
                 dqb.as_mut_ptr(),
             );
             let (lc, lq, ldq) = (
                 if doff >= 0 {
-                    p.clp.offset(doff)
+                    clp.offset(doff)
                 } else {
                     co as *mut i16
                 },
@@ -1567,13 +1538,13 @@ pub unsafe extern "C-unwind" fn av1_block_yrd(
                 av1_quantize_fp.expect("non-null")(
                     co,
                     nq,
-                    p.zb,
-                    p.rfp,
-                    p.qfp,
-                    p.qs,
+                    zb,
+                    rfp,
+                    qfp,
+                    qs,
                     qc,
                     dqc,
-                    p.dq,
+                    dq,
                     &raw mut eob,
                     sc,
                     isc,
@@ -1586,18 +1557,18 @@ pub unsafe extern "C-unwind" fn av1_block_yrd(
                         dqc,
                         nel as isize,
                         &raw mut dm,
-                        p.bd,
+                        bd,
                     ),
                 )
             } else {
                 av1_quantize_lp.expect("non-null")(
                     lc,
                     nq,
-                    p.rfp,
-                    p.qfp,
+                    rfp,
+                    qfp,
                     lq,
                     ldq,
-                    p.dq,
+                    dq,
                     &raw mut eob,
                     sc,
                     isc,
@@ -1623,20 +1594,32 @@ pub unsafe extern "C-unwind" fn av1_block_yrd_idtx(
     bsize: BLOCK_SIZE,
     tx_size: TX_SIZE,
 ) {
-    let p = core_impl::YrdPlaneInfo::from_mb(&*x);
-    let (dims, tw) =
-        core_impl::validate_idtx_dims(bsize, tx_size, p.mb_to_right_edge, p.mb_to_bottom_edge);
+    let py = &raw const (*x).plane[AOM_PLANE_Y as usize];
+    let (sd0, sb, ss, rfp, qfp, dq) = (
+        (*py).src_diff,
+        (*py).src.buf,
+        (*py).src.stride as isize,
+        (*py).round_fp_QTX,
+        (*py).quant_fp_QTX,
+        (*py).dequant_QTX,
+    );
+    let (dims, tw) = core_impl::validate_idtx_dims(
+        bsize,
+        tx_size,
+        (*x).e_mbd.mb_to_right_edge,
+        (*x).e_mbd.mb_to_bottom_edge,
+    );
     aom_subtract_block.expect("non-null")(
         dims.bh,
         dims.bw,
-        p.sd0,
+        sd0,
         dims.bw as isize,
-        p.sb,
-        p.ss,
+        sb,
+        ss,
         pred_buf,
         pred_stride as isize,
     );
-    let sd = slice::from_raw_parts(p.sd0, (dims.bh * dims.bw) as usize);
+    let sd = slice::from_raw_parts(sd0, (dims.bh * dims.bw) as usize);
     core_impl::block_yrd_idtx_safe(
         dims,
         tw,
@@ -1649,11 +1632,11 @@ pub unsafe extern "C-unwind" fn av1_block_yrd_idtx(
             av1_quantize_lp.expect("non-null")(
                 lc.as_ptr(),
                 lc.len() as isize,
-                p.rfp,
-                p.qfp,
+                rfp,
+                qfp,
                 qb.as_mut_ptr(),
                 dqb.as_mut_ptr(),
-                p.dq,
+                dq,
                 &raw mut eob,
                 sc.as_ptr(),
                 isc.as_ptr(),
@@ -1776,13 +1759,11 @@ pub unsafe extern "C-unwind" fn av1_estimate_intra_mode(
     bpm: *mut BEST_PICKMODE,
     bsn: *mut u32,
 ) {
-    let (cm, xd, svc) = (&raw mut (*cpi).common, &raw mut (*x).e_mbd, &(*cpi).svc);
-    let (mi, seq) = ((*xd).mi.read(), &*(*cm).seq_params);
-    let lkf = if svc.spatial_layer_id > 0
-        && (*bpm).best_ref_frame as i32 != GOLDEN_FRAME as i32
-        && svc.temporal_layer_id > 0
-    {
-        (*svc.layer_context.offset(svc.temporal_layer_id as isize)).is_key_frame
+    let (cm, xd) = (&raw mut (*cpi).common, &raw mut (*x).e_mbd);
+    let (mi, seq) = ((*xd).mi.read(), (*cm).seq_params);
+    let (slid, tlid) = ((*cpi).svc.spatial_layer_id, (*cpi).svc.temporal_layer_id);
+    let lkf = if slid > 0 && (*bpm).best_ref_frame as i32 != GOLDEN_FRAME as i32 && tlid > 0 {
+        (*(*cpi).svc.layer_context.offset(tlid as isize)).is_key_frame
     } else {
         1
     };
@@ -1794,29 +1775,65 @@ pub unsafe extern "C-unwind" fn av1_estimate_intra_mode(
     let icp = av1_get_intra_cost_penalty(
         (*cm).quant_params.base_qindex,
         (*cm).quant_params.y_dc_delta_q,
-        seq.bit_depth,
+        (*seq).bit_depth,
     );
-    let Some((plan, m)) = core_impl::prepare_intra_search(
-        &(*cpi).oxcf,
-        &(*cpi).sf,
-        &(*cpi).rc,
-        svc,
-        &(*cpi).rd,
-        (*(*cpi).ppi).use_svc,
-        lkf,
-        icp,
-        av1_filter_intra_allowed_bsize(cm, bs) != 0,
-        max_block_wide(xd, ypb, 0),
-        max_block_high(xd, ypb, 0),
-        &*x,
-        &*mi,
-        (*mi).mv[0].as_mv,
-        &*brdc,
-        &*bpm,
-        bs,
-        et,
-        rci,
-    ) else {
+    let (seg_id, angle_idx) = (
+        (*mi).segment_id(),
+        (MAX_ANGLE_DELTA + i32::from((*mi).angle_delta[0])) as usize,
+    );
+    let (mut thresh_freq, mut angle_costs) = ([(0i64, 0i32); 4], [0i32; 4]);
+    for (midx, (mi_i, dir)) in core_impl::intra_mode_indices().into_iter().enumerate() {
+        thresh_freq[midx] = (
+            (*cpi).rd.threshes[seg_id as usize][bs as usize][mi_i] as i64,
+            (*x).thresh_freq_fact[bs as usize][mi_i],
+        );
+        if let Some(di) = dir {
+            angle_costs[midx] = (*x).mode_costs.angle_delta_cost[di][angle_idx];
+        }
+    }
+    let snap = core_impl::IntraSearchSnapshot {
+        tune_content: (*cpi).oxcf.tune_cfg.content,
+        check_intra_pred_nonrd: (*cpi).sf.rt_sf.check_intra_pred_nonrd,
+        svc_spatial_layer_id: slid,
+        svc_temporal_layer_id: tlid,
+        svc_layer_kf: lkf,
+        use_svc: (*(*cpi).ppi).use_svc,
+        use_nonrd_altref_frame: (*cpi).sf.rt_sf.use_nonrd_altref_frame,
+        nonrd_prune_ref_frame_search: (*cpi).sf.rt_sf.nonrd_prune_ref_frame_search,
+        source_metrics_sb_nonrd: (*cpi).sf.rt_sf.source_metrics_sb_nonrd,
+        skip_intra_pred: (*cpi).sf.rt_sf.skip_intra_pred,
+        max_intra_bsize: (*cpi).sf.part_sf.max_intra_bsize,
+        intra_y_mode_bsize_mask: (*cpi).sf.rt_sf.intra_y_mode_bsize_mask_nrd[bs as usize],
+        prune_hv: (*cpi).sf.rt_sf.prune_hv_pred_modes_using_src_sad,
+        high_source_sad: (*cpi).rc.high_source_sad,
+        frame_source_sad: (*cpi).rc.frame_source_sad,
+        avg_source_sad: (*cpi).rc.avg_source_sad,
+        intra_cost_penalty: icp,
+        filter_intra_allowed: av1_filter_intra_allowed_bsize(cm, bs) != 0,
+        y_max_blocks_wide: max_block_wide(xd, ypb, 0),
+        y_max_blocks_high: max_block_high(xd, ypb, 0),
+        rdmult: (*x).rdmult,
+        source_variance: (*x).source_variance,
+        source_sad_nonrd: (*x).content_state_sb.source_sad_nonrd,
+        color_sensitivity: (*x).color_sensitivity,
+        tx_mode_search_type: (*x).txfm_search_params.tx_mode_search_type,
+        uv_subsampling_x: (*xd).plane[AOM_PLANE_U as usize].subsampling_x,
+        uv_subsampling_y: (*xd).plane[AOM_PLANE_U as usize].subsampling_y,
+        segment_id: seg_id,
+        mv0: (*mi).mv[0].as_mv,
+        best_rdcost: (*brdc).rdcost,
+        best_skip_txfm: (*brdc).skip_txfm,
+        best_ref_frame: (*bpm).best_ref_frame,
+        best_mode: (*bpm).best_mode,
+        best_mode_initial_skip_flag: (*bpm).best_mode_initial_skip_flag,
+        filter_cost: (*x).mode_costs.filter_intra_cost[bs as usize][0],
+        thresh_freq,
+        angle_costs,
+        bsize: bs,
+        best_early_term: et,
+        ref_cost_intra: rci,
+    };
+    let Some((plan, m)) = core_impl::prepare_intra_search(&snap) else {
         return;
     };
     let mut args =
@@ -1837,8 +1854,8 @@ pub unsafe extern "C-unwind" fn av1_estimate_intra_mode(
     let (p_y, pd_y, sb_sz, ef) = (
         &raw mut (*x).plane[0],
         &raw mut (*xd).plane[0],
-        seq.sb_size,
-        seq.enable_intra_edge_filter as i32,
+        (*seq).sb_size,
+        (*seq).enable_intra_edge_filter as i32,
     );
     (*pd_y).dst = *orig;
     let (sb, db, ss, ds) = (
@@ -1942,11 +1959,14 @@ pub(crate) unsafe extern "C-unwind" fn find_predictors(
         get_ref_frame_yv12_buf(cm, rf),
         av1_get_scaled_ref_frame(cpi, rf as i32),
     );
-    let (scaled, use_sr) = core_impl::prepare_find_predictors(
-        &mut *x,
-        &mut *mbmi,
-        &mut *fmv.add(NEWMV as usize),
-        rfi,
+    (
+        (*x).pred_mv_sad[rfi],
+        (*x).pred_mv0_sad[rfi],
+        (*x).pred_mv1_sad[rfi],
+        (*fmv.add(NEWMV as usize))[rfi].as_int,
+        (*mbmi).num_proj_ref,
+    ) = (i32::MAX, i32::MAX, i32::MAX, INVALID_MV as u32, 1);
+    let (scaled, use_sr) = core_impl::classify_scaled_ref(
         (*r0).c2rust_unnamed_1.c2rust_unnamed.y_crop_width,
         (*r0).c2rust_unnamed_2.c2rust_unnamed.y_crop_height,
         (*cm).width,
@@ -2023,11 +2043,12 @@ pub(crate) unsafe extern "C-unwind" fn get_model_rd_flag(
     xd: *const MACROBLOCKD,
     bs: BLOCK_SIZE,
 ) -> i32 {
-    core_impl::model_rd_flag_from_refs(
-        &(*cpi).oxcf,
-        (*cpi).common.quant_params.base_qindex,
+    core_impl::model_rd_flag(
+        (*cpi).oxcf.rc_cfg.mode,
         bs,
         (**(*xd).mi).segment_id(),
+        (*cpi).common.quant_params.base_qindex,
+        (*cpi).oxcf.use_highbitdepth,
     )
 }
 

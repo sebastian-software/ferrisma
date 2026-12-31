@@ -2402,6 +2402,8 @@ mod raw_pickrst {
         bit_depth: aom_bit_depth_t,
         sub_x: i32,
         sub_y: i32,
+        plane_w: [i32; 3],
+        plane_h: [i32; 3],
         src_bufs: [*const u8; 3],
         src_strides: [i32; 2],
         dgd_bufs: [*mut u8; 3],
@@ -2411,6 +2413,7 @@ mod raw_pickrst {
         rst_tmpbuf: *mut i32,
         error: *mut aom_internal_error_info,
         rusi_caps: [usize; 3],
+        prepared: bool,
     }
 
     impl RawPickrstOps {
@@ -2419,31 +2422,44 @@ mod raw_pickrst {
         // `common.error` (active `setjmp`), `td.mb.e_mbd.tile_ctx`, and `common.rst_tmpbuf`.
         pub(super) unsafe fn new(src: *const YV12_BUFFER_CONFIG, cpi: *mut AV1_COMP) -> Self {
             let (cm, x) = (&raw mut (*cpi).common, &raw mut (*cpi).td.mb);
-            let (seq, dgd) = (&*(*cm).seq_params, &(*(*cm).cur_frame).buf);
+            let (seq, dgd) = ((*cm).seq_params, &raw const (*(*cm).cur_frame).buf);
             av1_fill_lr_rates(&raw mut (*x).mode_costs, (*x).e_mbd.tile_ctx);
             (*x).rdmult = (*cpi).rd.RDMULT;
+            let num_planes = av1_num_planes(cm);
+            let (mut plane_w, mut plane_h) = ([0i32; 3], [0i32; 3]);
+            for p in 0..(num_planes.clamp(0, 3) as usize) {
+                av1_get_upsampled_plane_size(
+                    cm,
+                    i32::from(p > 0),
+                    &raw mut plane_w[p],
+                    &raw mut plane_h[p],
+                );
+            }
             Self {
                 src,
                 cpi,
                 cm,
-                num_planes: av1_num_planes(cm),
-                highbd: seq.use_highbitdepth as i32,
-                bit_depth: seq.bit_depth,
-                sub_x: seq.subsampling_x,
-                sub_y: seq.subsampling_y,
+                num_planes,
+                highbd: (*seq).use_highbitdepth as i32,
+                bit_depth: (*seq).bit_depth,
+                sub_x: (*seq).subsampling_x,
+                sub_y: (*seq).subsampling_y,
+                plane_w,
+                plane_h,
                 src_bufs: [
                     (*src).c2rust_unnamed_4.buffers[0],
                     (*src).c2rust_unnamed_4.buffers[1],
                     (*src).c2rust_unnamed_4.buffers[2],
                 ],
                 src_strides: (*src).c2rust_unnamed_3.strides,
-                dgd_bufs: dgd.c2rust_unnamed_4.buffers,
-                dgd_strides: dgd.c2rust_unnamed_3.strides,
+                dgd_bufs: (*dgd).c2rust_unnamed_4.buffers,
+                dgd_strides: (*dgd).c2rust_unnamed_3.strides,
                 trial_bufs: [core::ptr::null_mut(); 3],
                 trial_strides: [0; 2],
                 rst_tmpbuf: (*cm).rst_tmpbuf,
                 error: (*cm).error,
                 rusi_caps: [0; 3],
+                prepared: false,
             }
         }
     }
@@ -2451,39 +2467,78 @@ mod raw_pickrst {
     impl PickrstOps for RawPickrstOps {
         fn read_frame_meta(&self) -> PickrstFrameMeta {
             // SAFETY: `self.cpi` and `self.cm` are exclusively accessible on the main thread.
-            let (cm, lpf, x, seq) = unsafe {
+            let (
+                all_lossless,
+                bit_depth,
+                sb_size,
+                mib_size_log2,
+                subsampling_x,
+                subsampling_y,
+                base_qindex,
+                rdmult,
+                lpf,
+                wiener_restore_cost,
+                sgrproj_restore_cost,
+                switchable_restore_cost,
+                tr,
+                tc,
+                tile_row_start_sb,
+                tile_col_start_sb,
+            ) = unsafe {
+                let (cm, cpi) = (self.cm, self.cpi);
+                let seq = (*cm).seq_params;
+                let (tr, tc) = ((*cm).tiles.rows as usize, (*cm).tiles.cols as usize);
+                let (mut trs, mut tcs) = ([0i32; 65], [0i32; 65]);
+                core::ptr::copy_nonoverlapping(
+                    (&raw const (*cm).tiles.row_start_sb).cast::<i32>(),
+                    trs.as_mut_ptr(),
+                    tr + 1,
+                );
+                core::ptr::copy_nonoverlapping(
+                    (&raw const (*cm).tiles.col_start_sb).cast::<i32>(),
+                    tcs.as_mut_ptr(),
+                    tc + 1,
+                );
                 (
-                    &*self.cm,
-                    (*self.cpi).sf.lpf_sf,
-                    &(*self.cpi).td.mb,
-                    &*(*self.cm).seq_params,
+                    (*cm).features.all_lossless,
+                    (*seq).bit_depth,
+                    (*seq).sb_size,
+                    (*seq).mib_size_log2,
+                    (*seq).subsampling_x,
+                    (*seq).subsampling_y,
+                    (*cm).quant_params.base_qindex,
+                    (*cpi).td.mb.rdmult,
+                    (*cpi).sf.lpf_sf,
+                    (*cpi).td.mb.mode_costs.wiener_restore_cost,
+                    (*cpi).td.mb.mode_costs.sgrproj_restore_cost,
+                    (*cpi).td.mb.mode_costs.switchable_restore_cost,
+                    tr,
+                    tc,
+                    trs,
+                    tcs,
                 )
             };
-            let sb_w = i32::from(block_size_wide[seq.sb_size as usize]);
+            let sb_w = i32::from(block_size_wide[sb_size as usize]);
             let min_lr = lpf.min_lr_unit_size.max(sb_w);
             let max_lr = lpf.max_lr_unit_size.max(min_lr);
-            let (tr, tc) = (cm.tiles.rows as usize, cm.tiles.cols as usize);
-            let (mut tile_row_start_sb, mut tile_col_start_sb) = ([0i32; 65], [0i32; 65]);
-            tile_row_start_sb[..=tr].copy_from_slice(&cm.tiles.row_start_sb[..=tr]);
-            tile_col_start_sb[..=tc].copy_from_slice(&cm.tiles.col_start_sb[..=tc]);
             PickrstFrameMeta {
-                all_lossless: cm.features.all_lossless,
+                all_lossless,
                 num_planes: self.num_planes,
-                bit_depth: seq.bit_depth,
-                sb_size: seq.sb_size,
-                mib_size_log2: seq.mib_size_log2,
-                subsampling_x: seq.subsampling_x,
-                subsampling_y: seq.subsampling_y,
-                base_qindex: cm.quant_params.base_qindex,
-                rdmult: x.rdmult,
+                bit_depth,
+                sb_size,
+                mib_size_log2,
+                subsampling_x,
+                subsampling_y,
+                base_qindex,
+                rdmult,
                 min_lr_unit_size: min_lr,
                 max_lr_unit_size: max_lr,
                 disable_lr_luma: lpf.disable_loop_restoration_luma,
                 disable_lr_chroma: lpf.disable_loop_restoration_chroma,
                 lpf_sf: lpf,
-                wiener_restore_cost: x.mode_costs.wiener_restore_cost,
-                sgrproj_restore_cost: x.mode_costs.sgrproj_restore_cost,
-                switchable_restore_cost: x.mode_costs.switchable_restore_cost,
+                wiener_restore_cost,
+                sgrproj_restore_cost,
+                switchable_restore_cost,
                 tile_rows: tr,
                 tile_cols: tc,
                 tile_row_start_sb,
@@ -2629,8 +2684,11 @@ mod raw_pickrst {
             self.trial_bufs = [tr[0].0, tr[1].0, tr[2].0];
             self.trial_strides = [tr[0].1, tr[1].1];
             for plane in plane_start..=plane_end {
+                assert!((0..self.num_planes).contains(&plane));
                 let is_uv = i32::from(plane != AOM_PLANE_Y);
                 let (pw, ph, _) = run(Prep::PlaneSize(is_uv));
+                self.plane_w[plane as usize] = pw;
+                self.plane_h[plane as usize] = ph;
                 run(Prep::Extend(
                     plane as usize,
                     pw,
@@ -2638,6 +2696,7 @@ mod raw_pickrst {
                     self.dgd_strides[is_uv as usize],
                 ));
             }
+            self.prepared = true;
         }
 
         fn setup_plane_unit_size(
@@ -2645,7 +2704,7 @@ mod raw_pickrst {
             plane: i32,
             luma_unit_size: i32,
         ) -> (i32, i32, i32, i32, i32) {
-            assert!((0..self.num_planes).contains(&plane));
+            assert!((0..self.num_planes).contains(&plane) && luma_unit_size > 0);
             let (mut pw, mut ph) = (0, 0);
             // SAFETY: `self.cm` is valid and `plane` is bounds-checked above.
             let rsi = unsafe {
@@ -2657,6 +2716,8 @@ mod raw_pickrst {
                 );
                 &mut (*self.cm).rst_info[plane as usize]
             };
+            self.plane_w[plane as usize] = pw;
+            self.plane_h[plane as usize] = ph;
             let (hu, vu) = (
                 av1_lr_count_units(luma_unit_size, pw),
                 av1_lr_count_units(luma_unit_size, ph),
@@ -2671,15 +2732,16 @@ mod raw_pickrst {
         }
 
         fn plane_crops(&self, plane: i32) -> (i32, i32, i32, i32) {
+            assert!((0..self.num_planes).contains(&plane));
             let uv = usize::from(plane > 0);
             // SAFETY: `self.src` and `(*self.cm).cur_frame` are valid initialized frame buffers.
             unsafe {
-                let (s, d) = (&*self.src, &(*(*self.cm).cur_frame).buf);
+                let (s, d) = (self.src, &raw const (*(*self.cm).cur_frame).buf);
                 (
-                    s.c2rust_unnamed_1.crop_widths[uv],
-                    s.c2rust_unnamed_2.crop_heights[uv],
-                    d.c2rust_unnamed_1.crop_widths[uv],
-                    d.c2rust_unnamed_2.crop_heights[uv],
+                    (*s).c2rust_unnamed_1.crop_widths[uv],
+                    (*s).c2rust_unnamed_2.crop_heights[uv],
+                    (*d).c2rust_unnamed_1.crop_widths[uv],
+                    (*d).c2rust_unnamed_2.crop_heights[uv],
                 )
             }
         }
@@ -2691,29 +2753,46 @@ mod raw_pickrst {
             f: impl FnOnce(&mut RestUnitSearchInfo),
         ) {
             let (p, u) = (plane as usize, unit_idx as usize);
-            assert!(p < self.num_planes as usize && u < self.rusi_caps[p]);
-            // SAFETY: `p` and `u` are bounds-checked against `self.num_planes` and `self.rusi_caps[p]`.
+            assert!(
+                self.prepared
+                    && plane >= 0
+                    && unit_idx >= 0
+                    && p < self.num_planes as usize
+                    && u < self.rusi_caps[p]
+            );
+            // SAFETY: `self.prepared`, `p < self.num_planes`, and `u < self.rusi_caps[p]` are checked above.
             f(unsafe { &mut *(*self.cpi).pick_lr_ctxt.rusi[p].add(u) });
         }
 
         fn commit_plane_rtype(&mut self, plane: i32, rtype: RestorationType) {
+            assert!((0..self.num_planes).contains(&plane));
             let p = plane as usize;
-            assert!(p < self.num_planes as usize);
-            // SAFETY: `p < self.num_planes` and `n <= self.rusi_caps[p]` are checked before slicing.
+            if rtype != RESTORE_NONE {
+                assert!(self.prepared, "commit_plane_rtype before prepare_frame");
+            }
+            // SAFETY: `p < self.num_planes`, `self.prepared` (when `rtype != RESTORE_NONE`),
+            // non-null pointers, and `n <= self.rusi_caps[p]` are checked before slicing.
             let slices = unsafe {
                 let rsi = &mut (*self.cm).rst_info[p];
                 rsi.frame_restoration_type = rtype;
                 (rtype != RESTORE_NONE).then(|| {
-                    let n = rsi.num_rest_units as usize;
+                    let n =
+                        usize::try_from(rsi.num_rest_units).expect("non-negative num_rest_units");
                     assert!(n <= self.rusi_caps[p]);
-                    (
-                        core::slice::from_raw_parts((*self.cpi).pick_lr_ctxt.rusi[p], n),
-                        core::slice::from_raw_parts_mut(
-                            rsi.unit_info
-                                .cast::<core::mem::MaybeUninit<RestorationUnitInfo>>(),
-                            n,
-                        ),
-                    )
+                    if n == 0 {
+                        (&[][..], &mut [][..])
+                    } else {
+                        let rp = (*self.cpi).pick_lr_ctxt.rusi[p];
+                        let up = rsi.unit_info;
+                        assert!(!rp.is_null() && !up.is_null());
+                        (
+                            core::slice::from_raw_parts(rp, n),
+                            core::slice::from_raw_parts_mut(
+                                up.cast::<core::mem::MaybeUninit<RestorationUnitInfo>>(),
+                                n,
+                            ),
+                        )
+                    }
                 })
             };
             if let Some((rusi_s, ui_s)) = slices {
@@ -2732,6 +2811,7 @@ mod raw_pickrst {
                 }
                 self.rusi_caps[p] = 0;
             }
+            self.prepared = false;
         }
 
         fn search_ffi(&mut self, op: F<'_>) -> i64 {
@@ -2754,6 +2834,19 @@ mod raw_pickrst {
                     self.src_bufs[p],
                     self.src_strides[uv],
                 )
+            };
+            let check_limits = |pl: i32, l: &RestorationTileLimits| {
+                assert!((0..self.num_planes).contains(&pl));
+                let p = pl as usize;
+                assert!(
+                    l.h_start >= 0
+                        && l.h_start <= l.h_end
+                        && l.h_end <= self.plane_w[p]
+                        && l.v_start >= 0
+                        && l.v_start <= l.v_end
+                        && l.v_end <= self.plane_h[p],
+                    "pickrst limits out of plane bounds"
+                );
             };
             enum Call<'a> {
                 Reset(
@@ -2821,9 +2914,14 @@ mod raw_pickrst {
             }
             let call = match op {
                 F::ResetTileRefs(a, b, c, d) => Call::Reset(a, b, c, d),
-                F::CornersInSb(pl, mr, mc, sb, out) => Call::Corners(pl, mr, mc, sb, out),
+                F::CornersInSb(pl, mr, mc, sb, out) => {
+                    assert!((0..self.num_planes).contains(&pl) && mr >= 0 && mc >= 0);
+                    Call::Corners(pl, mr, mc, sb, out)
+                }
                 F::SseNone(pl, l) => {
-                    let _ = plane_ptrs(pl);
+                    check_limits(pl, l);
+                    let (db, _, sb, _) = plane_ptrs(pl);
+                    assert!(!db.is_null() && !sb.is_null());
                     Call::Sse(
                         (3 * hbd + pl) as usize,
                         l.h_start,
@@ -2833,7 +2931,9 @@ mod raw_pickrst {
                     )
                 }
                 F::VarSrc(pl, l) => {
-                    let _ = plane_ptrs(pl);
+                    check_limits(pl, l);
+                    let (_, _, sb, _) = plane_ptrs(pl);
+                    assert!(!sb.is_null());
                     Call::Var(
                         (3 * hbd + pl) as usize,
                         l.h_start,
@@ -2843,7 +2943,12 @@ mod raw_pickrst {
                     )
                 }
                 F::WienerStats(pl, ww, l, dn, m, h) => {
+                    assert!(self.prepared, "WienerStats before prepare_frame");
+                    assert!(ww == 3 || ww == 5 || ww == 7, "invalid wiener window");
+                    check_limits(pl, l);
                     let (db, ds, sb, ss) = plane_ptrs(pl);
+                    let pw = self.plane_w[pl as usize];
+                    assert!(!db.is_null() && !sb.is_null() && ds >= pw && ss >= pw);
                     Call::Stats(
                         ww,
                         db,
@@ -2860,8 +2965,16 @@ mod raw_pickrst {
                     )
                 }
                 F::TryUnit(pl, pw, ph, l, rui, rlbs) => {
+                    assert!(self.prepared, "TryUnit before prepare_frame");
+                    check_limits(pl, l);
                     let (fb, fs, _, _) = plane_ptrs(pl);
                     let (p, uv) = (pl as usize, usize::from(pl > 0));
+                    assert!(
+                        pw == self.plane_w[p]
+                            && ph == self.plane_h[p]
+                            && !fb.is_null()
+                            && !self.trial_bufs[p].is_null()
+                    );
                     let (sx, sy) = (
                         i32::from(uv != 0 && self.sub_x != 0),
                         i32::from(uv != 0 && self.sub_y != 0),
@@ -2883,7 +2996,23 @@ mod raw_pickrst {
                     )
                 }
                 F::SgrApplyTile(pl, l, ep, ro, co, w, h, fs) => {
+                    assert!(self.prepared, "SgrApplyTile before prepare_frame");
+                    check_limits(pl, l);
+                    assert!((0..SGRPROJ_PARAMS).contains(&ep) && !f0.is_null());
+                    let (lw, lh) = (l.h_end - l.h_start, l.v_end - l.v_start);
+                    assert!(ro >= 0 && co >= 0 && w > 0 && h > 0 && fs >= w);
+                    assert!(
+                        ro.checked_add(h).is_some_and(|e| e <= lh)
+                            && co.checked_add(w).is_some_and(|e| e <= lw)
+                    );
+                    let end = (ro + h - 1)
+                        .checked_mul(fs)
+                        .and_then(|v| v.checked_add(co))
+                        .and_then(|v| v.checked_add(w))
+                        .expect("sgr tmpbuf overflow");
+                    assert!(end <= RESTORATION_UNITPELS_MAX);
                     let (db, ds, _, _) = plane_ptrs(pl);
+                    assert!(!db.is_null() && ds >= self.plane_w[pl as usize]);
                     let dat = db.wrapping_offset(
                         (l.v_start + ro) as isize * ds as isize + (l.h_start + co) as isize,
                     );
@@ -2900,15 +3029,28 @@ mod raw_pickrst {
                     )
                 }
                 F::SgrCalcProj(pl, l, fs, pr, hm, cv) => {
+                    assert!(self.prepared, "SgrCalcProj before prepare_frame");
+                    check_limits(pl, l);
+                    assert!(!f0.is_null());
+                    let (lw, lh) = (l.h_end - l.h_start, l.v_end - l.v_start);
+                    assert!(fs >= lw);
+                    if lw > 0 && lh > 0 {
+                        assert!((lh - 1)
+                            .checked_mul(fs)
+                            .and_then(|v| v.checked_add(lw))
+                            .is_some_and(|e| e <= RESTORATION_UNITPELS_MAX));
+                    }
                     let (db, ds, sb, ss) = plane_ptrs(pl);
+                    let pw = self.plane_w[pl as usize];
+                    assert!(!db.is_null() && !sb.is_null() && ds >= pw && ss >= pw);
                     let dat =
                         db.wrapping_offset(l.v_start as isize * ds as isize + l.h_start as isize);
                     let sp =
                         sb.wrapping_offset(l.v_start as isize * ss as isize + l.h_start as isize);
                     Call::SgrProj(
                         sp,
-                        l.h_end - l.h_start,
-                        l.v_end - l.v_start,
+                        lw,
+                        lh,
                         ss,
                         dat,
                         ds,
@@ -2919,25 +3061,30 @@ mod raw_pickrst {
                     )
                 }
                 F::SgrProjErr(pl, l, fs, xq, pr) => {
+                    assert!(self.prepared, "SgrProjErr before prepare_frame");
+                    check_limits(pl, l);
+                    assert!(!f0.is_null());
+                    let (lw, lh) = (l.h_end - l.h_start, l.v_end - l.v_start);
+                    assert!(fs >= lw);
+                    if lw > 0 && lh > 0 {
+                        assert!((lh - 1)
+                            .checked_mul(fs)
+                            .and_then(|v| v.checked_add(lw))
+                            .is_some_and(|e| e <= RESTORATION_UNITPELS_MAX));
+                    }
                     let (db, ds, sb, ss) = plane_ptrs(pl);
+                    let pw = self.plane_w[pl as usize];
+                    assert!(!db.is_null() && !sb.is_null() && ds >= pw && ss >= pw);
                     let dat =
                         db.wrapping_offset(l.v_start as isize * ds as isize + l.h_start as isize);
                     let sp =
                         sb.wrapping_offset(l.v_start as isize * ss as isize + l.h_start as isize);
-                    Call::SgrErr(
-                        sp,
-                        l.h_end - l.h_start,
-                        l.v_end - l.v_start,
-                        ss,
-                        dat,
-                        ds,
-                        fs,
-                        *xq,
-                        pr,
-                    )
+                    Call::SgrErr(sp, lw, lh, ss, dat, ds, fs, *xq, pr)
                 }
             };
-            // SAFETY: pointers were validated at `RawPickrstOps::new`; plane indices checked above.
+            // SAFETY: frame pointers were validated in `RawPickrstOps::new`; preparation state,
+            // plane index, limits against `plane_w`/`plane_h`, window size, and SGR tmpbuf bounds
+            // are checked above.
             unsafe {
                 match call {
                     Call::Reset(a, b, c, d) => {
@@ -3340,5 +3487,53 @@ mod tests {
             8,
         );
         assert_eq!(best, RESTORE_SWITCHABLE);
+    }
+
+    #[test]
+    fn raw_pickrst_rejects_unprepared_and_oob_ops_miri_clean() {
+        use core_impl::{PickrstOps, SearchFfi};
+
+        let mut seq: Box<SequenceHeader> = unsafe { Box::new(core::mem::zeroed()) };
+        seq.bit_depth = AOM_BITS_8;
+        seq.monochrome = 1;
+        let mut cur_frame: Box<RefCntBuffer> = unsafe { Box::new(core::mem::zeroed()) };
+        let mut src: Box<YV12_BUFFER_CONFIG> = unsafe { Box::new(core::mem::zeroed()) };
+        let mut dgd_y = vec![0_u8; 64 * 64];
+        let mut src_y = vec![0_u8; 64 * 64];
+        unsafe {
+            cur_frame.buf.c2rust_unnamed_4.buffers[0] = dgd_y.as_mut_ptr();
+            cur_frame.buf.c2rust_unnamed_3.strides[0] = 64;
+            src.c2rust_unnamed_4.buffers[0] = src_y.as_mut_ptr();
+            src.c2rust_unnamed_3.strides[0] = 64;
+        }
+        let mut fc: Box<FRAME_CONTEXT> = unsafe { Box::new(core::mem::zeroed()) };
+        let mut cpi: Box<AV1_COMP> = unsafe { Box::new(core::mem::zeroed()) };
+        cpi.common.seq_params = &raw mut *seq;
+        cpi.common.cur_frame = &raw mut *cur_frame;
+        cpi.common.superres_upscaled_width = 16;
+        cpi.common.superres_upscaled_height = 16;
+        cpi.td.mb.e_mbd.tile_ctx = &raw mut *fc;
+
+        let mut ops = unsafe { raw_pickrst::RawPickrstOps::new(&raw const *src, &raw mut *cpi) };
+
+        // Probe 4: WienerStats past plane bounds (and before prepare_frame).
+        let mut m = [0_i64; 49];
+        let mut h = [0_i64; 2401];
+        let bad_limits = RestorationTileLimits {
+            h_start: 0,
+            h_end: 64,
+            v_start: 0,
+            v_end: 64,
+        };
+        let p4 = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ops.search_ffi(SearchFfi::WienerStats(0, 7, &bad_limits, 0, &mut m, &mut h));
+        }));
+        assert!(p4.is_err());
+
+        // Probe 5: commit_plane_rtype before prepare_frame.
+        let p5 = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ops.commit_plane_rtype(0, RESTORE_WIENER);
+        }));
+        assert!(p5.is_err());
     }
 }

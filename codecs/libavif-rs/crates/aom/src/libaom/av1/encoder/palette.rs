@@ -48,9 +48,6 @@ mod safe {
     use crate::av1::common::common_data::{mi_size_high_log2, mi_size_wide_log2};
     use crate::av1::encoder::random::safe::lcg_rand16;
     use crate::av1::encoder::types::{AV1_PROB_COST_SHIFT, RDDIV_BITS};
-    use crate::av1::encoder::types::{
-        INTRA_MODE_SPEED_FEATURES, MACROBLOCK, RATE_CONTROL, REAL_TIME_SPEED_FEATURES,
-    };
     use crate::platform::c_assert;
     use crate::types::*;
 
@@ -814,6 +811,27 @@ mod safe {
         }
     }
 
+    #[inline]
+    fn with_kmeans_scratch(n_u: usize, f: impl FnOnce(&mut [u8], &mut [u8])) {
+        if n_u <= 64 {
+            let mut idx = [0u8; 64];
+            let mut idx_tmp = [0u8; 64];
+            f(&mut idx[..n_u], &mut idx_tmp[..n_u]);
+        } else if n_u <= 256 {
+            let mut idx = [0u8; 256];
+            let mut idx_tmp = [0u8; 256];
+            f(&mut idx[..n_u], &mut idx_tmp[..n_u]);
+        } else if n_u <= 1024 {
+            let mut idx = [0u8; 1024];
+            let mut idx_tmp = [0u8; 1024];
+            f(&mut idx[..n_u], &mut idx_tmp[..n_u]);
+        } else {
+            let mut idx = [0u8; 4096];
+            let mut idx_tmp = [0u8; 4096];
+            f(&mut idx[..n_u], &mut idx_tmp[..n_u]);
+        }
+    }
+
     pub(super) fn run_k_means_dim1(data: &[i16], centroids: &mut [i16], max_itr: i32) {
         c_assert!(
             data.len() <= 64 * 64,
@@ -822,18 +840,10 @@ mod safe {
             115,
             c"av1_k_means_dim1"
         );
-        let n_u = data.len();
-        let mut idx = [0u8; 4096];
-        let mut idx_tmp = [0u8; 4096];
-        let init_dist = calc_indices_dim1_init(data, centroids, &mut idx[..n_u]);
-        k_means_dim1_after_init(
-            data,
-            centroids,
-            &mut idx[..n_u],
-            &mut idx_tmp[..n_u],
-            init_dist,
-            max_itr,
-        );
+        with_kmeans_scratch(data.len(), |idx, idx_tmp| {
+            let init_dist = calc_indices_dim1_init(data, centroids, idx);
+            k_means_dim1_after_init(data, centroids, idx, idx_tmp, init_dist, max_itr);
+        });
     }
 
     pub(super) fn run_k_means_dim2(data: &[i16], centroids: &mut [i16], max_itr: i32) {
@@ -845,17 +855,10 @@ mod safe {
             115,
             c"av1_k_means_dim2"
         );
-        let mut idx = [0u8; 4096];
-        let mut idx_tmp = [0u8; 4096];
-        let init_dist = calc_indices_dim2_init(data, centroids, &mut idx[..n_u]);
-        k_means_dim2_after_init(
-            data,
-            centroids,
-            &mut idx[..n_u],
-            &mut idx_tmp[..n_u],
-            init_dist,
-            max_itr,
-        );
+        with_kmeans_scratch(n_u, |idx, idx_tmp| {
+            let init_dist = calc_indices_dim2_init(data, centroids, idx);
+            k_means_dim2_after_init(data, centroids, idx, idx_tmp, init_dist, max_itr);
+        });
     }
 
     pub(super) struct PalMeta {
@@ -1682,11 +1685,11 @@ mod safe {
             c"av1_k_means_dim1"
         );
         let nu = data.len();
-        let mut idx = [0u8; 4096];
-        let mut tmp = [0u8; 4096];
-        let d0 = calc_indices_dim1_init(data, centroids, &mut idx[..nu]);
-        k_means_dim1_after_init(data, centroids, &mut idx[..nu], &mut tmp[..nu], d0, max_itr);
-        copy_to_uninit_u8(&mut idx_out[..nu], &idx[..nu]);
+        with_kmeans_scratch(nu, |idx, tmp| {
+            let d0 = calc_indices_dim1_init(data, centroids, idx);
+            k_means_dim1_after_init(data, centroids, idx, tmp, d0, max_itr);
+            copy_to_uninit_u8(&mut idx_out[..nu], idx);
+        });
     }
 
     pub(super) fn k_means_dim2_uninit(
@@ -1703,45 +1706,11 @@ mod safe {
             115,
             c"av1_k_means_dim2"
         );
-        let mut idx = [0u8; 4096];
-        let mut tmp = [0u8; 4096];
-        let d0 = calc_indices_dim2_init(data, centroids, &mut idx[..nu]);
-        k_means_dim2_after_init(data, centroids, &mut idx[..nu], &mut tmp[..nu], d0, max_itr);
-        copy_to_uninit_u8(&mut idx_out[..nu], &idx[..nu]);
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn pack_pal_meta(
-        feat: &FeatureFlags,
-        rt: &REAL_TIME_SPEED_FEATURES,
-        isf: &INTRA_MODE_SPEED_FEATURES,
-        rc: &RATE_CONTROL,
-        seq: &SequenceHeader,
-        x: &MACROBLOCK,
-        bw: i32,
-        bh: i32,
-        rows: i32,
-        cols: i32,
-        m: &mut PalMeta,
-    ) {
-        m.allow_sct = feat.allow_screen_content_tools as i32;
-        m.is_hbd = seq.use_highbitdepth != 0;
-        m.bit_depth = seq.bit_depth as i32;
-        m.bw = bw as usize;
-        m.bh = bh as usize;
-        m.rows = rows as usize;
-        m.cols = cols as usize;
-        m.rdmult = x.rdmult;
-        m.color_palette_thresh = x.color_palette_thresh;
-        m.use_nonrd_pick_mode = rt.use_nonrd_pick_mode;
-        m.inc_color_thresh = rt.increase_color_thresh_palette;
-        m.high_source_sad = rc.high_source_sad;
-        m.source_variance = x.source_variance;
-        m.color_sensitivity = x.color_sensitivity;
-        m.min_dist_inter_uv = x.min_dist_inter_uv;
-        m.prune_luma_level = isf.prune_luma_palette_size_search_level;
-        m.prune_search_level = isf.prune_palette_search_level;
-        m.early_term_chroma = isf.early_term_chroma_palette_size_search != 0;
+        with_kmeans_scratch(nu, |idx, tmp| {
+            let d0 = calc_indices_dim2_init(data, centroids, idx);
+            k_means_dim2_after_init(data, centroids, idx, tmp, d0, max_itr);
+            copy_to_uninit_u8(&mut idx_out[..nu], idx);
+        });
     }
 
     pub(super) fn fill_y_slice_row<T: Copy + Into<i32>>(
@@ -1936,6 +1905,12 @@ mod raw_palette {
         a: PaletteArgs,
         area: usize,
         bsize: BLOCK_SIZE,
+        meta_read: bool,
+        max_rows: usize,
+        max_cols: usize,
+        src_w: [usize; 3],
+        src_h: [usize; 3],
+        src_stride: [usize; 3],
     }
 
     impl RawPaletteOps {
@@ -1944,35 +1919,79 @@ mod raw_palette {
         // and `color_index_map` for `a.plane` covers the block's plane area.
         #[inline]
         pub(super) unsafe fn new(a: PaletteArgs) -> Self {
+            assert!(!a.x.is_null(), "palette x is null");
+            let cur_buf = (*a.x).e_mbd.cur_buf;
+            let mut src_w = [0usize; 3];
+            let mut src_h = [0usize; 3];
+            let mut src_stride = [0usize; 3];
+            for p in 0..3usize {
+                let s = &raw const (*a.x).plane[p].src;
+                let st = (*s).stride.max(0) as usize;
+                let (w, h) = if !cur_buf.is_null() {
+                    let uv = usize::from(p > 0);
+                    (
+                        (*cur_buf).c2rust_unnamed.widths[uv].max(0) as usize,
+                        (*cur_buf).c2rust_unnamed_0.heights[uv].max(0) as usize,
+                    )
+                } else {
+                    ((*s).width.max(0) as usize, (*s).height.max(0) as usize)
+                };
+                src_w[p] = w.min(st);
+                src_h[p] = h;
+                src_stride[p] = st;
+            }
             let bsize = a.bsize;
-            Self { a, area: 0, bsize }
+            Self {
+                a,
+                area: 0,
+                bsize,
+                meta_read: false,
+                max_rows: 0,
+                max_cols: 0,
+                src_w,
+                src_h,
+                src_stride,
+            }
         }
     }
 
     impl PaletteOps for RawPaletteOps {
         #[inline]
         fn with_mbmi<R>(&mut self, f: impl FnOnce(&mut MB_MODE_INFO) -> R) -> R {
-            // SAFETY: `(*self.a.x).e_mbd.mi[0]` points to the current block's `MB_MODE_INFO`.
-            f(unsafe { &mut **(*self.a.x).e_mbd.mi })
+            // SAFETY: `self.a.x` was validated in `new`; `e_mbd.mi` and `*e_mbd.mi` are null-checked.
+            f(unsafe {
+                let mi_slot = (*self.a.x).e_mbd.mi;
+                assert!(!mi_slot.is_null(), "palette xd.mi is null");
+                let mi = *mi_slot;
+                assert!(!mi.is_null(), "palette xd.mi[0] is null");
+                &mut *mi
+            })
         }
 
         #[inline]
         fn with_best_mbmi<R>(&mut self, f: impl FnOnce(&mut MB_MODE_INFO) -> R) -> R {
-            assert!(!self.a.best_mbmi.is_null());
+            assert!(!self.a.best_mbmi.is_null(), "palette best_mbmi is null");
             // SAFETY: `self.a.best_mbmi` is non-null and exclusively accessible for this block.
             f(unsafe { &mut *self.a.best_mbmi })
         }
 
         #[inline]
         fn with_color_map(&mut self, f: impl FnOnce(&mut [MaybeUninit<u8>])) {
-            assert!(self.a.plane < 3);
-            // SAFETY: `color_index_map` for `self.a.plane` covers `self.area` writable bytes.
-            f(unsafe {
-                core::slice::from_raw_parts_mut(
-                    (*self.a.x).e_mbd.plane[self.a.plane].color_index_map.cast(),
-                    self.area,
-                )
-            });
+            assert!(
+                self.meta_read && self.a.plane < 3,
+                "palette with_color_map before ReadMeta"
+            );
+            // SAFETY: `self.meta_read` and `self.a.plane < 3` checked above; `cmap` null-checked when `area > 0`.
+            let slice = unsafe {
+                if self.area == 0 {
+                    &mut [][..]
+                } else {
+                    let cmap = (*self.a.x).e_mbd.plane[self.a.plane].color_index_map;
+                    assert!(!cmap.is_null(), "palette color_index_map is null");
+                    core::slice::from_raw_parts_mut(cmap.cast(), self.area)
+                }
+            };
+            f(slice);
         }
 
         #[inline]
@@ -1986,22 +2005,97 @@ mod raw_palette {
                 self.area,
                 self.bsize,
             );
-            let mut meta_out: Option<(
-                &FeatureFlags,
-                &REAL_TIME_SPEED_FEATURES,
-                &INTRA_MODE_SPEED_FEATURES,
-                &RATE_CONTROL,
-                &SequenceHeader,
-                &MACROBLOCK,
-                i32,
-                i32,
-                i32,
-                i32,
-                &mut safe::PalMeta,
-            )> = None;
-            // SAFETY: pointers were validated at `RawPaletteOps::new`; plane and area bounds checked.
-            let ret = unsafe {
-                let (xd, mbmi) = (&raw mut (*x).e_mbd, *(*x).e_mbd.mi);
+            let check_y_dims = |rows: usize, cols: usize| {
+                assert!(
+                    rows <= self.src_h[0] && cols <= self.src_w[0] && cols <= self.src_stride[0],
+                    "palette Y dimensions out of source bounds"
+                );
+                if self.meta_read {
+                    assert!(rows <= self.max_rows && cols <= self.max_cols);
+                }
+            };
+            let check_uv_dims = |rows: usize, cols: usize| {
+                assert!(
+                    rows <= self.src_h[1].min(self.src_h[2])
+                        && cols <= self.src_w[1].min(self.src_w[2])
+                        && cols <= self.src_stride[1].min(self.src_stride[2]),
+                    "palette UV dimensions out of source bounds"
+                );
+                if self.meta_read {
+                    assert!(rows <= self.max_rows && cols <= self.max_cols);
+                }
+            };
+            match &op {
+                F::ReadMeta(p, bsize, _) => {
+                    assert!(
+                        !cpi.is_null()
+                            && (0..3).contains(p)
+                            && (*bsize as usize) < BLOCK_SIZES_ALL as usize
+                    );
+                }
+                F::CountColorsY(rows, cols, hbd, bd, cb, cb8, _) => {
+                    assert!(*rows >= 0 && *cols >= 0 && (8..=12).contains(bd));
+                    check_y_dims(*rows as usize, *cols as usize);
+                    assert!(cb8.len() >= 256 && cb.len() >= if *hbd { 1usize << *bd } else { 256 });
+                }
+                F::CountColorsUV(rows, cols, hbd, bd, cb8, cbh, _) => {
+                    assert!(*rows >= 0 && *cols >= 0 && (8..=12).contains(bd));
+                    check_uv_dims(*rows as usize, *cols as usize);
+                    assert!(cb8.len() >= 256);
+                    if *hbd {
+                        assert!(cbh.as_ref().is_some_and(|b| b.len() >= (1usize << *bd)));
+                    }
+                }
+                F::FillYData(rows, cols, _, dst, _) => {
+                    assert!(*rows > 0 && *cols > 0);
+                    check_y_dims(*rows, *cols);
+                    assert!(dst.len() >= rows.checked_mul(*cols).expect("fill y len"));
+                }
+                F::FillUVData(rows, cols, _, dst, _) => {
+                    assert!(*rows > 0 && *cols > 0);
+                    check_uv_dims(*rows, *cols);
+                    assert!(
+                        dst.len()
+                            >= rows
+                                .checked_mul(*cols)
+                                .and_then(|v| v.checked_mul(2))
+                                .expect("fill uv len")
+                    );
+                }
+                F::GetCache(p, _) => assert!((0..2).contains(p)),
+                F::IntraCostY | F::PickUniformTxY(_, _, _) | F::StoreWinnerY(_) => {
+                    assert!(self.meta_read && pl == 0 && !cpi.is_null());
+                }
+                F::CommitBestY(_, _, _, _) => {
+                    assert!(
+                        self.meta_read
+                            && pl == 0
+                            && !self.a.best_mbmi.is_null()
+                            && !self.a.ctx.is_null()
+                            && (area == 0 || !self.a.best_map.is_null())
+                    );
+                }
+                F::CommitBestUV(_, _, _, _) => {
+                    assert!(
+                        self.meta_read
+                            && pl == 1
+                            && !self.a.best_mbmi.is_null()
+                            && (area == 0 || !self.a.best_map.is_null())
+                    );
+                }
+                F::IntraCostUV | F::TxfmUvRd(_, _) => {
+                    assert!(self.meta_read && pl == 1 && !cpi.is_null());
+                }
+                F::CopyBestToMap => {
+                    assert!(self.meta_read && (area == 0 || !self.a.best_map.is_null()));
+                }
+            }
+            // SAFETY: required adapter pointers, initialization state (`meta_read`), plane index,
+            // and source/destination buffer bounds are checked above; `xd.mi` and per-op raw
+            // pointers are null-checked before dereference, and shared `cpi` fields are read
+            // individually without whole-struct borrows.
+            unsafe {
+                let xd = &raw mut (*x).e_mbd;
                 let cmap = (*xd).plane[pl].color_index_map;
                 match op {
                     F::ReadMeta(p, bsize, m) => {
@@ -2015,25 +2109,47 @@ mod raw_palette {
                             &raw mut rows,
                             &raw mut cols,
                         );
-                        (self.area, self.bsize) = ((bw * bh) as usize, bsize);
-                        meta_out = Some((
-                            &(*cpi).common.features,
-                            &(*cpi).sf.rt_sf,
-                            &(*cpi).sf.intra_sf,
-                            &(*cpi).rc,
-                            &*(*cpi).common.seq_params,
-                            &*x,
-                            bw,
-                            bh,
-                            rows,
-                            cols,
-                            m,
-                        ));
+                        (
+                            self.area,
+                            self.bsize,
+                            self.max_rows,
+                            self.max_cols,
+                            self.meta_read,
+                        ) = (
+                            (bw.max(0) as usize) * (bh.max(0) as usize),
+                            bsize,
+                            rows.max(0) as usize,
+                            cols.max(0) as usize,
+                            true,
+                        );
+                        let seq = (*cpi).common.seq_params;
+                        assert!(!seq.is_null(), "palette seq_params is null");
+                        m.allow_sct = (*cpi).common.features.allow_screen_content_tools as i32;
+                        m.is_hbd = (*seq).use_highbitdepth != 0;
+                        m.bit_depth = (*seq).bit_depth as i32;
+                        m.bw = bw as usize;
+                        m.bh = bh as usize;
+                        m.rows = rows as usize;
+                        m.cols = cols as usize;
+                        m.rdmult = (*x).rdmult;
+                        m.color_palette_thresh = (*x).color_palette_thresh;
+                        m.use_nonrd_pick_mode = (*cpi).sf.rt_sf.use_nonrd_pick_mode;
+                        m.inc_color_thresh = (*cpi).sf.rt_sf.increase_color_thresh_palette;
+                        m.high_source_sad = (*cpi).rc.high_source_sad;
+                        m.source_variance = (*x).source_variance;
+                        m.color_sensitivity = (*x).color_sensitivity;
+                        m.min_dist_inter_uv = (*x).min_dist_inter_uv;
+                        m.prune_luma_level =
+                            (*cpi).sf.intra_sf.prune_luma_palette_size_search_level;
+                        m.prune_search_level = (*cpi).sf.intra_sf.prune_palette_search_level;
+                        m.early_term_chroma =
+                            (*cpi).sf.intra_sf.early_term_chroma_palette_size_search != 0;
                         0
                     }
                     F::CountColorsY(rows, cols, hbd, bd, cb, cb8, out) => {
                         let (s, st, mut c, mut ct) =
                             ((*x).plane[0].src.buf, (*x).plane[0].src.stride, 0, 0);
+                        assert!(!s.is_null());
                         if hbd {
                             av1_count_colors_highbd(
                                 s,
@@ -2059,6 +2175,7 @@ mod raw_palette {
                             (*x).plane[1].src.buf,
                             (*x).plane[2].src.buf,
                         );
+                        assert!(!su.is_null() && !sv.is_null());
                         let (mut cu, mut cv, mut ctu, mut ctv) = (0, 0, 0, 0);
                         let mut run = |s, ct: &mut i32, c: &mut i32| {
                             if hbd {
@@ -2086,6 +2203,7 @@ mod raw_palette {
                     }
                     F::FillYData(rows, cols, hbd, dst, bounds) => {
                         let (s, st) = ((*x).plane[0].src.buf, (*x).plane[0].src.stride as isize);
+                        assert!(!s.is_null());
                         let v0 = if hbd {
                             *CONVERT_TO_SHORTPTR(s) as i32
                         } else {
@@ -2122,6 +2240,7 @@ mod raw_palette {
                             (*x).plane[1].src.buf,
                             (*x).plane[2].src.buf,
                         );
+                        assert!(!su.is_null() && !sv.is_null());
                         if let Some(b) = bounds.as_deref_mut() {
                             let (u0, v0) = if hbd {
                                 (
@@ -2160,15 +2279,20 @@ mod raw_palette {
                         0
                     }
                     F::GetCache(p, cc) => av1_get_palette_cache(xd, p, cc.as_mut_ptr()),
-                    F::IntraCostY => intra_mode_info_cost_y(
-                        cpi,
-                        x,
-                        mbmi,
-                        bs,
-                        dc,
-                        (*cpi).sf.rt_sf.discount_color_cost,
-                    ),
+                    F::IntraCostY => {
+                        assert!(!(*xd).mi.is_null() && !(*(*xd).mi).is_null());
+                        intra_mode_info_cost_y(
+                            cpi,
+                            x,
+                            *(*xd).mi,
+                            bs,
+                            dc,
+                            (*cpi).sf.rt_sf.discount_color_cost,
+                        )
+                    }
                     F::PickUniformTxY(brd, st, adj) => {
+                        assert!(!(*xd).mi.is_null() && !(*(*xd).mi).is_null());
+                        let mbmi = *(*xd).mi;
                         av1_pick_uniform_tx_size_type_yrd(cpi, x, st, bs, brd);
                         *adj = if st.rate != i32::MAX
                             && (*xd).lossless[(*mbmi).segment_id() as usize] == 0
@@ -2181,10 +2305,11 @@ mod raw_palette {
                         0
                     }
                     F::StoreWinnerY(rd) => {
+                        assert!(!(*xd).mi.is_null() && !(*(*xd).mi).is_null());
                         store_winner_mode_stats(
                             cpi,
                             x,
-                            mbmi,
+                            *(*xd).mi,
                             null_mut(),
                             null_mut(),
                             null_mut(),
@@ -2198,9 +2323,11 @@ mod raw_palette {
                         0
                     }
                     F::CommitBestY(tr, rto, d, sk) | F::CommitBestUV(tr, rto, d, sk) => {
+                        assert!(!(*xd).mi.is_null() && !(*(*xd).mi).is_null());
                         let is_y = pl == 0;
-                        *self.a.best_mbmi = *mbmi;
+                        *self.a.best_mbmi = **(*xd).mi;
                         if area > 0 {
+                            assert!(!cmap.is_null());
                             safe::copy_to_uninit_u8(
                                 core::slice::from_raw_parts_mut(self.a.best_map.cast(), area),
                                 core::slice::from_raw_parts(cmap, area),
@@ -2212,6 +2339,7 @@ mod raw_palette {
                             }
                             let nb = (*self.a.ctx).num_4x4_blk as usize;
                             if nb > 0 {
+                                assert!(!self.a.tx_map.is_null() && !(*xd).tx_type_map.is_null());
                                 safe::copy_to_uninit_u8(
                                     core::slice::from_raw_parts_mut(self.a.tx_map.cast(), nb),
                                     core::slice::from_raw_parts((*xd).tx_type_map, nb),
@@ -2232,13 +2360,17 @@ mod raw_palette {
                         }
                         0
                     }
-                    F::IntraCostUV => intra_mode_info_cost_uv(cpi, x, mbmi, bs, dc),
+                    F::IntraCostUV => {
+                        assert!(!(*xd).mi.is_null() && !(*(*xd).mi).is_null());
+                        intra_mode_info_cost_uv(cpi, x, *(*xd).mi, bs, dc)
+                    }
                     F::TxfmUvRd(brd, st) => {
                         av1_txfm_uvrd(cpi, x, st, bs, brd);
                         0
                     }
                     F::CopyBestToMap => {
                         if area > 0 {
+                            assert!(!cmap.is_null());
                             safe::copy_to_uninit_u8(
                                 core::slice::from_raw_parts_mut(cmap.cast(), area),
                                 core::slice::from_raw_parts(self.a.best_map, area),
@@ -2247,11 +2379,7 @@ mod raw_palette {
                         0
                     }
                 }
-            };
-            if let Some((feat, rt, isf, rc, seq, x_r, bw, bh, rows, cols, m)) = meta_out {
-                safe::pack_pal_meta(feat, rt, isf, rc, seq, x_r, bw, bh, rows, cols, m);
             }
-            ret
         }
     }
 }
@@ -2641,5 +2769,44 @@ mod tests {
 
             aom_free(uninit_map_ptr.cast());
         }
+    }
+
+    #[test]
+    fn raw_palette_rejects_misused_and_oob_ops_miri_clean() {
+        use safe::{PalFfi, PaletteOps};
+
+        let mut x: Box<MACROBLOCK> = unsafe { Box::new(core::mem::zeroed()) };
+        let mut src_y = [0_u8; 8 * 8];
+        x.plane[0].src.buf = src_y.as_mut_ptr();
+        x.plane[0].src.width = 8;
+        x.plane[0].src.height = 8;
+        x.plane[0].src.stride = 8;
+
+        let mut ops = unsafe {
+            raw_palette::RawPaletteOps::new(raw_palette::PaletteArgs::for_restore(
+                core::ptr::null(),
+                &raw mut *x,
+            ))
+        };
+
+        // Probe 9: CommitBestUV on for_restore (best_mbmi/best_map null and meta unread).
+        let p9 = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ops.ffi(PalFfi::CommitBestUV(0, 0, 0, 0));
+        }));
+        assert!(p9.is_err());
+
+        // Probe 10: FillYData(64, 64) on smaller 8x8 src buffer.
+        let mut dst = vec![0_i16; 64 * 64];
+        let mut bounds = (0_i32, 0_i32);
+        let p10 = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ops.ffi(PalFfi::FillYData(64, 64, false, &mut dst, &mut bounds));
+        }));
+        assert!(p10.is_err());
+
+        // Probe 11: with_color_map before ReadMeta.
+        let p11 = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ops.with_color_map(|_| {});
+        }));
+        assert!(p11.is_err());
     }
 }

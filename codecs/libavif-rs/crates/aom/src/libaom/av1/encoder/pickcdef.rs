@@ -1287,43 +1287,54 @@ mod core_impl {
         pub nhfb: i32,
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn build_cdef_search_plan(
-        ox: &AV1EncoderConfig,
-        sf: &SPEED_FEATURES,
-        rc: &RATE_CONTROL,
-        cm: &AV1_COMMON,
-        non_reference_frame: i32,
-        rdmult: i32,
-        num_workers: i32,
-        num_planes: i32,
-    ) -> CdefSearchPlanInfo {
-        let pm = sf.lpf_sf.cdef_pick_method;
+    pub(super) struct CdefPlanInputs {
+        pub cdef_control: CDEF_CONTROL,
+        pub rc_mode: aom_rc_mode,
+        pub non_reference_frame: i32,
+        pub cq_level: i32,
+        pub rtc_external_ratectrl: i32,
+        pub pick_method: CDEF_PICK_METHOD,
+        pub screen_content_qindex_thresh: i32,
+        pub best_quality: i32,
+        pub base_qindex: i32,
+        pub tune_content: aom_tune_content,
+        pub skip_cdef_sb: i32,
+        pub mi_rows: i32,
+        pub mi_cols: i32,
+        pub adaptive_cdef_mode: i32,
+        pub num_workers: i32,
+        pub rdmult: i32,
+        pub zero_low_cdef_strengths: bool,
+        pub pyramid_level: u32,
+        pub num_planes: i32,
+    }
+
+    pub(super) fn build_cdef_search_plan(inp: &CdefPlanInputs) -> CdefSearchPlanInfo {
         let action = plan_cdef_search(
-            ox.tool_cfg.cdef_control,
-            ox.rc_cfg.mode,
-            non_reference_frame,
-            ox.rc_cfg.cq_level,
-            rc.rtc_external_ratectrl,
-            pm,
-            sf.rt_sf.screen_content_cdef_filter_qindex_thresh,
-            rc.best_quality,
-            cm.quant_params.base_qindex,
-            ox.tune_cfg.content,
-            sf.rt_sf.skip_cdef_sb,
+            inp.cdef_control,
+            inp.rc_mode,
+            inp.non_reference_frame,
+            inp.cq_level,
+            inp.rtc_external_ratectrl,
+            inp.pick_method,
+            inp.screen_content_qindex_thresh,
+            inp.best_quality,
+            inp.base_qindex,
+            inp.tune_content,
+            inp.skip_cdef_sb,
         );
-        let nvfb = (cm.mi_params.mi_rows + MI_SIZE_64X64 - 1) / MI_SIZE_64X64;
-        let nhfb = (cm.mi_params.mi_cols + MI_SIZE_64X64 - 1) / MI_SIZE_64X64;
+        let nvfb = (inp.mi_rows + MI_SIZE_64X64 - 1) / MI_SIZE_64X64;
+        let nhfb = (inp.mi_cols + MI_SIZE_64X64 - 1) / MI_SIZE_64X64;
         CdefSearchPlanInfo {
             action,
-            pick_method: pm,
-            num_planes,
-            adaptive_cdef_mode: sf.lpf_sf.adaptive_cdef_mode,
-            num_workers,
-            rdmult,
-            cq_level: ox.rc_cfg.cq_level,
-            zero_low_cdef_strengths: sf.lpf_sf.zero_low_cdef_strengths,
-            pyramid_level: cm.current_frame.pyramid_level,
+            pick_method: inp.pick_method,
+            num_planes: inp.num_planes,
+            adaptive_cdef_mode: inp.adaptive_cdef_mode,
+            num_workers: inp.num_workers,
+            rdmult: inp.rdmult,
+            cq_level: inp.cq_level,
+            zero_low_cdef_strengths: inp.zero_low_cdef_strengths,
+            pyramid_level: inp.pyramid_level,
             nvfb,
             nhfb,
         }
@@ -1388,7 +1399,7 @@ mod core_impl {
         ReadPlan(&'a mut Option<CdefSearchPlanInfo>),
         Disable,
         PickFromQp(i32, i32, bool),
-        Alloc(AllocSlot, usize, bool, u32, &'static [u8], &'static [u8]),
+        Alloc(AllocSlot),
         InitCtx(CDEF_PICK_METHOD, i32),
         RunMt,
         CalcBlock(i32, i32, i32),
@@ -1425,40 +1436,11 @@ mod core_impl {
                 apply_adaptive_cdef,
             } => (damping, apply_adaptive_cdef),
         };
-        let fbs = (p.nvfb as usize).wrapping_mul(p.nhfb as usize);
-        ops.exec(SearchOp::Alloc(
-            AllocSlot::CtxIfNull,
-            size_of::<CdefSearchCtx>(),
-            true,
-            893,
-            b"Failed to allocate cpi->cdef_search_ctx at %s:%d\0",
-            b"Failed to allocate cpi->cdef_search_ctx\0",
-        ));
+        ops.exec(SearchOp::Alloc(AllocSlot::CtxIfNull));
         ops.exec(SearchOp::InitCtx(p.pick_method, p.num_planes));
-        ops.exec(SearchOp::Alloc(
-            AllocSlot::SbIndex,
-            fbs.wrapping_mul(size_of::<i32>()),
-            false,
-            660,
-            b"Failed to allocate cdef_search_ctx->sb_index at %s:%d\0",
-            b"Failed to allocate cdef_search_ctx->sb_index\0",
-        ));
-        ops.exec(SearchOp::Alloc(
-            AllocSlot::Mse0,
-            size_of::<[u64; 64]>().wrapping_mul(fbs),
-            false,
-            663,
-            b"Failed to allocate cdef_search_ctx->mse[0] at %s:%d\0",
-            b"Failed to allocate cdef_search_ctx->mse[0]\0",
-        ));
-        ops.exec(SearchOp::Alloc(
-            AllocSlot::Mse1,
-            size_of::<[u64; 64]>().wrapping_mul(fbs),
-            false,
-            665,
-            b"Failed to allocate cdef_search_ctx->mse[1] at %s:%d\0",
-            b"Failed to allocate cdef_search_ctx->mse[1]\0",
-        ));
+        ops.exec(SearchOp::Alloc(AllocSlot::SbIndex));
+        ops.exec(SearchOp::Alloc(AllocSlot::Mse0));
+        ops.exec(SearchOp::Alloc(AllocSlot::Mse1));
         if p.num_workers > 1 {
             ops.exec(SearchOp::RunMt);
         } else {
@@ -1498,6 +1480,12 @@ mod raw_cdef {
         plane: [macroblockd_plane; 3],
         ref_buffer: [*mut u8; 3],
         ref_stride: [i32; 3],
+        ref_w: [i32; 3],
+        ref_h: [i32; 3],
+        border_w: [i32; 3],
+        border_h: [i32; 3],
+        dst_w: [i32; 3],
+        dst_h: [i32; 3],
         copy_fn: copy_fn_t,
         compute_cdef_dist_fn: compute_cdef_dist_t,
     }
@@ -1507,10 +1495,13 @@ mod raw_cdef {
         // only immutable per-frame fields (never forming `&*c` while worker dispatch mutates
         // `sb_count`), and referenced buffers remain valid for the block MSE calculation.
         pub(super) unsafe fn new(c: *const CdefSearchCtx, mi_stride: i32) -> Self {
-            let (r, pl) = ((*c).ref_0, (*c).plane);
-            let (rb, rs) = (
-                &(*r).c2rust_unnamed_4.c2rust_unnamed,
-                &(*r).c2rust_unnamed_3.c2rust_unnamed,
+            let (r, pl, xdec, ydec) = ((*c).ref_0, (*c).plane, (*c).xdec, (*c).ydec);
+            let (rb, rs, rw, rh, border) = (
+                &raw const (*r).c2rust_unnamed_4.c2rust_unnamed,
+                &raw const (*r).c2rust_unnamed_3.c2rust_unnamed,
+                &raw const (*r).c2rust_unnamed.c2rust_unnamed,
+                &raw const (*r).c2rust_unnamed_0.c2rust_unnamed,
+                (*r).border,
             );
             let meta = core_impl::make_block_meta(
                 (*c).use_highbitdepth,
@@ -1524,16 +1515,44 @@ mod raw_cdef {
                 (*c).mi_high_l2,
                 &pl,
             );
+            let align_up = |v: i32, dec: i32| {
+                let mask = 7 >> dec.clamp(0, 2);
+                v.saturating_add(mask) & !mask
+            };
+            let dst_w = [0, 1, 2].map(|i| {
+                let d = pl[i].dst;
+                if d.width > 0 && d.stride > 0 {
+                    align_up(d.width, xdec[i]).min(d.stride)
+                } else {
+                    0
+                }
+            });
+            let dst_h = [0, 1, 2].map(|i| {
+                let d = pl[i].dst;
+                if d.height > 0 {
+                    align_up(d.height, ydec[i])
+                } else {
+                    0
+                }
+            });
+            let bw = [0, 1, 2].map(|i| border.max(0) >> xdec[i].clamp(0, 2));
+            let bh = [0, 1, 2].map(|i| border.max(0) >> ydec[i].clamp(0, 2));
             Self {
                 meta,
-                xdec: (*c).xdec,
-                ydec: (*c).ydec,
+                xdec,
+                ydec,
                 bsize: (*c).bsize,
                 damping: (*c).damping,
                 coeff_shift: (*c).coeff_shift,
                 plane: pl,
-                ref_buffer: [rb.y_buffer, rb.u_buffer, rb.v_buffer],
-                ref_stride: [rs.y_stride, rs.uv_stride, rs.uv_stride],
+                ref_buffer: [(*rb).y_buffer, (*rb).u_buffer, (*rb).v_buffer],
+                ref_stride: [(*rs).y_stride, (*rs).uv_stride, (*rs).uv_stride],
+                ref_w: [(*rw).y_width, (*rw).uv_width, (*rw).uv_width],
+                ref_h: [(*rh).y_height, (*rh).uv_height, (*rh).uv_height],
+                border_w: bw,
+                border_h: bh,
+                dst_w,
+                dst_h,
                 copy_fn: (*c).copy_fn,
                 compute_cdef_dist_fn: (*c).compute_cdef_dist_fn,
             }
@@ -1549,7 +1568,16 @@ mod raw_cdef {
         fn exec(&mut self, op: B<'_>) -> u64 {
             const ORIG: usize = (CDEF_VBORDER * CDEF_BSTRIDE + CDEF_HBORDER) as usize;
             const TSTR: i32 = 1 << MAX_SB_SIZE_LOG2;
-            let np = self.meta.num_planes as usize;
+            let np = (self.meta.num_planes as usize).min(3);
+            let check_rect = |r: i32, c: i32, h: i32, w: i32, max_h: i32, max_w: i32, st: i32| {
+                assert!(r >= 0 && c >= 0 && h >= 0 && w >= 0 && st >= 0);
+                assert!(r.checked_add(h).is_some_and(|e| e <= max_h));
+                assert!(c.checked_add(w).is_some_and(|e| e <= max_w && e <= st));
+                let _ = (r as isize)
+                    .checked_mul(st as isize)
+                    .and_then(|v| v.checked_add(c as isize))
+                    .expect("plane offset overflow");
+            };
             enum Call {
                 Copy(copy_fn_t, *mut u16, *mut u8, i32, i32, i32, i32, i32),
                 Sse(*const u8, i32, *const u8, i32, i32, i32),
@@ -1584,21 +1612,49 @@ mod raw_cdef {
                 B::CopyPlane(pl, ib, yo, xo, r, c, ys, xs) => {
                     assert!(pl < np && ib.len() >= 19008);
                     let pd = self.plane[pl];
-                    let off = ORIG as isize - (yo * CDEF_BSTRIDE + xo) as isize;
+                    assert!(!pd.dst.buf.is_null());
+                    assert!((0..=CDEF_VBORDER).contains(&yo) && (0..=CDEF_HBORDER).contains(&xo));
+                    assert!(ys >= 0 && xs >= 0 && xs <= CDEF_BSTRIDE);
+                    let off = ORIG
+                        .checked_sub(
+                            (yo as usize)
+                                .checked_mul(CDEF_BSTRIDE as usize)
+                                .and_then(|v| v.checked_add(xo as usize))
+                                .expect("inbuf origin"),
+                        )
+                        .expect("inbuf origin");
+                    if ys > 0 && xs > 0 {
+                        let end = (ys as usize - 1)
+                            .checked_mul(CDEF_BSTRIDE as usize)
+                            .and_then(|v| v.checked_add(off))
+                            .and_then(|v| v.checked_add(xs as usize))
+                            .expect("inbuf overflow");
+                        assert!(end <= ib.len());
+                    }
+                    let sr = r.checked_sub(yo).expect("copy row underflow");
+                    let sc = c.checked_sub(xo).expect("copy col underflow");
+                    let max_h = self.dst_h[pl].saturating_add(self.border_h[pl]);
+                    let max_w = self.dst_w[pl]
+                        .saturating_add(self.border_w[pl])
+                        .min(pd.dst.stride);
+                    check_rect(sr, sc, ys, xs, max_h, max_w, pd.dst.stride);
                     Call::Copy(
                         self.copy_fn,
-                        ib.as_mut_ptr().cast::<u16>().wrapping_offset(off),
+                        ib.as_mut_ptr().cast::<u16>().wrapping_add(off),
                         pd.dst.buf,
-                        r - yo,
-                        c - xo,
+                        sr,
+                        sc,
                         pd.dst.stride,
                         ys,
                         xs,
                     )
                 }
                 B::SseRefDst(pl, r, c, w, h) => {
-                    assert!(pl < np);
+                    assert!(pl < np && !self.ref_buffer[pl].is_null());
                     let (pd, rs) = (self.plane[pl], self.ref_stride[pl]);
+                    assert!(!pd.dst.buf.is_null());
+                    check_rect(r, c, h, w, self.ref_h[pl], self.ref_w[pl], rs);
+                    check_rect(r, c, h, w, self.dst_h[pl], self.dst_w[pl], pd.dst.stride);
                     Call::Sse(
                         self.ref_buffer[pl].wrapping_offset(r as isize * rs as isize + c as isize),
                         rs,
@@ -1611,8 +1667,18 @@ mod raw_cdef {
                     )
                 }
                 B::SseRefTmp8(pl, rr, rc, t8, toff, w, h) => {
-                    assert!(pl < np && t8.len() >= 16384 && toff < t8.len());
+                    assert!(pl < np && !self.ref_buffer[pl].is_null() && t8.len() >= 16384);
+                    assert!(w >= 0 && h >= 0 && w <= TSTR && h <= TSTR && toff <= t8.len());
+                    if w > 0 && h > 0 {
+                        let end = (h as usize - 1)
+                            .checked_mul(TSTR as usize)
+                            .and_then(|v| v.checked_add(toff))
+                            .and_then(|v| v.checked_add(w as usize))
+                            .expect("tmp8 offset overflow");
+                        assert!(end <= t8.len());
+                    }
                     let rs = self.ref_stride[pl];
+                    check_rect(rr, rc, h, w, self.ref_h[pl], self.ref_w[pl], rs);
                     Call::Sse(
                         self.ref_buffer[pl]
                             .wrapping_offset(rr as isize * rs as isize + rc as isize),
@@ -1629,22 +1695,54 @@ mod raw_cdef {
                             && ib.len() >= 19008
                             && t8.as_ref().is_none_or(|b| b.len() >= 16384)
                             && t16.as_ref().is_none_or(|b| b.len() >= 16384)
+                            && dl.len() <= 256
+                            && (0..=1).contains(&self.xdec[pl])
+                            && (0..=1).contains(&self.ydec[pl])
+                            && ps >= 0
+                            && sa >= 0
                     );
+                    let bs = self.bsize[pl] as BLOCK_SIZE;
+                    assert!(
+                        bs == BLOCK_4X4 || bs == BLOCK_4X8 || bs == BLOCK_8X4 || bs == BLOCK_8X8
+                    );
+                    let (bw_l2, bh_l2) = (3 - self.xdec[pl], 3 - self.ydec[pl]);
                     let hbd = t16.is_some();
+                    if hbd {
+                        assert!(!self.ref_buffer[pl].is_null() && r >= 0 && c >= 0);
+                    }
+                    for e in dl {
+                        let (bx, by) = (i32::from(e.bx), i32::from(e.by));
+                        assert!((0..16).contains(&bx) && (0..16).contains(&by));
+                        let (xw, yh) = ((bx + 1) << bw_l2, (by + 1) << bh_l2);
+                        assert!(xw <= 128 && yh <= 128);
+                        if hbd {
+                            check_rect(
+                                r.checked_add(by << bh_l2).expect("filter row"),
+                                c.checked_add(bx << bw_l2).expect("filter col"),
+                                1 << bh_l2,
+                                1 << bw_l2,
+                                self.ref_h[pl],
+                                self.ref_w[pl],
+                                self.ref_stride[pl],
+                            );
+                        }
+                    }
                     let (p8, p16, st) = match (t8, t16) {
-                        (Some(b), _) => (b.as_mut_ptr().cast::<u8>(), core::ptr::null_mut(), TSTR),
-                        (_, Some(b)) => (
+                        (Some(b), None) => {
+                            (b.as_mut_ptr().cast::<u8>(), core::ptr::null_mut(), TSTR)
+                        }
+                        (None, Some(b)) => (
                             core::ptr::null_mut(),
                             b.as_mut_ptr().cast::<u16>(),
                             CDEF_BSTRIDE,
                         ),
-                        _ => unreachable!(),
+                        _ => panic!("Filter requires exactly one output buffer"),
                     };
                     let dist = hbd.then_some((
                         self.compute_cdef_dist_fn,
                         self.ref_buffer[pl].cast(),
                         self.ref_stride[pl],
-                        self.bsize[pl] as BLOCK_SIZE,
+                        bs,
                         r,
                         c,
                     ));
@@ -1669,7 +1767,9 @@ mod raw_cdef {
                     )
                 }
             };
-            // SAFETY: all slice bounds and `pl < np` are checked above; frame/ref buffers validated in `new`.
+            // SAFETY: `pl < np`, non-nullness of frame/ref pointers, `inbuf`/`t8`/`t16` slice
+            // bounds (including `toff + (h - 1) * TSTR + w`), `dlist` coordinates, `bsize`, and
+            // plane coordinate rects against stored plane dimensions/strides are checked above.
             unsafe {
                 match call {
                     Call::Copy(f, dst, sb, r, c, ss, ys, xs) => {
@@ -1712,6 +1812,14 @@ mod raw_cdef {
 
     pub(super) struct RawCdefSearchOps {
         cpi: *mut AV1_COMP,
+        nvfb: i32,
+        nhfb: i32,
+        fbs: usize,
+        has_ctx: bool,
+        ctx_inited: bool,
+        has_sb_index: bool,
+        has_mse0: bool,
+        has_mse1: bool,
     }
 
     impl RawCdefSearchOps {
@@ -1719,7 +1827,23 @@ mod raw_cdef {
         // thread with initialized `common.seq_params`, `common.cur_frame`, `common.error`
         // (active `setjmp`), `source`, and `ppi`.
         pub(super) unsafe fn new(cpi: *mut AV1_COMP) -> Self {
-            Self { cpi }
+            let cm = &raw const (*cpi).common;
+            let nvfb = ((*cm).mi_params.mi_rows + MI_SIZE_64X64 - 1) / MI_SIZE_64X64;
+            let nhfb = ((*cm).mi_params.mi_cols + MI_SIZE_64X64 - 1) / MI_SIZE_64X64;
+            let fbs = (nvfb.max(0) as usize)
+                .checked_mul(nhfb.max(0) as usize)
+                .expect("cdef fbs overflow");
+            Self {
+                cpi,
+                nvfb,
+                nhfb,
+                fbs,
+                has_ctx: !(*cpi).cdef_search_ctx.is_null(),
+                ctx_inited: false,
+                has_sb_index: false,
+                has_mse0: false,
+                has_mse1: false,
+            }
         }
     }
 
@@ -1729,14 +1853,7 @@ mod raw_cdef {
                 None,
                 Plan(
                     &'a mut Option<core_impl::CdefSearchPlanInfo>,
-                    &'a AV1EncoderConfig,
-                    &'a SPEED_FEATURES,
-                    &'a RATE_CONTROL,
-                    &'a AV1_COMMON,
-                    i32,
-                    i32,
-                    i32,
-                    i32,
+                    core_impl::CdefPlanInputs,
                 ),
                 Init(
                     &'a mut CdefSearchCtx,
@@ -1751,7 +1868,33 @@ mod raw_cdef {
                 ),
             }
             let cpi = self.cpi;
-            // SAFETY: `cpi` is exclusively accessible on the main thread per `RawCdefSearchOps::new`.
+            match &op {
+                S::Alloc(AllocSlot::CtxIfNull) => {}
+                S::Alloc(_) | S::InitCtx(_, _) => {
+                    assert!(self.has_ctx, "cdef_search_ctx not allocated")
+                }
+                S::RunMt | S::SelectAndDealloc(_) => {
+                    assert!(
+                        self.ctx_inited && self.has_sb_index && self.has_mse0 && self.has_mse1,
+                        "cdef search buffers not initialized"
+                    );
+                }
+                S::CalcBlock(fbr, fbc, _) => {
+                    assert!(
+                        self.ctx_inited
+                            && self.has_sb_index
+                            && self.has_mse0
+                            && self.has_mse1
+                            && (0..self.nvfb).contains(fbr)
+                            && (0..self.nhfb).contains(fbc),
+                        "cdef CalcBlock state or coordinates out of bounds"
+                    );
+                }
+                S::ReadPlan(_) | S::Disable | S::PickFromQp(_, _, _) => {}
+            }
+            let fbs = self.fbs;
+            // SAFETY: `cpi` is exclusively accessible on the main thread per `RawCdefSearchOps::new`;
+            // allocation/init state and block coordinates are validated above before dereference.
             let after = unsafe {
                 let (cm, mut after) = (&raw mut (*cpi).common, After::None);
                 let err = (*cm).error;
@@ -1759,19 +1902,76 @@ mod raw_cdef {
                     S::ReadPlan(out) => {
                         after = After::Plan(
                             out,
-                            &(*cpi).oxcf,
-                            &(*cpi).sf,
-                            &(*cpi).rc,
-                            &*cm,
-                            (*(*cpi).ppi).rtc_ref.non_reference_frame,
-                            (*cpi).td.mb.rdmult,
-                            (*cpi).mt_info.num_workers,
-                            av1_num_planes(cm),
+                            core_impl::CdefPlanInputs {
+                                cdef_control: (*cpi).oxcf.tool_cfg.cdef_control,
+                                rc_mode: (*cpi).oxcf.rc_cfg.mode,
+                                non_reference_frame: (*(*cpi).ppi).rtc_ref.non_reference_frame,
+                                cq_level: (*cpi).oxcf.rc_cfg.cq_level,
+                                rtc_external_ratectrl: (*cpi).rc.rtc_external_ratectrl,
+                                pick_method: (*cpi).sf.lpf_sf.cdef_pick_method,
+                                screen_content_qindex_thresh: (*cpi)
+                                    .sf
+                                    .rt_sf
+                                    .screen_content_cdef_filter_qindex_thresh,
+                                best_quality: (*cpi).rc.best_quality,
+                                base_qindex: (*cm).quant_params.base_qindex,
+                                tune_content: (*cpi).oxcf.tune_cfg.content,
+                                skip_cdef_sb: (*cpi).sf.rt_sf.skip_cdef_sb,
+                                mi_rows: (*cm).mi_params.mi_rows,
+                                mi_cols: (*cm).mi_params.mi_cols,
+                                adaptive_cdef_mode: (*cpi).sf.lpf_sf.adaptive_cdef_mode,
+                                num_workers: (*cpi).mt_info.num_workers,
+                                rdmult: (*cpi).td.mb.rdmult,
+                                zero_low_cdef_strengths: (*cpi).sf.lpf_sf.zero_low_cdef_strengths,
+                                pyramid_level: (*cm).current_frame.pyramid_level,
+                                num_planes: av1_num_planes(cm),
+                            },
                         );
                     }
                     S::Disable => core_impl::disable_cdef_info(&mut (*cm).cdef_info),
                     S::PickFromQp(s, sc, nu) => av1_pick_cdef_from_qp(cm, s, sc, nu),
-                    S::Alloc(slot, bytes, zeroed, line, dbg, rel) => {
+                    S::Alloc(slot) => {
+                        let (bytes, zeroed, line, func, dbg, rel): (
+                            usize,
+                            bool,
+                            u32,
+                            &core::ffi::CStr,
+                            &[u8],
+                            &[u8],
+                        ) = match slot {
+                            AllocSlot::CtxIfNull => (
+                                size_of::<CdefSearchCtx>(),
+                                true,
+                                893u32,
+                                c"av1_cdef_search",
+                                b"Failed to allocate cpi->cdef_search_ctx at %s:%d\0",
+                                b"Failed to allocate cpi->cdef_search_ctx\0",
+                            ),
+                            AllocSlot::SbIndex => (
+                                fbs.checked_mul(size_of::<i32>()).expect("sb_index size"),
+                                false,
+                                660u32,
+                                c"cdef_alloc_data",
+                                b"Failed to allocate cdef_search_ctx->sb_index at %s:%d\0",
+                                b"Failed to allocate cdef_search_ctx->sb_index\0",
+                            ),
+                            AllocSlot::Mse0 => (
+                                fbs.checked_mul(size_of::<[u64; 64]>()).expect("mse0 size"),
+                                false,
+                                663u32,
+                                c"cdef_alloc_data",
+                                b"Failed to allocate cdef_search_ctx->mse[0] at %s:%d\0",
+                                b"Failed to allocate cdef_search_ctx->mse[0]\0",
+                            ),
+                            AllocSlot::Mse1 => (
+                                fbs.checked_mul(size_of::<[u64; 64]>()).expect("mse1 size"),
+                                false,
+                                665u32,
+                                c"cdef_alloc_data",
+                                b"Failed to allocate cdef_search_ctx->mse[1] at %s:%d\0",
+                                b"Failed to allocate cdef_search_ctx->mse[1]\0",
+                            ),
+                        };
                         if !matches!(slot, AllocSlot::CtxIfNull) || (*cpi).cdef_search_ctx.is_null()
                         {
                             c_assert!(
@@ -1779,7 +1979,7 @@ mod raw_cdef {
                                 c"((cm)->error)->setjmp",
                                 c"upstream/aom/av1/encoder/pickcdef.c",
                                 line,
-                                c"cdef_alloc_data"
+                                func
                             );
                             let p = if zeroed {
                                 aom_calloc(1, bytes)
@@ -1804,14 +2004,26 @@ mod raw_cdef {
                                 }
                             }
                             match slot {
-                                AllocSlot::CtxIfNull => (*cpi).cdef_search_ctx = p.cast(),
+                                AllocSlot::CtxIfNull => {
+                                    (*cpi).cdef_search_ctx = p.cast();
+                                    self.has_ctx = true;
+                                }
                                 AllocSlot::SbIndex => {
                                     let ctx = (*cpi).cdef_search_ctx;
                                     ((*ctx).sb_index, (*ctx).sb_count) = (p.cast(), 0);
+                                    self.has_sb_index = true;
                                 }
-                                AllocSlot::Mse0 => (*(*cpi).cdef_search_ctx).mse[0] = p.cast(),
-                                AllocSlot::Mse1 => (*(*cpi).cdef_search_ctx).mse[1] = p.cast(),
+                                AllocSlot::Mse0 => {
+                                    (*(*cpi).cdef_search_ctx).mse[0] = p.cast();
+                                    self.has_mse0 = true;
+                                }
+                                AllocSlot::Mse1 => {
+                                    (*(*cpi).cdef_search_ctx).mse[1] = p.cast();
+                                    self.has_mse1 = true;
+                                }
                             }
+                        } else {
+                            self.has_ctx = true;
                         }
                     }
                     S::InitCtx(pm, np) => {
@@ -1838,6 +2050,7 @@ mod raw_cdef {
                         } else {
                             compute_cdef_dist
                         });
+                        self.ctx_inited = true;
                         after = After::Init(
                             &mut *ctx,
                             (*cm).mi_params.mi_rows,
@@ -1855,6 +2068,7 @@ mod raw_cdef {
                         let ctx = (*cpi).cdef_search_ctx;
                         if cdef_sb_skip((*ctx).mi_params, fbr, fbc) == 0 {
                             let sc = (*ctx).sb_count;
+                            assert!((sc as usize) < fbs, "cdef sb_count overflow");
                             av1_cdef_mse_calc_block(ctx, err, fbr, fbc, sc, acm);
                             (*ctx).sb_count += 1;
                         }
@@ -1862,6 +2076,7 @@ mod raw_cdef {
                     S::SelectAndDealloc(a) => {
                         let (ctx, base) = ((*cpi).cdef_search_ctx, (*cm).mi_params.mi_grid_base);
                         let sc = (*ctx).sb_count as usize;
+                        assert!(sc <= fbs);
                         let mse0 = if sc > 0 {
                             core::slice::from_raw_parts((*ctx).mse[0], sc)
                         } else {
@@ -1894,16 +2109,20 @@ mod raw_cdef {
                             |i, s| (**base.offset(sbi[i] as isize)).set_cdef_strength(s),
                         );
                         av1_cdef_dealloc_data(ctx);
+                        (
+                            self.ctx_inited,
+                            self.has_sb_index,
+                            self.has_mse0,
+                            self.has_mse1,
+                        ) = (false, false, false, false);
                     }
                 }
                 after
             };
             match after {
                 After::None => {}
-                After::Plan(out, ox, sf, rc, cm, nr, rdm, nw, np) => {
-                    *out = Some(core_impl::build_cdef_search_plan(
-                        ox, sf, rc, cm, nr, rdm, nw, np,
-                    ));
+                After::Plan(out, inp) => {
+                    *out = Some(core_impl::build_cdef_search_plan(&inp));
                 }
                 After::Init(ctx, mr, mc, bd, hbd, bq, pm, np, pl) => {
                     core_impl::init_cdef_search_ctx_fields(ctx, mr, mc, bd, hbd, bq, pm, np, pl);
@@ -2348,6 +2567,10 @@ mod tests {
         let mut dst_u = vec![53_u8; 32 * 32];
 
         let mut ref_buf: YV12_BUFFER_CONFIG = unsafe { core::mem::zeroed() };
+        ref_buf.c2rust_unnamed.c2rust_unnamed.y_width = 64;
+        ref_buf.c2rust_unnamed.c2rust_unnamed.uv_width = 32;
+        ref_buf.c2rust_unnamed_0.c2rust_unnamed.y_height = 64;
+        ref_buf.c2rust_unnamed_0.c2rust_unnamed.uv_height = 32;
         ref_buf.c2rust_unnamed_4.c2rust_unnamed.y_buffer = ref_y.as_mut_ptr();
         ref_buf.c2rust_unnamed_4.c2rust_unnamed.u_buffer = ref_u.as_mut_ptr();
         ref_buf.c2rust_unnamed_3.c2rust_unnamed.y_stride = 64;
@@ -2368,13 +2591,18 @@ mod tests {
         ctx.use_highbitdepth = false;
         ctx.xdec = [0, 1, 1];
         ctx.ydec = [0, 1, 1];
+        ctx.bsize = [BLOCK_8X8 as i32, BLOCK_4X4 as i32, BLOCK_4X4 as i32];
         ctx.mi_wide_l2 = [MI_SIZE_LOG2, MI_SIZE_LOG2 - 1, MI_SIZE_LOG2 - 1];
         ctx.mi_high_l2 = [MI_SIZE_LOG2, MI_SIZE_LOG2 - 1, MI_SIZE_LOG2 - 1];
         ctx.plane[0].dst.buf = dst_y.as_mut_ptr();
+        ctx.plane[0].dst.width = 64;
+        ctx.plane[0].dst.height = 64;
         ctx.plane[0].dst.stride = 64;
         ctx.plane[0].subsampling_x = 0;
         ctx.plane[0].subsampling_y = 0;
         ctx.plane[1].dst.buf = dst_u.as_mut_ptr();
+        ctx.plane[1].dst.width = 32;
+        ctx.plane[1].dst.height = 32;
         ctx.plane[1].dst.stride = 32;
         ctx.plane[1].subsampling_x = 1;
         ctx.plane[1].subsampling_y = 1;
@@ -2404,5 +2632,53 @@ mod tests {
         assert!(got_mse0[1..].iter().all(|&v| v == 0));
         assert!(got_mse1[1..].iter().all(|&v| v == 0));
         assert_eq!(sb_index[0], 0);
+    }
+
+    #[test]
+    fn raw_cdef_adapters_reject_oob_and_unallocated_ops_miri_clean() {
+        use core_impl::{BlockOp, CdefBlockOps, CdefSearchOps, SearchOp};
+
+        let mut ref_y = vec![0_u8; 16 * 16];
+        let mut dst_y = vec![0_u8; 16 * 16];
+        let mut ref_buf: YV12_BUFFER_CONFIG = unsafe { core::mem::zeroed() };
+        ref_buf.c2rust_unnamed.c2rust_unnamed.y_width = 16;
+        ref_buf.c2rust_unnamed_0.c2rust_unnamed.y_height = 16;
+        ref_buf.c2rust_unnamed_3.c2rust_unnamed.y_stride = 16;
+        ref_buf.c2rust_unnamed_4.c2rust_unnamed.y_buffer = ref_y.as_mut_ptr();
+
+        let mut ctx: CdefSearchCtx = unsafe { core::mem::zeroed() };
+        ctx.ref_0 = &ref_buf;
+        ctx.num_planes = 1;
+        ctx.nvfb = 1;
+        ctx.nhfb = 1;
+        ctx.bsize = [BLOCK_8X8 as i32; 3];
+        ctx.plane[0].dst.buf = dst_y.as_mut_ptr();
+        ctx.plane[0].dst.width = 16;
+        ctx.plane[0].dst.height = 16;
+        ctx.plane[0].dst.stride = 16;
+
+        let mut block_ops = unsafe { raw_cdef::RawCdefBlockOps::new(&ctx, 16) };
+        let tmp8 = [MaybeUninit::<u8>::new(0); 16384];
+        // Probe 1: SseRefTmp8 with toff near end of tmp8 (toff < len, but toff + (h-1)*128 + w > len).
+        let p1 = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            block_ops.exec(BlockOp::SseRefTmp8(0, 0, 0, &tmp8, 16380, 8, 8));
+        }));
+        assert!(p1.is_err());
+
+        // Probe 2: SseRefDst past plane dimensions.
+        let p2 = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            block_ops.exec(BlockOp::SseRefDst(0, 12, 12, 8, 8));
+        }));
+        assert!(p2.is_err());
+
+        // Probe 3: RawCdefSearchOps::CalcBlock before Alloc.
+        let mut cpi: Box<AV1_COMP> = unsafe { Box::new(core::mem::zeroed()) };
+        cpi.common.mi_params.mi_rows = 16;
+        cpi.common.mi_params.mi_cols = 16;
+        let mut search_ops = unsafe { raw_cdef::RawCdefSearchOps::new(&raw mut *cpi) };
+        let p3 = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            search_ops.exec(SearchOp::CalcBlock(0, 0, 0));
+        }));
+        assert!(p3.is_err());
     }
 }

@@ -46,7 +46,10 @@ use crate::types::*;
 #[forbid(unsafe_code)]
 mod core {
     use crate::aom_dsp::aom_dsp_common::clamp;
-    use crate::av1::common::blockd::{get_plane_block_size, is_masked_compound_type};
+    use crate::av1::common::blockd::{
+        get_plane_block_size, interintra_allowed_ref, is_interintra_allowed_bsize,
+        is_interintra_allowed_mode, is_masked_compound_type,
+    };
     use crate::av1::common::common_data::{
         block_size_high, block_size_wide, mi_size_high_log2, mi_size_wide_log2,
     };
@@ -365,6 +368,26 @@ mod core {
         pub kind: PredKind,
     }
 
+    pub(super) struct XdMeta {
+        pub is_chroma_ref: bool,
+        pub bd: i32,
+        pub mi_row: i32,
+        pub mi_col: i32,
+        pub tmp_conv_dst: *mut u16,
+        pub width: [i32; 3],
+        pub height: [i32; 3],
+        pub ss_x: [i32; 3],
+        pub ss_y: [i32; 3],
+    }
+
+    pub(super) struct MiMeta {
+        pub bsize: BLOCK_SIZE,
+        pub mode: PREDICTION_MODE,
+        pub ref_frame: [MV_REFERENCE_FRAME; 2],
+        pub use_intrabc: bool,
+        pub comp_type: COMPOUND_TYPE,
+    }
+
     pub(super) enum ReconFfi<'a> {
         IsSub8x8(i32, BLOCK_SIZE, i32),
         IsCurBufHbd,
@@ -382,39 +405,33 @@ mod core {
             ConvolveParams,
         ),
         BuildPred(&'a PredReq),
-        InterIntra(i32, BLOCK_SIZE, BUFFER_SET),
+        InterIntra(i32, BLOCK_SIZE),
         ObmcAboveBsize,
         ObmcSetupDst(i32, BLOCK_SIZE, i32, i32),
         ObmcSetupPre(i32, i32, i32),
+        SyncWedgeSegMask,
         Wedge(u8, i32, BLOCK_SIZE, i32, i32, i32, i32, u32, bool),
         FilterTaps(UpsampledFilterRef),
         Upsampled(UpsampledPlan, UpsampledFilterRef, i32, i32, bool),
     }
 
     pub(super) trait ReconOps {
-        fn with_xd<R>(&mut self, f: impl FnOnce(&mut MACROBLOCKD) -> R) -> R;
-        fn with_mi<R>(&mut self, f: impl FnOnce(&mut MB_MODE_INFO) -> R) -> R;
+        fn xd_meta(&mut self) -> XdMeta;
+        fn mi_meta(&mut self) -> MiMeta;
         fn ffi(&mut self, op: ReconFfi<'_>) -> i32;
     }
 
     #[inline]
     pub(super) fn build_inter_predictor_y_safe(ops: &mut impl ReconOps, mi_row: i32, mi_col: i32) {
-        let (bw, bh, bd, tmp) = ops.with_xd(|xd| {
-            let pd = &xd.plane[AOM_PLANE_Y as usize];
-            (
-                i32::from(pd.width),
-                i32::from(pd.height),
-                xd.bd,
-                xd.tmp_conv_dst,
-            )
-        });
-        let mut conv_params = get_conv_params_no_round(0, AOM_PLANE_Y, tmp, MAX_SB_SIZE, 0, bd);
+        let xd = ops.xd_meta();
+        let mut conv_params =
+            get_conv_params_no_round(0, AOM_PLANE_Y, xd.tmp_conv_dst, MAX_SB_SIZE, 0, xd.bd);
         conv_params.use_dist_wtd_comp_avg = 0;
         let req = PredReq {
             plane: AOM_PLANE_Y,
             ref_idx: 0,
-            bw,
-            bh,
+            bw: xd.width[AOM_PLANE_Y as usize],
+            bh: xd.height[AOM_PLANE_Y as usize],
             pre_x: mi_col * MI_SIZE,
             pre_y: mi_row * MI_SIZE,
             conv_params,
@@ -434,29 +451,23 @@ mod core {
     ) {
         let mi_x = mi_col * MI_SIZE;
         let mi_y = mi_row * MI_SIZE;
-        let (is_chroma_ref, bd, tmp) = ops.with_xd(|xd| (xd.is_chroma_ref, xd.bd, xd.tmp_conv_dst));
-        let (mbmi_bsize, is_compound, is_interintra, is_intrabc, is_masked) = ops.with_mi(|m| {
-            (
-                m.bsize,
-                i32::from(i32::from(m.ref_frame[1]) > INTRA_FRAME),
-                i32::from(m.ref_frame[1]) == INTRA_FRAME,
-                i32::from(m.use_intrabc()),
-                is_masked_compound_type(m.interinter_comp.type_0) != 0,
-            )
-        });
+        let xd = ops.xd_meta();
+        let m = ops.mi_meta();
+        let mbmi_bsize = m.bsize;
+        let is_compound = i32::from(i32::from(m.ref_frame[1]) > INTRA_FRAME);
+        let is_interintra = i32::from(m.ref_frame[0]) > INTRA_FRAME as i32
+            && i32::from(m.ref_frame[1]) == INTRA_FRAME as i32
+            && is_interintra_allowed_bsize(m.bsize) != 0
+            && is_interintra_allowed_mode(m.mode) != 0
+            && interintra_allowed_ref(&m.ref_frame);
+        let is_intrabc = i32::from(m.use_intrabc);
+        let is_masked = is_masked_compound_type(m.comp_type) != 0;
         for plane in plane_from..=plane_to {
-            if plane != 0 && !is_chroma_ref {
+            if plane != 0 && !xd.is_chroma_ref {
                 break;
             }
-            let (bw, bh, ss_x, ss_y) = ops.with_xd(|xd| {
-                let pd = &xd.plane[plane as usize];
-                (
-                    i32::from(pd.width),
-                    i32::from(pd.height),
-                    pd.subsampling_x,
-                    pd.subsampling_y,
-                )
-            });
+            let p = plane as usize;
+            let (bw, bh, ss_x, ss_y) = (xd.width[p], xd.height[p], xd.ss_x[p], xd.ss_y[p]);
             let is_sub8x8 = ops.ffi(ReconFfi::IsSub8x8(plane, mbmi_bsize, is_intrabc)) != 0;
             if is_sub8x8 {
                 c_assert!(
@@ -481,8 +492,14 @@ mod core {
                     c"build_inter_predictors_sub8x8"
                 );
                 let geom = sub8x8_geometry(mbmi_bsize, ss_x != 0, ss_y != 0, mi_x, mi_y);
-                let conv_params =
-                    get_conv_params_no_round(0, plane, ::core::ptr::null_mut(), 0, is_compound, bd);
+                let conv_params = get_conv_params_no_round(
+                    0,
+                    plane,
+                    ::core::ptr::null_mut(),
+                    0,
+                    is_compound,
+                    xd.bd,
+                );
                 let (mut row, mut y) = (geom.row_start, 0);
                 while y < geom.b8_h {
                     let (mut col, mut x) = (geom.col_start, 0);
@@ -526,10 +543,10 @@ mod core {
                         conv_params: get_conv_params_no_round(
                             ref_idx,
                             plane,
-                            tmp,
+                            xd.tmp_conv_dst,
                             MAX_SB_SIZE,
                             is_compound,
-                            bd,
+                            xd.bd,
                         ),
                         kind: PredKind::BigInter {
                             build_for_obmc: 0,
@@ -542,19 +559,7 @@ mod core {
                 }
             }
             if is_interintra {
-                let default_ctx = ops.with_xd(|xd| BUFFER_SET {
-                    plane: [
-                        xd.plane[0].dst.buf,
-                        xd.plane[1].dst.buf,
-                        xd.plane[2].dst.buf,
-                    ],
-                    stride: [
-                        xd.plane[0].dst.stride,
-                        xd.plane[1].dst.stride,
-                        xd.plane[2].dst.stride,
-                    ],
-                });
-                ops.ffi(ReconFfi::InterIntra(plane, bsize, default_ctx));
+                ops.ffi(ReconFfi::InterIntra(plane, bsize));
             }
         }
     }
@@ -569,26 +574,10 @@ mod core {
         num_planes: i32,
     ) {
         let above_bsize = ops.ffi(ReconFfi::ObmcAboveBsize) as BLOCK_SIZE;
-        let cur_bsize = ops.with_mi(|m| m.bsize);
-        let (xd_mi_row, xd_mi_col, bd, ss_x, ss_y) = ops.with_xd(|xd| {
-            (
-                xd.mi_row,
-                xd.mi_col,
-                xd.bd,
-                [
-                    xd.plane[0].subsampling_x,
-                    xd.plane[1].subsampling_x,
-                    xd.plane[2].subsampling_x,
-                ],
-                [
-                    xd.plane[0].subsampling_y,
-                    xd.plane[1].subsampling_y,
-                    xd.plane[2].subsampling_y,
-                ],
-            )
-        });
+        let cur_bsize = ops.mi_meta().bsize;
+        let xd = ops.xd_meta();
         let ref_bsize = obmc_ref_bsize(above_bsize);
-        let (ref_mi_row, ref_mi_col) = (xd_mi_row + rel_mi_row, xd_mi_col + rel_mi_col);
+        let (ref_mi_row, ref_mi_col) = (xd.mi_row + rel_mi_row, xd.mi_col + rel_mi_col);
         for plane in 0..num_planes {
             ops.ffi(ReconFfi::ObmcSetupDst(
                 plane, ref_bsize, rel_mi_row, rel_mi_col,
@@ -598,15 +587,15 @@ mod core {
         let (mi_x, mi_y) = (ref_mi_col << MI_SIZE_LOG2, ref_mi_row << MI_SIZE_LOG2);
         for plane in 0..num_planes {
             let p = plane as usize;
-            let (bw, bh) = obmc_plane_dims(cur_bsize, op_mi_size, dir, ss_x[p], ss_y[p]);
+            let (bw, bh) = obmc_plane_dims(cur_bsize, op_mi_size, dir, xd.ss_x[p], xd.ss_y[p]);
             let req = PredReq {
                 plane,
                 ref_idx: 0,
                 bw,
                 bh,
-                pre_x: mi_x >> ss_x[p],
-                pre_y: mi_y >> ss_y[p],
-                conv_params: get_conv_params(0, plane, bd),
+                pre_x: mi_x >> xd.ss_x[p],
+                pre_y: mi_y >> xd.ss_y[p],
+                conv_params: get_conv_params(0, plane, xd.bd),
                 kind: PredKind::Obmc { dir },
             };
             ops.ffi(ReconFfi::BuildPred(&req));
@@ -627,35 +616,19 @@ mod core {
             274,
             c"av1_build_inter_predictors_for_planes_single_buf"
         );
-        let (mi_row, mi_col, bd, ss_x, ss_y) = ops.with_xd(|xd| {
-            (
-                xd.mi_row,
-                xd.mi_col,
-                xd.bd,
-                [
-                    xd.plane[0].subsampling_x,
-                    xd.plane[1].subsampling_x,
-                    xd.plane[2].subsampling_x,
-                ],
-                [
-                    xd.plane[0].subsampling_y,
-                    xd.plane[1].subsampling_y,
-                    xd.plane[2].subsampling_y,
-                ],
-            )
-        });
-        let (mi_x, mi_y) = (mi_col * MI_SIZE, mi_row * MI_SIZE);
+        let xd = ops.xd_meta();
+        let (mi_x, mi_y) = (xd.mi_col * MI_SIZE, xd.mi_row * MI_SIZE);
         for plane in plane_from..=plane_to {
             let p = plane as usize;
-            let pb = get_plane_block_size(bsize, ss_x[p], ss_y[p]);
+            let pb = get_plane_block_size(bsize, xd.ss_x[p], xd.ss_y[p]);
             let req = PredReq {
                 plane,
                 ref_idx: ref_0,
                 bw: i32::from(block_size_wide[pb as usize]),
                 bh: i32::from(block_size_high[pb as usize]),
-                pre_x: mi_x >> ss_x[p],
-                pre_y: mi_y >> ss_y[p],
-                conv_params: get_conv_params(0, plane, bd),
+                pre_x: mi_x >> xd.ss_x[p],
+                pre_y: mi_y >> xd.ss_y[p],
+                conv_params: get_conv_params(0, plane, xd.bd),
                 kind: PredKind::SingleBuf,
             };
             ops.ffi(ReconFfi::BuildPred(&req));
@@ -675,34 +648,17 @@ mod core {
             412,
             c"av1_build_wedge_inter_predictor_from_buf"
         );
-        let (seg_mask, ss_x, ss_y) = ops.with_xd(|xd| {
-            (
-                xd.seg_mask,
-                [
-                    xd.plane[0].subsampling_x,
-                    xd.plane[1].subsampling_x,
-                    xd.plane[2].subsampling_x,
-                ],
-                [
-                    xd.plane[0].subsampling_y,
-                    xd.plane[1].subsampling_y,
-                    xd.plane[2].subsampling_y,
-                ],
-            )
-        });
-        let (sb_type, is_compound, comp_type) = ops.with_mi(|m| {
-            m.interinter_comp.seg_mask = seg_mask;
-            (
-                m.bsize,
-                i32::from(m.ref_frame[1]) > INTRA_FRAME,
-                m.interinter_comp.type_0,
-            )
-        });
+        let xd = ops.xd_meta();
+        ops.ffi(ReconFfi::SyncWedgeSegMask);
+        let m = ops.mi_meta();
+        let sb_type = m.bsize;
+        let is_compound = i32::from(m.ref_frame[1]) > INTRA_FRAME;
+        let comp_type = m.comp_type;
         let is_masked = is_masked_compound_type(comp_type) != 0;
         let is_hbd = ops.ffi(ReconFfi::IsCurBufHbd) != 0;
         for plane in plane_from..=plane_to {
             let p = plane as usize;
-            let pb = get_plane_block_size(bsize, ss_x[p], ss_y[p]);
+            let pb = get_plane_block_size(bsize, xd.ss_x[p], xd.ss_y[p]);
             let (w, h) = (
                 i32::from(block_size_wide[pb as usize]),
                 i32::from(block_size_high[pb as usize]),
@@ -729,17 +685,16 @@ mod core {
         width: i32,
         height: i32,
     ) -> bool {
-        let is_intrabc = ops.with_mi(|m| i32::from(m.use_intrabc()));
-        let (ss_x, ss_y, bd) =
-            ops.with_xd(|xd| (xd.plane[0].subsampling_x, xd.plane[0].subsampling_y, xd.bd));
+        let is_intrabc = i32::from(ops.mi_meta().use_intrabc);
+        let xd = ops.xd_meta();
         let req = PredReq {
             plane: 0,
             ref_idx: 0,
             bw: width,
             bh: height,
-            pre_x: (mi_col * MI_SIZE) >> ss_x,
-            pre_y: (mi_row * MI_SIZE) >> ss_y,
-            conv_params: get_conv_params(0, 0, bd),
+            pre_x: (mi_col * MI_SIZE) >> xd.ss_x[0],
+            pre_y: (mi_row * MI_SIZE) >> xd.ss_y[0],
+            conv_params: get_conv_params(0, 0, xd.bd),
             kind: PredKind::Scaled { mv, is_intrabc },
         };
         ops.ffi(ReconFfi::BuildPred(&req)) != 0
@@ -785,8 +740,11 @@ fn convert_to_byteptr(p: *const u16) -> *mut u8 {
 }
 
 mod raw_recon {
-    use super::core::{PredKind, ReconFfi as F, ReconOps, UpsampledFilterRef, UpsampledPlan};
+    use super::core::{
+        MiMeta, PredKind, ReconFfi as F, ReconOps, UpsampledFilterRef, UpsampledPlan, XdMeta,
+    };
     use super::*;
+    use crate::av1::common::common_data::{block_size_high, block_size_wide};
     use ::core::ptr::{null, null_mut};
 
     pub(super) struct ReconArgs {
@@ -803,6 +761,8 @@ mod raw_recon {
         ref_stride: i32,
         comp_pred: *mut u8,
         bd: i32,
+        max_w: i32,
+        max_h: i32,
     }
 
     impl ReconArgs {
@@ -820,6 +780,8 @@ mod raw_recon {
             ref_stride: 0,
             comp_pred: null_mut(),
             bd: 0,
+            max_w: 0,
+            max_h: 0,
         };
         #[inline]
         pub(super) fn for_xd(xd: *mut MACROBLOCKD) -> Self {
@@ -869,17 +831,28 @@ mod raw_recon {
         #[inline]
         pub(super) fn for_wedge(
             xd: *mut MACROBLOCKD,
+            bsize: BLOCK_SIZE,
             ext_dst0: *mut *mut u8,
             ext_stride0: *mut i32,
             ext_dst1: *mut *mut u8,
             ext_stride1: *mut i32,
         ) -> Self {
+            let (max_w, max_h) = if (bsize as usize) < BLOCK_SIZES_ALL as usize {
+                (
+                    i32::from(block_size_wide[bsize as usize]),
+                    i32::from(block_size_high[bsize as usize]),
+                )
+            } else {
+                (0, 0)
+            };
             Self {
                 xd,
                 ext_dst0,
                 ext_stride0,
                 ext_dst1,
                 ext_stride1,
+                max_w,
+                max_h,
                 ..Self::EMPTY
             }
         }
@@ -888,11 +861,15 @@ mod raw_recon {
             cm: *const AV1_COMMON,
             xd: *mut MACROBLOCKD,
             comp_pred: *mut u8,
+            max_w: i32,
+            max_h: i32,
         ) -> Self {
             Self {
                 cm,
                 xd,
                 comp_pred,
+                max_w,
+                max_h,
                 ..Self::EMPTY
             }
         }
@@ -901,6 +878,8 @@ mod raw_recon {
             ref_ptr: *const u8,
             ref_stride: i32,
             comp_pred: *mut u8,
+            max_w: i32,
+            max_h: i32,
             bd: i32,
         ) -> Self {
             Self {
@@ -908,6 +887,8 @@ mod raw_recon {
                 ref_stride,
                 comp_pred,
                 bd,
+                max_w,
+                max_h,
                 ..Self::EMPTY
             }
         }
@@ -947,89 +928,66 @@ mod raw_recon {
 
     impl ReconOps for RawReconOps {
         #[inline]
-        fn with_xd<R>(&mut self, f: impl FnOnce(&mut MACROBLOCKD) -> R) -> R {
-            assert!(!self.a.xd.is_null());
-            // SAFETY: `self.a.xd` is non-null and exclusively owned by this tile thread.
-            f(unsafe { &mut *self.a.xd })
+        fn xd_meta(&mut self) -> XdMeta {
+            assert!(!self.a.xd.is_null(), "recon xd is null");
+            // SAFETY: `self.a.xd` is non-null and validated in `new`; reads disjoint fields via raw pointers.
+            unsafe {
+                let xd = self.a.xd;
+                let p0 = &raw const (*xd).plane[0];
+                let p1 = &raw const (*xd).plane[1];
+                let p2 = &raw const (*xd).plane[2];
+                XdMeta {
+                    is_chroma_ref: (*xd).is_chroma_ref,
+                    bd: (*xd).bd,
+                    mi_row: (*xd).mi_row,
+                    mi_col: (*xd).mi_col,
+                    tmp_conv_dst: (*xd).tmp_conv_dst,
+                    width: [
+                        i32::from((*p0).width),
+                        i32::from((*p1).width),
+                        i32::from((*p2).width),
+                    ],
+                    height: [
+                        i32::from((*p0).height),
+                        i32::from((*p1).height),
+                        i32::from((*p2).height),
+                    ],
+                    ss_x: [
+                        (*p0).subsampling_x,
+                        (*p1).subsampling_x,
+                        (*p2).subsampling_x,
+                    ],
+                    ss_y: [
+                        (*p0).subsampling_y,
+                        (*p1).subsampling_y,
+                        (*p2).subsampling_y,
+                    ],
+                }
+            }
         }
 
         #[inline]
-        fn with_mi<R>(&mut self, f: impl FnOnce(&mut MB_MODE_INFO) -> R) -> R {
-            assert!(!self.a.xd.is_null());
-            // SAFETY: `(*self.a.xd).mi[0]` points to the current block's `MB_MODE_INFO` disjoint from `xd`.
-            f(unsafe { &mut **(*self.a.xd).mi })
+        fn mi_meta(&mut self) -> MiMeta {
+            assert!(!self.a.xd.is_null(), "recon xd is null");
+            // SAFETY: `self.a.xd` is non-null; `(*xd).mi` and `*(*xd).mi` are null-checked before reading fields.
+            unsafe {
+                let mi_slot = (*self.a.xd).mi;
+                assert!(!mi_slot.is_null(), "recon xd.mi is null");
+                let mi = *mi_slot;
+                assert!(!mi.is_null(), "recon xd.mi[0] is null");
+                MiMeta {
+                    bsize: (*mi).bsize,
+                    mode: (*mi).mode,
+                    ref_frame: (*mi).ref_frame,
+                    use_intrabc: (*mi).use_intrabc() != 0,
+                    comp_type: (*mi).interinter_comp.type_0,
+                }
+            }
         }
 
         #[inline]
         fn ffi(&mut self, op: F<'_>) -> i32 {
-            enum Call<'a> {
-                IsSub8x8(i32, BLOCK_SIZE, i32),
-                IsCurBufHbd,
-                ObmcAboveBsize,
-                FilterTaps(*const InterpFilterParams),
-                Sub8x8(
-                    i32,
-                    isize,
-                    i32,
-                    i32,
-                    i32,
-                    i32,
-                    i32,
-                    i32,
-                    i32,
-                    i32,
-                    *mut u8,
-                    i32,
-                    ConvolveParams,
-                ),
-                BuildPred(
-                    &'a super::core::PredReq,
-                    i32,
-                    i32,
-                    i32,
-                    *mut u8,
-                    i32,
-                    *const scale_factors,
-                    i32,
-                    bool,
-                    bool,
-                    BLOCK_SIZE,
-                    InterIntraOrMask,
-                ),
-                InterIntra(i32, BLOCK_SIZE, *mut u8, i32, *const BUFFER_SET, BUFFER_SET),
-                ObmcSetupDst(i32, BLOCK_SIZE, i32, i32, i32, i32),
-                ObmcSetupPre(i32, i32, i32),
-                WedgeCopy(isize, bool, *mut u8, isize, i32, i32),
-                WedgeMask(
-                    isize,
-                    bool,
-                    *mut u8,
-                    i32,
-                    i32,
-                    i32,
-                    i32,
-                    i32,
-                    i32,
-                    u32,
-                    BLOCK_SIZE,
-                    bool,
-                ),
-                Upsampled(
-                    UpsampledPlan,
-                    *const InterpFilterParams,
-                    i32,
-                    i32,
-                    bool,
-                    isize,
-                    isize,
-                    isize,
-                ),
-            }
-            struct InterIntraOrMask {
-                bsize: BLOCK_SIZE,
-                comp: INTERINTER_COMPOUND_DATA,
-                seg_mask: *mut u8,
-            }
+            let (xd, cm, a) = (self.a.xd, self.a.cm, &self.a);
             let fp_ptr = |f: UpsampledFilterRef| match f {
                 UpsampledFilterRef::Tap4(i) => (&raw const av1_interp_4tap)
                     .cast::<InterpFilterParams>()
@@ -1038,167 +996,151 @@ mod raw_recon {
                     .cast::<InterpFilterParams>()
                     .wrapping_add(i),
             };
-            let call = match op {
-                F::IsSub8x8(pl, bs, ibc) => Call::IsSub8x8(pl, bs, ibc),
-                F::IsCurBufHbd => Call::IsCurBufHbd,
-                F::ObmcAboveBsize => Call::ObmcAboveBsize,
-                F::FilterTaps(f) => Call::FilterTaps(fp_ptr(f)),
-                F::Sub8x8Pred(pl, row, col, y, x, bw, bh, px, py, ibc, cp) => {
-                    assert!((1..3).contains(&pl));
-                    let (ms, sx, sy, bd, db, ds) = self.with_xd(|xd| {
-                        let pd = &xd.plane[pl as usize];
-                        (
-                            xd.mi_stride,
-                            pd.subsampling_x,
-                            pd.subsampling_y,
-                            xd.bd,
-                            pd.dst.buf,
-                            pd.dst.stride,
-                        )
-                    });
-                    Call::Sub8x8(
-                        pl,
-                        (row * ms + col) as isize,
-                        bw,
-                        bh,
-                        py + y,
-                        px + x,
-                        sx,
-                        sy,
-                        bd,
-                        ibc,
-                        db.wrapping_offset((ds * y + x) as isize),
-                        ds,
-                        cp,
-                    )
+            match &op {
+                F::IsSub8x8(pl, _, _) => {
+                    assert!(!xd.is_null() && (0..3).contains(pl));
+                }
+                F::IsCurBufHbd | F::SyncWedgeSegMask => {
+                    assert!(!xd.is_null(), "recon xd is null");
+                }
+                F::ObmcAboveBsize => {
+                    assert!(!a.above_mbmi.is_null(), "recon above_mbmi is null");
+                }
+                F::FilterTaps(_) => {}
+                F::Sub8x8Pred(pl, row, col, y, x, bw, bh, _, _, _, _) => {
+                    assert!(
+                        !xd.is_null()
+                            && !cm.is_null()
+                            && (1..3).contains(pl)
+                            && (-1..=0).contains(row)
+                            && (-1..=0).contains(col)
+                            && *bw > 0
+                            && *bh > 0
+                            && *x >= 0
+                            && *y >= 0
+                    );
                 }
                 F::BuildPred(r) => {
-                    assert!((0..3).contains(&r.plane) && (0..2).contains(&r.ref_idx));
-                    let (ri, pl) = (r.ref_idx as usize, r.plane as usize);
-                    let ibc = match r.kind {
-                        PredKind::BigInter { is_intrabc, .. }
-                        | PredKind::Scaled { is_intrabc, .. } => is_intrabc,
-                        _ => 0,
-                    };
-                    let (sx, sy, bd, db, ds, sf_ri, seg_mask) = self.with_xd(|xd| {
-                        let pd = &xd.plane[pl];
-                        (
-                            pd.subsampling_x,
-                            pd.subsampling_y,
-                            xd.bd,
-                            pd.dst.buf,
-                            pd.dst.stride,
-                            xd.block_ref_scale_factors[ri],
-                            xd.seg_mask,
-                        )
-                    });
-                    let (bsize, local_warp, comp) = self.with_mi(|m| {
-                        (
-                            m.bsize,
-                            m.motion_mode == WARPED_CAUSAL as u8,
-                            m.interinter_comp,
-                        )
-                    });
-                    Call::BuildPred(
-                        r,
-                        sx,
-                        sy,
-                        bd,
-                        db,
-                        ds,
-                        sf_ri,
-                        ibc,
-                        matches!(r.kind, PredKind::Scaled { .. }),
-                        local_warp,
-                        bsize,
-                        InterIntraOrMask {
-                            bsize,
-                            comp,
-                            seg_mask,
-                        },
-                    )
-                }
-                F::InterIntra(pl, bs, dc) => {
-                    assert!((0..3).contains(&pl));
-                    let (db, ds) = self.with_xd(|xd| {
-                        (
-                            xd.plane[pl as usize].dst.buf,
-                            xd.plane[pl as usize].dst.stride,
-                        )
-                    });
-                    Call::InterIntra(pl, bs, db, ds, self.a.ctx, dc)
-                }
-                F::ObmcSetupDst(pl, rb, rr, rc) => {
-                    assert!((0..3).contains(&pl));
-                    let (sx, sy) = self.with_xd(|xd| {
-                        (
-                            xd.plane[pl as usize].subsampling_x,
-                            xd.plane[pl as usize].subsampling_y,
-                        )
-                    });
-                    Call::ObmcSetupDst(pl, rb, rr, rc, sx, sy)
-                }
-                F::ObmcSetupPre(rr, rc, np) => Call::ObmcSetupPre(rr, rc, np),
-                F::Wedge(k, pl, st, w, h, sw, sh, ms, hbd) => {
-                    assert!((0..3).contains(&pl));
-                    let (db, ds, bd) = self.with_xd(|xd| {
-                        (
-                            xd.plane[pl as usize].dst.buf,
-                            xd.plane[pl as usize].dst.stride,
-                            xd.bd,
-                        )
-                    });
-                    if k == 2 {
-                        Call::WedgeCopy(pl as isize, hbd, db, ds as isize, w, h)
-                    } else {
-                        Call::WedgeMask(pl as isize, k == 0, db, ds, bd, w, h, sw, sh, ms, st, hbd)
+                    assert!(
+                        !xd.is_null()
+                            && (0..3).contains(&r.plane)
+                            && (0..2).contains(&r.ref_idx)
+                            && r.bw > 0
+                            && r.bh > 0
+                    );
+                    match r.kind {
+                        PredKind::BigInter { .. } => assert!(!cm.is_null(), "recon cm is null"),
+                        PredKind::LumaOnly => assert!(r.plane == 0),
+                        PredKind::Obmc { .. } => {
+                            assert!(!cm.is_null() && !a.above_mbmi.is_null());
+                        }
+                        PredKind::SingleBuf => {
+                            assert!(!a.ext_dst0.is_null() && !a.ext_stride0.is_null());
+                        }
+                        PredKind::Scaled { .. } => {
+                            assert!(
+                                !cm.is_null()
+                                    && !a.comp_pred.is_null()
+                                    && r.bw <= a.max_w
+                                    && r.bh <= a.max_h
+                            );
+                        }
                     }
                 }
-                F::Upsampled(pl, fl, w, h, hbd) => Call::Upsampled(
-                    pl,
-                    fp_ptr(fl),
-                    w,
-                    h,
-                    hbd,
-                    self.a.ref_stride as isize,
-                    w as isize,
-                    MAX_SB_SIZE as isize,
-                ),
-            };
-            let (xd, cm, a) = (self.a.xd, self.a.cm, &self.a);
+                F::InterIntra(pl, _) => {
+                    assert!(!cm.is_null() && !xd.is_null() && (0..3).contains(pl));
+                }
+                F::ObmcSetupDst(pl, _, _, _) => {
+                    assert!(!xd.is_null() && !a.obmc_ctxt.is_null() && (0..3).contains(pl));
+                }
+                F::ObmcSetupPre(_, _, np) => {
+                    assert!(
+                        !xd.is_null()
+                            && !cm.is_null()
+                            && !a.above_mbmi.is_null()
+                            && (1..=3).contains(np)
+                    );
+                }
+                F::Wedge(k, pl, _, w, h, _, _, _, _) => {
+                    assert!(
+                        !xd.is_null()
+                            && !a.ext_dst0.is_null()
+                            && !a.ext_stride0.is_null()
+                            && (0..3).contains(pl)
+                            && *w > 0
+                            && *h > 0
+                            && *w <= a.max_w
+                            && *h <= a.max_h
+                    );
+                    if *k != 2 {
+                        assert!(!a.ext_dst1.is_null() && !a.ext_stride1.is_null());
+                    }
+                }
+                F::Upsampled(_, _, w, h, _) => {
+                    assert!(
+                        !a.ref_ptr.is_null()
+                            && !a.comp_pred.is_null()
+                            && a.ref_stride > 0
+                            && *w > 0
+                            && *h > 0
+                            && *w <= a.max_w
+                            && *h <= a.max_h
+                    );
+                }
+            }
             let mut p = core::default_inter_pred_params();
-            // SAFETY: pointers were validated at `RawReconOps::new`; plane/ref indices checked above.
+            // SAFETY: required adapter pointers, plane/ref indices, and block dimensions are
+            // checked above; `xd.mi` and `*xd.mi` are null-checked before every dereference.
             unsafe {
-                match call {
-                    Call::IsSub8x8(pl, bs, ibc) => i32::from(is_sub8x8_inter(xd, pl, bs, ibc, 0)),
-                    Call::IsCurBufHbd => is_cur_buf_hbd(xd),
-                    Call::ObmcAboveBsize => (*a.above_mbmi).bsize as i32,
-                    Call::FilterTaps(f) => i32::from((*f).taps),
-                    Call::Sub8x8(pl, mio, bw, bh, py, px, sx, sy, bd, ibc, dst, ds, cp) => {
+                match op {
+                    F::IsSub8x8(pl, bs, ibc) => {
+                        assert!(!(*xd).mi.is_null() && !(*(*xd).mi).is_null());
+                        i32::from(is_sub8x8_inter(xd, pl, bs, ibc, 0))
+                    }
+                    F::IsCurBufHbd => is_cur_buf_hbd(xd),
+                    F::SyncWedgeSegMask => {
+                        assert!(!(*xd).mi.is_null() && !(*(*xd).mi).is_null());
+                        (**(*xd).mi).interinter_comp.seg_mask = (*xd).seg_mask;
+                        0
+                    }
+                    F::ObmcAboveBsize => (*a.above_mbmi).bsize as i32,
+                    F::FilterTaps(f) => i32::from((*fp_ptr(f)).taps),
+                    F::Sub8x8Pred(pl, row, col, y, x, bw, bh, px, py, ibc, cp) => {
+                        let pd = &raw const (*xd).plane[pl as usize];
+                        assert!(
+                            !(*pd).dst.buf.is_null()
+                                && !(*xd).mi.is_null()
+                                && x.checked_add(bw)
+                                    .is_some_and(|e| e <= i32::from((*pd).width))
+                                && y.checked_add(bh)
+                                    .is_some_and(|e| e <= i32::from((*pd).height))
+                        );
+                        let mio = (row * (*xd).mi_stride + col) as isize;
                         let mi = *(*xd).mi.offset(mio);
+                        assert!(!mi.is_null());
                         let rf = (*mi).ref_frame[0];
-                        let rb = &(*get_ref_frame_buf(cm, rf)).buf;
+                        let rb = &raw const (*get_ref_frame_buf(cm, rf)).buf;
                         let b0 = if pl == 1 {
-                            rb.c2rust_unnamed_4.c2rust_unnamed.u_buffer
+                            (*rb).c2rust_unnamed_4.c2rust_unnamed.u_buffer
                         } else {
-                            rb.c2rust_unnamed_4.c2rust_unnamed.v_buffer
+                            (*rb).c2rust_unnamed_4.c2rust_unnamed.v_buffer
                         };
                         let pre = buf_2d {
                             buf: null_mut(),
                             buf0: b0,
-                            width: rb.c2rust_unnamed_1.c2rust_unnamed.uv_crop_width,
-                            height: rb.c2rust_unnamed_2.c2rust_unnamed.uv_crop_height,
-                            stride: rb.c2rust_unnamed_3.c2rust_unnamed.uv_stride,
+                            width: (*rb).c2rust_unnamed_1.c2rust_unnamed.uv_crop_width,
+                            height: (*rb).c2rust_unnamed_2.c2rust_unnamed.uv_crop_height,
+                            stride: (*rb).c2rust_unnamed_3.c2rust_unnamed.uv_stride,
                         };
                         av1_init_inter_params(
                             &raw mut p,
                             bw,
                             bh,
-                            py,
-                            px,
-                            sx,
-                            sy,
-                            bd,
+                            py + y,
+                            px + x,
+                            (*pd).subsampling_x,
+                            (*pd).subsampling_y,
+                            (*xd).bd,
                             is_cur_buf_hbd(xd),
                             ibc,
                             get_ref_scale_factors_const(cm, rf),
@@ -1206,26 +1148,54 @@ mod raw_recon {
                             (*mi).interp_filters,
                         );
                         p.conv_params = cp;
+                        let ds = (*pd).dst.stride;
+                        let dst = (*pd).dst.buf.wrapping_offset((ds * y + x) as isize);
                         av1_enc_build_one_inter_predictor(dst, ds, &(*mi).mv[0].as_mv, &raw mut p);
                         0
                     }
-                    Call::BuildPred(r, sx, sy, bd, db, ds, sf_ri, ibc, is_sc, lw, bs, imd) => {
+                    F::BuildPred(r) => {
+                        assert!(!(*xd).mi.is_null() && !(*(*xd).mi).is_null());
                         let (pd, ri, mi) = (
                             &raw const (*xd).plane[r.plane as usize],
                             r.ref_idx as usize,
                             *(*xd).mi,
                         );
+                        let (sx, sy, bd, db, ds, sf_ri, seg_mask) = (
+                            (*pd).subsampling_x,
+                            (*pd).subsampling_y,
+                            (*xd).bd,
+                            (*pd).dst.buf,
+                            (*pd).dst.stride,
+                            (*xd).block_ref_scale_factors[ri],
+                            (*xd).seg_mask,
+                        );
+                        let (bs, lw, comp) = (
+                            (*mi).bsize,
+                            (*mi).motion_mode == WARPED_CAUSAL as u8,
+                            (*mi).interinter_comp,
+                        );
+                        let ibc = match r.kind {
+                            PredKind::BigInter { is_intrabc, .. }
+                            | PredKind::Scaled { is_intrabc, .. } => is_intrabc,
+                            _ => 0,
+                        };
                         if let PredKind::Obmc { dir } = r.kind {
                             if av1_skip_u4x4_pred_in_obmc(bs, pd, dir) != 0 {
                                 return 0;
                             }
+                        }
+                        if matches!(
+                            r.kind,
+                            PredKind::BigInter { .. } | PredKind::LumaOnly | PredKind::Obmc { .. }
+                        ) {
+                            assert!(!db.is_null());
                         }
                         let sf = if ibc != 0 {
                             &raw const (*cm).sf_identity
                         } else {
                             sf_ri
                         };
-                        if is_sc && av1_is_scaled(sf) == 0 {
+                        if matches!(r.kind, PredKind::Scaled { .. }) && av1_is_scaled(sf) == 0 {
                             return 0;
                         }
                         let pre: *const buf_2d = if ibc != 0 {
@@ -1286,11 +1256,11 @@ mod raw_recon {
                                     av1_init_warp_params(&raw mut p, &wp(), r.ref_idx, xd, mi);
                                 }
                                 if im {
-                                    (p.sb_type, p.mask_comp) = (imd.bsize, imd.comp);
+                                    (p.sb_type, p.mask_comp) = (bs, comp);
                                     if r.ref_idx == 1 {
                                         (p.conv_params.do_average, p.comp_mode) = (0, MASK_COMP);
                                     }
-                                    p.mask_comp.seg_mask = imd.seg_mask;
+                                    p.mask_comp.seg_mask = seg_mask;
                                 }
                                 (db, ds, (*mi).mv[ri].as_mv)
                             }
@@ -1309,22 +1279,43 @@ mod raw_recon {
                         av1_enc_build_one_inter_predictor(dst, dstr, &mv, &raw mut p);
                         1
                     }
-                    Call::InterIntra(pl, bs, db, ds, ctx, dc) => {
+                    F::InterIntra(pl, bs) => {
+                        let dc = BUFFER_SET {
+                            plane: [
+                                (*xd).plane[0].dst.buf,
+                                (*xd).plane[1].dst.buf,
+                                (*xd).plane[2].dst.buf,
+                            ],
+                            stride: [
+                                (*xd).plane[0].dst.stride,
+                                (*xd).plane[1].dst.stride,
+                                (*xd).plane[2].dst.stride,
+                            ],
+                        };
+                        let pd = &raw const (*xd).plane[pl as usize];
+                        assert!(!(*pd).dst.buf.is_null());
                         av1_build_interintra_predictor(
                             cm,
                             xd,
-                            db,
-                            ds,
-                            if ctx.is_null() { &dc } else { ctx },
+                            (*pd).dst.buf,
+                            (*pd).dst.stride,
+                            if a.ctx.is_null() { &dc } else { a.ctx },
                             pl,
                             bs,
                         );
                         0
                     }
-                    Call::ObmcSetupDst(pl, rb, rr, rc, sx, sy) => {
+                    F::ObmcSetupDst(pl, rb, rr, rc) => {
                         let (c, i) = (a.obmc_ctxt, pl as isize);
+                        assert!(
+                            !(*c).tmp_buf.is_null()
+                                && !(*c).tmp_width.is_null()
+                                && !(*c).tmp_height.is_null()
+                                && !(*c).tmp_stride.is_null()
+                        );
+                        let pd = &raw mut (*xd).plane[pl as usize];
                         setup_pred_plane(
-                            &raw mut (*xd).plane[pl as usize].dst,
+                            &raw mut (*pd).dst,
                             rb,
                             *(*c).tmp_buf.offset(i),
                             *(*c).tmp_width.offset(i),
@@ -1333,12 +1324,12 @@ mod raw_recon {
                             rr,
                             rc,
                             null(),
-                            sx,
-                            sy,
+                            (*pd).subsampling_x,
+                            (*pd).subsampling_y,
                         );
                         0
                     }
-                    Call::ObmcSetupPre(rr, rc, np) => {
+                    F::ObmcSetupPre(rr, rc, np) => {
                         let f = (*a.above_mbmi).ref_frame[0];
                         let (rb, sf) =
                             (get_ref_frame_buf(cm, f), get_ref_scale_factors_const(cm, f));
@@ -1353,78 +1344,94 @@ mod raw_recon {
                         av1_setup_pre_planes(xd, 0, &raw const (*rb).buf, rr, rc, sf, np);
                         0
                     }
-                    Call::WedgeCopy(i, hbd, db, ds, w, h) => {
-                        let (s0, st0) = (*a.ext_dst0.offset(i), *a.ext_stride0.offset(i) as isize);
-                        if hbd {
-                            aom_highbd_convolve_copy_c(
-                                CONVERT_TO_SHORTPTR(s0),
-                                st0,
-                                CONVERT_TO_SHORTPTR(db),
-                                ds,
-                                w,
-                                h,
+                    F::Wedge(k, pl, st, w, h, sw, sh, ms, hbd) => {
+                        let i = pl as isize;
+                        let pd = &raw const (*xd).plane[pl as usize];
+                        let (db, ds, bd) = ((*pd).dst.buf, (*pd).dst.stride, (*xd).bd);
+                        assert!(!db.is_null());
+                        if k == 2 {
+                            let (s0, st0) =
+                                (*a.ext_dst0.offset(i), *a.ext_stride0.offset(i) as isize);
+                            assert!(!s0.is_null());
+                            if hbd {
+                                aom_highbd_convolve_copy_c(
+                                    CONVERT_TO_SHORTPTR(s0),
+                                    st0,
+                                    CONVERT_TO_SHORTPTR(db),
+                                    ds as isize,
+                                    w,
+                                    h,
+                                );
+                            } else {
+                                aom_convolve_copy_c(s0, st0, db, ds as isize, w, h);
+                            }
+                        } else {
+                            assert!(!(*xd).mi.is_null() && !(*(*xd).mi).is_null());
+                            let (s0, st0, s1, st1, ic) = (
+                                *a.ext_dst0.offset(i),
+                                *a.ext_stride0.offset(i),
+                                *a.ext_dst1.offset(i),
+                                *a.ext_stride1.offset(i),
+                                &raw const (**(*xd).mi).interinter_comp,
                             );
-                        } else {
-                            aom_convolve_copy_c(s0, st0, db, ds, w, h);
+                            assert!(!s0.is_null() && !s1.is_null());
+                            let (b0, b1) = if hbd {
+                                (convert_to_byteptr(s0.cast()), convert_to_byteptr(s1.cast()))
+                            } else {
+                                (s0, s1)
+                            };
+                            if k == 0 {
+                                if hbd {
+                                    av1_build_compound_diffwtd_mask_highbd_c(
+                                        (*ic).seg_mask,
+                                        (*ic).mask_type,
+                                        b0,
+                                        st0,
+                                        b1,
+                                        st1,
+                                        h,
+                                        w,
+                                        bd,
+                                    );
+                                } else {
+                                    av1_build_compound_diffwtd_mask_c(
+                                        (*ic).seg_mask,
+                                        (*ic).mask_type,
+                                        b0,
+                                        st0,
+                                        b1,
+                                        st1,
+                                        h,
+                                        w,
+                                    );
+                                }
+                            } else {
+                                let m = av1_get_compound_type_mask(ic, st);
+                                if hbd {
+                                    aom_highbd_blend_a64_mask_c(
+                                        db, ds as u32, b0, st0 as u32, b1, st1 as u32, m, ms, w, h,
+                                        sw, sh, bd,
+                                    );
+                                } else {
+                                    aom_blend_a64_mask_c(
+                                        db, ds as u32, b0, st0 as u32, b1, st1 as u32, m, ms, w, h,
+                                        sw, sh,
+                                    );
+                                }
+                            }
                         }
                         0
                     }
-                    Call::WedgeMask(i, is_diff, db, ds, bd, w, h, sw, sh, ms, st, hbd) => {
-                        let (s0, st0, s1, st1, ic) = (
-                            *a.ext_dst0.offset(i),
-                            *a.ext_stride0.offset(i),
-                            *a.ext_dst1.offset(i),
-                            *a.ext_stride1.offset(i),
-                            &raw const (**(*xd).mi).interinter_comp,
+                    F::Upsampled(pl, fl, w, h, hbd) => {
+                        let (f, r, d, bd, rs, ws, sb) = (
+                            fp_ptr(fl),
+                            a.ref_ptr,
+                            a.comp_pred,
+                            a.bd,
+                            a.ref_stride as isize,
+                            w as isize,
+                            MAX_SB_SIZE as isize,
                         );
-                        let (b0, b1) = if hbd {
-                            (convert_to_byteptr(s0.cast()), convert_to_byteptr(s1.cast()))
-                        } else {
-                            (s0, s1)
-                        };
-                        if is_diff {
-                            if hbd {
-                                av1_build_compound_diffwtd_mask_highbd_c(
-                                    (*ic).seg_mask,
-                                    (*ic).mask_type,
-                                    b0,
-                                    st0,
-                                    b1,
-                                    st1,
-                                    h,
-                                    w,
-                                    bd,
-                                );
-                            } else {
-                                av1_build_compound_diffwtd_mask_c(
-                                    (*ic).seg_mask,
-                                    (*ic).mask_type,
-                                    b0,
-                                    st0,
-                                    b1,
-                                    st1,
-                                    h,
-                                    w,
-                                );
-                            }
-                        } else {
-                            let m = av1_get_compound_type_mask(ic, st);
-                            if hbd {
-                                aom_highbd_blend_a64_mask_c(
-                                    db, ds as u32, b0, st0 as u32, b1, st1 as u32, m, ms, w, h, sw,
-                                    sh, bd,
-                                );
-                            } else {
-                                aom_blend_a64_mask_c(
-                                    db, ds as u32, b0, st0 as u32, b1, st1 as u32, m, ms, w, h, sw,
-                                    sh,
-                                );
-                            }
-                        }
-                        0
-                    }
-                    Call::Upsampled(pl, f, w, h, hbd, rs, ws, sb) => {
-                        let (r, d, bd) = (a.ref_ptr, a.comp_pred, a.bd);
                         let run_h = |s, ss, dst, ds, k, hh| {
                             if hbd {
                                 aom_highbd_convolve8_horiz_c(
@@ -1732,7 +1739,7 @@ pub unsafe extern "C-unwind" fn av1_build_wedge_inter_predictor_from_buf(
     s1: *mut i32,
 ) {
     core::build_wedge_inter_predictor_from_buf_safe(
-        &mut raw_recon::RawReconOps::new(raw_recon::ReconArgs::for_wedge(xd, d0, s0, d1, s1)),
+        &mut raw_recon::RawReconOps::new(raw_recon::ReconArgs::for_wedge(xd, bs, d0, s0, d1, s1)),
         bs,
         pf,
         pt,
@@ -1753,7 +1760,7 @@ pub unsafe extern "C-unwind" fn aom_upsampled_pred_scaled(
 ) -> bool {
     !xd.is_null()
         && core::upsampled_pred_scaled_safe(
-            &mut raw_recon::RawReconOps::new(raw_recon::ReconArgs::for_scaled(cm, xd, cp)),
+            &mut raw_recon::RawReconOps::new(raw_recon::ReconArgs::for_scaled(cm, xd, cp, w, h)),
             mr,
             mc,
             *mv,
@@ -1782,7 +1789,9 @@ pub unsafe extern "C-unwind" fn aom_upsampled_pred_c(
 ) {
     if !aom_upsampled_pred_scaled(xd, cm, mr, mc, mv, cp, w, h) {
         core::upsampled_pred_safe(
-            &mut raw_recon::RawReconOps::new(raw_recon::ReconArgs::for_upsampled(r, rs, cp, 0)),
+            &mut raw_recon::RawReconOps::new(raw_recon::ReconArgs::for_upsampled(
+                r, rs, cp, w, h, 0,
+            )),
             w,
             h,
             sx,
@@ -1867,7 +1876,9 @@ pub unsafe extern "C-unwind" fn aom_highbd_upsampled_pred_c(
 ) {
     if !aom_upsampled_pred_scaled(xd, cm, mr, mc, mv, cp, w, h) {
         core::upsampled_pred_safe(
-            &mut raw_recon::RawReconOps::new(raw_recon::ReconArgs::for_upsampled(r, rs, cp, bd)),
+            &mut raw_recon::RawReconOps::new(raw_recon::ReconArgs::for_upsampled(
+                r, rs, cp, w, h, bd,
+            )),
             w,
             h,
             sx,
@@ -2061,5 +2072,72 @@ mod tests {
         let pred = [10u16, 12, 1023, 1];
         core::avg_pred_u16(&mut comp, &pred);
         assert_eq!(comp, [10, 12, 1023, 1]);
+    }
+
+    #[test]
+    fn raw_recon_rejects_null_and_mismatched_adapter_ops_miri_clean() {
+        use super::core::{
+            PredKind, PredReq, ReconFfi, ReconOps, UpsampledFilterRef, UpsampledPlan,
+        };
+
+        let mut xd: Box<MACROBLOCKD> = unsafe { Box::new(::core::mem::zeroed()) };
+
+        // Probe 6: mi_meta with null xd.mi.
+        let mut xd_ops =
+            unsafe { raw_recon::RawReconOps::new(raw_recon::ReconArgs::for_xd(&raw mut *xd)) };
+        let p6 = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = xd_ops.mi_meta();
+        }));
+        assert!(p6.is_err());
+
+        // Probe 7: ObmcAboveBsize on for_xd (above_mbmi is null).
+        let p7 = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = xd_ops.ffi(ReconFfi::ObmcAboveBsize);
+        }));
+        assert!(p7.is_err());
+
+        // Extra: BuildPred(SingleBuf) with null ext_dst0 on for_xd.
+        let req = PredReq {
+            plane: 0,
+            ref_idx: 0,
+            bw: 8,
+            bh: 8,
+            pre_x: 0,
+            pre_y: 0,
+            conv_params: crate::av1::common::convolve::get_conv_params(0, 0, 8),
+            kind: PredKind::SingleBuf,
+        };
+        let p_single = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = xd_ops.ffi(ReconFfi::BuildPred(&req));
+        }));
+        assert!(p_single.is_err());
+
+        // Probe 8: IsCurBufHbd on for_upsampled (xd is null), plus Upsampled OOB dims.
+        let ref_buf = [0_u8; 64];
+        let mut comp_buf = [0_u8; 64];
+        let mut ups_ops = unsafe {
+            raw_recon::RawReconOps::new(raw_recon::ReconArgs::for_upsampled(
+                ref_buf.as_ptr(),
+                8,
+                comp_buf.as_mut_ptr(),
+                8,
+                8,
+                8,
+            ))
+        };
+        let p8 = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = ups_ops.ffi(ReconFfi::IsCurBufHbd);
+        }));
+        assert!(p8.is_err());
+        let p_ups_oob = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = ups_ops.ffi(ReconFfi::Upsampled(
+                UpsampledPlan::Copy,
+                UpsampledFilterRef::Tap4(0),
+                64,
+                64,
+                false,
+            ));
+        }));
+        assert!(p_ups_oob.is_err());
     }
 }
