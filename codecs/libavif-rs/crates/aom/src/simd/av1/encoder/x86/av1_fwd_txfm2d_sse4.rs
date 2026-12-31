@@ -71,6 +71,9 @@ unsafe fn int16_array_with_stride_to_int32_array_without_stride(
     output: *mut i32,
     txfm1d_size: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `sse4.1` is available, `input` is valid for
+    // `txfm1d_size` rows of length `txfm1d_size` at `stride`, and `output` is valid
+    // for `txfm1d_size * txfm1d_size` `i32` elements.
     let mut r: i32;
     let mut c: i32;
     r = 0;
@@ -94,6 +97,8 @@ unsafe fn fdct32_sse4_1(
     cos_bit: i8,
     stage_range: *const i8,
 ) {
+    // SAFETY: Caller guarantees x86-64 `sse4.1` is available and `input`/`output` point
+    // to valid, aligned 32x32 transform buffers (256 `__m128i` vectors).
     let txfm_size: i32 = 32;
     let num_per_128: i32 = 4;
     let col_num: i32 = txfm_size / num_per_128;
@@ -118,6 +123,8 @@ unsafe fn fdct64_new_sse4_1(
     cos_bit: i8,
     stage_range: *const i8,
 ) {
+    // SAFETY: Caller guarantees x86-64 `sse4.1` is available and `input`/`output` point
+    // to valid, aligned 64x64 transform buffers (1024 `__m128i` vectors).
     let txfm_size: i32 = 64;
     let num_per_128: i32 = 4;
     let col_num: i32 = txfm_size / num_per_128;
@@ -141,6 +148,8 @@ unsafe fn idtx32x32_sse4_1(
     cos_bit: i8,
     stage_range: *const i8,
 ) {
+    // SAFETY: Caller guarantees x86-64 `sse4.1` is available and `input`/`output` point
+    // to valid, aligned 32x32 transform buffers (256 `__m128i` vectors).
     let _ = stage_range;
 
     let mut i: i32 = 0;
@@ -175,6 +184,8 @@ unsafe fn fwd_txfm2d_sse4_1(
     cfg: *const TXFM_2D_FLIP_CFG,
     txfm_buf: *mut i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `sse4.1` is available, `cfg` is a valid transform
+    // configuration, and `input`/`output`/`txfm_buf` are valid for the configured block size.
     // TODO(sarahparker) This does not currently support rectangular transforms
     // and will break without splitting txfm_size out into row and col size.
     // Rectangular transforms use c code only, so it should be ok for now.
@@ -213,6 +224,8 @@ unsafe fn fwd_txfm2d_64x64_sse4_1(
     cfg: *const TXFM_2D_FLIP_CFG,
     txfm_buf: *mut i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `sse4.1` is available, `cfg` is a valid 64x64
+    // transform configuration, and `input`/`output`/`txfm_buf` are valid for 64x64 blocks.
     debug_assert!((*cfg).tx_size < TX_SIZES);
     let txfm_size: i32 = tx_size_wide[(*cfg).tx_size as usize];
     let shift: *const i8 = (*cfg).shift;
@@ -258,6 +271,8 @@ pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_32x32_sse4_1(
     tx_type: TX_TYPE,
     bd: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `sse4.1` is available, `input` is valid for a 32x32
+    // block with `stride`, and `output` is valid for 1024 aligned `i32` coefficients.
     let mut txfm_buf: Aligned16<[i32; 1024]> = Aligned16([0; 1024]);
     let mut cfg: TXFM_2D_FLIP_CFG = core::mem::zeroed();
     av1_get_fwd_txfm_cfg(tx_type, TX_32X32, &raw mut cfg);
@@ -279,6 +294,8 @@ pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_64x64_sse4_1(
     tx_type: TX_TYPE,
     bd: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `sse4.1` is available, `input` is valid for a 64x64
+    // block with `stride`, and `output` is valid for 4096 aligned `i32` coefficients.
     let mut txfm_buf: Aligned16<[i32; 4096]> = Aligned16([0; 4096]);
     let mut cfg: TXFM_2D_FLIP_CFG = core::mem::zeroed();
     av1_get_fwd_txfm_cfg(tx_type, TX_64X64, &raw mut cfg);
@@ -325,6 +342,7 @@ unsafe fn store_output_32bit_w8(
     stride: i32,
     out_size: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `sse4.1` is available and pointer arguments (`out`, `in1`, `in2`) are valid for the region and alignment accessed by `store_output_32bit_w8`.
     for i in 0..out_size {
         _mm_store_si128(
             out.offset((stride * i) as isize) as *mut __m128i,
@@ -339,6 +357,34 @@ unsafe fn store_output_32bit_w8(
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
+fn lowbd_fwd_txfm2d_64x64_sse4_1_simd_1(bd: i32, tx_type: u8, tx_size_out: &mut u8) {
+    let _ = bd;
+    let _ = tx_type;
+    debug_assert!((tx_type as i32) == DCT_DCT);
+    let tx_size: u8 = TX_64X64 as u8;
+    *tx_size_out = tx_size;
+}
+
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn lowbd_fwd_txfm2d_64x64_sse4_1_simd_2(
+    tx_size: u8,
+    cos_bit_col_out: &mut i32,
+    cos_bit_row_out: &mut i32,
+    width_out: &mut i32,
+) {
+    let txw_idx: i32 = get_txw_idx(tx_size);
+    let txh_idx: i32 = get_txh_idx(tx_size);
+    let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
+    let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
+    let width: i32 = tx_size_wide[tx_size as usize];
+    *cos_bit_col_out = cos_bit_col;
+    *cos_bit_row_out = cos_bit_row;
+    *width_out = width;
+}
+
+#[inline]
+#[target_feature(enable = "sse4.1")]
 unsafe fn lowbd_fwd_txfm2d_64x64_sse4_1(
     input: *const i16,
     output: *mut i32,
@@ -346,18 +392,16 @@ unsafe fn lowbd_fwd_txfm2d_64x64_sse4_1(
     tx_type: u8,
     bd: i32,
 ) {
-    let _ = bd;
-    let _ = tx_type;
-    debug_assert!((tx_type as i32) == DCT_DCT);
-    let tx_size: u8 = TX_64X64 as u8;
-    let mut buf0: [__m128i; 64] = core::mem::zeroed();
-    let mut buf1: [__m128i; 512] = core::mem::zeroed();
+    // SAFETY: Caller guarantees x86-64 `sse4.1` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `lowbd_fwd_txfm2d_64x64_sse4_1`.
+    let mut tx_size: u8 = 0;
+    lowbd_fwd_txfm2d_64x64_sse4_1_simd_1(bd, tx_type, &mut tx_size);
+    let mut buf0: [__m128i; 64] = [_mm_setzero_si128(); 64];
+    let mut buf1: [__m128i; 512] = [_mm_setzero_si128(); 512];
     let mut shift: *const i8 = av1_fwd_txfm_shift_ls[tx_size as usize];
-    let txw_idx: i32 = get_txw_idx(tx_size);
-    let txh_idx: i32 = get_txh_idx(tx_size);
-    let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
-    let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
-    let width: i32 = tx_size_wide[tx_size as usize];
+    let mut cos_bit_col: i32 = 0;
+    let mut cos_bit_row: i32 = 0;
+    let mut width: i32 = 0;
+    lowbd_fwd_txfm2d_64x64_sse4_1_simd_2(tx_size, &mut cos_bit_col, &mut cos_bit_row, &mut width);
     let height: i32 = tx_size_high[tx_size as usize];
     let col_txfm: transform_1d_sse2 = Some(av1_fdct8x64_new_sse2);
     let width_div8: i32 = width >> 3;
@@ -392,8 +436,8 @@ unsafe fn lowbd_fwd_txfm2d_64x64_sse4_1(
     {
         let mut i: i32 = 0;
         while i < AOMMIN(4, height_div8) {
-            let mut bufA: [__m128i; 64] = core::mem::zeroed();
-            let mut bufB: [__m128i; 64] = core::mem::zeroed();
+            let mut bufA: [__m128i; 64] = [_mm_setzero_si128(); 64];
+            let mut bufB: [__m128i; 64] = [_mm_setzero_si128(); 64];
             let mut buf: *mut __m128i = buf1.as_mut_ptr().offset((width * i) as isize);
             for j in 0..width {
                 bufA[j as usize] = _mm_cvtepi16_epi32(*buf.offset(j as isize));
@@ -449,16 +493,16 @@ unsafe fn lowbd_fwd_txfm2d_64x32_sse4_1(
     tx_type: u8,
     bd: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `sse4.1` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `lowbd_fwd_txfm2d_64x32_sse4_1`.
     let _ = bd;
     let tx_size: u8 = TX_64X32 as u8;
-    let mut buf0: [__m128i; 64] = core::mem::zeroed();
-    let mut buf1: [__m128i; 256] = core::mem::zeroed();
+    let mut buf0: [__m128i; 64] = [_mm_setzero_si128(); 64];
+    let mut buf1: [__m128i; 256] = [_mm_setzero_si128(); 256];
     let mut shift: *const i8 = av1_fwd_txfm_shift_ls[tx_size as usize];
-    let txw_idx: i32 = get_txw_idx(tx_size);
-    let txh_idx: i32 = get_txh_idx(tx_size);
-    let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
-    let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
-    let width: i32 = tx_size_wide[tx_size as usize];
+    let mut cos_bit_col: i32 = 0;
+    let mut cos_bit_row: i32 = 0;
+    let mut width: i32 = 0;
+    lowbd_fwd_txfm2d_64x64_sse4_1_simd_2(tx_size, &mut cos_bit_col, &mut cos_bit_row, &mut width);
     let height: i32 = tx_size_high[tx_size as usize];
     let col_txfm: transform_1d_sse2 = col_txfm8x32_arr[tx_type as usize];
     let width_div8: i32 = width >> 3;
@@ -494,8 +538,8 @@ unsafe fn lowbd_fwd_txfm2d_64x32_sse4_1(
     {
         let mut i: i32 = 0;
         while i < AOMMIN(4, height_div8) {
-            let mut bufA: [__m128i; 64] = core::mem::zeroed();
-            let mut bufB: [__m128i; 64] = core::mem::zeroed();
+            let mut bufA: [__m128i; 64] = [_mm_setzero_si128(); 64];
+            let mut bufB: [__m128i; 64] = [_mm_setzero_si128(); 64];
             let mut buf: *mut __m128i = buf1.as_mut_ptr().offset((width * i) as isize);
             for j in 0..width {
                 bufA[j as usize] = _mm_cvtepi16_epi32(*buf.offset(j as isize));
@@ -546,6 +590,16 @@ unsafe fn lowbd_fwd_txfm2d_64x32_sse4_1(
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
+fn lowbd_fwd_txfm2d_32x64_sse4_1_simd_1(bd: i32, tx_type: u8, tx_size_out: &mut u8) {
+    let _ = bd;
+    let _ = tx_type;
+    debug_assert!((tx_type as i32) == DCT_DCT);
+    let tx_size: u8 = TX_32X64 as u8;
+    *tx_size_out = tx_size;
+}
+
+#[inline]
+#[target_feature(enable = "sse4.1")]
 unsafe fn lowbd_fwd_txfm2d_32x64_sse4_1(
     input: *const i16,
     output: *mut i32,
@@ -553,18 +607,16 @@ unsafe fn lowbd_fwd_txfm2d_32x64_sse4_1(
     tx_type: u8,
     bd: i32,
 ) {
-    let _ = bd;
-    let _ = tx_type;
-    debug_assert!((tx_type as i32) == DCT_DCT);
-    let tx_size: u8 = TX_32X64 as u8;
-    let mut buf0: [__m128i; 64] = core::mem::zeroed();
-    let mut buf1: [__m128i; 256] = core::mem::zeroed();
+    // SAFETY: Caller guarantees x86-64 `sse4.1` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `lowbd_fwd_txfm2d_32x64_sse4_1`.
+    let mut tx_size: u8 = 0;
+    lowbd_fwd_txfm2d_32x64_sse4_1_simd_1(bd, tx_type, &mut tx_size);
+    let mut buf0: [__m128i; 64] = [_mm_setzero_si128(); 64];
+    let mut buf1: [__m128i; 256] = [_mm_setzero_si128(); 256];
     let mut shift: *const i8 = av1_fwd_txfm_shift_ls[tx_size as usize];
-    let txw_idx: i32 = get_txw_idx(tx_size);
-    let txh_idx: i32 = get_txh_idx(tx_size);
-    let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
-    let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
-    let width: i32 = tx_size_wide[tx_size as usize];
+    let mut cos_bit_col: i32 = 0;
+    let mut cos_bit_row: i32 = 0;
+    let mut width: i32 = 0;
+    lowbd_fwd_txfm2d_64x64_sse4_1_simd_2(tx_size, &mut cos_bit_col, &mut cos_bit_row, &mut width);
     let height: i32 = tx_size_high[tx_size as usize];
     let col_txfm: transform_1d_sse2 = Some(av1_fdct8x64_new_sse2);
     let width_div8: i32 = width >> 3;
@@ -599,8 +651,8 @@ unsafe fn lowbd_fwd_txfm2d_32x64_sse4_1(
     {
         let mut i: i32 = 0;
         while i < AOMMIN(4, height_div8) {
-            let mut bufA: [__m128i; 32] = core::mem::zeroed();
-            let mut bufB: [__m128i; 32] = core::mem::zeroed();
+            let mut bufA: [__m128i; 32] = [_mm_setzero_si128(); 32];
+            let mut bufB: [__m128i; 32] = [_mm_setzero_si128(); 32];
             let mut buf: *mut __m128i = buf1.as_mut_ptr().offset((width * i) as isize);
             for j in 0..width {
                 bufA[j as usize] = _mm_cvtepi16_epi32(*buf.offset(j as isize));
@@ -685,6 +737,7 @@ pub unsafe extern "C-unwind" fn av1_lowbd_fwd_txfm_sse4_1(
     diff_stride: i32,
     txfm_param: *mut TxfmParam,
 ) {
+    // SAFETY: Caller guarantees x86-64 `sse4.1` is available and pointer arguments (`src_diff`, `coeff`, `txfm_param`) are valid for the region and alignment accessed by `av1_lowbd_fwd_txfm_sse4_1`.
     let mut fwd_txfm2d_func: FwdTxfm2dFunc = fwd_txfm2d_func_ls[(*txfm_param).tx_size as usize];
     if (*txfm_param).lossless != 0 && ((*txfm_param).tx_size as i32) == TX_4X4 {
         av1_lowbd_fwd_txfm_c(src_diff, coeff, diff_stride, txfm_param);
