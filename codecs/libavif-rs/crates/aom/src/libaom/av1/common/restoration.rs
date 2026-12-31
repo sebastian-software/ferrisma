@@ -399,6 +399,8 @@ mod raw_rst {
         frame_ch: [i32; 2],
         frame_st: [i32; 2],
         frame_border: i32,
+        frame_ss_x: i32,
+        frame_ss_y: i32,
         frame_hbd: bool,
         up_plane_w: [i32; 2],
     }
@@ -960,30 +962,37 @@ mod raw_rst {
             cm: *mut AV1_COMMON,
             lr_ctxt: *mut AV1LrStruct,
         ) -> Self {
-            let (frame_cw, frame_ch, frame_st, frame_border, frame_hbd) = if frame.is_null() {
-                ([0; 2], [0; 2], [0; 2], 0, false)
-            } else {
-                let fr = &*frame;
-                (
-                    fr.c2rust_unnamed_1.crop_widths,
-                    fr.c2rust_unnamed_2.crop_heights,
-                    fr.c2rust_unnamed_3.strides,
-                    fr.border,
-                    (fr.flags & YV12_FLAG_HIGHBITDEPTH) != 0,
-                )
-            };
-            let up_plane_w = if !cm.is_null() && !(*cm).seq_params.is_null() {
-                let ss_x = (*(*cm).seq_params).subsampling_x;
-                let sr = av1_superres_scaled(cm) != 0;
-                if sr {
-                    let sw = (*cm).superres_upscaled_width;
-                    [sw, (sw + ss_x) >> ss_x]
+            let (frame_cw, frame_ch, frame_st, frame_border, fr_ss_x, fr_ss_y, frame_hbd) =
+                if frame.is_null() {
+                    ([0; 2], [0; 2], [0; 2], 0, 0, 0, false)
                 } else {
-                    frame_cw
-                }
-            } else {
-                frame_cw
-            };
+                    let fr = &*frame;
+                    (
+                        fr.c2rust_unnamed_1.crop_widths,
+                        fr.c2rust_unnamed_2.crop_heights,
+                        fr.c2rust_unnamed_3.strides,
+                        fr.border,
+                        fr.subsampling_x,
+                        fr.subsampling_y,
+                        (fr.flags & YV12_FLAG_HIGHBITDEPTH) != 0,
+                    )
+                };
+            let (frame_ss_x, frame_ss_y, up_plane_w) =
+                if !cm.is_null() && !(*cm).seq_params.is_null() {
+                    let seq = &*(*cm).seq_params;
+                    let ss_x = fr_ss_x.max(seq.subsampling_x);
+                    let ss_y = fr_ss_y.max(seq.subsampling_y);
+                    let sr = av1_superres_scaled(cm) != 0;
+                    let up_w = if sr {
+                        let sw = (*cm).superres_upscaled_width;
+                        [sw, (sw + ss_x) >> ss_x]
+                    } else {
+                        frame_cw
+                    };
+                    (ss_x, ss_y, up_w)
+                } else {
+                    (fr_ss_x, fr_ss_y, frame_cw)
+                };
             Self {
                 frame,
                 cm,
@@ -992,6 +1001,8 @@ mod raw_rst {
                 frame_ch,
                 frame_st,
                 frame_border,
+                frame_ss_x,
+                frame_ss_y,
                 frame_hbd,
                 up_plane_w,
             }
@@ -1052,14 +1063,23 @@ mod raw_rst {
                 FrameFfi::ExtendPlane(p, w, h, st, hbd) => {
                     assert!(*p < 3);
                     let u = usize::from(*p > 0);
+                    let (sub_x, sub_y) = if u > 0 {
+                        (self.frame_ss_x, self.frame_ss_y)
+                    } else {
+                        (0, 0)
+                    };
                     assert!(
-                        *w >= 0
+                        (0..=1).contains(&sub_x)
+                            && (0..=1).contains(&sub_y)
+                            && self.frame_border >= 0
+                            && (self.frame_border >> sub_x) >= RESTORATION_BORDER
+                            && (self.frame_border >> sub_y) >= RESTORATION_BORDER
+                            && *w >= 0
                             && *h >= 0
                             && *w <= self.frame_cw[u]
                             && *h <= self.frame_ch[u]
                             && *st == self.frame_st[u]
                             && (*hbd != 0) == self.frame_hbd
-                            && self.frame_border >= RESTORATION_BORDER
                             && i64::from(*w) + 2 * i64::from(RESTORATION_BORDER) <= i64::from(*st)
                     );
                 }
@@ -3726,6 +3746,32 @@ mod tests {
                 bstr: 16,
                 boff: RESTORATION_EXTRA_HORZ as isize,
             }));
+        }
+    }
+
+    #[test]
+    #[should_panic]
+    fn frame_env_extend_plane_rejects_insufficient_subsampled_chroma_border() {
+        // Luma border 4 on a 4:2:0 chroma plane gives chroma border `4 >> 1 = 2 < RESTORATION_BORDER (3)`.
+        // SAFETY: zeroed POD `YV12_BUFFER_CONFIG`, `SequenceHeader`, and `AV1_COMMON`.
+        unsafe {
+            let mut frame: YV12_BUFFER_CONFIG = core::mem::zeroed();
+            let mut seq: SequenceHeader = core::mem::zeroed();
+            let mut cm: Box<AV1_COMMON> = Box::new_zeroed().assume_init();
+            seq.subsampling_x = 1;
+            seq.subsampling_y = 1;
+            cm.seq_params = &raw mut seq;
+            let mut chroma = [0u8; 16 * 16];
+            frame.c2rust_unnamed_1.crop_widths = [8, 4];
+            frame.c2rust_unnamed_2.crop_heights = [8, 4];
+            frame.c2rust_unnamed_3.strides = [16, 16];
+            frame.c2rust_unnamed_4.buffers[1] = chroma.as_mut_ptr().add(4 * 16 + 4);
+            frame.border = 4;
+            frame.subsampling_x = 1;
+            frame.subsampling_y = 1;
+            let mut env =
+                raw_rst::FrameEnv::new(&raw mut frame, &raw mut *cm, core::ptr::null_mut());
+            env.ffi(raw_rst::FrameFfi::ExtendPlane(1, 4, 4, 16, 0));
         }
     }
 }

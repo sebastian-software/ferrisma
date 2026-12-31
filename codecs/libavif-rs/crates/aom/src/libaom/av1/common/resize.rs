@@ -986,10 +986,13 @@ mod raw_resize {
         rows_dst_stride: i32,
         rows_count: i32,
         rows_src_limit: i32,
+        rows_src_ext_limit: i32,
         rows_dst_limit: i32,
         plane_count: usize,
         dst_is_highbd: bool,
         src_border: i32,
+        src_ss_x: i32,
+        src_ss_y: i32,
         copy_buf_allocated: bool,
         copy_buf: YV12_BUFFER_CONFIG,
         meta: FrameMeta,
@@ -1095,12 +1098,12 @@ mod raw_resize {
         m
     }
 
-    type YBufGeom = ([i32; 2], [i32; 2], [i32; 2], [*mut u8; 3], i32);
+    type YBufGeom = ([i32; 2], [i32; 2], [i32; 2], [*mut u8; 3], i32, i32, i32);
 
     macro_rules! ybuf_g {
         ($p:expr) => {
             if $p.is_null() {
-                (([0; 2], [0; 2], [0; 2], [nm(); 3], 0), false, false)
+                (([0; 2], [0; 2], [0; 2], [nm(); 3], 0, 0, 0), false, false)
             } else {
                 let r = &*$p;
                 (
@@ -1110,6 +1113,8 @@ mod raw_resize {
                         r.c2rust_unnamed_3.strides,
                         r.c2rust_unnamed_4.buffers,
                         r.border,
+                        r.subsampling_x,
+                        r.subsampling_y,
                     ),
                     !r.metadata.is_null(),
                     (r.flags & YV12_FLAG_HIGHBITDEPTH) != 0,
@@ -1157,13 +1162,18 @@ mod raw_resize {
                 meta.bit_depth = if hb { bd_override.unwrap_or(8) } else { 8 };
                 meta.use_hbd = i32::from(hb);
             }
-            let (rows_src_limit, rows_dst_limit) = if let Some(c) = cr {
+            let (rows_src_limit, rows_src_ext_limit, rows_dst_limit) = if let Some(c) = cr {
                 let ss_x = i32::from(rows.5 > 0 && meta.ss_x != 0);
                 let src_mi_w = c.mi_params.mi_cols << (MI_SIZE_LOG2 - ss_x);
+                let bdr = UPSCALE_NORMATIVE_TAPS / 2 + 1;
                 let dst_up_w = (meta.sr_width + ((1 << ss_x) >> 1)) >> ss_x;
-                (src_mi_w.min(rows.1).max(0), dst_up_w.min(rows.3).max(0))
+                (
+                    src_mi_w.min(rows.1).max(0),
+                    src_mi_w.saturating_add(bdr).min(rows.1).max(0),
+                    dst_up_w.min(rows.3).max(0),
+                )
             } else {
-                (0, 0)
+                (0, 0, 0)
             };
             Self {
                 cm: ptrs.0,
@@ -1176,10 +1186,13 @@ mod raw_resize {
                 rows_dst_stride: rows.3,
                 rows_count: rows.4,
                 rows_src_limit,
+                rows_src_ext_limit,
                 rows_dst_limit,
                 plane_count: plane_count.min(3),
                 dst_is_highbd: dst_hb,
                 src_border: sg.4,
+                src_ss_x: sg.5,
+                src_ss_y: sg.6,
                 copy_buf_allocated: false,
                 copy_buf: zeroed_yv12_buffer(),
                 meta,
@@ -1195,12 +1208,24 @@ mod raw_resize {
         }
 
         fn update_dst_geom(&mut self, dg: (YBufGeom, bool, bool)) {
-            (self.dst_cw, self.dst_ch, self.dst_st, self.dst_bufs, _) = dg.0;
+            (
+                self.dst_cw,
+                self.dst_ch,
+                self.dst_st,
+                self.dst_bufs,
+                _,
+                _,
+                _,
+            ) = dg.0;
             self.dst_is_highbd = dg.2;
         }
 
         // SAFETY: caller guarantees any non-null pointers among `ptrs` and `rows` are valid for
-        // the operations invoked by the corresponding resize/superres entrypoint.
+        // the operations invoked by the corresponding resize/superres entrypoint. When `rows.0`
+        // (`rows_src`) is non-null for `upscale_tile`, it must cover `rows.4` readable rows at
+        // stride `rows.1`, including at least `UPSCALE_NORMATIVE_TAPS / 2 + 1` readable
+        // right-border samples beyond `cm.mi_params.mi_cols << (MI_SIZE_LOG2 - ss_x)` when
+        // interior tile columns have `pad_right == 0`.
         #[inline]
         pub(super) unsafe fn new(
             ptrs: (
@@ -1326,8 +1351,10 @@ mod raw_resize {
                     && j.upscaled_x0 >= 0
                     && j.dst_width >= 0
                     && i64::from(j.downscaled_x0) - lb as i64 >= 0
-                    && i64::from(j.downscaled_x0) + i64::from(j.src_width) + rb as i64
+                    && i64::from(j.downscaled_x0) + i64::from(j.src_width)
                         <= i64::from(self.rows_src_limit)
+                    && i64::from(j.downscaled_x0) + i64::from(j.src_width) + rb as i64
+                        <= i64::from(self.rows_src_ext_limit)
                     && i64::from(j.upscaled_x0) + i64::from(j.dst_width)
                         <= i64::from(self.rows_dst_limit)
             );
@@ -1402,7 +1429,14 @@ mod raw_resize {
                             && (0..16).contains(&call.subpixel_y)
                     );
                     let u = usize::from(call.plane > 0);
-                    let bdr = i64::from(self.src_border);
+                    let (sx, sy) = if u > 0 {
+                        (self.src_ss_x, self.src_ss_y)
+                    } else {
+                        (0, 0)
+                    };
+                    assert!((0..=1).contains(&sx) && (0..=1).contains(&sy) && self.src_border >= 0);
+                    let bdr_x = i64::from(self.src_border >> sx);
+                    let bdr_y = i64::from(self.src_border >> sy);
                     let x_q4_end = i64::from(call.subpixel_x)
                         + i64::from(call.w - 1) * i64::from(call.x_step_q4);
                     let y_q4_end = i64::from(call.subpixel_y)
@@ -1419,10 +1453,10 @@ mod raw_resize {
                             && x_q4_end <= i64::from(i32::MAX)
                             && y_q4_end <= i64::from(i32::MAX)
                             && im_h <= 135
-                            && min_src_x >= -bdr
-                            && max_src_x <= i64::from(self.src_cw[u]) + bdr
-                            && min_src_y >= -bdr
-                            && max_src_y <= i64::from(self.src_ch[u]) + bdr
+                            && min_src_x >= -bdr_x
+                            && max_src_x <= i64::from(self.src_cw[u]) + bdr_x
+                            && min_src_y >= -bdr_y
+                            && max_src_y <= i64::from(self.src_ch[u]) + bdr_y
                     );
                 }
                 FrameFfi::ExtendBorders(n) => {
@@ -2426,8 +2460,10 @@ pub unsafe extern "C-unwind" fn av1_resize_and_extend_frame_nonnormative(
 }
 
 // SAFETY: caller guarantees `cm` and `(*cm).seq_params` are valid, `src` covers
-// `rows` readable downscaled rows for `plane` at `src_stride`, and `dst` covers
-// `rows` writable upscaled rows at `dst_stride` not aliasing `src`.
+// `rows` readable downscaled rows for `plane` at `src_stride` (including at least
+// `UPSCALE_NORMATIVE_TAPS / 2 + 1` readable right-border samples beyond
+// `cm.mi_params.mi_cols << (MI_SIZE_LOG2 - ss_x)` when multiple tile columns exist),
+// and `dst` covers `rows` writable upscaled rows at `dst_stride` not aliasing `src`.
 pub unsafe extern "C-unwind" fn av1_upscale_normative_rows(
     cm: *const AV1_COMMON,
     s: *const u8,
@@ -3038,6 +3074,206 @@ mod tests {
                 assert_eq!(row, &[10u8; 4]);
             }
             assert_eq!(io.plane_dims(0).src_w, 4);
+        }
+    }
+
+    #[test]
+    fn frame_io_upscale_tile_allows_narrow_trailing_tile_with_right_border() {
+        // 264x64 I420 with superres denom 16 -> downscaled 132x64 -> mi_cols = 34 -> chroma width 68.
+        // Tile 0 covers chroma x0=0, src_width=64, pad_right=0 (rb=5 -> 69 <= 68 + 5);
+        // Tile 1 covers chroma x0=64, src_width=4, pad_left=0 (lb=5), pad_right=1.
+        // SAFETY: `src` has stride 100 (>= 68 + 5 right border) and `dst` has stride 160 (>= 132).
+        unsafe {
+            let mut cm: Box<AV1_COMMON> = Box::new_zeroed().assume_init();
+            let mut seq: SequenceHeader = core::mem::zeroed();
+            seq.bit_depth = AOM_BITS_8;
+            seq.subsampling_x = 1;
+            seq.subsampling_y = 1;
+            cm.seq_params = &raw mut seq;
+            cm.width = 132;
+            cm.mi_params.mi_cols = 34;
+            cm.superres_upscaled_width = 264;
+            let src = vec![64u8; 4 * 100];
+            let mut dst = vec![0u8; 4 * 160];
+            let mut io = raw_resize::FrameIo::new(
+                (&raw mut *cm, np(), nm(), nm()),
+                (src.as_ptr(), 100, dst.as_mut_ptr(), 160, 4, 1),
+                3,
+                None,
+            );
+            let x_step = av1_get_upscale_convolve_step(66, 132);
+            let x0 = get_upscale_convolve_x0(66, 132, x_step);
+            let tile0 = UpscaleTileJob {
+                downscaled_x0: 0,
+                src_width: 64,
+                upscaled_x0: 0,
+                dst_width: 128,
+                x_step_qn: x_step,
+                x0_qn: x0,
+                pad_left: 1,
+                pad_right: 0,
+            };
+            let raw_resize::FrameRes::Plane8(mut pio0, r, sw, r2, dw) = io.upscale_tile(tile0)
+            else {
+                unreachable!()
+            };
+            assert!(upscale_normative_rect_safe(
+                &mut pio0,
+                r,
+                sw,
+                r2,
+                dw,
+                tile0.x_step_qn,
+                tile0.x0_qn,
+                tile0.pad_left,
+                tile0.pad_right,
+            ));
+            let tile1 = UpscaleTileJob {
+                downscaled_x0: 64,
+                src_width: 4,
+                upscaled_x0: 128,
+                dst_width: 4,
+                x_step_qn: x_step,
+                x0_qn: x0 + 128 * x_step - (64 << RS_SCALE_SUBPEL_BITS),
+                pad_left: 0,
+                pad_right: 1,
+            };
+            let raw_resize::FrameRes::Plane8(mut pio1, r, sw, r2, dw) = io.upscale_tile(tile1)
+            else {
+                unreachable!()
+            };
+            assert!(upscale_normative_rect_safe(
+                &mut pio1,
+                r,
+                sw,
+                r2,
+                dw,
+                tile1.x_step_qn,
+                tile1.x0_qn,
+                tile1.pad_left,
+                tile1.pad_right,
+            ));
+        }
+    }
+
+    #[cfg(all(feature = "encode", not(miri)))]
+    #[test]
+    fn superres_narrow_trailing_tile_264x64_i420_encode_and_decode() {
+        use crate::aom::aom_encoder::{enc_config_default, enc_encode, enc_next_packet, enc_open};
+        use crate::aom::aom_image::{build_frame_image, PlaneRef};
+        use crate::api::{Packet, PixelFormat};
+
+        let (w, h) = (264usize, 64usize);
+        let mut cfg = enc_config_default(AOM_USAGE_GOOD_QUALITY).expect("default cfg");
+        cfg.0.g_w = w as u32;
+        cfg.0.g_h = h as u32;
+        cfg.0.g_threads = 1;
+        cfg.0.rc_end_usage = AOM_Q;
+        cfg.0.g_lag_in_frames = 0;
+        cfg.0.rc_superres_mode = AOM_SUPERRES_FIXED;
+        cfg.0.rc_superres_denominator = 16;
+        cfg.0.rc_superres_kf_denominator = 16;
+        let mut ctx = enc_open(&cfg.0, 0).expect("open encoder");
+        ctx.control_int(AOME_SET_CPUUSED as i32, 8)
+            .expect("cpu-used");
+        ctx.control_uint(AV1E_SET_TILE_COLUMNS as i32, 1)
+            .expect("tile-columns");
+        ctx.control_uint(AV1E_SET_SUPERBLOCK_SIZE as i32, AOM_SUPERBLOCK_SIZE_64X64)
+            .expect("sb-size");
+
+        let y: Vec<u8> = (0..w * h).map(|i| ((i * 7) & 0xff) as u8).collect();
+        let u = vec![120u8; (w / 2) * (h / 2)];
+        let v = vec![136u8; (w / 2) * (h / 2)];
+        let img = build_frame_image(
+            w as u32,
+            h as u32,
+            false,
+            PixelFormat::I420,
+            [
+                Some(PlaneRef::from_u8(&y, w)),
+                Some(PlaneRef::from_u8(&u, w / 2)),
+                Some(PlaneRef::from_u8(&v, w / 2)),
+            ],
+        );
+
+        let mut bitstream = Vec::new();
+        enc_encode(&mut ctx, Some(&img), 0, 1, 0).expect("encode");
+        while let Some(pkt) = enc_next_packet(&mut ctx) {
+            if let Packet::Frame(f) = pkt {
+                bitstream.extend_from_slice(f.data);
+            }
+        }
+        enc_encode(&mut ctx, None, 1, 1, 0).expect("flush");
+        while let Some(pkt) = enc_next_packet(&mut ctx) {
+            if let Packet::Frame(f) = pkt {
+                bitstream.extend_from_slice(f.data);
+            }
+        }
+        assert!(!bitstream.is_empty());
+
+        #[cfg(feature = "decode")]
+        {
+            use crate::api::{DecodeConfig, Decoder};
+            for threads in [1u32, 4u32] {
+                let mut dec = Decoder::open(DecodeConfig {
+                    threads,
+                    allow_lowbitdepth: true,
+                })
+                .expect("open decoder");
+                dec.decode(&bitstream).expect("decode superres frame");
+                let pic = dec
+                    .next_picture()
+                    .expect("next_picture")
+                    .expect("decoded picture");
+                assert_eq!((pic.width(), pic.height()), (w as u32, h as u32));
+            }
+        }
+    }
+
+    #[test]
+    #[should_panic]
+    fn frame_io_scale_tile_rejects_chroma_oob_with_subsampled_border() {
+        // I420 8x8 with luma border 8 -> chroma plane 1 is 4x4 with border 4 (not 8).
+        // `src_y = 4, w = 4, h = 4` reaches row 12 > 4 + 4 = 8 and must panic.
+        // SAFETY: zeroed POD `YV12_BUFFER_CONFIG` buffers with 4x4 chroma plane and border 4.
+        unsafe {
+            let mut src_u = [0u8; 16 * 16];
+            let mut dst_u = [0u8; 16 * 16];
+            let mut src = zeroed_yv12_buffer();
+            let mut dst = zeroed_yv12_buffer();
+            src.c2rust_unnamed_1.crop_widths = [8, 4];
+            src.c2rust_unnamed_2.crop_heights = [8, 4];
+            src.c2rust_unnamed_3.strides = [16, 16];
+            src.c2rust_unnamed_4.buffers[1] = src_u.as_mut_ptr().add(4 * 16 + 4);
+            src.border = 8;
+            src.subsampling_x = 1;
+            src.subsampling_y = 1;
+            dst.c2rust_unnamed_1.crop_widths = [8, 4];
+            dst.c2rust_unnamed_2.crop_heights = [8, 4];
+            dst.c2rust_unnamed_3.strides = [16, 16];
+            dst.c2rust_unnamed_4.buffers[1] = dst_u.as_mut_ptr();
+            let mut io = raw_resize::FrameIo::new(
+                (nm(), &raw const src, &raw mut dst, nm()),
+                (np(), 0, nm(), 0, 0, 0),
+                3,
+                None,
+            );
+            let _ = io.ffi(raw_resize::FrameFfi::ScaleTile(
+                ScaleTileCall {
+                    plane: 1,
+                    src_x: 0,
+                    src_y: 4,
+                    dst_x: 0,
+                    dst_y: 0,
+                    subpixel_x: 0,
+                    x_step_q4: 16,
+                    subpixel_y: 0,
+                    y_step_q4: 16,
+                    w: 4,
+                    h: 4,
+                },
+                BILINEAR,
+            ));
         }
     }
 }
