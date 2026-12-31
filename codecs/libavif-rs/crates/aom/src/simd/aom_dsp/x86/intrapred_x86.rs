@@ -42,6 +42,7 @@ use core::arch::x86_64::*;
 #[inline]
 #[target_feature(enable = "sse2")]
 pub unsafe fn dc_sum_16_sse2(ref_: *const u8) -> __m128i {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`ref_`) are valid for the region and alignment accessed by `dc_sum_16_sse2`.
     let mut x: __m128i = _mm_load_si128(ref_ as *const __m128i);
     let zero: __m128i = _mm_setzero_si128();
     x = _mm_sad_epu8(x, zero);
@@ -51,14 +52,27 @@ pub unsafe fn dc_sum_16_sse2(ref_: *const u8) -> __m128i {
 
 #[inline]
 #[target_feature(enable = "sse2")]
-pub unsafe fn dc_sum_32_sse2(ref_: *const u8) -> __m128i {
-    let mut x0: __m128i = _mm_load_si128(ref_ as *const __m128i);
-    let mut x1: __m128i = _mm_load_si128(ref_.offset(16) as *const __m128i);
+fn dc_sum_32_sse2_simd_1(x0_out: &mut __m128i, x1_out: &mut __m128i, high_out: &mut __m128i) {
+    let mut x0: __m128i = *x0_out;
+    let mut x1: __m128i = *x1_out;
     let zero: __m128i = _mm_setzero_si128();
     x0 = _mm_sad_epu8(x0, zero);
     x1 = _mm_sad_epu8(x1, zero);
     x0 = _mm_add_epi16(x0, x1);
     let high: __m128i = _mm_unpackhi_epi64(x0, x0);
+    *x0_out = x0;
+    *x1_out = x1;
+    *high_out = high;
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+pub unsafe fn dc_sum_32_sse2(ref_: *const u8) -> __m128i {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`ref_`) are valid for the region and alignment accessed by `dc_sum_32_sse2`.
+    let mut x0: __m128i = _mm_load_si128(ref_ as *const __m128i);
+    let mut x1: __m128i = _mm_load_si128(ref_.offset(16) as *const __m128i);
+    let mut high: __m128i = _mm_setzero_si128();
+    dc_sum_32_sse2_simd_1(&mut x0, &mut x1, &mut high);
     return _mm_add_epi16(x0, high);
 }
 

@@ -77,11 +77,11 @@ pub static filt4_global_avx2: Aligned32<[u8; 32]> = Aligned32([
 
 #[inline]
 #[target_feature(enable = "avx2")]
-pub unsafe fn convolve_lowbd(s: *const __m256i, coeffs: *const __m256i) -> __m256i {
-    let res_01: __m256i = _mm256_maddubs_epi16(*s, *coeffs);
-    let res_23: __m256i = _mm256_maddubs_epi16(*s.offset(1), *coeffs.offset(1));
-    let res_45: __m256i = _mm256_maddubs_epi16(*s.offset(2), *coeffs.offset(2));
-    let res_67: __m256i = _mm256_maddubs_epi16(*s.offset(3), *coeffs.offset(3));
+pub(crate) fn convolve_lowbd_core(s: &[__m256i; 4], coeffs: &[__m256i; 4]) -> __m256i {
+    let res_01: __m256i = _mm256_maddubs_epi16(s[0], coeffs[0]);
+    let res_23: __m256i = _mm256_maddubs_epi16(s[1], coeffs[1]);
+    let res_45: __m256i = _mm256_maddubs_epi16(s[2], coeffs[2]);
+    let res_67: __m256i = _mm256_maddubs_epi16(s[3], coeffs[3]);
     let res: __m256i = _mm256_add_epi16(
         _mm256_add_epi16(res_01, res_45),
         _mm256_add_epi16(res_23, res_67),
@@ -91,11 +91,20 @@ pub unsafe fn convolve_lowbd(s: *const __m256i, coeffs: *const __m256i) -> __m25
 
 #[inline]
 #[target_feature(enable = "avx2")]
-pub unsafe fn convolve(s: *const __m256i, coeffs: *const __m256i) -> __m256i {
-    let res_0: __m256i = _mm256_madd_epi16(*s, *coeffs);
-    let res_1: __m256i = _mm256_madd_epi16(*s.offset(1), *coeffs.offset(1));
-    let res_2: __m256i = _mm256_madd_epi16(*s.offset(2), *coeffs.offset(2));
-    let res_3: __m256i = _mm256_madd_epi16(*s.offset(3), *coeffs.offset(3));
+pub unsafe fn convolve_lowbd(s: *const __m256i, coeffs: *const __m256i) -> __m256i {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments point to valid, aligned buffers: `s` (>= 4 `__m256i`), `coeffs` (>= 4 `__m256i`).
+    let s_v: &[__m256i; 4] = &*(s as *const [__m256i; 4]);
+    let coeffs_v: &[__m256i; 4] = &*(coeffs as *const [__m256i; 4]);
+    return convolve_lowbd_core(s_v, coeffs_v);
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+pub(crate) fn convolve_core(s: &[__m256i; 4], coeffs: &[__m256i; 4]) -> __m256i {
+    let res_0: __m256i = _mm256_madd_epi16(s[0], coeffs[0]);
+    let res_1: __m256i = _mm256_madd_epi16(s[1], coeffs[1]);
+    let res_2: __m256i = _mm256_madd_epi16(s[2], coeffs[2]);
+    let res_3: __m256i = _mm256_madd_epi16(s[3], coeffs[3]);
     let res: __m256i = _mm256_add_epi32(
         _mm256_add_epi32(res_0, res_1),
         _mm256_add_epi32(res_2, res_3),
@@ -105,17 +114,39 @@ pub unsafe fn convolve(s: *const __m256i, coeffs: *const __m256i) -> __m256i {
 
 #[inline]
 #[target_feature(enable = "avx2")]
+pub unsafe fn convolve(s: *const __m256i, coeffs: *const __m256i) -> __m256i {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments point to valid, aligned buffers: `s` (>= 4 `__m256i`), `coeffs` (>= 4 `__m256i`).
+    let s_v: &[__m256i; 4] = &*(s as *const [__m256i; 4]);
+    let coeffs_v: &[__m256i; 4] = &*(coeffs as *const [__m256i; 4]);
+    return convolve_core(s_v, coeffs_v);
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+pub(crate) fn convolve_lowbd_x_core(
+    data: __m256i,
+    coeffs: &[__m256i; 4],
+    filt: &[__m256i; 4],
+) -> __m256i {
+    let mut s: [__m256i; 4] = [_mm256_setzero_si256(); 4];
+    s[0] = _mm256_shuffle_epi8(data, filt[0]);
+    s[1] = _mm256_shuffle_epi8(data, filt[1]);
+    s[2] = _mm256_shuffle_epi8(data, filt[2]);
+    s[3] = _mm256_shuffle_epi8(data, filt[3]);
+    return convolve_lowbd_core(&s, coeffs);
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
 pub unsafe fn convolve_lowbd_x(
     data: __m256i,
     coeffs: *const __m256i,
     filt: *const __m256i,
 ) -> __m256i {
-    let mut s: [__m256i; 4] = core::mem::zeroed();
-    s[0] = _mm256_shuffle_epi8(data, *filt);
-    s[1] = _mm256_shuffle_epi8(data, *filt.offset(1));
-    s[2] = _mm256_shuffle_epi8(data, *filt.offset(2));
-    s[3] = _mm256_shuffle_epi8(data, *filt.offset(3));
-    return convolve_lowbd(s.as_mut_ptr() as *const __m256i, coeffs);
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments point to valid, aligned buffers: `coeffs` (>= 4 `__m256i`), `filt` (>= 4 `__m256i`).
+    let coeffs_v: &[__m256i; 4] = &*(coeffs as *const [__m256i; 4]);
+    let filt_v: &[__m256i; 4] = &*(filt as *const [__m256i; 4]);
+    return convolve_lowbd_x_core(data, coeffs_v, filt_v);
 }
 
 // AOM_AOM_DSP_X86_CONVOLVE_AVX2_H_

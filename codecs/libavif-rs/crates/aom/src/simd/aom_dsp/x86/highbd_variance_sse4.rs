@@ -43,45 +43,10 @@ use core::arch::x86_64::*;
 // SSE4.1
 #[inline]
 #[target_feature(enable = "sse4.1")]
-unsafe fn variance4x4_64_sse4_1(
-    a8: *const u8,
-    a_stride: i32,
-    b8: *const u8,
-    b_stride: i32,
-    sse: *mut u64,
-    sum: *mut i64,
-) {
-    let mut u0: __m128i;
-    let mut u1: __m128i;
-    let mut u2: __m128i;
-    let mut u3: __m128i;
-    let mut s0: __m128i;
-    let mut s1: __m128i;
-    let mut s2: __m128i;
-    let mut s3: __m128i;
-    let mut t0: __m128i;
-    let mut t1: __m128i;
-    let mut x0: __m128i;
-    let mut y0: __m128i;
-    let mut a0: __m128i;
-    let mut a1: __m128i;
-    let mut a2: __m128i;
-    let mut a3: __m128i;
-    let mut b0: __m128i;
-    let mut b1: __m128i;
-    let mut b2: __m128i;
-    let mut b3: __m128i;
-    let mut k_one_epi16: __m128i = _mm_set1_epi16(1);
-    let mut a: *mut u16 = ((a8 as usize) << 1) as *mut u16;
-    let mut b: *mut u16 = ((b8 as usize) << 1) as *mut u16;
-    a0 = _mm_loadl_epi64(a.offset((0 * a_stride) as isize) as *const __m128i);
-    a1 = _mm_loadl_epi64(a.offset((1 * a_stride) as isize) as *const __m128i);
-    a2 = _mm_loadl_epi64(a.offset((2 * a_stride) as isize) as *const __m128i);
-    a3 = _mm_loadl_epi64(a.offset((3 * a_stride) as isize) as *const __m128i);
-    b0 = _mm_loadl_epi64(b.offset((0 * b_stride) as isize) as *const __m128i);
-    b1 = _mm_loadl_epi64(b.offset((1 * b_stride) as isize) as *const __m128i);
-    b2 = _mm_loadl_epi64(b.offset((2 * b_stride) as isize) as *const __m128i);
-    b3 = _mm_loadl_epi64(b.offset((3 * b_stride) as isize) as *const __m128i);
+fn variance4x4_64_sse4_1_simd_1(_in128: [__m128i; 9], _rw128: &mut [__m128i; 12]) {
+    let [a0, a1, a2, a3, b0, b1, b2, b3, k_one_epi16] = _in128;
+    let [mut s0, mut s1, mut s2, mut s3, mut t0, mut t1, mut u0, mut u1, mut u2, mut u3, mut x0, mut y0] =
+        *_rw128;
     u0 = _mm_unpacklo_epi16(a0, a1);
     u1 = _mm_unpacklo_epi16(a2, a3);
     u2 = _mm_unpacklo_epi16(b0, b1);
@@ -98,6 +63,54 @@ unsafe fn variance4x4_64_sse4_1(
     s2 = _mm_hadd_epi32(t0, t1);
     s3 = _mm_hadd_epi32(s2, s2);
     x0 = _mm_hadd_epi32(s3, s3);
+    *_rw128 = [s0, s1, s2, s3, t0, t1, u0, u1, u2, u3, x0, y0];
+}
+
+#[inline]
+#[target_feature(enable = "sse4.1")]
+unsafe fn variance4x4_64_sse4_1(
+    a8: *const u8,
+    a_stride: i32,
+    b8: *const u8,
+    b_stride: i32,
+    sse: *mut u64,
+    sum: *mut i64,
+) {
+    // SAFETY: Caller guarantees x86-64 `sse4.1` is available and pointer arguments (`a8`, `b8`, `sse`, `sum`) are valid for the region and alignment accessed by `variance4x4_64_sse4_1`.
+    let mut u0: __m128i = _mm_setzero_si128();
+    let mut u1: __m128i = _mm_setzero_si128();
+    let mut u2: __m128i = _mm_setzero_si128();
+    let mut u3: __m128i = _mm_setzero_si128();
+    let mut s0: __m128i = _mm_setzero_si128();
+    let mut s1: __m128i = _mm_setzero_si128();
+    let mut s2: __m128i = _mm_setzero_si128();
+    let mut s3: __m128i = _mm_setzero_si128();
+    let mut t0: __m128i = _mm_setzero_si128();
+    let mut t1: __m128i = _mm_setzero_si128();
+    let mut x0: __m128i = _mm_setzero_si128();
+    let mut y0: __m128i = _mm_setzero_si128();
+    let mut a0: __m128i = _mm_setzero_si128();
+    let mut a1: __m128i = _mm_setzero_si128();
+    let mut a2: __m128i = _mm_setzero_si128();
+    let mut a3: __m128i = _mm_setzero_si128();
+    let mut b0: __m128i = _mm_setzero_si128();
+    let mut b1: __m128i = _mm_setzero_si128();
+    let mut b2: __m128i = _mm_setzero_si128();
+    let mut b3: __m128i = _mm_setzero_si128();
+    let mut k_one_epi16: __m128i = _mm_set1_epi16(1);
+    let mut a: *mut u16 = ((a8 as usize) << 1) as *mut u16;
+    let mut b: *mut u16 = ((b8 as usize) << 1) as *mut u16;
+    a0 = _mm_loadl_epi64(a.offset((0 * a_stride) as isize) as *const __m128i);
+    a1 = _mm_loadl_epi64(a.offset((1 * a_stride) as isize) as *const __m128i);
+    a2 = _mm_loadl_epi64(a.offset((2 * a_stride) as isize) as *const __m128i);
+    a3 = _mm_loadl_epi64(a.offset((3 * a_stride) as isize) as *const __m128i);
+    b0 = _mm_loadl_epi64(b.offset((0 * b_stride) as isize) as *const __m128i);
+    b1 = _mm_loadl_epi64(b.offset((1 * b_stride) as isize) as *const __m128i);
+    b2 = _mm_loadl_epi64(b.offset((2 * b_stride) as isize) as *const __m128i);
+    b3 = _mm_loadl_epi64(b.offset((3 * b_stride) as isize) as *const __m128i);
+    let mut _rw128 = [s0, s1, s2, s3, t0, t1, u0, u1, u2, u3, x0, y0];
+    variance4x4_64_sse4_1_simd_1([a0, a1, a2, a3, b0, b1, b2, b3, k_one_epi16], &mut _rw128);
+    [s0, s1, s2, s3, t0, t1, u0, u1, u2, u3, x0, y0] = _rw128;
     *sse = _mm_extract_epi32::<0>(x0) as u64;
     *sum = _mm_extract_epi32::<0>(y0) as i64;
 }
@@ -110,6 +123,7 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_variance4x4_sse4_1(
     b_stride: i32,
     sse: *mut u32,
 ) -> u32 {
+    // SAFETY: Caller guarantees x86-64 `sse4.1` is available and pointer arguments (`a`, `b`, `sse`) are valid for the region and alignment accessed by `aom_highbd_8_variance4x4_sse4_1`.
     let mut sum: i64 = 0;
     let mut diff: i64 = 0;
     let mut local_sse: u64 = 0;
@@ -127,6 +141,7 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_variance4x4_sse4_1(
     b_stride: i32,
     sse: *mut u32,
 ) -> u32 {
+    // SAFETY: Caller guarantees x86-64 `sse4.1` is available and pointer arguments (`a`, `b`, `sse`) are valid for the region and alignment accessed by `aom_highbd_10_variance4x4_sse4_1`.
     let mut sum: i64 = 0;
     let mut diff: i64 = 0;
     let mut local_sse: u64 = 0;
@@ -145,6 +160,7 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_variance4x4_sse4_1(
     b_stride: i32,
     sse: *mut u32,
 ) -> u32 {
+    // SAFETY: Caller guarantees x86-64 `sse4.1` is available and pointer arguments (`a`, `b`, `sse`) are valid for the region and alignment accessed by `aom_highbd_12_variance4x4_sse4_1`.
     let mut sum: i64 = 0;
     let mut diff: i64 = 0;
     let mut local_sse: u64 = 0;

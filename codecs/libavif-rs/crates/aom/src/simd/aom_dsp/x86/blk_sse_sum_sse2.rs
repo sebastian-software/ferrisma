@@ -42,6 +42,35 @@ use core::arch::x86_64::*;
 
 #[inline]
 #[target_feature(enable = "sse2")]
+fn sse_sum_wd4_sse2_simd_1(load_pixels_hi: __m128i, one: __m128i, _rw128: &mut [__m128i; 5]) {
+    let [mut load_pixels_low, mut regx2_sum, mut regx_sum, mut sse_buffer, mut sum_buffer] =
+        *_rw128;
+    load_pixels_low = _mm_unpacklo_epi64(load_pixels_low, load_pixels_hi);
+    sum_buffer = _mm_madd_epi16(load_pixels_low, one);
+    sse_buffer = _mm_madd_epi16(load_pixels_low, load_pixels_low);
+    regx_sum = _mm_add_epi32(sum_buffer, regx_sum);
+    regx2_sum = _mm_add_epi32(sse_buffer, regx2_sum);
+    *_rw128 = [load_pixels_low, regx2_sum, regx_sum, sse_buffer, sum_buffer];
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+fn sse_sum_wd4_sse2_simd_2(
+    regx2_sum_out: &mut __m128i,
+    temp_buffer1: __m128i,
+    temp_buffer2_out: &mut __m128i,
+) {
+    let mut regx2_sum: __m128i = *regx2_sum_out;
+    let mut temp_buffer2: __m128i = *temp_buffer2_out;
+    temp_buffer2 = _mm_unpackhi_epi32(regx2_sum, _mm_setzero_si128());
+    regx2_sum = _mm_add_epi64(temp_buffer1, temp_buffer2);
+    regx2_sum = _mm_add_epi64(regx2_sum, _mm_srli_si128::<8>(regx2_sum));
+    *regx2_sum_out = regx2_sum;
+    *temp_buffer2_out = temp_buffer2;
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
 unsafe fn sse_sum_wd4_sse2(
     data: *const i16,
     stride: i32,
@@ -49,13 +78,14 @@ unsafe fn sse_sum_wd4_sse2(
     x_sum: *mut i32,
     x2_sum: *mut i64,
 ) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`data`, `x_sum`, `x2_sum`) are valid for the region and alignment accessed by `sse_sum_wd4_sse2`.
     let mut data_tmp: *const i16 = data;
-    let mut temp_buffer1: __m128i;
-    let mut temp_buffer2: __m128i;
-    let mut load_pixels_low: __m128i;
-    let mut load_pixels_hi: __m128i;
-    let mut sum_buffer: __m128i;
-    let mut sse_buffer: __m128i;
+    let mut temp_buffer1: __m128i = _mm_setzero_si128();
+    let mut temp_buffer2: __m128i = _mm_setzero_si128();
+    let mut load_pixels_low: __m128i = _mm_setzero_si128();
+    let mut load_pixels_hi: __m128i = _mm_setzero_si128();
+    let mut sum_buffer: __m128i = _mm_setzero_si128();
+    let mut sse_buffer: __m128i = _mm_setzero_si128();
     let mut one: __m128i = _mm_set1_epi16(1);
     let mut regx_sum: __m128i = _mm_setzero_si128();
     let mut regx2_sum: __m128i = regx_sum;
@@ -63,21 +93,36 @@ unsafe fn sse_sum_wd4_sse2(
         // Load 2 rows (8 pixels) at a time.
         load_pixels_low = _mm_loadl_epi64(data_tmp as *const __m128i);
         load_pixels_hi = _mm_loadl_epi64(data_tmp.offset(stride as isize) as *const __m128i);
-        load_pixels_low = _mm_unpacklo_epi64(load_pixels_low, load_pixels_hi);
-        sum_buffer = _mm_madd_epi16(load_pixels_low, one);
-        sse_buffer = _mm_madd_epi16(load_pixels_low, load_pixels_low);
-        regx_sum = _mm_add_epi32(sum_buffer, regx_sum);
-        regx2_sum = _mm_add_epi32(sse_buffer, regx2_sum);
+        let mut _rw128 = [load_pixels_low, regx2_sum, regx_sum, sse_buffer, sum_buffer];
+        sse_sum_wd4_sse2_simd_1(load_pixels_hi, one, &mut _rw128);
+        [load_pixels_low, regx2_sum, regx_sum, sse_buffer, sum_buffer] = _rw128;
         data_tmp = data_tmp.offset((2 * stride) as isize);
     }
     regx_sum = _mm_add_epi32(regx_sum, _mm_srli_si128::<8>(regx_sum));
     regx_sum = _mm_add_epi32(regx_sum, _mm_srli_si128::<4>(regx_sum));
     *x_sum = _mm_cvtsi128_si32(regx_sum);
     temp_buffer1 = _mm_unpacklo_epi32(regx2_sum, _mm_setzero_si128());
-    temp_buffer2 = _mm_unpackhi_epi32(regx2_sum, _mm_setzero_si128());
-    regx2_sum = _mm_add_epi64(temp_buffer1, temp_buffer2);
-    regx2_sum = _mm_add_epi64(regx2_sum, _mm_srli_si128::<8>(regx2_sum));
+    sse_sum_wd4_sse2_simd_2(&mut regx2_sum, temp_buffer1, &mut temp_buffer2);
     *x2_sum += _mm_cvtsi128_si64(regx2_sum);
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+fn sse_sum_wd8_sse2_simd_1(_esc128: &mut [__m128i; 6]) {
+    let mut one: __m128i = _mm_set1_epi16(1);
+    let mut regx_sum: __m128i = _mm_setzero_si128();
+    let mut regx2_sum: __m128i = regx_sum;
+    let mut load_pixels: __m128i = _mm_setzero_si128();
+    let mut sum_buffer: __m128i = _mm_setzero_si128();
+    let mut sse_buffer: __m128i = _mm_setzero_si128();
+    *_esc128 = [
+        one,
+        regx_sum,
+        regx2_sum,
+        load_pixels,
+        sum_buffer,
+        sse_buffer,
+    ];
 }
 
 #[inline]
@@ -90,15 +135,14 @@ unsafe fn sse_sum_wd8_sse2(
     x2_sum: *mut i64,
     loop_cycles: i32,
 ) {
-    let mut data_tmp: *const i16;
-    let mut temp_buffer1: __m128i;
-    let mut temp_buffer2: __m128i;
-    let mut one: __m128i = _mm_set1_epi16(1);
-    let mut regx_sum: __m128i = _mm_setzero_si128();
-    let mut regx2_sum: __m128i = regx_sum;
-    let mut load_pixels: __m128i;
-    let mut sum_buffer: __m128i;
-    let mut sse_buffer: __m128i;
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`data`, `x_sum`, `x2_sum`) are valid for the region and alignment accessed by `sse_sum_wd8_sse2`.
+    let mut data_tmp: *const i16 = core::ptr::null();
+    let mut temp_buffer1: __m128i = _mm_setzero_si128();
+    let mut temp_buffer2: __m128i = _mm_setzero_si128();
+    let mut _esc128 = [_mm_setzero_si128(); 6];
+    sse_sum_wd8_sse2_simd_1(&mut _esc128);
+    let [mut one, mut regx_sum, mut regx2_sum, mut load_pixels, mut sum_buffer, mut sse_buffer] =
+        _esc128;
     for i in 0..loop_cycles {
         data_tmp = data.offset((8 * i) as isize);
         for j in 0..bh {
@@ -115,9 +159,7 @@ unsafe fn sse_sum_wd8_sse2(
     regx_sum = _mm_add_epi32(regx_sum, _mm_srli_si128::<4>(regx_sum));
     *x_sum += _mm_cvtsi128_si32(regx_sum);
     temp_buffer1 = _mm_unpacklo_epi32(regx2_sum, _mm_setzero_si128());
-    temp_buffer2 = _mm_unpackhi_epi32(regx2_sum, _mm_setzero_si128());
-    regx2_sum = _mm_add_epi64(temp_buffer1, temp_buffer2);
-    regx2_sum = _mm_add_epi64(regx2_sum, _mm_srli_si128::<8>(regx2_sum));
+    sse_sum_wd4_sse2_simd_2(&mut regx2_sum, temp_buffer1, &mut temp_buffer2);
     *x2_sum += _mm_cvtsi128_si64(regx2_sum);
 }
 
@@ -131,6 +173,7 @@ pub unsafe extern "C-unwind" fn aom_get_blk_sse_sum_sse2(
     x_sum: *mut i32,
     x2_sum: *mut i64,
 ) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`data`, `x_sum`, `x2_sum`) are valid for the region and alignment accessed by `aom_get_blk_sse_sum_sse2`.
     *x_sum = 0;
     *x2_sum = 0;
     if bh & 3 == 0 {
