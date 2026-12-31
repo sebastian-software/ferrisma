@@ -11,14 +11,12 @@
 
 // Ported from upstream/aom/av1/encoder/tpl_model.c.
 
-use ::core::ffi::c_void;
-use ::core::mem::MaybeUninit;
 use ::core::ptr;
 
 use crate::aom::aom_codec::aom_internal_error;
 use crate::aom_dsp::aom_dsp_rtcd::{aom_highbd_subtract_block, aom_subtract_block};
 use crate::aom_dsp::avg::aom_satd_c;
-use crate::aom_mem::aom_mem::{aom_calloc, aom_free, aom_memalign};
+use crate::aom_mem::aom_mem::{aom_calloc, aom_free};
 use crate::aom_ports::mem::CONVERT_TO_SHORTPTR;
 use crate::aom_scale::generic::yv12config::aom_alloc_frame_buffer;
 use crate::aom_scale::generic::yv12extend::aom_extend_frame_borders_c;
@@ -33,7 +31,7 @@ use crate::av1::common::convolve::{get_conv_params, get_conv_params_no_round};
 use crate::av1::common::entropymv::av1_init_mv_probs;
 use crate::av1::common::filter::av1_broadcast_interp_filter;
 use crate::av1::common::idct::av1_inverse_transform_block;
-use crate::av1::common::mv::{clamp_fullmv, get_fullmv_from_mv, get_mv_from_fullmv};
+use crate::av1::common::mv::clamp_fullmv;
 use crate::av1::common::mvref_common::av1_ref_frame_type;
 use crate::av1::common::reconinter::{av1_init_comp_mode, av1_init_inter_params};
 use crate::av1::common::reconintra::av1_predict_intra_block;
@@ -1802,6 +1800,32 @@ mod core {
     pub(super) fn tx_size_for_bsize(bsize: BLOCK_SIZE) -> TX_SIZE {
         max_txsize_lookup[bsize as usize]
     }
+
+    pub(super) fn alloc_tpl_buffers_safe(b: &mut TplBuffers, tpl_bsize_1d: u8) -> bool {
+        let pels = (i32::from(tpl_bsize_1d) * i32::from(tpl_bsize_1d)) as usize;
+        b.predictor8 = ::core::ptr::null_mut();
+        b.src_diff = ::core::ptr::null_mut();
+        b.coeff = ::core::ptr::null_mut();
+        b.qcoeff = ::core::ptr::null_mut();
+        b.dqcoeff = ::core::ptr::null_mut();
+        b.predictor8 = crate::aom_mem::aom_mem::aom_memalign(32, pels * 2) as *mut u8;
+        b.src_diff = crate::aom_mem::aom_mem::aom_memalign(32, pels * ::core::mem::size_of::<i16>())
+            as *mut i16;
+        b.coeff =
+            crate::aom_mem::aom_mem::aom_memalign(32, pels * ::core::mem::size_of::<tran_low_t>())
+                as *mut tran_low_t;
+        b.qcoeff =
+            crate::aom_mem::aom_mem::aom_memalign(32, pels * ::core::mem::size_of::<tran_low_t>())
+                as *mut tran_low_t;
+        b.dqcoeff =
+            crate::aom_mem::aom_mem::aom_memalign(32, pels * ::core::mem::size_of::<tran_low_t>())
+                as *mut tran_low_t;
+        !(b.predictor8.is_null()
+            || b.src_diff.is_null()
+            || b.coeff.is_null()
+            || b.qcoeff.is_null()
+            || b.dqcoeff.is_null())
+    }
 }
 
 impl center_mv_t {
@@ -1839,8 +1863,196 @@ mod raw_host {
     use ::core::slice;
 
     use crate::av1::common::common_data::{mi_size_wide, tx_size_wide_unit};
+    use crate::av1::common::mv::core::{
+        get_fullmv_from_mv as fullmv_of, get_mv_from_fullmv as mv_of,
+    };
 
     use super::*;
+
+    #[cold]
+    #[inline(never)]
+    fn tpl_panic(msg: &str) -> ! {
+        panic!("tpl: {msg}")
+    }
+
+    #[inline(always)]
+    fn plane_offset(mi_row: i32, mi_col: i32, ss_x: i32, ss_y: i32, stride: i32) -> isize {
+        let r = ((mi_row * MI_SIZE) >> ss_y) as isize;
+        let c = ((mi_col * MI_SIZE) >> ss_x) as isize;
+        r.checked_mul(stride as isize)
+            .and_then(|v| v.checked_add(c))
+            .unwrap_or_else(|| tpl_panic("plane offset overflow"))
+    }
+
+    #[inline(always)]
+    fn pad_col_u8(dst: &mut [u8], st: usize, n: usize) {
+        let p = dst[(n - 1) * st - 1];
+        for i in 0..n {
+            dst[(n + i) * st - 1] = p;
+        }
+    }
+
+    #[inline(always)]
+    fn pad_col_u16(dst: &mut [u16], st: usize, n: usize) {
+        let p = dst[(n - 1) * st - 1];
+        for i in 0..n {
+            dst[(n + i) * st - 1] = p;
+        }
+    }
+
+    #[inline(always)]
+    fn apply_mbmi(m: &mut MB_MODE_INFO, a: MbmiPatch) {
+        if let Some(v) = a.r0 {
+            m.ref_frame[0] = v;
+        }
+        if let Some(v) = a.r1 {
+            m.ref_frame[1] = v;
+        }
+        if let Some(v) = a.comp_idx {
+            m.set_compound_idx(v);
+        }
+        if let Some(v) = a.mv0 {
+            m.mv[0] = v;
+        }
+        if let Some(v) = a.mv1 {
+            m.mv[1] = v;
+        }
+    }
+
+    #[inline(always)]
+    fn build_begin_meta(
+        up: bool,
+        left: bool,
+        tile: &TileInfo,
+        is_hbd: bool,
+        use_pred_sad: i32,
+        sf: &TPL_SPEED_FEATURES,
+        ducky: i32,
+        prev_arf_disp: i64,
+        bml: u8,
+        ts_stride: i32,
+    ) -> BeginMeta {
+        BeginMeta {
+            up,
+            left,
+            tile_row_end: tile.mi_row_end,
+            tile_col_end: tile.mi_col_end,
+            is_hbd,
+            use_pred_sad,
+            prune_intra: sf.prune_intra_modes,
+            ducky,
+            allow_comp: sf.allow_compound_pred,
+            prev_arf_disp,
+            skip_alike: sf.skip_alike_starting_mv,
+            prune_start: sf.prune_starting_mv,
+            bml,
+            ts_stride,
+        }
+    }
+
+    #[inline(always)]
+    fn fill_mi_grid(
+        mi: &mut [*mut MB_MODE_INFO],
+        mbmi: *mut MB_MODE_INFO,
+        mw: i32,
+        mh: i32,
+        mi_st: i32,
+        right_e: i32,
+        bot_e: i32,
+    ) {
+        let (mx, my) = (
+            (right_e >> (3 + MI_SIZE_LOG2)) + mw,
+            (bot_e >> (3 + MI_SIZE_LOG2)) + mh,
+        );
+        for idy in 0..mh.min(my) {
+            for idx in 0..mw.min(mx) {
+                mi[(idx + idy * mi_st) as usize] = mbmi;
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn make_buf_2d(buf0: *mut u8, width: i32, height: i32, stride: i32) -> buf_2d {
+        buf_2d {
+            buf: ptr::null_mut(),
+            buf0,
+            width,
+            height,
+            stride,
+        }
+    }
+
+    struct MbmiPatch {
+        r0: Option<MV_REFERENCE_FRAME>,
+        r1: Option<MV_REFERENCE_FRAME>,
+        comp_idx: Option<u8>,
+        mv0: Option<int_mv>,
+        mv1: Option<int_mv>,
+    }
+
+    struct IntraArgs {
+        pl: i32,
+        bw: i32,
+        bh: i32,
+        tx: TX_SIZE,
+        mode: PREDICTION_MODE,
+        to_pred: bool,
+        d_off: isize,
+        d_st: i32,
+    }
+
+    struct InterArgs {
+        plane: i32,
+        r0: i32,
+        is_comp: i32,
+        use_rec: bool,
+        rf_u: usize,
+        bw: i32,
+        bh: i32,
+        ss_x: i32,
+        ss_y: i32,
+        d_off: isize,
+        d_st: i32,
+        to_pred: bool,
+        use_td_sf: bool,
+        no_round: bool,
+        mv_override: Option<int_mv>,
+    }
+
+    struct RdQuantArgs {
+        p_idx: usize,
+        tx_p: TX_SIZE,
+        bw_p: i32,
+        bh_p: i32,
+        d_off: isize,
+        d_st: i32,
+        s_off: isize,
+        s_st: i32,
+        pix_num: usize,
+        hbd: bool,
+    }
+
+    struct RdReconArgs {
+        tx_p: TX_SIZE,
+        pix_num: usize,
+        eob: usize,
+        do_recon: bool,
+        p_idx: usize,
+        d_off: isize,
+        d_st: i32,
+    }
+
+    struct SbRdmultMeta {
+        gf_sz: i32,
+        gi: i32,
+        eligible: bool,
+        inp: core::SbRdmultInputs,
+        bd: aom_bit_depth_t,
+        fq: i32,
+        sc: i32,
+        tn: aom_tune_metric,
+        md: MODE,
+    }
 
     /// Private row-MT boundary host for `av1_mc_flow_dispenser_row`.
     /// Only constructed via `pub(super) unsafe fn new` inside `unsafe` shims.
@@ -1871,78 +2083,759 @@ mod raw_host {
         _marker: PhantomData<&'a mut ()>,
     }
 
-    enum RowFfi {
-        Sync(bool, i32, i32, i32),
-        BeginBlock(i32, i32, i32, i32, BLOCK_SIZE, TX_SIZE, i32),
-        ReadNeighborMv(i32, usize),
-        IntraCost(PREDICTION_MODE, i32),
-        ResetMbmiIntra,
-        PruneMvSad(usize, int_mv),
-        MotionEst(usize, int_mv),
-        InterCost(i32, int_mv, i32),
-        SetSingleMbmi(i32, int_mv),
-        CompoundSearch(usize, usize, int_mv, int_mv),
-        SetCompMbmi(i32, i32),
-        SetBestMvs([int_mv; 2]),
-        PadChroma,
-        RdPlane(core::RdRefSpec, PREDICTION_MODE, i32, i32),
-        FinishBlock(i32, i32, usize, TplDepStats),
+    struct BeginMeta {
+        up: bool,
+        left: bool,
+        tile_row_end: i32,
+        tile_col_end: i32,
+        is_hbd: bool,
+        use_pred_sad: i32,
+        prune_intra: i32,
+        ducky: i32,
+        allow_comp: i32,
+        prev_arf_disp: i64,
+        skip_alike: i32,
+        prune_start: i32,
+        bml: u8,
+        ts_stride: i32,
     }
 
-    enum RowFfiOut {
+    struct BeginRawOut {
+        s_st: i32,
+        s_w: i32,
+        d_st: i32,
+        uv_st: i32,
+        ss_x: i32,
+        ss_y: i32,
+        sb: *mut u8,
+        rb: [*mut u8; 3],
+        hbd: bool,
+        meta: BeginMeta,
+    }
+
+    fn build_sb_rd_meta(
+        gf_sz: i32,
+        gi: i32,
+        eligible: bool,
+        cm_meta: (u8, i32, i32, i32, i32, FRAME_TYPE),
+        gf_ut_ld: (FRAME_UPDATE_TYPE, i32),
+        gfu_boost: i32,
+        rd_dq: i32,
+        bd: aom_bit_depth_t,
+        cfg: (i32, aom_tune_metric, MODE),
+        sc: i32,
+    ) -> Box<SbRdmultMeta> {
+        Box::new(SbRdmultMeta {
+            gf_sz,
+            gi,
+            eligible,
+            inp: core::SbRdmultInputs {
+                superres_scale_denominator: cm_meta.0,
+                superres_upscaled_width: cm_meta.1,
+                mi_rows: cm_meta.2,
+                base_qindex: cm_meta.3,
+                y_dc_delta_q: cm_meta.4,
+                frame_type: cm_meta.5,
+                update_type: gf_ut_ld.0,
+                layer_depth: gf_ut_ld.1,
+                gfu_boost,
+                rdmult_delta_qindex: rd_dq,
+            },
+            bd,
+            fq: cfg.0,
+            sc,
+            tn: cfg.1,
+            md: cfg.2,
+        })
+    }
+
+    enum RowPrim<'b> {
+        SyncWrite(i32, i32, i32),
+        SyncRead(i32, i32),
+        BeginSetup(i32, i32, i32, i32, BLOCK_SIZE, i32),
+        RefStatus(usize),
+        PadCol(usize, isize, i32, i32, bool),
+        NeighborMv(i32, usize),
+        PredictIntra(IntraArgs, *const u8, i32, *mut u8, i32),
+        SadOrSatd(bool, Option<(usize, isize)>, i32),
+        SetMbmi(MbmiPatch),
+        PruneSad(usize, FULLPEL_MV),
+        MePrep(usize),
+        MeFull(
+            usize,
+            MV,
+            FULLPEL_MV,
+            &'b mut [i32; 5],
+            &'b mut FULLPEL_MV_STATS,
+        ),
+        MeSubpelPrep(MV, FULLPEL_MV, &'b mut [i32; 5]),
+        MeSubpelRun(
+            &'b mut SUBPEL_MOTION_SEARCH_PARAMS,
+            MV,
+            &'b mut FULLPEL_MV_STATS,
+        ),
+        InterCfg(usize),
+        BuildInter(InterArgs, *mut u8, i32),
+        CompJointMe(usize, usize, int_mv, int_mv),
+        ChromaMeta,
+        RdPlaneMeta(usize),
+        RdQuantErr(RdQuantArgs),
+        RdRateAndRecon(RdReconArgs),
+        FinishBlock(i32, i32, usize, TplDepStats),
+        SbRdMeta,
+        SbRdSum(usize, usize),
+        SbRdMult(
+            i32,
+            aom_bit_depth_t,
+            FRAME_UPDATE_TYPE,
+            i32,
+            i32,
+            FRAME_TYPE,
+            i32,
+            i32,
+            aom_tune_metric,
+            MODE,
+        ),
+        SbRdScale(usize, usize, f64),
+    }
+
+    enum RowPrimOut {
         Unit,
         Bool(bool),
         Cost(i32),
         Mv(int_mv),
-        Me(u32, int_mv),
-        Comp(i32, [int_mv; 2]),
-        Begin {
-            up: bool,
-            left: bool,
-            has_ur: bool,
-            mi_row_end: i32,
-            use_pred_sad: i32,
-            prune_intra: i32,
-            ducky: i32,
-            allow_comp: i32,
-            prev_arf_disp: i64,
-            skip_alike: i32,
-            prune_start: i32,
-            bml: u8,
-            ts_stride: i32,
-            valid_refs: [bool; 7],
-            same_src_rec: [bool; 7],
-        },
-        Rd(Option<(i32, i64, i64)>),
+        RefSt(bool, bool),
+        Begin(BeginRawOut),
+        MePrep(*mut u8, i32, i32, i32, i32),
+        MeFull(u32, FULLPEL_MV, SUBPEL_FORCE_STOP),
+        MeSubPrep(Box<SUBPEL_MOTION_SEARCH_PARAMS>, bool),
+        MeSubRun(u32, MV),
+        InterCfg(bool, i32),
+        CompMvs([int_mv; 2]),
+        ChromaMeta(i32, bool),
+        RdMeta(bool, i32, bool),
+        RdQuant(u16, i64, i64),
+        SbMeta(Box<SbRdmultMeta>),
+        SbSum(f64, f64),
+    }
+
+    #[inline(always)]
+    fn row_prim(h: &mut RawTplRowHost<'_>, act: RowPrim<'_>) -> RowPrimOut {
+        use RowPrim::*;
+        use RowPrimOut::*;
+        // SAFETY: `h.cpi`, thread-local `h.x`/`h.tpl_tmp_buffers`, and bounds-checked
+        // reference/plane/store indices satisfy `RawTplRowHost` invariants; shared `cpi`/`cm`/`gf`
+        // are read strictly via leaf projections (zero `&*cpi`/`&*cm`/`&*gf`).
+        unsafe {
+            let (cpi, cm, xd) = (h.cpi, &raw mut (*h.cpi).common, &raw mut (*h.x).e_mbd);
+            let td = &raw mut (*(*cpi).ppi).tpl_data;
+            match act {
+                SyncWrite(r, c, cols) => {
+                    (*cpi).mt_info.tpl_row_mt.sync_write_ptr.expect("non-null")(
+                        &raw mut (*td).tpl_mt_sync,
+                        r,
+                        c,
+                        cols,
+                    );
+                    Unit
+                }
+                SyncRead(r, c) => {
+                    let rmt = &raw const (*cpi).mt_info.tpl_row_mt;
+                    (*rmt).sync_read_ptr.expect("non-null")(&raw mut (*td).tpl_mt_sync, r, c);
+                    let ex = (*cpi).mt_info.num_workers > 1 && {
+                        crate::platform::sync_op(crate::platform::SyncOp::MutexLock((*rmt).mutex_));
+                        let e = (*rmt).tpl_mt_exit;
+                        crate::platform::sync_op(crate::platform::SyncOp::MutexUnlock(
+                            (*rmt).mutex_,
+                        ));
+                        e
+                    };
+                    Bool(ex)
+                }
+                BeginSetup(mr, mc, mw, mh, bsize, bip) => {
+                    let (tf, mp) = (
+                        (*td).tpl_frame.offset((*td).frame_idx as isize),
+                        &raw mut (*cm).mi_params,
+                    );
+                    av1_set_mv_col_limits(mp, &raw mut (*h.x).mv_limits, mc, mw, bip);
+                    let (cb, rp) = ((*xd).cur_buf, (*tf).rec_picture);
+                    if cb.is_null()
+                        || rp.is_null()
+                        || (*mp).mi_grid_base.is_null()
+                        || (*mp).mi_alloc.is_null()
+                    {
+                        tpl_panic("begin_block null ptr");
+                    }
+                    let (rb, sb) = (
+                        &raw const (*rp).c2rust_unnamed_4.c2rust_unnamed,
+                        &raw const (*cb).c2rust_unnamed_4.c2rust_unnamed,
+                    );
+                    let hbd = is_cur_buf_hbd(xd) != 0;
+                    set_mode_info_offsets(mp, &raw mut (*cpi).mbmi_ext_info, h.x, xd, mr, mc);
+                    let tile = (*xd).tile;
+                    set_mi_row_col(
+                        xd,
+                        &raw const tile,
+                        mr,
+                        mh,
+                        mc,
+                        mw,
+                        (*mp).mi_rows,
+                        (*mp).mi_cols,
+                    );
+                    set_plane_n4(xd, mw, mh, av1_num_planes(cm));
+                    let m = &mut **(*xd).mi;
+                    (m.bsize, m.motion_mode, m.ref_frame[0]) =
+                        (bsize, SIMPLE_TRANSLATION as _, INTRA_FRAME as _);
+                    Begin(BeginRawOut {
+                        s_st: (*cb).c2rust_unnamed_3.c2rust_unnamed.y_stride,
+                        s_w: (*cb).c2rust_unnamed.c2rust_unnamed.y_width,
+                        d_st: (*rp).c2rust_unnamed_3.c2rust_unnamed.y_stride,
+                        uv_st: (*rp).c2rust_unnamed_3.c2rust_unnamed.uv_stride,
+                        ss_x: (*cb).subsampling_x,
+                        ss_y: (*cb).subsampling_y,
+                        sb: (*sb).y_buffer,
+                        rb: [(*rb).y_buffer, (*rb).u_buffer, (*rb).v_buffer],
+                        hbd,
+                        meta: build_begin_meta(
+                            (*xd).up_available,
+                            (*xd).left_available,
+                            &(*xd).tile,
+                            hbd,
+                            (*tf).use_pred_sad,
+                            &(*cpi).sf.tpl_sf,
+                            (*cpi).use_ducky_encode,
+                            (*td).prev_gop_arf_disp_order,
+                            (*td).tpl_stats_block_mis_log2,
+                            (*tf).stride,
+                        ),
+                    })
+                }
+                RefStatus(r) => {
+                    let ok = !(*td).ref_frame[r].is_null() && !(*td).src_ref_frame[r].is_null();
+                    RefSt(ok, ok && (*td).src_ref_frame[r] == (*td).ref_frame[r])
+                }
+                PadCol(pl, off, st, n, hbd) => {
+                    let (dst, len) = (h.rec_buffer_pool[pl].offset(off), (2 * n * st) as usize);
+                    if hbd {
+                        pad_col_u16(
+                            slice::from_raw_parts_mut(CONVERT_TO_SHORTPTR(dst), len),
+                            st as usize,
+                            n as usize,
+                        );
+                    } else {
+                        pad_col_u8(slice::from_raw_parts_mut(dst, len), st as usize, n as usize);
+                    }
+                    Unit
+                }
+                NeighborMv(pos, r) => {
+                    let tf = (*td).tpl_frame.offset((*td).frame_idx as isize);
+                    if (*tf).tpl_stats_ptr.is_null() {
+                        tpl_panic("null tpl_stats_ptr");
+                    }
+                    Mv((*(*tf).tpl_stats_ptr.offset(pos as isize)).mv[r])
+                }
+                PredictIntra(a, src, ss, dst, os) => {
+                    let seq = (*cm).seq_params;
+                    if seq.is_null() {
+                        tpl_panic("PredictIntra null seq_params");
+                    }
+                    av1_predict_intra_block(
+                        xd,
+                        (*seq).sb_size,
+                        i32::from((*seq).enable_intra_edge_filter),
+                        a.bw,
+                        a.bh,
+                        a.tx,
+                        a.mode,
+                        0,
+                        0,
+                        FILTER_INTRA_MODES as _,
+                        src,
+                        ss,
+                        dst,
+                        os,
+                        0,
+                        0,
+                        a.pl,
+                    );
+                    Unit
+                }
+                SadOrSatd(use_sad, src_ref, p_st) => {
+                    let pred = if let Some((rf_u, off)) = src_ref {
+                        let rf = (*td).src_ref_frame[rf_u];
+                        if rf.is_null() {
+                            tpl_panic("null src_ref_frame");
+                        }
+                        (*rf).c2rust_unnamed_4.c2rust_unnamed.y_buffer.offset(off)
+                    } else {
+                        h.predictor
+                    };
+                    Cost(if use_sad {
+                        (*(*cpi).ppi).fn_ptr[h.bsize as usize]
+                            .sdf
+                            .expect("non-null")(
+                            h.src_mb_buffer, h.src_stride, pred, p_st
+                        ) as i32
+                    } else {
+                        let (bd, sd, cf) = (
+                            get_bit_depth_info(xd),
+                            (*h.tpl_tmp_buffers).src_diff,
+                            (*h.tpl_tmp_buffers).coeff,
+                        );
+                        (if bd.use_highbitdepth_buf != 0 {
+                            *aom_highbd_subtract_block
+                        } else {
+                            *aom_subtract_block
+                        })
+                        .expect("non-null")(
+                            h.bh,
+                            h.bw,
+                            sd,
+                            h.bw as isize,
+                            h.src_mb_buffer,
+                            h.src_stride as isize,
+                            pred,
+                            p_st as isize,
+                        );
+                        av1_quick_txfm(0, h.tx_size, bd, sd, h.bw, cf);
+                        aom_satd_c(cf, h.bw * h.bh)
+                    })
+                }
+                SetMbmi(a) => {
+                    if (*xd).mi.is_null() || (*(*xd).mi).is_null() {
+                        tpl_panic("null mbmi");
+                    }
+                    apply_mbmi(&mut **(*xd).mi, a);
+                    Unit
+                }
+                PruneSad(rf_u, mut fmv) => {
+                    let rf = (*td).src_ref_frame[rf_u];
+                    if rf.is_null() {
+                        tpl_panic("null src_ref_frame");
+                    }
+                    let st = (*rf).c2rust_unnamed_3.c2rust_unnamed.y_stride;
+                    clamp_fullmv(&raw mut fmv, &raw const (*h.x).mv_limits);
+                    let p = (*rf).c2rust_unnamed_4.c2rust_unnamed.y_buffer.offset(
+                        ((h.mi_row * MI_SIZE + i32::from(fmv.row)) * st
+                            + h.mi_col * MI_SIZE
+                            + i32::from(fmv.col)) as isize,
+                    );
+                    Cost((*(*cpi).ppi).fn_ptr[h.bsize as usize]
+                        .sdf
+                        .expect("non-null")(
+                        h.src_mb_buffer, h.src_stride, p, st
+                    ) as i32)
+                }
+                RowPrim::MePrep(rf_u) => {
+                    let rf = (*td).src_ref_frame[rf_u];
+                    if rf.is_null() {
+                        tpl_panic("null src_ref_frame");
+                    }
+                    let (st, rw) = (
+                        (*rf).c2rust_unnamed_3.c2rust_unnamed.y_stride,
+                        (*rf).c2rust_unnamed.c2rust_unnamed.y_width,
+                    );
+                    let rmb = (*rf)
+                        .c2rust_unnamed_4
+                        .c2rust_unnamed
+                        .y_buffer
+                        .offset((h.mi_row * MI_SIZE * st + h.mi_col * MI_SIZE) as isize);
+                    let cfg_st = |i: usize| {
+                        (*(&raw const (*cpi).mv_search_params.search_site_cfg[i])
+                            .cast::<search_site_config>())
+                        .stride
+                    };
+                    RowPrimOut::MePrep(
+                        rmb,
+                        st,
+                        rw,
+                        cfg_st(SS_CFG_SRC as usize),
+                        cfg_st(SS_CFG_LOOKAHEAD as usize),
+                    )
+                }
+                RowPrim::MeFull(slot, mut cmv, smv, cl, stats) => {
+                    let (sf, mut fms, mut fmv) = (
+                        &raw const (*cpi).sf.tpl_sf,
+                        mem::zeroed(),
+                        FULLPEL_MV { row: 0, col: 0 },
+                    );
+                    av1_make_default_fullpel_ms_params(
+                        &raw mut fms,
+                        cpi,
+                        h.x,
+                        h.bsize,
+                        &raw mut cmv,
+                        smv,
+                        (&raw const (*cpi).mv_search_params.search_site_cfg[slot]).cast(),
+                        (*sf).search_method,
+                        0,
+                    );
+                    let bsme = av1_full_pixel_search(
+                        smv,
+                        &raw mut fms,
+                        (*sf).reduce_first_step_size.min(9),
+                        cond_cost_list(cpi, cl.as_mut_ptr()),
+                        &raw mut fmv,
+                        stats,
+                        ptr::null_mut(),
+                    ) as u32;
+                    RowPrimOut::MeFull(bsme, fmv, (*sf).subpel_force_stop)
+                }
+                MeSubpelPrep(mut cmv, bfmv, cl) => {
+                    let mut sms: Box<SUBPEL_MOTION_SEARCH_PARAMS> = Box::new(mem::zeroed());
+                    av1_make_default_subpel_ms_params(
+                        &raw mut *sms,
+                        cpi,
+                        h.x,
+                        h.bsize,
+                        &raw mut cmv,
+                        cl.as_mut_ptr(),
+                    );
+                    let ok = av1_is_subpelmv_in_range(&raw const sms.mv_limits, mv_of(&bfmv)) != 0;
+                    MeSubPrep(sms, ok)
+                }
+                MeSubpelRun(sms, sub_s, stats) => {
+                    let (mut bmv, mut dist, mut sse) = (MV { row: 0, col: 0 }, 0i32, 0u32);
+                    let sme = (*cpi)
+                        .mv_search_params
+                        .find_fractional_mv_step
+                        .expect("non-null")(
+                        xd,
+                        cm,
+                        sms,
+                        sub_s,
+                        stats,
+                        &raw mut bmv,
+                        &raw mut dist,
+                        &raw mut sse,
+                        ptr::null_mut(),
+                    ) as u32;
+                    MeSubRun(sme, bmv)
+                }
+                RowPrim::InterCfg(rf_u) => {
+                    let rf = (*td).src_ref_frame[rf_u];
+                    if rf.is_null() {
+                        tpl_panic("null src_ref_frame");
+                    }
+                    RowPrimOut::InterCfg(
+                        u32::from((*cpi).sf.tpl_sf.subpel_force_stop) != FULL_PEL,
+                        (*rf).c2rust_unnamed_3.c2rust_unnamed.y_stride,
+                    )
+                }
+                BuildInter(a, dst, st) => {
+                    let rf = if a.use_rec {
+                        (*td).ref_frame[a.rf_u]
+                    } else {
+                        (*td).src_ref_frame[a.rf_u]
+                    };
+                    if rf.is_null() {
+                        tpl_panic("null inter ref");
+                    }
+                    let (pi, wi) = (a.plane as usize, usize::from(a.plane != 0));
+                    let rb = make_buf_2d(
+                        (*rf).c2rust_unnamed_4.buffers[pi],
+                        (*rf).c2rust_unnamed.widths[wi],
+                        (*rf).c2rust_unnamed_0.heights[wi],
+                        (*rf).c2rust_unnamed_3.strides[wi],
+                    );
+                    let mut ip: InterPredParams = mem::zeroed();
+                    let sf = if a.use_td_sf {
+                        &raw const (*td).sf
+                    } else {
+                        (*xd).block_ref_scale_factors[0]
+                    };
+                    av1_init_inter_params(
+                        &raw mut ip,
+                        a.bw,
+                        a.bh,
+                        (h.mi_row * MI_SIZE) >> a.ss_y,
+                        (h.mi_col * MI_SIZE) >> a.ss_x,
+                        a.ss_x,
+                        a.ss_y,
+                        (*xd).bd,
+                        is_cur_buf_hbd(xd),
+                        0,
+                        sf,
+                        &raw const rb,
+                        av1_broadcast_interp_filter(EIGHTTAP_REGULAR),
+                    );
+                    if a.is_comp != 0 {
+                        av1_init_comp_mode(&raw mut ip);
+                    }
+                    ip.conv_params = if a.no_round {
+                        get_conv_params_no_round(
+                            a.r0,
+                            a.plane,
+                            (*xd).tmp_conv_dst,
+                            MAX_SB_SIZE,
+                            a.is_comp,
+                            (*xd).bd,
+                        )
+                    } else {
+                        get_conv_params(0, 0, (*xd).bd)
+                    };
+                    let mut mv = a
+                        .mv_override
+                        .unwrap_or_else(|| (**(*xd).mi).mv[a.r0 as usize])
+                        .as_mv;
+                    av1_enc_build_one_inter_predictor(dst, st, &raw mut mv, &raw mut ip);
+                    Unit
+                }
+                CompJointMe(rf0, rf1, mv0, mv1) => {
+                    if (*xd).mi.is_null() || (*(*xd).mi).is_null() {
+                        tpl_panic("null mbmi");
+                    }
+                    let (rfp, m) = (
+                        [(*td).src_ref_frame[rf0], (*td).src_ref_frame[rf1]],
+                        *(*xd).mi,
+                    );
+                    if rfp[0].is_null() || rfp[1].is_null() {
+                        tpl_panic("null comp ref");
+                    }
+                    ((*m).ref_frame[0], (*m).ref_frame[1], (*m).mode) = (
+                        (rf0 as i32 + LAST_FRAME) as _,
+                        (rf1 as i32 + LAST_FRAME) as _,
+                        NEW_NEWMV as _,
+                    );
+                    let (rft, rmi) = (
+                        av1_ref_frame_type((&raw const (*m).ref_frame).cast()) as usize,
+                        usize::from((*m).ref_mv_idx()),
+                    );
+                    (
+                        (*h.x).mbmi_ext.ref_mv_stack[rft][rmi].this_mv,
+                        (*h.x).mbmi_ext.ref_mv_stack[rft][rmi].comp_mv,
+                    ) = (mv0, mv1);
+                    let mut ymb: [[buf_2d; 3]; 2] = mem::zeroed();
+                    for i in 0..2 {
+                        av1_setup_pred_block(
+                            xd,
+                            ymb[i].as_mut_ptr(),
+                            rfp[i],
+                            (*xd).block_ref_scale_factors[i],
+                            (*xd).block_ref_scale_factors[i],
+                            MAX_MB_PLANE,
+                        );
+                        for p in 0..3 {
+                            (*xd).plane[p].pre[i] = ymb[i][p];
+                        }
+                    }
+                    let (mut tmv, mut rmv) = ([mv0, mv1], 0i32);
+                    av1_joint_motion_search(
+                        cpi,
+                        h.x,
+                        h.bsize,
+                        tmv.as_mut_ptr(),
+                        ptr::null(),
+                        0,
+                        &raw mut rmv,
+                        i32::from((*cpi).sf.mv_sf.disable_second_mv == 0),
+                        NUM_JOINT_ME_REFINE_ITER,
+                        true,
+                    );
+                    CompMvs(tmv)
+                }
+                RowPrim::ChromaMeta => RowPrimOut::ChromaMeta(
+                    if (*cpi).sf.tpl_sf.use_y_only_rate_distortion != 0 {
+                        1
+                    } else {
+                        av1_num_planes(cm)
+                    },
+                    is_cur_buf_hbd(xd) != 0,
+                ),
+                RdPlaneMeta(pi) => {
+                    let cb = (*xd).cur_buf;
+                    RdMeta(
+                        (*cpi).sf.tpl_sf.use_y_only_rate_distortion != 0,
+                        if pi == 0 {
+                            (*cb).c2rust_unnamed_3.c2rust_unnamed.y_stride
+                        } else {
+                            (*cb).c2rust_unnamed_3.c2rust_unnamed.uv_stride
+                        },
+                        is_cur_buf_hbd(xd) != 0,
+                    )
+                }
+                RdQuantErr(a) => {
+                    let (bd, b) = (get_bit_depth_info(xd), &*h.tpl_tmp_buffers);
+                    let (dst, src) = (
+                        h.rec_buffer_pool[a.p_idx].offset(a.d_off),
+                        (*(*xd).cur_buf).c2rust_unnamed_4.buffers[a.p_idx].offset(a.s_off),
+                    );
+                    (if bd.use_highbitdepth_buf != 0 {
+                        *aom_highbd_subtract_block
+                    } else {
+                        *aom_subtract_block
+                    })
+                    .expect("non-null")(
+                        a.bh_p,
+                        a.bw_p,
+                        b.src_diff,
+                        a.bw_p as isize,
+                        src,
+                        a.s_st as isize,
+                        dst,
+                        a.d_st as isize,
+                    );
+                    av1_quick_txfm(0, a.tx_p, bd, b.src_diff, a.bw_p, b.coeff);
+                    let so = (&raw const av1_scan_orders)
+                        .cast::<[SCAN_ORDER; 16]>()
+                        .offset(a.tx_p as isize)
+                        .cast::<SCAN_ORDER>()
+                        .offset(DCT_DCT as isize);
+                    let (mut qp, mut eob, mut sse) = (mem::zeroed(), 0u16, 0i64);
+                    av1_setup_quant(a.tx_p, 0, AV1_XFORM_QUANT_FP as i32, 0, &raw mut qp);
+                    (if a.hbd {
+                        av1_highbd_quantize_fp_facade
+                    } else {
+                        av1_quantize_fp_facade
+                    })(
+                        b.coeff,
+                        a.pix_num as isize,
+                        (&raw const (*h.x).plane).cast(),
+                        b.qcoeff,
+                        b.dqcoeff,
+                        &raw mut eob,
+                        so,
+                        &raw mut qp,
+                    );
+                    let re = if a.hbd {
+                        av1_highbd_block_error.expect("non-null")(
+                            b.coeff,
+                            b.dqcoeff,
+                            a.pix_num as isize,
+                            &raw mut sse,
+                            (*xd).bd,
+                        )
+                    } else {
+                        av1_block_error.expect("non-null")(
+                            b.coeff,
+                            b.dqcoeff,
+                            a.pix_num as isize,
+                            &raw mut sse,
+                        )
+                    };
+                    RdQuant(eob, re, sse)
+                }
+                RdRateAndRecon(a) => {
+                    let so = (&raw const av1_scan_orders)
+                        .cast::<[SCAN_ORDER; 16]>()
+                        .offset(a.tx_p as isize)
+                        .cast::<SCAN_ORDER>()
+                        .offset(DCT_DCT as isize);
+                    let rate = core::rate_estimator(
+                        slice::from_raw_parts((*h.tpl_tmp_buffers).qcoeff, a.pix_num),
+                        slice::from_raw_parts((*so).scan, a.pix_num),
+                        a.eob,
+                    );
+                    if a.do_recon {
+                        av1_inverse_transform_block(
+                            xd,
+                            (*h.tpl_tmp_buffers).dqcoeff,
+                            0,
+                            DCT_DCT as _,
+                            a.tx_p,
+                            h.rec_buffer_pool[a.p_idx].offset(a.d_off),
+                            a.d_st,
+                            a.eob as i32,
+                            0,
+                        );
+                    }
+                    Cost(rate)
+                }
+                FinishBlock(mw, mh, s_idx, stats) => {
+                    if (*xd).mi.is_null() {
+                        tpl_panic("null xd.mi");
+                    }
+                    let mi_st = (*cm).mi_params.mi_stride;
+                    fill_mi_grid(
+                        slice::from_raw_parts_mut((*xd).mi, (mh * mi_st) as usize),
+                        *(*xd).mi,
+                        mw,
+                        mh,
+                        mi_st,
+                        (*xd).mb_to_right_edge,
+                        (*xd).mb_to_bottom_edge,
+                    );
+                    let tf = (*td).tpl_frame.offset((*td).frame_idx as isize);
+                    if (*tf).tpl_stats_ptr.is_null() {
+                        tpl_panic("null tpl_stats_ptr");
+                    }
+                    (*tf).tpl_stats_ptr.add(s_idx).write(stats);
+                    Unit
+                }
+                SbRdMeta => {
+                    let (gf, gi) = (
+                        &raw const (*(*cpi).ppi).gf_group,
+                        i32::from((*cpi).gf_frame_index),
+                    );
+                    let u = gi as usize;
+                    let eligible = gi < MAX_TPL_FRAME_IDX
+                        && (*(*td).tpl_frame.offset(gi as isize)).is_valid != 0
+                        && is_frame_tpl_eligible(gf, (*cpi).gf_frame_index) != 0
+                        && u32::from((*cpi).oxcf.q_cfg.aq_mode) == NO_AQ;
+                    SbMeta(build_sb_rd_meta(
+                        (*gf).size,
+                        gi,
+                        eligible,
+                        (
+                            (*cm).superres_scale_denominator,
+                            (*cm).superres_upscaled_width,
+                            (*cm).mi_params.mi_rows,
+                            (*cm).quant_params.base_qindex,
+                            (*cm).quant_params.y_dc_delta_q,
+                            (*cm).current_frame.frame_type,
+                        ),
+                        ((*gf).update_type[u], (*gf).layer_depth[u]),
+                        (*(*cpi).ppi).p_rc.gfu_boost,
+                        (*h.x).rdmult_delta_qindex,
+                        (*(*cm).seq_params).bit_depth,
+                        (
+                            (*cpi).oxcf.q_cfg.use_fixed_qp_offsets,
+                            (*cpi).oxcf.tune_cfg.tuning,
+                            (*cpi).oxcf.mode,
+                        ),
+                        is_stat_consumption_stage(cpi),
+                    ))
+                }
+                SbRdSum(off, n) => {
+                    let s = slice::from_raw_parts((*cpi).tpl_rdmult_scaling_factors.add(off), n);
+                    SbSum(s.iter().map(|v| v.ln()).sum(), n as f64)
+                }
+                SbRdMult(q, bd, ut, ld, bi, ft, fq, sc, tn, md) => {
+                    Cost(av1_compute_rd_mult(q, bd, ut, ld, bi, ft, fq, sc, tn, md))
+                }
+                SbRdScale(off, n, adj) => {
+                    core::scale_sb_rdmult_row(
+                        slice::from_raw_parts((*cpi).tpl_rdmult_scaling_factors.add(off), n),
+                        slice::from_raw_parts_mut(
+                            (*(*cpi).ppi).tpl_sb_rdmult_scaling_factors.add(off).cast(),
+                            n,
+                        ),
+                        adj,
+                    );
+                    Unit
+                }
+            }
+        }
     }
 
     impl<'a> RawTplRowHost<'a> {
-        // SAFETY: caller guarantees `cpi`, `x`, and `tpl_tmp_buffers` are valid for `'a`;
-        // `x` and `tpl_tmp_buffers` are thread-local; shared `cpi`/`ppi`/`tpl_data`/`tpl_frame`
-        // are accessed only via raw leaf projections and synchronized via `tpl_mt_sync`.
-        pub(super) unsafe fn new(
+        #[allow(clippy::too_many_arguments)]
+        fn init_row(
             cpi: *mut AV1_COMP,
             x: *mut MACROBLOCK,
             tpl_tmp_buffers: *mut TplBuffers,
             mi_row: i32,
             bsize: BLOCK_SIZE,
             tx_size: TX_SIZE,
+            mi_rows: i32,
+            mi_cols: i32,
+            bml: u8,
+            stride: i32,
+            bip: i32,
+            stats_len: usize,
         ) -> (Self, core::TplRowConfig) {
-            let td = &raw const (*(*cpi).ppi).tpl_data;
-            let tf = (*td).tpl_frame.offset((*td).frame_idx as isize);
-            let (mi_rows, mi_cols) = (
-                (*cpi).common.mi_params.mi_rows,
-                (*cpi).common.mi_params.mi_cols,
-            );
-            let cfg = core::build_tpl_row_cfg(
-                mi_cols,
-                mi_row,
-                bsize,
-                (*td).tpl_stats_block_mis_log2,
-                (*tf).stride,
-                (*td).border_in_pixels,
-            );
-            let stats_len = ((*tf).height * (*tf).stride).max(0) as usize;
+            let cfg = core::build_tpl_row_cfg(mi_cols, mi_row, bsize, bml, stride, bip);
             (
                 Self {
                     cpi,
@@ -1974,865 +2867,279 @@ mod raw_host {
             )
         }
 
-        fn row_ffi(&mut self, act: RowFfi) -> RowFfiOut {
-            // SAFETY: `self.cpi`, thread-local `self.x`/`self.tpl_tmp_buffers`, and
-            // bounds-checked reference/plane/store indices satisfy `RawTplRowHost` invariants.
-            unsafe {
-                let (cpi, cm, xd) = (
-                    self.cpi,
-                    &raw mut (*self.cpi).common,
-                    &raw mut (*self.x).e_mbd,
+        #[allow(clippy::too_many_arguments)]
+        #[inline(always)]
+        fn set_begin_bufs(
+            &mut self,
+            s_st: i32,
+            s_w: i32,
+            d_st: i32,
+            src_mb: *mut u8,
+            dst_mb: *mut u8,
+            rec_pool: [*mut u8; 3],
+            rec_st: [i32; 3],
+            p8: *mut u8,
+            hbd: bool,
+        ) {
+            self.src_stride = s_st;
+            self.src_width = s_w;
+            self.dst_buffer_stride = d_st;
+            self.src_mb_buffer = src_mb;
+            self.dst_buffer = dst_mb;
+            self.rec_buffer_pool = rec_pool;
+            self.rec_stride_pool = rec_st;
+            self.predictor = if hbd {
+                ((p8 as usize) >> 1) as *mut u8
+            } else {
+                p8
+            };
+        }
+
+        // SAFETY: caller guarantees `cpi`, `x`, and `tpl_tmp_buffers` (when non-null) are valid for `'a`;
+        // `x` and `tpl_tmp_buffers` are thread-local; shared `cpi`/`ppi`/`tpl_data`/`tpl_frame`
+        // are accessed only via raw leaf projections and synchronized via `tpl_mt_sync`.
+        pub(super) unsafe fn new(
+            cpi: *mut AV1_COMP,
+            x: *mut MACROBLOCK,
+            tmp: *mut TplBuffers,
+            mi_row: i32,
+            bsize: BLOCK_SIZE,
+            tx_size: TX_SIZE,
+        ) -> (Self, core::TplRowConfig) {
+            let (mr, mc, bml, st, bip, sl) = if tmp.is_null() {
+                (0, 0, 0, 0, 0, 0)
+            } else {
+                let td = &raw const (*(*cpi).ppi).tpl_data;
+                let (tf, mp) = (
+                    (*td).tpl_frame.offset((*td).frame_idx as isize),
+                    &raw const (*cpi).common.mi_params,
                 );
-                let td = &raw mut (*(*cpi).ppi).tpl_data;
-                let satd = |xd_p: *const MACROBLOCKD, pred: *const u8, p_st: i32| -> i32 {
-                    let (bd, sd, cf) = (
-                        get_bit_depth_info(xd_p),
-                        (*self.tpl_tmp_buffers).src_diff,
-                        (*self.tpl_tmp_buffers).coeff,
-                    );
-                    c_assert!(
-                        self.bh >= 4 && self.bw >= 4,
-                        c"rows >= 4 && cols >= 4",
-                        c"upstream/aom/av1/encoder/tpl_model.c",
-                        220,
-                        c"tpl_subtract_block"
-                    );
-                    if bd.use_highbitdepth_buf != 0 {
-                        aom_highbd_subtract_block.expect("non-null")(
-                            self.bh,
-                            self.bw,
-                            sd,
-                            self.bw as isize,
-                            self.src_mb_buffer,
-                            self.src_stride as isize,
-                            pred,
-                            p_st as isize,
-                        );
-                    } else {
-                        aom_subtract_block.expect("non-null")(
-                            self.bh,
-                            self.bw,
-                            sd,
-                            self.bw as isize,
-                            self.src_mb_buffer,
-                            self.src_stride as isize,
-                            pred,
-                            p_st as isize,
-                        );
-                    }
-                    av1_quick_txfm(0, self.tx_size, bd, sd, self.bw, cf);
-                    aom_satd_c(cf, self.bw * self.bh)
-                };
-                match act {
-                    RowFfi::Sync(write, r, c, cols) => {
-                        let mt = &raw const (*cpi).mt_info;
-                        let rmt = &raw const (*mt).tpl_row_mt;
-                        if write {
-                            (*rmt).sync_write_ptr.expect("non-null")(
-                                &raw mut (*td).tpl_mt_sync,
-                                r,
-                                c,
-                                cols,
-                            );
-                            RowFfiOut::Bool(false)
-                        } else {
-                            (*rmt).sync_read_ptr.expect("non-null")(
-                                &raw mut (*td).tpl_mt_sync,
-                                r,
-                                c,
-                            );
-                            let ex = if (*mt).num_workers > 1 {
-                                crate::platform::sync_op(crate::platform::SyncOp::MutexLock(
-                                    (*rmt).mutex_,
-                                ));
-                                let e = (*rmt).tpl_mt_exit;
-                                crate::platform::sync_op(crate::platform::SyncOp::MutexUnlock(
-                                    (*rmt).mutex_,
-                                ));
-                                e
-                            } else {
-                                false
-                            };
-                            RowFfiOut::Bool(ex)
-                        }
-                    }
-                    RowFfi::BeginBlock(mr, mc, mw, mh, bsize, tx_size, bip) => {
-                        let (sf, tf, mp) = (
-                            &raw const (*cpi).sf.tpl_sf,
-                            (*td).tpl_frame.offset((*td).frame_idx as isize),
-                            &raw mut (*cm).mi_params,
-                        );
-                        av1_set_mv_col_limits(mp, &raw mut (*self.x).mv_limits, mc, mw, bip);
-                        (*xd).mb_to_left_edge = -(mc * 32);
-                        (*xd).mb_to_right_edge = ((*mp).mi_cols - mw - mc) * 8;
-                        let (cb, rp) = ((*xd).cur_buf, (*tf).rec_picture);
-                        assert!(
-                            !cb.is_null()
-                                && !rp.is_null()
-                                && !(*mp).mi_grid_base.is_null()
-                                && !(*mp).mi_alloc.is_null(),
-                            "tpl begin_block null cur_buf/rec_picture/mi_params"
-                        );
-                        let (s_st, d_st) = (
-                            (*cb).c2rust_unnamed_3.c2rust_unnamed.y_stride,
-                            (*rp).c2rust_unnamed_3.c2rust_unnamed.y_stride,
-                        );
-                        let d_buf = (*rp)
-                            .c2rust_unnamed_4
-                            .c2rust_unnamed
-                            .y_buffer
-                            .offset((mr * MI_SIZE * d_st + mc * MI_SIZE) as isize);
-                        for pl in 1..MAX_MB_PLANE as usize {
-                            (*xd).plane[pl].subsampling_x = (*cb).subsampling_x;
-                            (*xd).plane[pl].subsampling_y = (*cb).subsampling_y;
-                        }
-                        let p8 = (*self.tpl_tmp_buffers).predictor8;
-                        self.src_stride = s_st;
-                        self.src_width = (*cb).c2rust_unnamed.c2rust_unnamed.y_width;
-                        self.src_mb_buffer = (*cb)
-                            .c2rust_unnamed_4
-                            .c2rust_unnamed
-                            .y_buffer
-                            .offset((mr * MI_SIZE * s_st + mc * MI_SIZE) as isize);
-                        self.dst_buffer = d_buf;
-                        self.dst_buffer_stride = d_st;
-                        self.rec_buffer_pool = [
-                            (*rp).c2rust_unnamed_4.c2rust_unnamed.y_buffer,
-                            (*rp).c2rust_unnamed_4.c2rust_unnamed.u_buffer,
-                            (*rp).c2rust_unnamed_4.c2rust_unnamed.v_buffer,
-                        ];
-                        self.rec_stride_pool = [
-                            d_st,
-                            (*rp).c2rust_unnamed_3.c2rust_unnamed.uv_stride,
-                            (*rp).c2rust_unnamed_3.c2rust_unnamed.uv_stride,
-                        ];
-                        self.predictor = if is_cur_buf_hbd(xd) != 0 {
-                            ((p8 as usize) >> 1) as *mut u8
-                        } else {
-                            p8
-                        };
-                        set_mode_info_offsets(
-                            mp,
-                            &raw mut (*cpi).mbmi_ext_info,
-                            self.x,
-                            xd,
-                            mr,
-                            mc,
-                        );
-                        let tile = (*xd).tile;
-                        set_mi_row_col(
-                            xd,
-                            &raw const tile,
-                            mr,
-                            mh,
-                            mc,
-                            mw,
-                            (*mp).mi_rows,
-                            (*mp).mi_cols,
-                        );
-                        set_plane_n4(xd, mw, mh, av1_num_planes(cm));
-                        let mbmi = *(*xd).mi;
-                        (*mbmi).bsize = bsize;
-                        (*mbmi).motion_mode = SIMPLE_TRANSLATION as MOTION_MODE;
-                        (*mbmi).ref_frame[0] = INTRA_FRAME as MV_REFERENCE_FRAME;
-                        (*xd).mi_row = mr;
-                        (*xd).mi_col = mc;
-                        if (*xd).left_available
-                            && mr + tx_size_high_unit[tx_size as usize] < (*xd).tile.mi_row_end
-                        {
-                            if is_cur_buf_hbd(xd) != 0 {
-                                let d = CONVERT_TO_SHORTPTR(d_buf);
-                                let pad = *d.offset(((self.bw - 1) * d_st - 1) as isize);
-                                for i in 0..self.bw {
-                                    *d.offset(((self.bw + i) * d_st - 1) as isize) = pad;
-                                }
-                            } else {
-                                let pad = *d_buf.offset(((self.bw - 1) * d_st - 1) as isize);
-                                for i in 0..self.bw {
-                                    *d_buf.offset(((self.bw + i) * d_st - 1) as isize) = pad;
-                                }
-                            }
-                        }
-                        let (up, left) = ((*xd).up_available, (*xd).left_available);
-                        let (mut valid_refs, mut same_src_rec) = ([false; 7], [false; 7]);
-                        for r in 0..INTER_REFS_PER_FRAME as usize {
-                            valid_refs[r] =
-                                !(*td).ref_frame[r].is_null() && !(*td).src_ref_frame[r].is_null();
-                            same_src_rec[r] =
-                                valid_refs[r] && (*td).src_ref_frame[r] == (*td).ref_frame[r];
-                        }
-                        RowFfiOut::Begin {
-                            up,
-                            left,
-                            has_ur: up && mc + mw < (*xd).tile.mi_col_end,
-                            mi_row_end: (*xd).tile.mi_row_end,
-                            use_pred_sad: (*tf).use_pred_sad,
-                            prune_intra: (*sf).prune_intra_modes,
-                            ducky: (*cpi).use_ducky_encode,
-                            allow_comp: (*sf).allow_compound_pred,
-                            prev_arf_disp: (*td).prev_gop_arf_disp_order,
-                            skip_alike: (*sf).skip_alike_starting_mv,
-                            prune_start: (*sf).prune_starting_mv,
-                            bml: (*td).tpl_stats_block_mis_log2,
-                            ts_stride: (*tf).stride,
-                            valid_refs,
-                            same_src_rec,
-                        }
-                    }
-                    RowFfi::ReadNeighborMv(pos, r) => {
-                        assert!(
-                            pos >= 0
-                                && (pos as usize) < self.stats_len
-                                && r < INTER_REFS_PER_FRAME as usize,
-                            "tpl neighbor pos OOB"
-                        );
-                        let tf = (*td).tpl_frame.offset((*td).frame_idx as isize);
-                        assert!(!(*tf).tpl_stats_ptr.is_null(), "null tpl_stats_ptr");
-                        RowFfiOut::Mv((*(*tf).tpl_stats_ptr.offset(pos as isize)).mv[r])
-                    }
-                    RowFfi::IntraCost(mode, use_sad) => {
-                        let seq = (*cm).seq_params;
-                        assert!(!seq.is_null(), "tpl IntraCost null seq_params");
-                        av1_predict_intra_block(
-                            xd,
-                            (*seq).sb_size,
-                            i32::from((*seq).enable_intra_edge_filter),
-                            i32::from(block_size_wide[self.bsize as usize]),
-                            i32::from(block_size_high[self.bsize as usize]),
-                            self.tx_size,
-                            mode,
-                            0,
-                            0,
-                            FILTER_INTRA_MODES as FILTER_INTRA_MODE,
-                            self.dst_buffer,
-                            self.dst_buffer_stride,
-                            self.predictor,
-                            self.bw,
-                            0,
-                            0,
-                            0,
-                        );
-                        RowFfiOut::Cost(if use_sad != 0 {
-                            (*(*cpi).ppi).fn_ptr[self.bsize as usize]
-                                .sdf
-                                .expect("non-null")(
-                                self.src_mb_buffer,
-                                self.src_stride,
-                                self.predictor,
-                                self.bw,
-                            ) as i32
-                        } else {
-                            satd(xd, self.predictor, self.bw)
-                        })
-                    }
-                    RowFfi::ResetMbmiIntra => {
-                        assert!(
-                            !(*xd).mi.is_null() && !(*(*xd).mi).is_null(),
-                            "null tpl mbmi"
-                        );
-                        let m = *(*xd).mi;
-                        (*m).ref_frame[0] = INTRA_FRAME as MV_REFERENCE_FRAME;
-                        (*m).ref_frame[1] = NONE_FRAME as MV_REFERENCE_FRAME;
-                        (*m).set_compound_idx(1);
-                        RowFfiOut::Unit
-                    }
-                    RowFfi::PruneMvSad(rf_u, mv) => {
-                        let rf = (*td).src_ref_frame[rf_u];
-                        assert!(!rf.is_null(), "null tpl src_ref_frame");
-                        let st = (*rf).c2rust_unnamed_3.c2rust_unnamed.y_stride;
-                        let rmb =
-                            (*rf).c2rust_unnamed_4.c2rust_unnamed.y_buffer.offset(
-                                (self.mi_row * MI_SIZE * st + self.mi_col * MI_SIZE) as isize,
-                            );
-                        let mut fmv = get_fullmv_from_mv(&raw const mv.as_mv);
-                        clamp_fullmv(&raw mut fmv, &raw const (*self.x).mv_limits);
-                        RowFfiOut::Cost((*(*cpi).ppi).fn_ptr[self.bsize as usize]
-                            .sdf
-                            .expect("non-null")(
-                            self.src_mb_buffer,
-                            self.src_stride,
-                            rmb.offset((i32::from(fmv.row) * st + i32::from(fmv.col)) as isize),
-                            st,
-                        ) as i32)
-                    }
-                    RowFfi::MotionEst(rf_u, center_mv) => {
-                        let (rf, sf) = ((*td).src_ref_frame[rf_u], &raw const (*cpi).sf.tpl_sf);
-                        assert!(!rf.is_null(), "null tpl src_ref_frame");
-                        let (st, rw) = (
-                            (*rf).c2rust_unnamed_3.c2rust_unnamed.y_stride,
-                            (*rf).c2rust_unnamed.c2rust_unnamed.y_width,
-                        );
-                        let rmb =
-                            (*rf).c2rust_unnamed_4.c2rust_unnamed.y_buffer.offset(
-                                (self.mi_row * MI_SIZE * st + self.mi_col * MI_SIZE) as isize,
-                            );
-                        let (mut best_mv, mut stats, mut dist, mut sse, mut cl, mut cmv) = (
-                            int_mv { as_int: 0 },
-                            FULLPEL_MV_STATS {
-                                err_cost: 0,
-                                distortion: 0,
-                                sse: 0,
-                            },
-                            0i32,
-                            0u32,
-                            [0i32; 5],
-                            center_mv.as_mv,
-                        );
-                        let smv = get_fullmv_from_mv(&raw const cmv);
-                        (*self.x).plane[0].src.buf = self.src_mb_buffer;
-                        (*self.x).plane[0].src.stride = self.src_stride;
-                        (*self.x).plane[0].src.width = self.src_width;
-                        (*xd).plane[0].pre[0].buf = rmb;
-                        (*xd).plane[0].pre[0].stride = st;
-                        (*xd).plane[0].pre[0].width = rw;
-                        let mut ss = (&raw const (*cpi).mv_search_params.search_site_cfg
-                            [SS_CFG_SRC as usize])
-                            .cast::<search_site_config>();
-                        if (*ss).stride != st {
-                            ss = (&raw const (*cpi).mv_search_params.search_site_cfg
-                                [SS_CFG_LOOKAHEAD as usize])
-                                .cast::<search_site_config>();
-                        }
-                        c_assert!(
-                            (*ss).stride == st,
-                            c"search_site_cfg->stride == ref_stride",
-                            c"upstream/aom/av1/encoder/tpl_model.c",
-                            314,
-                            c"motion_estimation"
-                        );
-                        let mut fms: FULLPEL_MOTION_SEARCH_PARAMS = mem::zeroed();
-                        av1_make_default_fullpel_ms_params(
-                            &raw mut fms,
-                            cpi,
-                            self.x,
-                            self.bsize,
-                            &raw mut cmv,
-                            smv,
-                            ss,
-                            (*sf).search_method,
-                            0,
-                        );
-                        let bsme = av1_full_pixel_search(
-                            smv,
-                            &raw mut fms,
-                            (*sf).reduce_first_step_size.min(9),
-                            cond_cost_list(cpi, cl.as_mut_ptr()),
-                            &raw mut best_mv.as_fullmv,
-                            &raw mut stats,
-                            ptr::null_mut(),
-                        ) as u32;
-                        let sme = if u32::from((*sf).subpel_force_stop) == FULL_PEL {
-                            best_mv.as_mv = get_mv_from_fullmv(&raw mut best_mv.as_fullmv);
-                            bsme
-                        } else {
-                            let mut sms: SUBPEL_MOTION_SEARCH_PARAMS = mem::zeroed();
-                            av1_make_default_subpel_ms_params(
-                                &raw mut sms,
-                                cpi,
-                                self.x,
-                                self.bsize,
-                                &raw mut cmv,
-                                cl.as_mut_ptr(),
-                            );
-                            sms.forced_stop = (*sf).subpel_force_stop;
-                            sms.var_params.subpel_search_type = USE_2_TAPS as SUBPEL_SEARCH_TYPE;
-                            sms.mv_cost_params.mv_cost_type = MV_COST_NONE as MV_COST_TYPE;
-                            stats.err_cost = 0;
-                            let sub_s = get_mv_from_fullmv(&raw mut best_mv.as_fullmv);
-                            c_assert!(
-                                av1_is_subpelmv_in_range(&raw mut sms.mv_limits, sub_s) != 0,
-                                c"av1_is_subpelmv_in_range(&ms_params.mv_limits, subpel_start_mv)",
-                                c"upstream/aom/av1/encoder/tpl_model.c",
-                                341,
-                                c"motion_estimation"
-                            );
-                            (*cpi)
-                                .mv_search_params
-                                .find_fractional_mv_step
-                                .expect("non-null")(
-                                xd,
-                                cm,
-                                &raw mut sms,
-                                sub_s,
-                                &raw mut stats,
-                                &raw mut best_mv.as_mv,
-                                &raw mut dist,
-                                &raw mut sse,
-                                ptr::null_mut(),
-                            ) as u32
-                        };
-                        RowFfiOut::Me(sme, best_mv)
-                    }
-                    RowFfi::InterCost(rf_idx, mut mv, use_sad) => {
-                        let rf = (*td).src_ref_frame[rf_idx as usize];
-                        assert!(!rf.is_null(), "null tpl src_ref_frame");
-                        let (pred, p_st) = if u32::from((*cpi).sf.tpl_sf.subpel_force_stop)
-                            != FULL_PEL
-                        {
-                            let rb = buf_2d {
-                                buf: ptr::null_mut(),
-                                buf0: (*rf).c2rust_unnamed_4.c2rust_unnamed.y_buffer,
-                                width: (*rf).c2rust_unnamed.c2rust_unnamed.y_width,
-                                height: (*rf).c2rust_unnamed_0.c2rust_unnamed.y_height,
-                                stride: (*rf).c2rust_unnamed_3.c2rust_unnamed.y_stride,
-                            };
-                            let mut ip: InterPredParams = mem::zeroed();
-                            av1_init_inter_params(
-                                &raw mut ip,
-                                self.bw,
-                                self.bh,
-                                self.mi_row * MI_SIZE,
-                                self.mi_col * MI_SIZE,
-                                0,
-                                0,
-                                (*xd).bd,
-                                is_cur_buf_hbd(xd),
-                                0,
-                                &raw const (*td).sf,
-                                &raw const rb,
-                                av1_broadcast_interp_filter(EIGHTTAP_REGULAR),
-                            );
-                            ip.conv_params = get_conv_params(0, 0, (*xd).bd);
-                            av1_enc_build_one_inter_predictor(
-                                self.predictor,
-                                self.bw,
-                                &raw mut mv.as_mv,
-                                &raw mut ip,
-                            );
-                            (self.predictor as *const u8, self.bw)
-                        } else {
-                            let st = (*rf).c2rust_unnamed_3.c2rust_unnamed.y_stride;
-                            (
-                                (*rf).c2rust_unnamed_4.c2rust_unnamed.y_buffer.offset(
-                                    ((self.mi_row * MI_SIZE + i32::from(mv.as_mv.row >> 3)) * st
-                                        + self.mi_col * MI_SIZE
-                                        + i32::from(mv.as_mv.col >> 3))
-                                        as isize,
-                                ) as *const u8,
-                                st,
-                            )
-                        };
-                        RowFfiOut::Cost(if use_sad != 0 {
-                            (*(*cpi).ppi).fn_ptr[self.bsize as usize]
-                                .sdf
-                                .expect("non-null")(
-                                self.src_mb_buffer, self.src_stride, pred, p_st
-                            ) as i32
-                        } else {
-                            satd(xd, pred, p_st)
-                        })
-                    }
-                    RowFfi::SetSingleMbmi(rf_idx, mv) => {
-                        assert!(
-                            !(*xd).mi.is_null() && !(*(*xd).mi).is_null(),
-                            "null tpl mbmi"
-                        );
-                        let m = *(*xd).mi;
-                        (*m).ref_frame[0] = (rf_idx + LAST_FRAME) as MV_REFERENCE_FRAME;
-                        (*m).mv[0].as_int = mv.as_int;
-                        RowFfiOut::Unit
-                    }
-                    RowFfi::CompoundSearch(rf0, rf1, mv0, mv1) => {
-                        assert!(
-                            !(*xd).mi.is_null() && !(*(*xd).mi).is_null(),
-                            "null tpl mbmi"
-                        );
-                        let (rfp, mbmi) = (
-                            [(*td).src_ref_frame[rf0], (*td).src_ref_frame[rf1]],
-                            *(*xd).mi,
-                        );
-                        assert!(!rfp[0].is_null() && !rfp[1].is_null(), "null tpl comp ref");
-                        (*mbmi).ref_frame[0] = (rf0 as i32 + LAST_FRAME) as MV_REFERENCE_FRAME;
-                        (*mbmi).ref_frame[1] = (rf1 as i32 + LAST_FRAME) as MV_REFERENCE_FRAME;
-                        (*mbmi).mode = NEW_NEWMV as PREDICTION_MODE;
-                        let (rft, rmi) = (
-                            av1_ref_frame_type((&raw const (*mbmi).ref_frame).cast()) as usize,
-                            usize::from((*mbmi).ref_mv_idx()),
-                        );
-                        (*self.x).mbmi_ext.ref_mv_stack[rft][rmi].this_mv = mv0;
-                        (*self.x).mbmi_ext.ref_mv_stack[rft][rmi].comp_mv = mv1;
-                        let mut yv12_mb: [[buf_2d; 3]; 2] = mem::zeroed();
-                        for i in 0..2 {
-                            av1_setup_pred_block(
-                                xd,
-                                yv12_mb[i].as_mut_ptr(),
-                                rfp[i],
-                                (*xd).block_ref_scale_factors[i],
-                                (*xd).block_ref_scale_factors[i],
-                                MAX_MB_PLANE,
-                            );
-                            for p in 0..MAX_MB_PLANE as usize {
-                                (*xd).plane[p].pre[i] = yv12_mb[i][p];
-                            }
-                        }
-                        let (mut tmv, mut rmv) = ([mv0, mv1], 0i32);
-                        av1_joint_motion_search(
-                            cpi,
-                            self.x,
-                            self.bsize,
-                            tmv.as_mut_ptr(),
-                            ptr::null(),
-                            0,
-                            &raw mut rmv,
-                            i32::from((*cpi).sf.mv_sf.disable_second_mv == 0),
-                            NUM_JOINT_ME_REFINE_ITER,
-                            true,
-                        );
-                        let k = av1_broadcast_interp_filter(EIGHTTAP_REGULAR);
-                        for r0 in 0..2 {
-                            let rf = rfp[r0];
-                            let rb = buf_2d {
-                                buf: ptr::null_mut(),
-                                buf0: (*rf).c2rust_unnamed_4.c2rust_unnamed.y_buffer,
-                                width: (*rf).c2rust_unnamed.c2rust_unnamed.y_width,
-                                height: (*rf).c2rust_unnamed_0.c2rust_unnamed.y_height,
-                                stride: (*rf).c2rust_unnamed_3.c2rust_unnamed.y_stride,
-                            };
-                            let mut ip: InterPredParams = mem::zeroed();
-                            av1_init_inter_params(
-                                &raw mut ip,
-                                self.bw,
-                                self.bh,
-                                self.mi_row * MI_SIZE,
-                                self.mi_col * MI_SIZE,
-                                0,
-                                0,
-                                (*xd).bd,
-                                is_cur_buf_hbd(xd),
-                                0,
-                                &raw const (*td).sf,
-                                &raw const rb,
-                                k,
-                            );
-                            av1_init_comp_mode(&raw mut ip);
-                            ip.conv_params = get_conv_params_no_round(
-                                r0 as i32,
-                                0,
-                                (*xd).tmp_conv_dst,
-                                MAX_SB_SIZE,
-                                1,
-                                (*xd).bd,
-                            );
-                            av1_enc_build_one_inter_predictor(
-                                self.predictor,
-                                self.bw,
-                                &raw mut tmv[r0].as_mv,
-                                &raw mut ip,
-                            );
-                        }
-                        RowFfiOut::Comp(satd(xd, self.predictor, self.bw), tmv)
-                    }
-                    RowFfi::SetCompMbmi(r0, r1) => {
-                        assert!(
-                            !(*xd).mi.is_null() && !(*(*xd).mi).is_null(),
-                            "null tpl mbmi"
-                        );
-                        let m = *(*xd).mi;
-                        (*m).ref_frame[0] = (r0 + LAST_FRAME) as MV_REFERENCE_FRAME;
-                        (*m).ref_frame[1] = (r1 + LAST_FRAME) as MV_REFERENCE_FRAME;
-                        RowFfiOut::Unit
-                    }
-                    RowFfi::SetBestMvs(mvs) => {
-                        assert!(
-                            !(*xd).mi.is_null() && !(*(*xd).mi).is_null(),
-                            "null tpl mbmi"
-                        );
-                        let m = *(*xd).mi;
-                        (*m).mv[0].as_int = mvs[0].as_int;
-                        (*m).mv[1].as_int = mvs[1].as_int;
-                        RowFfiOut::Unit
-                    }
-                    RowFfi::PadChroma => {
-                        let np = if (*cpi).sf.tpl_sf.use_y_only_rate_distortion != 0 {
-                            1
-                        } else {
-                            av1_num_planes(cm)
-                        };
-                        for pl in 1..np as usize {
-                            let (pd, st) = (&raw const (*xd).plane[pl], self.rec_stride_pool[pl]);
-                            let dst = self.rec_buffer_pool[pl].offset(
-                                (((self.mi_row * MI_SIZE) >> (*pd).subsampling_y) * st
-                                    + ((self.mi_col * MI_SIZE) >> (*pd).subsampling_x))
-                                    as isize,
-                            );
-                            let bh_uv = self.bh >> (*pd).subsampling_y;
-                            if is_cur_buf_hbd(xd) != 0 {
-                                let d16 = CONVERT_TO_SHORTPTR(dst);
-                                let pad = *d16.offset(((bh_uv - 1) * st - 1) as isize);
-                                for i in 0..bh_uv {
-                                    *d16.offset(((bh_uv + i) * st - 1) as isize) = pad;
-                                }
-                            } else {
-                                let pad = *dst.offset(((bh_uv - 1) * st - 1) as isize);
-                                for i in 0..bh_uv {
-                                    *dst.offset(((bh_uv + i) * st - 1) as isize) = pad;
-                                }
-                            }
-                        }
-                        RowFfiOut::Unit
-                    }
-                    RowFfi::RdPlane(ref_spec, best_mode, do_recon, plane) => {
-                        if plane > 0 && (*cpi).sf.tpl_sf.use_y_only_rate_distortion != 0 {
-                            return RowFfiOut::Rd(None);
-                        }
-                        let (p_idx, is_comp) =
-                            (plane as usize, i32::from(u32::from(best_mode) == NEW_NEWMV));
-                        let rps: [*const YV12_BUFFER_CONFIG; 2] = match ref_spec {
-                            core::RdRefSpec::Intra => [ptr::null(), ptr::null()],
-                            core::RdRefSpec::SingleSrc(r) => {
-                                [(*td).src_ref_frame[r as usize], ptr::null()]
-                            }
-                            core::RdRefSpec::SingleRec(r) => {
-                                [(*td).ref_frame[r as usize], ptr::null()]
-                            }
-                            core::RdRefSpec::CompSrc(a, b) => {
-                                [(*td).src_ref_frame[a], (*td).src_ref_frame[b]]
-                            }
-                            core::RdRefSpec::CompRecSrc(a, b) => {
-                                [(*td).ref_frame[a], (*td).src_ref_frame[b]]
-                            }
-                            core::RdRefSpec::CompSrcRec(a, b) => {
-                                [(*td).src_ref_frame[a], (*td).ref_frame[b]]
-                            }
-                            core::RdRefSpec::CompRec(a, b) => {
-                                [(*td).ref_frame[a], (*td).ref_frame[b]]
-                            }
-                        };
-                        let (ss_x, ss_y, cb, dst_st) = (
-                            (*xd).plane[p_idx].subsampling_x,
-                            (*xd).plane[p_idx].subsampling_y,
-                            (*xd).cur_buf,
-                            self.rec_stride_pool[p_idx],
-                        );
-                        let src_st = if plane == 0 {
-                            (*cb).c2rust_unnamed_3.c2rust_unnamed.y_stride
-                        } else {
-                            (*cb).c2rust_unnamed_3.c2rust_unnamed.uv_stride
-                        };
-                        let (bw_p, bh_p, tx_p, pix_num, shift, d_off, s_off) =
-                            core::compute_rd_plane_geom(
-                                self.tx_size,
-                                ss_x,
-                                ss_y,
-                                self.mi_row,
-                                self.mi_col,
-                                dst_st,
-                                src_st,
-                            );
-                        let (dst_buf, src_buf, k) = (
-                            self.rec_buffer_pool[p_idx].offset(d_off),
-                            (*cb).c2rust_unnamed_4.buffers[p_idx].offset(s_off),
-                            av1_broadcast_interp_filter(EIGHTTAP_REGULAR),
-                        );
-                        for r0 in 0..(1 + is_comp) {
-                            if is_inter_mode(best_mode) == 0 {
-                                let seq = (*cm).seq_params;
-                                assert!(!seq.is_null(), "tpl RdPlane null seq_params");
-                                av1_predict_intra_block(
-                                    xd,
-                                    (*seq).sb_size,
-                                    i32::from((*seq).enable_intra_edge_filter),
-                                    bw_p,
-                                    bh_p,
-                                    tx_p,
-                                    best_mode,
-                                    0,
-                                    0,
-                                    FILTER_INTRA_MODES as FILTER_INTRA_MODE,
-                                    dst_buf,
-                                    dst_st,
-                                    dst_buf,
-                                    dst_st,
-                                    0,
-                                    0,
-                                    plane,
-                                );
-                            } else {
-                                let (mut bmv, rf) =
-                                    ((**(*xd).mi).mv[r0 as usize], rps[r0 as usize]);
-                                assert!(!rf.is_null(), "null tpl rd ref");
-                                let rb = buf_2d {
-                                    buf: ptr::null_mut(),
-                                    buf0: (*rf).c2rust_unnamed_4.buffers[p_idx],
-                                    width: (*rf).c2rust_unnamed.widths[usize::from(plane != 0)],
-                                    height: (*rf).c2rust_unnamed_0.heights[usize::from(plane != 0)],
-                                    stride: (*rf).c2rust_unnamed_3.strides[usize::from(plane != 0)],
-                                };
-                                let mut ip: InterPredParams = mem::zeroed();
-                                av1_init_inter_params(
-                                    &raw mut ip,
-                                    bw_p,
-                                    bh_p,
-                                    (self.mi_row * MI_SIZE) >> ss_y,
-                                    (self.mi_col * MI_SIZE) >> ss_x,
-                                    ss_x,
-                                    ss_y,
-                                    (*xd).bd,
-                                    is_cur_buf_hbd(xd),
-                                    0,
-                                    (*xd).block_ref_scale_factors[0],
-                                    &raw const rb,
-                                    k,
-                                );
-                                if is_comp != 0 {
-                                    av1_init_comp_mode(&raw mut ip);
-                                }
-                                ip.conv_params = get_conv_params_no_round(
-                                    r0,
-                                    plane,
-                                    (*xd).tmp_conv_dst,
-                                    MAX_SB_SIZE,
-                                    is_comp,
-                                    (*xd).bd,
-                                );
-                                av1_enc_build_one_inter_predictor(
-                                    dst_buf,
-                                    dst_st,
-                                    &raw mut bmv.as_mv,
-                                    &raw mut ip,
-                                );
-                            }
-                        }
-                        c_assert!(
-                            bh_p >= 4 && bw_p >= 4,
-                            c"rows >= 4 && cols >= 4",
-                            c"upstream/aom/av1/encoder/tpl_model.c",
-                            220,
-                            c"tpl_subtract_block"
-                        );
-                        let (bd, sd, cf, qc, dqc) = (
-                            get_bit_depth_info(xd),
-                            (*self.tpl_tmp_buffers).src_diff,
-                            (*self.tpl_tmp_buffers).coeff,
-                            (*self.tpl_tmp_buffers).qcoeff,
-                            (*self.tpl_tmp_buffers).dqcoeff,
-                        );
-                        if bd.use_highbitdepth_buf != 0 {
-                            aom_highbd_subtract_block.expect("non-null")(
-                                bh_p,
-                                bw_p,
-                                sd,
-                                bw_p as isize,
-                                src_buf,
-                                src_st as isize,
-                                dst_buf,
-                                dst_st as isize,
-                            );
-                        } else {
-                            aom_subtract_block.expect("non-null")(
-                                bh_p,
-                                bw_p,
-                                sd,
-                                bw_p as isize,
-                                src_buf,
-                                src_st as isize,
-                                dst_buf,
-                                dst_st as isize,
-                            );
-                        }
-                        av1_quick_txfm(0, tx_p, bd, sd, bw_p, cf);
-                        let so = (&raw const av1_scan_orders)
-                            .cast::<[SCAN_ORDER; 16]>()
-                            .offset(tx_p as isize)
-                            .cast::<SCAN_ORDER>()
-                            .offset(DCT_DCT as isize);
-                        let (mut qp, mut eob, mut sse) = (mem::zeroed::<QUANT_PARAM>(), 0u16, 0i64);
-                        av1_setup_quant(tx_p, 0, AV1_XFORM_QUANT_FP as i32, 0, &raw mut qp);
-                        let p0 = (&raw const (*self.x).plane).cast::<MACROBLOCK_PLANE>();
-                        let re = if is_cur_buf_hbd(xd) != 0 {
-                            av1_highbd_quantize_fp_facade(
-                                cf,
-                                pix_num as isize,
-                                p0,
-                                qc,
-                                dqc,
-                                &raw mut eob,
-                                so,
-                                &raw mut qp,
-                            );
-                            (av1_highbd_block_error.expect("non-null")(
-                                cf,
-                                dqc,
-                                pix_num as isize,
-                                &raw mut sse,
-                                (*xd).bd,
-                            ) >> shift)
-                                .max(1)
-                        } else {
-                            av1_quantize_fp_facade(
-                                cf,
-                                pix_num as isize,
-                                p0,
-                                qc,
-                                dqc,
-                                &raw mut eob,
-                                so,
-                                &raw mut qp,
-                            );
-                            (av1_block_error.expect("non-null")(
-                                cf,
-                                dqc,
-                                pix_num as isize,
-                                &raw mut sse,
-                            ) >> shift)
-                                .max(1)
-                        };
-                        sse = (sse >> shift).max(1);
-                        c_assert!(
-                            pix_num >= usize::from(eob),
-                            c"(1 << num_pels_log2_lookup[txsize_to_bsize[tx_size]]) >= eob",
-                            c"upstream/aom/av1/encoder/tpl_model.c",
-                            249,
-                            c"rate_estimator"
-                        );
-                        let rate = core::rate_estimator(
-                            slice::from_raw_parts(qc, pix_num),
-                            slice::from_raw_parts((*so).scan, pix_num),
-                            usize::from(eob),
-                        );
-                        if do_recon != 0 {
-                            av1_inverse_transform_block(
-                                xd,
-                                dqc,
-                                0,
-                                DCT_DCT as TX_TYPE,
-                                tx_p,
-                                dst_buf,
-                                dst_st,
-                                i32::from(eob),
-                                0,
-                            );
-                        }
-                        RowFfiOut::Rd(Some((rate, re, sse)))
-                    }
-                    RowFfi::FinishBlock(mw, mh, s_idx, stats) => {
-                        assert!(!(*xd).mi.is_null(), "null tpl xd.mi");
-                        let (mi_st, mbmi) = ((*cm).mi_params.mi_stride, *(*xd).mi);
-                        let (mx, my) = (
-                            ((*xd).mb_to_right_edge >> (3 + MI_SIZE_LOG2)) + mw,
-                            ((*xd).mb_to_bottom_edge >> (3 + MI_SIZE_LOG2)) + mh,
-                        );
-                        for idy in 0..mh.min(my) {
-                            for idx in 0..mw.min(mx) {
-                                *(*xd).mi.offset((idx + idy * mi_st) as isize) = mbmi;
-                            }
-                        }
-                        let tf = (*td).tpl_frame.offset((*td).frame_idx as isize);
-                        assert!(!(*tf).tpl_stats_ptr.is_null(), "null tpl_stats_ptr");
-                        (*tf).tpl_stats_ptr.add(s_idx).write(stats);
-                        RowFfiOut::Unit
-                    }
-                }
+                (
+                    (*mp).mi_rows,
+                    (*mp).mi_cols,
+                    (*td).tpl_stats_block_mis_log2,
+                    (*tf).stride,
+                    (*td).border_in_pixels,
+                    ((*tf).height * (*tf).stride).max(0) as usize,
+                )
+            };
+            Self::init_row(
+                cpi, x, tmp, mi_row, bsize, tx_size, mr, mc, bml, st, bip, sl,
+            )
+        }
+
+        #[inline(always)]
+        fn with_x_mut<R>(
+            &mut self,
+            f: impl FnOnce(&mut MACROBLOCK, Option<&mut TplBuffers>) -> R,
+        ) -> R {
+            // SAFETY: `self.x` and optional `self.tpl_tmp_buffers` are thread-local to this row worker.
+            let (x, b) = unsafe { (&mut *self.x, self.tpl_tmp_buffers.as_mut()) };
+            f(x, b)
+        }
+
+        #[inline(always)]
+        fn row_prim(&mut self, act: RowPrim<'_>) -> RowPrimOut {
+            row_prim(self, act)
+        }
+
+        #[inline(always)]
+        fn call_predict_intra(&mut self, a: IntraArgs) {
+            let (src, ss, dst, os) = if a.to_pred {
+                (
+                    self.dst_buffer.cast_const(),
+                    self.dst_buffer_stride,
+                    self.predictor,
+                    self.bw,
+                )
+            } else {
+                let p = self.rec_buffer_pool[a.pl as usize].wrapping_offset(a.d_off);
+                (p.cast_const(), a.d_st, p, a.d_st)
+            };
+            self.row_prim(RowPrim::PredictIntra(a, src, ss, dst, os));
+        }
+
+        #[inline(always)]
+        fn call_build_inter(&mut self, a: InterArgs) {
+            let (dst, st) = if a.to_pred {
+                (self.predictor, self.bw)
+            } else {
+                (
+                    self.rec_buffer_pool[a.plane as usize].wrapping_offset(a.d_off),
+                    a.d_st,
+                )
+            };
+            self.row_prim(RowPrim::BuildInter(a, dst, st));
+        }
+
+        pub(super) fn run_rdmult_setup_sb(
+            &mut self,
+            sb_size: BLOCK_SIZE,
+            mi_row: i32,
+            mi_col: i32,
+        ) {
+            let RowPrimOut::SbMeta(m) = self.row_prim(RowPrim::SbRdMeta) else {
+                unreachable!()
+            };
+            c_assert!(
+                !(m.gf_sz > 0) || m.gi < m.gf_sz,
+                c"IMPLIES(cpi->ppi->gf_group.size > 0, cpi->gf_frame_index < cpi->ppi->gf_group.size)",
+                c"upstream/aom/av1/encoder/tpl_model.c",
+                2328,
+                c"av1_tpl_rdmult_setup_sb"
+            );
+            if !m.eligible {
+                return;
             }
+            let this = ::core::cell::RefCell::new(self);
+            core::run_tpl_rdmult_setup_sb(
+                &m.inp,
+                sb_size,
+                mi_row,
+                mi_col,
+                |off, n| match this.borrow_mut().row_prim(RowPrim::SbRdSum(off, n)) {
+                    RowPrimOut::SbSum(s, c) => (s, c),
+                    _ => unreachable!(),
+                },
+                |q, p| match this.borrow_mut().row_prim(RowPrim::SbRdMult(
+                    q,
+                    m.bd,
+                    p.update_type,
+                    p.layer_depth,
+                    p.boost_index,
+                    p.frame_type,
+                    m.fq,
+                    m.sc,
+                    m.tn,
+                    m.md,
+                )) {
+                    RowPrimOut::Cost(v) => v,
+                    _ => unreachable!(),
+                },
+                |off, n, adj| {
+                    this.borrow_mut().row_prim(RowPrim::SbRdScale(off, n, adj));
+                },
+            );
+        }
+
+        #[inline(always)]
+        fn eval_satd_or_sad(
+            &mut self,
+            use_sad: bool,
+            src_ref: Option<(usize, isize)>,
+            p_st: i32,
+        ) -> i32 {
+            if !use_sad {
+                c_assert!(
+                    self.bh >= 4 && self.bw >= 4,
+                    c"rows >= 4 && cols >= 4",
+                    c"upstream/aom/av1/encoder/tpl_model.c",
+                    220,
+                    c"tpl_subtract_block"
+                );
+            }
+            match self.row_prim(RowPrim::SadOrSatd(use_sad, src_ref, p_st)) {
+                RowPrimOut::Cost(c) => c,
+                _ => unreachable!(),
+            }
+        }
+
+        fn run_motion_est(&mut self, rf_u: usize, center_mv: int_mv) -> (u32, int_mv) {
+            let RowPrimOut::MePrep(rmb, st, rw, s0, s1) = self.row_prim(RowPrim::MePrep(rf_u))
+            else {
+                unreachable!()
+            };
+            let (sb, s_st, s_w) = (self.src_mb_buffer, self.src_stride, self.src_width);
+            self.with_x_mut(|x, _| {
+                (
+                    x.plane[0].src.buf,
+                    x.plane[0].src.stride,
+                    x.plane[0].src.width,
+                ) = (sb, s_st, s_w);
+                (
+                    x.e_mbd.plane[0].pre[0].buf,
+                    x.e_mbd.plane[0].pre[0].stride,
+                    x.e_mbd.plane[0].pre[0].width,
+                ) = (rmb, st, rw);
+            });
+            let (slot, stride_ok) = if s0 == st {
+                (SS_CFG_SRC as usize, true)
+            } else {
+                (SS_CFG_LOOKAHEAD as usize, s1 == st)
+            };
+            c_assert!(
+                stride_ok,
+                c"search_site_cfg->stride == ref_stride",
+                c"upstream/aom/av1/encoder/tpl_model.c",
+                314,
+                c"motion_estimation"
+            );
+            let cmv = center_mv_t {
+                mv: center_mv,
+                sad: 0,
+            }
+            .mv_row_col();
+            let cmv_mv = MV {
+                row: cmv.0,
+                col: cmv.1,
+            };
+            let smv = fullmv_of(&cmv_mv);
+            let mut cl = [0i32; 5];
+            let mut stats = FULLPEL_MV_STATS {
+                err_cost: 0,
+                distortion: 0,
+                sse: 0,
+            };
+            let RowPrimOut::MeFull(bsme, bfmv, stop) =
+                self.row_prim(RowPrim::MeFull(slot, cmv_mv, smv, &mut cl, &mut stats))
+            else {
+                unreachable!()
+            };
+            if u32::from(stop) == FULL_PEL {
+                return (
+                    bsme,
+                    int_mv {
+                        as_mv: mv_of(&bfmv),
+                    },
+                );
+            }
+            let RowPrimOut::MeSubPrep(mut sms, in_range) =
+                self.row_prim(RowPrim::MeSubpelPrep(cmv_mv, bfmv, &mut cl))
+            else {
+                unreachable!()
+            };
+            sms.forced_stop = stop;
+            sms.var_params.subpel_search_type = USE_2_TAPS as SUBPEL_SEARCH_TYPE;
+            sms.mv_cost_params.mv_cost_type = MV_COST_NONE as MV_COST_TYPE;
+            stats.err_cost = 0;
+            let sub_s = mv_of(&bfmv);
+            c_assert!(
+                in_range,
+                c"av1_is_subpelmv_in_range(&ms_params.mv_limits, subpel_start_mv)",
+                c"upstream/aom/av1/encoder/tpl_model.c",
+                341,
+                c"motion_estimation"
+            );
+            let RowPrimOut::MeSubRun(sme, bmv) =
+                self.row_prim(RowPrim::MeSubpelRun(&mut sms, sub_s, &mut stats))
+            else {
+                unreachable!()
+            };
+            (sme, int_mv { as_mv: bmv })
         }
     }
 
     impl core::TplRowHost for RawTplRowHost<'_> {
         fn sync_op(&mut self, write: bool, tplb_row: i32, tplb_col: i32, cols: i32) -> bool {
-            matches!(
-                self.row_ffi(RowFfi::Sync(write, tplb_row, tplb_col, cols)),
-                RowFfiOut::Bool(true)
-            )
+            if write {
+                self.row_prim(RowPrim::SyncWrite(tplb_row, tplb_col, cols));
+                false
+            } else {
+                matches!(
+                    self.row_prim(RowPrim::SyncRead(tplb_row, tplb_col)),
+                    RowPrimOut::Bool(true)
+                )
+            }
         }
 
         fn begin_block(
@@ -2869,80 +3176,116 @@ mod raw_host {
             self.bh = 4 << i32::from(mi_size_high_log2[bsize as usize]);
             self.active_mi_width = mi_width;
             self.active_mi_height = mi_height;
-            let RowFfiOut::Begin {
-                up,
-                left,
-                has_ur,
-                mi_row_end,
-                use_pred_sad,
-                prune_intra,
-                ducky,
-                allow_comp,
-                prev_arf_disp,
-                skip_alike,
-                prune_start,
-                bml,
-                ts_stride,
-                valid_refs,
-                same_src_rec,
-            } = self.row_ffi(RowFfi::BeginBlock(
+            let RowPrimOut::Begin(b) = self.row_prim(RowPrim::BeginSetup(
                 mi_row,
                 mi_col,
                 mi_width,
                 mi_height,
                 bsize,
-                tx_size,
                 border_in_pixels,
-            ))
-            else {
+            )) else {
                 unreachable!()
             };
+            let mi_cols = self.mi_cols;
+            let p8 = self.with_x_mut(|x, tb| {
+                let xd = &mut x.e_mbd;
+                (
+                    xd.mb_to_left_edge,
+                    xd.mb_to_right_edge,
+                    xd.mi_row,
+                    xd.mi_col,
+                ) = (
+                    -(mi_col * 32),
+                    (mi_cols - mi_width - mi_col) * 8,
+                    mi_row,
+                    mi_col,
+                );
+                for pl in 1..3 {
+                    (xd.plane[pl].subsampling_x, xd.plane[pl].subsampling_y) = (b.ss_x, b.ss_y);
+                }
+                tb.expect("null tpl_tmp_buffers").predictor8
+            });
+            self.set_begin_bufs(
+                b.s_st,
+                b.s_w,
+                b.d_st,
+                b.sb.wrapping_offset((mi_row * MI_SIZE * b.s_st + mi_col * MI_SIZE) as isize),
+                b.rb[0].wrapping_offset((mi_row * MI_SIZE * b.d_st + mi_col * MI_SIZE) as isize),
+                b.rb,
+                [b.d_st, b.uv_st, b.uv_st],
+                p8,
+                b.hbd,
+            );
+            let m = b.meta;
+            if m.left && mi_row + tx_size_high_unit[tx_size as usize] < m.tile_row_end {
+                let d_off = plane_offset(mi_row, mi_col, 0, 0, self.dst_buffer_stride);
+                self.row_prim(RowPrim::PadCol(
+                    0,
+                    d_off,
+                    self.dst_buffer_stride,
+                    self.bw,
+                    m.is_hbd,
+                ));
+            }
+            let (mut valid_refs, mut same_src_rec) = ([false; 7], [false; 7]);
+            for r in 0..INTER_REFS_PER_FRAME as usize {
+                if let RowPrimOut::RefSt(v, s) = self.row_prim(RowPrim::RefStatus(r)) {
+                    valid_refs[r] = v;
+                    same_src_rec[r] = s;
+                }
+            }
             self.block_active = true;
+            let has_ur = m.up && mi_col + mi_width < m.tile_col_end;
             let mut neighbor_mvs = [[int_mv { as_int: 0 }; 3]; 7];
             for r in 0..INTER_REFS_PER_FRAME as usize {
                 if valid_refs[r] {
-                    if up {
-                        if let RowFfiOut::Mv(v) = self.row_ffi(RowFfi::ReadNeighborMv(
-                            core::tpl_ptr_pos(mi_row - mi_height, mi_col, ts_stride, bml),
-                            r,
-                        )) {
-                            neighbor_mvs[r][0] = v;
+                    let mut read_mv = |pos: i32| -> int_mv {
+                        assert!(
+                            pos >= 0 && (pos as usize) < self.stats_len,
+                            "tpl neighbor pos OOB"
+                        );
+                        match self.row_prim(RowPrim::NeighborMv(pos, r)) {
+                            RowPrimOut::Mv(v) => v,
+                            _ => unreachable!(),
                         }
+                    };
+                    if m.up {
+                        neighbor_mvs[r][0] = read_mv(core::tpl_ptr_pos(
+                            mi_row - mi_height,
+                            mi_col,
+                            m.ts_stride,
+                            m.bml,
+                        ));
                     }
-                    if left {
-                        if let RowFfiOut::Mv(v) = self.row_ffi(RowFfi::ReadNeighborMv(
-                            core::tpl_ptr_pos(mi_row, mi_col - mi_width, ts_stride, bml),
-                            r,
-                        )) {
-                            neighbor_mvs[r][1] = v;
-                        }
+                    if m.left {
+                        neighbor_mvs[r][1] = read_mv(core::tpl_ptr_pos(
+                            mi_row,
+                            mi_col - mi_width,
+                            m.ts_stride,
+                            m.bml,
+                        ));
                     }
                     if has_ur {
-                        if let RowFfiOut::Mv(v) = self.row_ffi(RowFfi::ReadNeighborMv(
-                            core::tpl_ptr_pos(
-                                mi_row - mi_height,
-                                mi_col + mi_width,
-                                ts_stride,
-                                bml,
-                            ),
-                            r,
-                        )) {
-                            neighbor_mvs[r][2] = v;
-                        }
+                        neighbor_mvs[r][2] = read_mv(core::tpl_ptr_pos(
+                            mi_row - mi_height,
+                            mi_col + mi_width,
+                            m.ts_stride,
+                            m.bml,
+                        ));
                     }
                 }
             }
             core::TplBlockCtx {
-                up_available: up,
-                left_available: left,
-                mi_row_end,
-                use_pred_sad,
-                prune_intra_modes: prune_intra,
-                use_ducky_encode: ducky,
-                allow_compound_pred: allow_comp,
-                prev_gop_arf_disp_order: prev_arf_disp,
-                skip_alike_starting_mv: skip_alike,
-                prune_starting_mv: prune_start,
+                up_available: m.up,
+                left_available: m.left,
+                mi_row_end: m.tile_row_end,
+                use_pred_sad: m.use_pred_sad,
+                prune_intra_modes: m.prune_intra,
+                use_ducky_encode: m.ducky,
+                allow_compound_pred: m.allow_comp,
+                prev_gop_arf_disp_order: m.prev_arf_disp,
+                skip_alike_starting_mv: m.skip_alike,
+                prune_starting_mv: m.prune_start,
                 valid_refs,
                 same_src_rec,
                 neighbor_mvs,
@@ -2954,28 +3297,47 @@ mod raw_host {
             assert!(self.block_active, "tpl eval_block before begin_block");
             match op {
                 core::TplBlockEval::IntraCost { mode, use_pred_sad } => {
-                    match self.row_ffi(RowFfi::IntraCost(mode, use_pred_sad)) {
-                        RowFfiOut::Cost(c) => core::TplBlockEvalOut::Cost(c),
-                        _ => unreachable!(),
-                    }
+                    let bw = i32::from(block_size_wide[self.bsize as usize]);
+                    let bh = i32::from(block_size_high[self.bsize as usize]);
+                    self.call_predict_intra(IntraArgs {
+                        pl: 0,
+                        bw,
+                        bh,
+                        tx: self.tx_size,
+                        mode,
+                        to_pred: true,
+                        d_off: 0,
+                        d_st: 0,
+                    });
+                    core::TplBlockEvalOut::Cost(self.eval_satd_or_sad(
+                        use_pred_sad != 0,
+                        None,
+                        self.bw,
+                    ))
                 }
                 core::TplBlockEval::ResetMbmiIntra => {
-                    self.row_ffi(RowFfi::ResetMbmiIntra);
+                    self.row_prim(RowPrim::SetMbmi(MbmiPatch {
+                        r0: Some(INTRA_FRAME as MV_REFERENCE_FRAME),
+                        r1: Some(NONE_FRAME as MV_REFERENCE_FRAME),
+                        comp_idx: Some(1),
+                        mv0: None,
+                        mv1: None,
+                    }));
                     core::TplBlockEvalOut::Unit
                 }
                 core::TplBlockEval::PruneMvSad { rf_u, mv } => {
                     assert!(rf_u < INTER_REFS_PER_FRAME as usize, "tpl ref_idx OOB");
-                    match self.row_ffi(RowFfi::PruneMvSad(rf_u, mv)) {
-                        RowFfiOut::Cost(c) => core::TplBlockEvalOut::Cost(c),
+                    let (r, c) = center_mv_t { mv, sad: 0 }.mv_row_col();
+                    let fmv = fullmv_of(&MV { row: r, col: c });
+                    match self.row_prim(RowPrim::PruneSad(rf_u, fmv)) {
+                        RowPrimOut::Cost(cost) => core::TplBlockEvalOut::Cost(cost),
                         _ => unreachable!(),
                     }
                 }
                 core::TplBlockEval::MotionEst { rf_u, center_mv } => {
                     assert!(rf_u < INTER_REFS_PER_FRAME as usize, "tpl ref_idx OOB");
-                    match self.row_ffi(RowFfi::MotionEst(rf_u, center_mv)) {
-                        RowFfiOut::Me(s, m) => core::TplBlockEvalOut::Me(s, m),
-                        _ => unreachable!(),
-                    }
+                    let (s, m) = self.run_motion_est(rf_u, center_mv);
+                    core::TplBlockEvalOut::Me(s, m)
                 }
                 core::TplBlockEval::InterCost {
                     rf_idx,
@@ -2986,17 +3348,58 @@ mod raw_host {
                         (0..INTER_REFS_PER_FRAME).contains(&rf_idx),
                         "tpl ref_idx OOB"
                     );
-                    match self.row_ffi(RowFfi::InterCost(rf_idx, mv, use_pred_sad)) {
-                        RowFfiOut::Cost(c) => core::TplBlockEvalOut::Cost(c),
-                        _ => unreachable!(),
-                    }
+                    let rf_u = rf_idx as usize;
+                    let RowPrimOut::InterCfg(subpel, st) = self.row_prim(RowPrim::InterCfg(rf_u))
+                    else {
+                        unreachable!()
+                    };
+                    let (src_ref, p_st) = if subpel {
+                        self.call_build_inter(InterArgs {
+                            plane: 0,
+                            r0: 0,
+                            is_comp: 0,
+                            use_rec: false,
+                            rf_u,
+                            bw: self.bw,
+                            bh: self.bh,
+                            ss_x: 0,
+                            ss_y: 0,
+                            d_off: 0,
+                            d_st: self.bw,
+                            to_pred: true,
+                            use_td_sf: true,
+                            no_round: false,
+                            mv_override: Some(mv),
+                        });
+                        (None, self.bw)
+                    } else {
+                        let (mr, mc) = center_mv_t { mv, sad: 0 }.mv_row_col();
+                        let off = ((self.mi_row * MI_SIZE + i32::from(mr >> 3)) as isize)
+                            .checked_mul(st as isize)
+                            .and_then(|v| {
+                                v.checked_add((self.mi_col * MI_SIZE + i32::from(mc >> 3)) as isize)
+                            })
+                            .unwrap_or_else(|| tpl_panic("inter ref offset overflow"));
+                        (Some((rf_u, off)), st)
+                    };
+                    core::TplBlockEvalOut::Cost(self.eval_satd_or_sad(
+                        use_pred_sad != 0,
+                        src_ref,
+                        p_st,
+                    ))
                 }
                 core::TplBlockEval::SetSingleBestMbmi { rf_idx, mv } => {
                     assert!(
                         (0..INTER_REFS_PER_FRAME).contains(&rf_idx),
                         "tpl ref_idx OOB"
                     );
-                    self.row_ffi(RowFfi::SetSingleMbmi(rf_idx, mv));
+                    self.row_prim(RowPrim::SetMbmi(MbmiPatch {
+                        r0: Some((rf_idx + LAST_FRAME) as MV_REFERENCE_FRAME),
+                        r1: None,
+                        comp_idx: None,
+                        mv0: Some(mv),
+                        mv1: None,
+                    }));
                     core::TplBlockEvalOut::Unit
                 }
                 core::TplBlockEval::CompoundSearch { rf0, rf1, mv0, mv1 } => {
@@ -3004,10 +3407,33 @@ mod raw_host {
                         rf0 < INTER_REFS_PER_FRAME as usize && rf1 < INTER_REFS_PER_FRAME as usize,
                         "tpl comp ref_idx OOB"
                     );
-                    match self.row_ffi(RowFfi::CompoundSearch(rf0, rf1, mv0, mv1)) {
-                        RowFfiOut::Comp(c, m) => core::TplBlockEvalOut::Comp(c, m),
-                        _ => unreachable!(),
+                    let RowPrimOut::CompMvs(tmv) =
+                        self.row_prim(RowPrim::CompJointMe(rf0, rf1, mv0, mv1))
+                    else {
+                        unreachable!()
+                    };
+                    let rfs = [rf0, rf1];
+                    for r0 in 0..2 {
+                        self.call_build_inter(InterArgs {
+                            plane: 0,
+                            r0: r0 as i32,
+                            is_comp: 1,
+                            use_rec: false,
+                            rf_u: rfs[r0],
+                            bw: self.bw,
+                            bh: self.bh,
+                            ss_x: 0,
+                            ss_y: 0,
+                            d_off: 0,
+                            d_st: self.bw,
+                            to_pred: true,
+                            use_td_sf: true,
+                            no_round: true,
+                            mv_override: Some(tmv[r0]),
+                        });
                     }
+                    let cost = self.eval_satd_or_sad(false, None, self.bw);
+                    core::TplBlockEvalOut::Comp(cost, tmv)
                 }
                 core::TplBlockEval::SetCompBestMbmi { r0, r1 } => {
                     assert!(
@@ -3015,15 +3441,43 @@ mod raw_host {
                             && (0..INTER_REFS_PER_FRAME).contains(&r1),
                         "tpl comp ref_idx OOB"
                     );
-                    self.row_ffi(RowFfi::SetCompMbmi(r0, r1));
+                    self.row_prim(RowPrim::SetMbmi(MbmiPatch {
+                        r0: Some((r0 + LAST_FRAME) as MV_REFERENCE_FRAME),
+                        r1: Some((r1 + LAST_FRAME) as MV_REFERENCE_FRAME),
+                        comp_idx: None,
+                        mv0: None,
+                        mv1: None,
+                    }));
                     core::TplBlockEvalOut::Unit
                 }
                 core::TplBlockEval::SetBestMvs(mvs) => {
-                    self.row_ffi(RowFfi::SetBestMvs(mvs));
+                    self.row_prim(RowPrim::SetMbmi(MbmiPatch {
+                        r0: None,
+                        r1: None,
+                        comp_idx: None,
+                        mv0: Some(mvs[0]),
+                        mv1: Some(mvs[1]),
+                    }));
                     core::TplBlockEvalOut::Unit
                 }
                 core::TplBlockEval::PadD203Chroma => {
-                    self.row_ffi(RowFfi::PadChroma);
+                    let RowPrimOut::ChromaMeta(np, hbd) = self.row_prim(RowPrim::ChromaMeta) else {
+                        unreachable!()
+                    };
+                    let ss = self.with_x_mut(|x, _| {
+                        let p = &x.e_mbd.plane;
+                        [
+                            (0, 0),
+                            (p[1].subsampling_x, p[1].subsampling_y),
+                            (p[2].subsampling_x, p[2].subsampling_y),
+                        ]
+                    });
+                    for pl in 1..np.max(1) as usize {
+                        let st = self.rec_stride_pool[pl];
+                        let off = plane_offset(self.mi_row, self.mi_col, ss[pl].0, ss[pl].1, st);
+                        let bh_uv = self.bh >> ss[pl].1;
+                        self.row_prim(RowPrim::PadCol(pl, off, st, bh_uv, hbd));
+                    }
                     core::TplBlockEvalOut::Unit
                 }
             }
@@ -3038,23 +3492,148 @@ mod raw_host {
         ) -> Option<(i32, i64, i64)> {
             assert!(self.block_active, "tpl eval_rd_plane before begin_block");
             assert!((0..MAX_MB_PLANE).contains(&plane), "tpl plane OOB");
-            match ref_spec {
-                core::RdRefSpec::SingleSrc(r) | core::RdRefSpec::SingleRec(r) => {
-                    assert!((0..INTER_REFS_PER_FRAME).contains(&r), "tpl rd ref OOB")
+            let ref_slots: [(bool, usize); 2] = match ref_spec {
+                core::RdRefSpec::Intra => [(false, 0), (false, 0)],
+                core::RdRefSpec::SingleSrc(r) => {
+                    assert!((0..INTER_REFS_PER_FRAME).contains(&r), "tpl rd ref OOB");
+                    [(false, r as usize), (false, 0)]
                 }
-                core::RdRefSpec::CompSrc(a, b)
-                | core::RdRefSpec::CompRecSrc(a, b)
-                | core::RdRefSpec::CompSrcRec(a, b)
-                | core::RdRefSpec::CompRec(a, b) => assert!(
-                    a < INTER_REFS_PER_FRAME as usize && b < INTER_REFS_PER_FRAME as usize,
-                    "tpl rd comp ref OOB"
-                ),
-                core::RdRefSpec::Intra => {}
+                core::RdRefSpec::SingleRec(r) => {
+                    assert!((0..INTER_REFS_PER_FRAME).contains(&r), "tpl rd ref OOB");
+                    [(true, r as usize), (false, 0)]
+                }
+                core::RdRefSpec::CompSrc(a, b) => {
+                    assert!(
+                        a < INTER_REFS_PER_FRAME as usize && b < INTER_REFS_PER_FRAME as usize,
+                        "tpl rd comp ref OOB"
+                    );
+                    [(false, a), (false, b)]
+                }
+                core::RdRefSpec::CompRecSrc(a, b) => {
+                    assert!(
+                        a < INTER_REFS_PER_FRAME as usize && b < INTER_REFS_PER_FRAME as usize,
+                        "tpl rd comp ref OOB"
+                    );
+                    [(true, a), (false, b)]
+                }
+                core::RdRefSpec::CompSrcRec(a, b) => {
+                    assert!(
+                        a < INTER_REFS_PER_FRAME as usize && b < INTER_REFS_PER_FRAME as usize,
+                        "tpl rd comp ref OOB"
+                    );
+                    [(false, a), (true, b)]
+                }
+                core::RdRefSpec::CompRec(a, b) => {
+                    assert!(
+                        a < INTER_REFS_PER_FRAME as usize && b < INTER_REFS_PER_FRAME as usize,
+                        "tpl rd comp ref OOB"
+                    );
+                    [(true, a), (true, b)]
+                }
+            };
+            let p_idx = plane as usize;
+            let RowPrimOut::RdMeta(y_only, src_st, hbd) =
+                self.row_prim(RowPrim::RdPlaneMeta(p_idx))
+            else {
+                unreachable!()
+            };
+            let (ss_x, ss_y) = self.with_x_mut(|x, _| {
+                (
+                    x.e_mbd.plane[p_idx].subsampling_x,
+                    x.e_mbd.plane[p_idx].subsampling_y,
+                )
+            });
+            if plane > 0 && y_only {
+                return None;
             }
-            match self.row_ffi(RowFfi::RdPlane(ref_spec, best_mode, do_recon, plane)) {
-                RowFfiOut::Rd(v) => v,
-                _ => unreachable!(),
+            let dst_st = self.rec_stride_pool[p_idx];
+            let (bw_p, bh_p, tx_p, pix_num, shift, d_off, s_off) = core::compute_rd_plane_geom(
+                self.tx_size,
+                ss_x,
+                ss_y,
+                self.mi_row,
+                self.mi_col,
+                dst_st,
+                src_st,
+            );
+            let is_comp = i32::from(u32::from(best_mode) == NEW_NEWMV);
+            for r0 in 0..(1 + is_comp) {
+                if is_inter_mode(best_mode) == 0 {
+                    self.call_predict_intra(IntraArgs {
+                        pl: plane,
+                        bw: bw_p,
+                        bh: bh_p,
+                        tx: tx_p,
+                        mode: best_mode,
+                        to_pred: false,
+                        d_off,
+                        d_st: dst_st,
+                    });
+                } else {
+                    let (use_rec, rf_u) = ref_slots[r0 as usize];
+                    self.call_build_inter(InterArgs {
+                        plane,
+                        r0,
+                        is_comp,
+                        use_rec,
+                        rf_u,
+                        bw: bw_p,
+                        bh: bh_p,
+                        ss_x,
+                        ss_y,
+                        d_off,
+                        d_st: dst_st,
+                        to_pred: false,
+                        use_td_sf: false,
+                        no_round: true,
+                        mv_override: None,
+                    });
+                }
             }
+            c_assert!(
+                bh_p >= 4 && bw_p >= 4,
+                c"rows >= 4 && cols >= 4",
+                c"upstream/aom/av1/encoder/tpl_model.c",
+                220,
+                c"tpl_subtract_block"
+            );
+            let RowPrimOut::RdQuant(eob, raw_re, raw_sse) =
+                self.row_prim(RowPrim::RdQuantErr(RdQuantArgs {
+                    p_idx,
+                    tx_p,
+                    bw_p,
+                    bh_p,
+                    d_off,
+                    d_st: dst_st,
+                    s_off,
+                    s_st: src_st,
+                    pix_num,
+                    hbd,
+                }))
+            else {
+                unreachable!()
+            };
+            let re = (raw_re >> shift).max(1);
+            let sse = (raw_sse >> shift).max(1);
+            c_assert!(
+                pix_num >= usize::from(eob),
+                c"(1 << num_pels_log2_lookup[txsize_to_bsize[tx_size]]) >= eob",
+                c"upstream/aom/av1/encoder/tpl_model.c",
+                249,
+                c"rate_estimator"
+            );
+            let RowPrimOut::Cost(rate) = self.row_prim(RowPrim::RdRateAndRecon(RdReconArgs {
+                tx_p,
+                pix_num,
+                eob: usize::from(eob),
+                do_recon: do_recon != 0,
+                p_idx,
+                d_off,
+                d_st: dst_st,
+            })) else {
+                unreachable!()
+            };
+            Some((rate, re, sse))
         }
 
         fn finish_block(
@@ -3073,7 +3652,7 @@ mod raw_host {
             );
             let s_idx = usize::try_from(store_idx).expect("negative tpl store_idx");
             assert!(s_idx < self.stats_len, "tpl store_idx OOB");
-            self.row_ffi(RowFfi::FinishBlock(mi_width, mi_height, s_idx, stats));
+            self.row_prim(RowPrim::FinishBlock(mi_width, mi_height, s_idx, stats));
             self.block_active = false;
         }
     }
@@ -3086,92 +3665,592 @@ mod raw_host {
         _marker: PhantomData<&'a mut ()>,
     }
 
-    enum SetupFfi<'a> {
+    struct BindFrameArgs<'a> {
+        is_extend: bool,
+        gf_index: i32,
+        disp_or_la: i32,
+        is_overlay: bool,
+        proc_cnt: usize,
+        fp_copy: &'a EncodeFrameParams,
+        ut: FRAME_UPDATE_TYPE,
+        is_non_ref: bool,
+        rmp: &'a mut [RefFrameMapPair; 8],
+    }
+
+    struct DispInitArgs {
+        fi: i32,
+        gop_len: i32,
+        base_q: i32,
+        rdm: i32,
+        base_rdmult_ducky: Option<i32>,
+        use_pred_sad: i32,
+        cur_ut: FRAME_UPDATE_TYPE,
+        tuning: aom_tune_metric,
+        mode: MODE,
+        allow_comp: bool,
+    }
+
+    enum SetupPrim<'a> {
         ReadTplMeta,
         InitTplStats,
-        ConfigBufUpdates(FRAME_TYPE, FRAME_UPDATE_TYPE, FRAME_UPDATE_TYPE, bool),
+        ConfigBufUpdates(
+            FRAME_UPDATE_TYPE,
+            FRAME_UPDATE_TYPE,
+            bool,
+            Option<RefreshFrameInfo>,
+        ),
         ComputeVbrQ(f64, f64, aom_bit_depth_t),
-        InitRefSlots(FRAME_TYPE, &'a mut [RefFrameMapPair; 8]),
-        BindFrame {
-            is_extend: bool,
-            gf_index: i32,
-            disp_or_la: i32,
-            is_overlay: bool,
-            proc_cnt: usize,
-            leaf_q: i32,
-            fp_copy: &'a EncodeFrameParams,
-            ut: FRAME_UPDATE_TYPE,
-            is_non_ref: bool,
-            layer_depth: i32,
-            max_layer_depth: i32,
-            rmp: &'a mut [RefFrameMapPair; 8],
-            rpm: &'a mut [i32; 8],
-        },
-        PrepareDispenser(i32, FRAME_TYPE, f64),
-        RunFrameDispenser(i32, i32, i32),
+        InitRefMap(&'a mut [RefFrameMapPair; 8]),
+        BindRefSlot(usize, bool),
+        ClearPrevGopArf,
+        BindFrameRaw(BindFrameArgs<'a>),
+        CommitBindRefMap(i32, [i32; 8]),
+        PrepareDispenserFfi(bool, f64),
+        DispInitFrame(DispInitArgs),
+        DispRunRow(i32, i32, BLOCK_SIZE, TX_SIZE),
+        DispRunMt,
+        DispExtendBorders(i32),
+        SynthMeta(i32),
         SynthRead(i32, i32),
         SynthDims(i32),
         SynthAccum(i32, usize, i64, i64),
-        SynthMeta(i32),
-        FinishAndRestore(FRAME_UPDATE_TYPE, FRAME_TYPE, i32, RefreshFrameInfo, bool),
+        DeallocTmpAndReady(bool),
         FrameImportance(i32),
-        SetupBuffers(i32, i32, i32, i32, i32),
+        SetupBuffersMeta(i32, i32, i32, i32, i32),
         StoreTxfmList(*mut TplTxfmStats),
-        AllocRecFrame(usize, *mut TplDepStats, i32, i32, i32, i32),
-        AllocPrevArf(i32, i32, i32, i32),
+        AllocFrameBuf(Option<(usize, *mut TplDepStats)>, i32, i32, i32, i32),
+        MemErr(bool, &'static ::core::ffi::CStr),
+        PickQ(i32, i32, i32),
+        RdmultSetup(i32, i32, i32, usize, f64),
+        ComputeRdMult(
+            i32,
+            aom_bit_depth_t,
+            FRAME_UPDATE_TYPE,
+            i32,
+            i32,
+            FRAME_TYPE,
+            i32,
+            aom_tune_metric,
+            MODE,
+        ),
     }
 
-    enum SetupFfiOut {
+    enum SetupPrimOut {
         Unit,
         Bool(bool),
         I32(i32),
         F64(f64),
         TplMeta(aom_bit_depth_t, u8, u8),
+        BindRaw(bool, i32, i32, i32, [i32; 8]),
+        DispInit(bool, u8, i32),
         SynthMeta(i32, u8, [i32; 8]),
-        SynthBlock(TplDepStats, [FULLPEL_MV; 2]),
+        SynthBlock(TplDepStats),
         Dims(i32, i32, i32),
-        BufSetup(i32),
+    }
+
+    fn init_dep_frames(
+        frames: &mut [TplDepFrame],
+        tpl_w: i32,
+        tpl_h: i32,
+        mi_rows: i32,
+        mi_cols: i32,
+    ) {
+        for tf in frames {
+            (
+                tf.is_valid,
+                tf.width,
+                tf.height,
+                tf.stride,
+                tf.mi_rows,
+                tf.mi_cols,
+            ) = (0, tpl_w, tpl_h, tpl_w, mi_rows, mi_cols);
+        }
+    }
+
+    fn build_priority_refs(
+        refs: &[*const YV12_BUFFER_CONFIG; 7],
+    ) -> [*const YV12_BUFFER_CONFIG; 7] {
+        let mut ord = [ptr::null(); 7];
+        for i in 0..7 {
+            ord[i] = refs[(i32::from(ref_frame_priority_order[i]) - 1) as usize];
+        }
+        ord
+    }
+
+    fn setup_prim(h: &RawTplSetupHost<'_>, act: SetupPrim<'_>) -> SetupPrimOut {
+        use SetupPrim::*;
+        use SetupPrimOut::*;
+        // SAFETY: exclusive main thread with valid `cpi`/`ppi`; raw projections on
+        // `tpl_data.tpl_stats_buffer` preserve `tpl_frame` self-pointer provenance.
+        unsafe {
+            let (cpi, ppi) = (h.cpi, h.ppi);
+            let td = &raw mut (*ppi).tpl_data;
+            let tf_base = (*td).tpl_frame;
+            match act {
+                ReadTplMeta => {
+                    if (*cpi).common.seq_params.is_null() {
+                        tpl_panic("ReadTplMeta null seq_params");
+                    }
+                    TplMeta(
+                        (*(*cpi).common.seq_params).bit_depth,
+                        (*td).tpl_bsize_1d,
+                        (*td).tpl_stats_block_mis_log2,
+                    )
+                }
+                InitTplStats => {
+                    av1_init_tpl_stats(td);
+                    Unit
+                }
+                ConfigBufUpdates(ut, rbs, wr, init) => {
+                    let mut rf = init.unwrap_or_else(|| mem::zeroed());
+                    av1_configure_buffer_updates(cpi, &raw mut rf, ut, rbs, 0);
+                    if wr {
+                        (*cpi).refresh_frame = rf;
+                    }
+                    Unit
+                }
+                ComputeVbrQ(qv, qr, bd) => {
+                    I32(av1_compute_qdelta(&raw mut (*cpi).rc, qv, qv * qr, bd))
+                }
+                InitRefMap(rmp) => {
+                    if tf_base.is_null() {
+                        tpl_panic("null tpl_frame");
+                    }
+                    init_ref_map_pair(cpi, rmp.as_mut_ptr());
+                    Unit
+                }
+                BindRefSlot(i, is_kf) => {
+                    let s = tf_base.offset(-(i as isize) - 1);
+                    if is_kf {
+                        ((*s).gf_picture, (*s).rec_picture, (*s).frame_display_index) =
+                            (ptr::null(), ptr::null_mut(), 0);
+                        return Bool(false);
+                    }
+                    let rb = (*cpi).common.ref_frame_map[i];
+                    if rb.is_null() {
+                        tpl_panic("null ref_frame_map");
+                    }
+                    let prev = i64::from((*rb).display_order_hint) == (*td).prev_gop_arf_disp_order;
+                    ((*s).gf_picture, (*s).rec_picture) = if prev {
+                        (
+                            &raw const (*td).prev_gop_arf_src,
+                            &raw mut (*td).prev_gop_arf_tpl_recon,
+                        )
+                    } else {
+                        (&raw const (*rb).buf, &raw mut (*rb).buf)
+                    };
+                    (*s).frame_display_index = (*rb).display_order_hint;
+                    Bool(prev)
+                }
+                ClearPrevGopArf => {
+                    (*td).prev_gop_arf_disp_order = -1;
+                    Unit
+                }
+                BindFrameRaw(a) => {
+                    if tf_base.is_null() || (*ppi).lookahead.is_null() {
+                        tpl_panic("BindFrame null ptr");
+                    }
+                    let buf =
+                        av1_lookahead_peek((*ppi).lookahead, a.disp_or_la, (*cpi).compressor_stage);
+                    if buf.is_null() {
+                        return BindRaw(false, 0, 0, 0, [0; 8]);
+                    }
+                    let (tf, mut fd) = (
+                        tf_base.offset(a.gf_index as isize),
+                        FRAME_DIFF { sum: 0, sse: 0 },
+                    );
+                    let tb = if a.is_extend {
+                        ptr::null()
+                    } else {
+                        av1_tf_info_get_filtered_buf(
+                            &raw mut (*ppi).tf_info,
+                            a.gf_index,
+                            &raw mut fd,
+                        )
+                    };
+                    (*tf).gf_picture = if tb.is_null() {
+                        &raw const (*buf).img
+                    } else {
+                        tb
+                    };
+                    if a.is_extend || !a.is_overlay {
+                        ((*tf).rec_picture, (*tf).tpl_stats_ptr) = (
+                            (&raw mut (*td).tpl_rec_pool)
+                                .cast::<YV12_BUFFER_CONFIG>()
+                                .add(a.proc_cnt),
+                            (*td).tpl_stats_pool[a.proc_cnt],
+                        );
+                    }
+                    let tdisp = (a.disp_or_la as u32)
+                        .wrapping_add((*cpi).common.current_frame.frame_number);
+                    (*tf).frame_display_index = tdisp;
+                    let mut rem = [0i32; 8];
+                    av1_get_ref_frames(
+                        a.rmp.as_mut_ptr(),
+                        tdisp as i32,
+                        cpi,
+                        a.gf_index,
+                        0,
+                        rem.as_mut_ptr(),
+                    );
+                    let rmask = if !a.is_extend && a.is_non_ref {
+                        0
+                    } else {
+                        av1_get_refresh_frame_flags(
+                            cpi,
+                            a.fp_copy,
+                            a.ut,
+                            a.gf_index,
+                            tdisp as i32,
+                            a.rmp.as_mut_ptr(),
+                        )
+                    };
+                    BindRaw(true, (*buf).display_idx, tdisp as i32, rmask, rem)
+                }
+                CommitBindRefMap(gi, rmi) => {
+                    (*tf_base.offset(gi as isize)).ref_map_index = rmi;
+                    Unit
+                }
+                PrepareDispenserFfi(is_kf, r0_adj) => {
+                    let cm = &raw mut (*cpi).common;
+                    if (*cm).fc.is_null() || (*cm).error.is_null() {
+                        tpl_panic("PrepareDispenser null fc/error");
+                    }
+                    av1_init_tpl_stats(td);
+                    if !tpl_alloc_temp_buffers(
+                        &raw mut (*cpi).td.tpl_tmp_buffers,
+                        (*td).tpl_bsize_1d,
+                    ) {
+                        return Bool(false);
+                    }
+                    av1_setup_scale_factors_for_frame(
+                        &raw mut (*cm).sf_identity,
+                        (*cm).width,
+                        (*cm).height,
+                        (*cm).width,
+                        (*cm).height,
+                    );
+                    if is_kf {
+                        av1_init_mv_probs(&mut *(*cm).fc);
+                    }
+                    av1_fill_mv_costs(
+                        &raw mut (*(*cm).fc).nmvc,
+                        i32::from((*cm).features.cur_frame_force_integer_mv),
+                        i32::from((*cm).features.allow_high_precision_mv),
+                        (*cpi).td.mb.mv_costs,
+                    );
+                    (*td).r0_adjust_factor = r0_adj;
+                    Bool(true)
+                }
+                DispInitFrame(a) => {
+                    if tf_base.is_null() {
+                        tpl_panic("null tpl_frame");
+                    }
+                    let (cm, gf, tf) = (
+                        &raw mut (*cpi).common,
+                        &raw mut (*ppi).gf_group,
+                        tf_base.offset(a.fi as isize),
+                    );
+                    if (*tf).gf_picture.is_null()
+                        || (*tf).rec_picture.is_null()
+                        || (*cm).seq_params.is_null()
+                    {
+                        tpl_panic("null ptr");
+                    }
+                    let (this_f, ctd) = ((*tf).gf_picture, &raw mut (*cpi).td);
+                    let (x, xd) = (&raw mut (*ctd).mb, &raw mut (*ctd).mb.e_mbd);
+                    let rp = is_frame_eligible_for_ref_pruning(
+                        gf,
+                        (*cpi).sf.inter_sf.selective_ref_frame,
+                        (*cpi).sf.tpl_sf.prune_ref_frames_in_tpl,
+                        a.fi,
+                    );
+                    ((*td).frame_idx, (*td).ref_frame, (*td).src_ref_frame) =
+                        (a.fi, [ptr::null(); 7], [ptr::null(); 7]);
+                    av1_tile_init(&raw mut (*xd).tile, cm, 0, 0);
+                    let (w, h_) = (
+                        (*this_f).c2rust_unnamed_1.c2rust_unnamed.y_crop_width,
+                        (*this_f).c2rust_unnamed_2.c2rust_unnamed.y_crop_height,
+                    );
+                    av1_setup_scale_factors_for_frame(&raw mut (*td).sf, w, h_, w, h_);
+                    (*xd).cur_buf = this_f;
+                    let mut rdisp = [0u32; 7];
+                    for idx in 0..7 {
+                        let rf = tf_base.offset((*tf).ref_map_index[idx] as isize);
+                        ((*td).ref_frame[idx], (*td).src_ref_frame[idx], rdisp[idx]) = (
+                            (*rf).rec_picture,
+                            (*rf).gf_picture,
+                            (*rf).frame_display_index,
+                        );
+                    }
+                    let mut ord = build_priority_refs(&(*td).ref_frame);
+                    let mut rfl = get_ref_frame_flags(
+                        &raw mut (*cpi).sf,
+                        is_one_pass_rt_params(cpi),
+                        ord.as_mut_ptr(),
+                        (*cpi).ext_flags.ref_frame_flags,
+                    );
+                    enforce_max_ref_frames(
+                        cpi,
+                        &raw mut rfl,
+                        rdisp.as_mut_ptr(),
+                        (*tf).frame_display_index,
+                    );
+                    for idx in 0..7 {
+                        let refs = [(idx as i32 + 1) as _, NONE_FRAME as _];
+                        if (rfl & (1 << idx)) == 0
+                            || (rp != 0
+                                && a.fi < a.gop_len
+                                && prune_ref_by_selective_ref_frame(
+                                    cpi,
+                                    ptr::null(),
+                                    refs.as_ptr(),
+                                    rdisp.as_mut_ptr(),
+                                ) != 0)
+                        {
+                            (*td).ref_frame[idx] = ptr::null();
+                        }
+                    }
+                    let (mut mbmi, mut mp) = (mem::zeroed::<MB_MODE_INFO>(), ptr::null_mut());
+                    mp = &raw mut mbmi;
+                    ((*xd).mi, (*xd).block_ref_scale_factors) =
+                        (&raw mut mp, [&raw const (*td).sf; 2]);
+                    av1_set_error_per_bit(&raw mut (*x).errorperbit, a.rdm);
+                    av1_set_sad_per_bit(cpi, &raw mut (*x).sadperbit, a.base_q);
+                    ((*tf).is_valid, (*cm).quant_params.base_qindex) = (1, a.base_q);
+                    av1_frame_init_quantizer(cpi);
+                    let bd = get_bit_depth_info(xd).bit_depth as aom_bit_depth_t;
+                    (*tf).base_rdmult = a.base_rdmult_ducky.unwrap_or_else(|| {
+                        av1_compute_rd_mult_based_on_qindex(
+                            bd, a.cur_ut, a.base_q, a.tuning, a.mode,
+                        ) / 6
+                    });
+                    av1_init_tpl_txfm_stats(&raw mut (*ctd).tpl_txfm_stats);
+                    if a.allow_comp {
+                        (&raw mut (*x).mbmi_ext).write_bytes(0, 1);
+                    }
+                    let mi_ok = (*xd).mi == &raw mut mp;
+                    ((*xd).mi, (*tf).use_pred_sad) = (ptr::null_mut(), a.use_pred_sad);
+                    DispInit(mi_ok, (*td).tpl_bsize_1d, (*cm).mi_params.mi_rows)
+                }
+                DispRunRow(mr, mh, bsize, tx_s) => {
+                    let ctd = &raw mut (*cpi).td;
+                    av1_set_mv_row_limits(
+                        &raw const (*cpi).common.mi_params,
+                        &raw mut (*ctd).mb.mv_limits,
+                        mr,
+                        mh,
+                        (*td).border_in_pixels,
+                    );
+                    av1_mc_flow_dispenser_row(
+                        cpi,
+                        &raw mut (*ctd).tpl_txfm_stats,
+                        &raw mut (*ctd).tpl_tmp_buffers,
+                        &raw mut (*ctd).mb,
+                        mr,
+                        bsize,
+                        tx_s,
+                    );
+                    Unit
+                }
+                DispRunMt => {
+                    av1_mc_flow_dispenser_mt(cpi);
+                    Unit
+                }
+                DispExtendBorders(fi) => {
+                    let np = if (*cpi).sf.tpl_sf.use_y_only_rate_distortion != 0 {
+                        1
+                    } else {
+                        av1_num_planes(&raw const (*cpi).common)
+                    };
+                    aom_extend_frame_borders_c((*tf_base.offset(fi as isize)).rec_picture, np);
+                    Unit
+                }
+                SetupPrim::SynthMeta(fi) => {
+                    if tf_base.is_null() {
+                        tpl_panic("null tpl_frame");
+                    }
+                    SetupPrimOut::SynthMeta(
+                        (*tf_base).stride,
+                        (*td).tpl_stats_block_mis_log2,
+                        (*tf_base.offset(fi as isize)).ref_map_index,
+                    )
+                }
+                SynthRead(fi, pos) => {
+                    let tf = tf_base.offset(fi as isize);
+                    if (*tf).tpl_stats_ptr.is_null()
+                        || pos < 0
+                        || (pos as usize) >= ((*tf).height * (*tf).stride).max(0) as usize
+                    {
+                        tpl_panic("SynthRead OOB");
+                    }
+                    SynthBlock(*(*tf).tpl_stats_ptr.offset(pos as isize))
+                }
+                SynthDims(rmi) => {
+                    let rtf = tf_base.offset(rmi as isize);
+                    Dims((*rtf).mi_rows, (*rtf).mi_cols, (*rtf).stride)
+                }
+                SynthAccum(rmi, idx, dd, dr) => {
+                    let rtf = tf_base.offset(rmi as isize);
+                    if (*rtf).tpl_stats_ptr.is_null()
+                        || idx >= ((*rtf).height * (*rtf).stride).max(0) as usize
+                    {
+                        tpl_panic("SynthAccum OOB");
+                    }
+                    let d = (*rtf).tpl_stats_ptr.add(idx);
+                    ((*d).mc_dep_dist, (*d).mc_dep_rate) =
+                        ((*d).mc_dep_dist + dd, (*d).mc_dep_rate + dr);
+                    Unit
+                }
+                DeallocTmpAndReady(approx) => {
+                    tpl_dealloc_temp_buffers(&raw mut (*cpi).td.tpl_tmp_buffers);
+                    if !approx {
+                        (*td).ready = 1;
+                    }
+                    Unit
+                }
+                FrameImportance(idx) => {
+                    if tf_base.is_null() {
+                        tpl_panic("null tpl_frame");
+                    }
+                    let tf = tf_base.offset(idx as isize);
+                    let len = ((*tf).height * (*tf).stride).max(0) as usize;
+                    if len > 0 && (*tf).tpl_stats_ptr.is_null() {
+                        tpl_panic("null tpl_stats_ptr");
+                    }
+                    let s = if len > 0 {
+                        slice::from_raw_parts((*tf).tpl_stats_ptr, len)
+                    } else {
+                        &[]
+                    };
+                    F64(core::compute_frame_importance(
+                        s,
+                        (*tf).mi_rows,
+                        (*tf).mi_cols,
+                        (*tf).stride,
+                        (*tf).base_rdmult,
+                        (*td).tpl_stats_block_mis_log2,
+                    ))
+                }
+                SetupBuffersMeta(border, tw, th, mrs, mcs) => {
+                    (
+                        (*td).tpl_stats_block_mis_log2,
+                        (*td).tpl_bsize_1d,
+                        (*td).border_in_pixels,
+                    ) = (2, 16, border);
+                    let base = (&raw mut (*td).tpl_stats_buffer).cast::<TplDepFrame>();
+                    init_dep_frames(
+                        slice::from_raw_parts_mut(
+                            base,
+                            (MAX_TPL_FRAME_IDX + REF_FRAMES + 1) as usize,
+                        ),
+                        tw,
+                        th,
+                        mrs,
+                        mcs,
+                    );
+                    (*td).tpl_frame = base.offset((REF_FRAMES + 1) as isize);
+                    I32((*ppi).error.setjmp)
+                }
+                StoreTxfmList(p) => {
+                    (*td).txfm_stats_list = p;
+                    Unit
+                }
+                AllocFrameBuf(rec_slot, w, h_, border, align) => {
+                    let dst = if let Some((f, pool)) = rec_slot {
+                        (*td).tpl_stats_pool[f] = pool;
+                        (&raw mut (*td).tpl_rec_pool)
+                            .cast::<YV12_BUFFER_CONFIG>()
+                            .add(f)
+                    } else {
+                        &raw mut (*td).prev_gop_arf_src
+                    };
+                    let seq = &raw const (*ppi).seq_params;
+                    let r = aom_alloc_frame_buffer(
+                        dst,
+                        w,
+                        h_,
+                        (*seq).subsampling_x,
+                        (*seq).subsampling_y,
+                        i32::from((*seq).use_highbitdepth),
+                        border,
+                        align,
+                        false,
+                        i32::from((*cpi).sf.tpl_sf.use_y_only_rate_distortion != 0),
+                    );
+                    if r == 0 && rec_slot.is_none() {
+                        (*td).prev_gop_arf_disp_order = -1;
+                    }
+                    I32(r)
+                }
+                MemErr(use_ppi, msg) => {
+                    aom_internal_error(
+                        if use_ppi {
+                            &raw mut (*ppi).error
+                        } else {
+                            (*cpi).common.error
+                        },
+                        AOM_CODEC_MEM_ERROR,
+                        msg.as_ptr(),
+                    );
+                    Unit
+                }
+                PickQ(w, h_, gi) => {
+                    let (mut b, mut t) = (0, 0);
+                    I32(av1_rc_pick_q_and_bounds(
+                        cpi, w, h_, gi, &raw mut b, &raw mut t,
+                    ))
+                }
+                RdmultSetup(gi, mr, mc_sr, ol, r0) => {
+                    let tf = tf_base.offset(gi as isize);
+                    if (*tf).is_valid != 0 {
+                        let sl = ((*tf).height * (*tf).stride) as usize;
+                        if ol > 0 && sl > 0 {
+                            core::compute_tpl_rdmult_scaling_factors(
+                                slice::from_raw_parts((*tf).tpl_stats_ptr, sl),
+                                mr,
+                                mc_sr,
+                                (*tf).stride,
+                                (*tf).base_rdmult,
+                                (*td).tpl_stats_block_mis_log2,
+                                r0,
+                                slice::from_raw_parts_mut(
+                                    (*cpi).tpl_rdmult_scaling_factors.cast(),
+                                    ol,
+                                ),
+                            );
+                        }
+                    }
+                    Unit
+                }
+                ComputeRdMult(bq, bd, ut, ld, bi, ft, fq, tn, md) => I32(av1_compute_rd_mult(
+                    bq,
+                    bd,
+                    ut,
+                    ld,
+                    bi,
+                    ft,
+                    fq,
+                    is_stat_consumption_stage(cpi),
+                    tn,
+                    md,
+                )),
+            }
+        }
     }
 
     impl<'a> RawTplSetupHost<'a> {
-        // SAFETY: caller guarantees `cpi` (if non-null) and `ppi` (either `(*cpi).ppi` or explicit)
-        // are valid on the exclusive main thread for `'a`.
-        pub(super) unsafe fn new(cpi: *mut AV1_COMP) -> Self {
+        // SAFETY: caller guarantees `cpi` and `ppi` are valid on the exclusive main thread for `'a`.
+        pub(super) unsafe fn new(cpi: *mut AV1_COMP, ppi: *mut AV1_PRIMARY) -> Self {
             Self {
                 cpi,
-                ppi: (*cpi).ppi,
+                ppi,
                 _marker: PhantomData,
             }
         }
 
-        // SAFETY: caller guarantees `ppi` and `mi_params` are valid on the main thread with
-        // an active `ppi->error.setjmp` handler.
-        pub(super) unsafe fn setup_buffers(
-            ppi: *mut AV1_PRIMARY,
-            mi_params: *mut CommonModeInfoParams,
-            width: i32,
-            height: i32,
-            byte_alignment: i32,
-            lag_in_frames: i32,
-        ) {
-            let mut h = Self {
-                cpi: (*ppi).cpi,
-                ppi,
-                _marker: PhantomData,
-            };
-            let (mi_rows, mi_cols) = ((*mi_params).mi_rows, (*mi_params).mi_cols);
-            h.setup_buffers_safe(
-                mi_rows,
-                mi_cols,
-                width,
-                height,
-                byte_alignment,
-                lag_in_frames,
-            );
-        }
-
         fn with_cpi_gf_mut<R>(
-            &mut self,
+            &self,
             f: impl FnOnce(&mut AV1_COMP, &mut GF_GROUP, &mut PRIMARY_RATE_CONTROL) -> R,
         ) -> R {
             // SAFETY: exclusive main thread; never borrows `tpl_data` so `tpl_frame` provenance is untouched.
@@ -3185,7 +4264,62 @@ mod raw_host {
             f(cpi, gf, p_rc)
         }
 
-        fn setup_buffers_safe(
+        fn setup_prim(&self, act: SetupPrim<'_>) -> SetupPrimOut {
+            setup_prim(self, act)
+        }
+
+        pub(super) fn rdmult_setup(&self) {
+            let (gi, gf_sz, sw, mr, r0) = self.with_cpi_gf_mut(|cpi, gf, _| {
+                (
+                    i32::from(cpi.gf_frame_index),
+                    gf.size,
+                    cpi.common.superres_upscaled_width,
+                    cpi.common.mi_params.mi_rows,
+                    cpi.rd.r0,
+                )
+            });
+            c_assert!(
+                !(gf_sz > 0) || gi < gf_sz,
+                c"IMPLIES(cpi->ppi->gf_group.size > 0, tpl_idx < cpi->ppi->gf_group.size)",
+                c"upstream/aom/av1/encoder/tpl_model.c",
+                2277,
+                c"av1_tpl_rdmult_setup"
+            );
+            let (mc_sr, ol) = core::tpl_rdmult_setup_dims(sw, mr);
+            self.setup_prim(SetupPrim::RdmultSetup(gi, mr, mc_sr, ol, r0));
+        }
+
+        pub(super) fn preload_rc_estimate(&mut self, frame_params: &EncodeFrameParams) {
+            let (ducky, start, end, w, h) = self.with_cpi_gf_mut(|cpi, gf, _| {
+                if cpi.use_ducky_encode == 0 {
+                    cpi.common.current_frame.frame_type = frame_params.frame_type;
+                }
+                (
+                    cpi.use_ducky_encode != 0,
+                    i32::from(cpi.gf_frame_index),
+                    gf.size,
+                    cpi.common.width,
+                    cpi.common.height,
+                )
+            });
+            if ducky {
+                return;
+            }
+            for gi in start..end {
+                self.with_cpi_gf_mut(|cpi, gf, _| {
+                    let u = gi as usize;
+                    cpi.common.current_frame.frame_type = gf.frame_type[u];
+                    let ut = u32::from(gf.update_type[u]);
+                    cpi.common.show_frame = i32::from(ut != ARF_UPDATE && ut != INTNL_ARF_UPDATE);
+                });
+                let SetupPrimOut::I32(q) = self.setup_prim(SetupPrim::PickQ(w, h, gi)) else {
+                    unreachable!()
+                };
+                self.with_cpi_gf_mut(|_, gf, _| gf.q_val[gi as usize] = q);
+            }
+        }
+
+        pub(super) fn setup_buffers_safe(
             &mut self,
             mi_rows: i32,
             mi_cols: i32,
@@ -3195,7 +4329,7 @@ mod raw_host {
             lag_in_frames: i32,
         ) {
             let (border, tpl_w, tpl_h) = core::compute_tpl_buffer_dims(mi_rows, mi_cols, 2, 16);
-            let SetupFfiOut::BufSetup(setjmp) = self.setup_ffi(SetupFfi::SetupBuffers(
+            let SetupPrimOut::I32(setjmp) = self.setup_prim(SetupPrim::SetupBuffersMeta(
                 border, tpl_w, tpl_h, mi_rows, mi_cols,
             )) else {
                 unreachable!()
@@ -3214,7 +4348,13 @@ mod raw_host {
                 (2 * 48 + REF_FRAMES + 1) as usize,
                 mem::size_of::<TplTxfmStats>(),
             ) as *mut TplTxfmStats;
-            self.setup_ffi(SetupFfi::StoreTxfmList(txfm));
+            self.setup_prim(SetupPrim::StoreTxfmList(txfm));
+            if txfm.is_null() {
+                self.setup_prim(SetupPrim::MemErr(
+                    true,
+                    c"Failed to allocate tpl_data->txfm_stats_list",
+                ));
+            }
             let cnt = (tpl_w * tpl_h) as usize;
             for f in 0..lag_in_frames as usize {
                 c_assert!(
@@ -3225,632 +4365,51 @@ mod raw_host {
                     c"av1_setup_tpl_buffers"
                 );
                 let pool = aom_calloc(cnt, mem::size_of::<TplDepStats>()) as *mut TplDepStats;
-                self.setup_ffi(SetupFfi::AllocRecFrame(
-                    f,
-                    pool,
+                if pool.is_null() {
+                    self.setup_prim(SetupPrim::MemErr(
+                        true,
+                        c"Failed to allocate tpl_data->tpl_stats_pool[frame]",
+                    ));
+                }
+                if !matches!(
+                    self.setup_prim(SetupPrim::AllocFrameBuf(
+                        Some((f, pool)),
+                        width,
+                        height,
+                        border,
+                        byte_alignment,
+                    )),
+                    SetupPrimOut::I32(0)
+                ) {
+                    self.setup_prim(SetupPrim::MemErr(true, c"Failed to allocate frame buffer"));
+                }
+            }
+            if !matches!(
+                self.setup_prim(SetupPrim::AllocFrameBuf(
+                    None,
                     width,
                     height,
                     border,
                     byte_alignment,
+                )),
+                SetupPrimOut::I32(0)
+            ) {
+                self.setup_prim(SetupPrim::MemErr(
+                    true,
+                    c"Failed to allocate prev gop arf buffer",
                 ));
-            }
-            self.setup_ffi(SetupFfi::AllocPrevArf(
-                width,
-                height,
-                border,
-                byte_alignment,
-            ));
-        }
-
-        fn setup_ffi(&self, act: SetupFfi<'_>) -> SetupFfiOut {
-            // SAFETY: exclusive main thread with valid `cpi`/`ppi`; raw projections on
-            // `tpl_data.tpl_stats_buffer` preserve `tpl_frame` self-pointer provenance.
-            unsafe {
-                let (cpi, ppi) = (self.cpi, self.ppi);
-                let td = &raw mut (*ppi).tpl_data;
-                let tf_base = (*td).tpl_frame;
-                match act {
-                    SetupFfi::ReadTplMeta => {
-                        assert!(
-                            !(*cpi).common.seq_params.is_null(),
-                            "tpl ReadTplMeta null seq_params"
-                        );
-                        SetupFfiOut::TplMeta(
-                            (*(*cpi).common.seq_params).bit_depth,
-                            (*td).tpl_bsize_1d,
-                            (*td).tpl_stats_block_mis_log2,
-                        )
-                    }
-                    SetupFfi::InitTplStats => {
-                        av1_init_tpl_stats(td);
-                        SetupFfiOut::Unit
-                    }
-                    SetupFfi::ConfigBufUpdates(ft, ut, rbs, write_rf) => {
-                        (*cpi).common.current_frame.frame_type = ft;
-                        let mut rf: RefreshFrameInfo = mem::zeroed();
-                        av1_configure_buffer_updates(cpi, &raw mut rf, ut, rbs, 0);
-                        if write_rf {
-                            (*cpi).refresh_frame = rf;
-                        }
-                        SetupFfiOut::Unit
-                    }
-                    SetupFfi::ComputeVbrQ(qv, qr, bd) => {
-                        SetupFfiOut::I32(av1_compute_qdelta(&raw mut (*cpi).rc, qv, qv * qr, bd))
-                    }
-                    SetupFfi::InitRefSlots(ft, rmp) => {
-                        assert!(!tf_base.is_null(), "tpl InitRefSlots null tpl_frame");
-                        let cm = &raw mut (*cpi).common;
-                        init_ref_map_pair(cpi, rmp.as_mut_ptr());
-                        let mut has_prev = false;
-                        for i in 0..REF_FRAMES as usize {
-                            let s = tf_base.offset(-(i as isize) - 1);
-                            if u32::from(ft) == KEY_FRAME {
-                                (*s).gf_picture = ptr::null();
-                                (*s).rec_picture = ptr::null_mut();
-                                (*s).frame_display_index = 0;
-                            } else {
-                                let rb = (*cm).ref_frame_map[i];
-                                assert!(!rb.is_null(), "tpl InitRefSlots null ref_frame_map");
-                                if i64::from((*rb).display_order_hint)
-                                    == (*td).prev_gop_arf_disp_order
-                                {
-                                    (*s).gf_picture = &raw const (*td).prev_gop_arf_src;
-                                    (*s).rec_picture = &raw mut (*td).prev_gop_arf_tpl_recon;
-                                    has_prev = true;
-                                } else {
-                                    (*s).gf_picture = &raw const (*rb).buf;
-                                    (*s).rec_picture = &raw mut (*rb).buf;
-                                }
-                                (*s).frame_display_index = (*rb).display_order_hint;
-                            }
-                        }
-                        if u32::from(ft) != KEY_FRAME && !has_prev {
-                            (*td).prev_gop_arf_disp_order = -1;
-                        }
-                        SetupFfiOut::Unit
-                    }
-                    SetupFfi::BindFrame {
-                        is_extend,
-                        gf_index,
-                        disp_or_la,
-                        is_overlay,
-                        proc_cnt,
-                        leaf_q,
-                        fp_copy,
-                        ut,
-                        is_non_ref,
-                        layer_depth,
-                        max_layer_depth,
-                        rmp,
-                        rpm,
-                    } => {
-                        assert!(
-                            !tf_base.is_null()
-                                && !(*ppi).lookahead.is_null()
-                                && (0..MAX_TPL_FRAME_IDX).contains(&gf_index)
-                                && (is_overlay && !is_extend
-                                    || proc_cnt < MAX_LAG_BUFFERS as usize),
-                            "tpl BindFrame index OOB"
-                        );
-                        let cm = &raw mut (*cpi).common;
-                        let buf = av1_lookahead_peek(
-                            (*ppi).lookahead,
-                            disp_or_la,
-                            (*cpi).compressor_stage,
-                        );
-                        if buf.is_null() {
-                            return SetupFfiOut::Bool(false);
-                        }
-                        let tf = tf_base.offset(gf_index as isize);
-                        if is_extend {
-                            (*tf).gf_picture = &raw const (*buf).img;
-                            (*tf).rec_picture = (&raw mut (*td).tpl_rec_pool)
-                                .cast::<YV12_BUFFER_CONFIG>()
-                                .add(proc_cnt);
-                            (*tf).tpl_stats_ptr = (*td).tpl_stats_pool[proc_cnt];
-                            (*ppi).gf_group.update_type[gf_index as usize] =
-                                LF_UPDATE as FRAME_UPDATE_TYPE;
-                            (*ppi).gf_group.q_val[gf_index as usize] = leaf_q;
-                        } else {
-                            let mut fd = FRAME_DIFF { sum: 0, sse: 0 };
-                            let tb = av1_tf_info_get_filtered_buf(
-                                &raw mut (*ppi).tf_info,
-                                gf_index,
-                                &raw mut fd,
-                            );
-                            (*tf).gf_picture = if tb.is_null() {
-                                &raw const (*buf).img
-                            } else {
-                                tb
-                            };
-                            c_assert!((*buf).display_idx == (*cpi).frame_index_set.show_frame_count + disp_or_la, c"buf->display_idx == cpi->frame_index_set.show_frame_count + lookahead_index", c"upstream/aom/av1/encoder/tpl_model.c", 1761, c"init_gop_frames_for_tpl");
-                            if !is_overlay {
-                                (*tf).rec_picture = (&raw mut (*td).tpl_rec_pool)
-                                    .cast::<YV12_BUFFER_CONFIG>()
-                                    .add(proc_cnt);
-                                (*tf).tpl_stats_ptr = (*td).tpl_stats_pool[proc_cnt];
-                            }
-                        }
-                        (*tf).frame_display_index =
-                            (disp_or_la as u32).wrapping_add((*cm).current_frame.frame_number);
-                        let (true_disp, mut remapped) =
-                            ((*tf).frame_display_index as i32, [0i32; 8]);
-                        av1_get_ref_frames(
-                            rmp.as_mut_ptr(),
-                            true_disp,
-                            cpi,
-                            gf_index,
-                            0,
-                            remapped.as_mut_ptr(),
-                        );
-                        let rmask = if !is_extend && is_non_ref {
-                            0
-                        } else {
-                            av1_get_refresh_frame_flags(
-                                cpi,
-                                fp_copy,
-                                ut,
-                                gf_index,
-                                true_disp,
-                                rmp.as_mut_ptr(),
-                            )
-                        };
-                        core::update_ref_map_after_bind(
-                            av1_get_refresh_ref_frame_map(rmask),
-                            rmask,
-                            gf_index,
-                            true_disp,
-                            layer_depth,
-                            max_layer_depth,
-                            &remapped,
-                            rmp,
-                            rpm,
-                            &mut (*tf).ref_map_index,
-                            is_extend,
-                        );
-                        SetupFfiOut::Bool(true)
-                    }
-                    SetupFfi::PrepareDispenser(pq, ft, r0_adj) => {
-                        let cm = &raw mut (*cpi).common;
-                        assert!(
-                            !(*cm).fc.is_null() && !(*cm).error.is_null(),
-                            "tpl PrepareDispenser null fc or error"
-                        );
-                        (*ppi).p_rc.base_layer_qp = pq;
-                        av1_init_tpl_stats(td);
-                        if !tpl_alloc_temp_buffers(
-                            &raw mut (*cpi).td.tpl_tmp_buffers,
-                            (*td).tpl_bsize_1d,
-                        ) {
-                            aom_internal_error(
-                                (*cm).error,
-                                AOM_CODEC_MEM_ERROR,
-                                c"Error allocating tpl data".as_ptr(),
-                            );
-                        }
-                        (*cpi).mt_info.tpl_row_mt.sync_read_ptr =
-                            Some(av1_tpl_row_mt_sync_read_dummy);
-                        (*cpi).mt_info.tpl_row_mt.sync_write_ptr =
-                            Some(av1_tpl_row_mt_sync_write_dummy);
-                        av1_setup_scale_factors_for_frame(
-                            &raw mut (*cm).sf_identity,
-                            (*cm).width,
-                            (*cm).height,
-                            (*cm).width,
-                            (*cm).height,
-                        );
-                        if u32::from(ft) == KEY_FRAME {
-                            av1_init_mv_probs(&mut *(*cm).fc);
-                        }
-                        av1_fill_mv_costs(
-                            &raw mut (*(*cm).fc).nmvc,
-                            i32::from((*cm).features.cur_frame_force_integer_mv),
-                            i32::from((*cm).features.allow_high_precision_mv),
-                            (*cpi).td.mb.mv_costs,
-                        );
-                        (*td).r0_adjust_factor = r0_adj;
-                        SetupFfiOut::Unit
-                    }
-                    SetupFfi::RunFrameDispenser(fi_i, gop_len, pq) => {
-                        assert!(
-                            !tf_base.is_null() && (0..MAX_TPL_FRAME_IDX).contains(&fi_i),
-                            "tpl RunFrameDispenser frame index OOB"
-                        );
-                        let (cm, gf, fi, tf) = (
-                            &raw mut (*cpi).common,
-                            &raw mut (*ppi).gf_group,
-                            fi_i as usize,
-                            tf_base.offset(fi_i as isize),
-                        );
-                        assert!(
-                            !(*tf).gf_picture.is_null()
-                                && !(*tf).rec_picture.is_null()
-                                && !(*cm).seq_params.is_null(),
-                            "tpl null gf_picture/rec_picture/seq_params"
-                        );
-                        let (this_f, ctd) = ((*tf).gf_picture, &raw mut (*cpi).td);
-                        let (x, xd) = (&raw mut (*ctd).mb, &raw mut (*ctd).mb.e_mbd);
-                        let rp = is_frame_eligible_for_ref_pruning(
-                            gf,
-                            (*cpi).sf.inter_sf.selective_ref_frame,
-                            (*cpi).sf.tpl_sf.prune_ref_frames_in_tpl,
-                            fi_i,
-                        );
-                        (*td).frame_idx = fi_i;
-                        (*td).ref_frame = [ptr::null(); 7];
-                        (*td).src_ref_frame = [ptr::null(); 7];
-                        av1_tile_init(&raw mut (*xd).tile, cm, 0, 0);
-                        let (cur_gi, w, h) = (
-                            usize::from((*cpi).gf_frame_index),
-                            (*this_f).c2rust_unnamed_1.c2rust_unnamed.y_crop_width,
-                            (*this_f).c2rust_unnamed_2.c2rust_unnamed.y_crop_height,
-                        );
-                        av1_setup_scale_factors_for_frame(&raw mut (*td).sf, w, h, w, h);
-                        (*xd).cur_buf = this_f;
-                        let (mut rdisp, mut ord) =
-                            ([0u32; 7], [ptr::null::<YV12_BUFFER_CONFIG>(); 7]);
-                        for idx in 0..INTER_REFS_PER_FRAME as usize {
-                            let rf = tf_base.offset((*tf).ref_map_index[idx] as isize);
-                            (*td).ref_frame[idx] = (*rf).rec_picture;
-                            (*td).src_ref_frame[idx] = (*rf).gf_picture;
-                            rdisp[idx] = (*rf).frame_display_index;
-                        }
-                        for i in 0..INTER_REFS_PER_FRAME as usize {
-                            ord[i] = (*td).ref_frame
-                                [(i32::from(ref_frame_priority_order[i]) - 1) as usize];
-                        }
-                        let mut rflags = get_ref_frame_flags(
-                            &raw mut (*cpi).sf,
-                            is_one_pass_rt_params(cpi),
-                            ord.as_mut_ptr(),
-                            (*cpi).ext_flags.ref_frame_flags,
-                        );
-                        enforce_max_ref_frames(
-                            cpi,
-                            &raw mut rflags,
-                            rdisp.as_mut_ptr(),
-                            (*tf).frame_display_index,
-                        );
-                        for idx in 0..INTER_REFS_PER_FRAME as usize {
-                            if (rflags & (1 << idx)) == 0 {
-                                (*td).ref_frame[idx] = ptr::null();
-                            } else if rp != 0 && fi_i < gop_len {
-                                let refs = [
-                                    (idx as i32 + 1) as MV_REFERENCE_FRAME,
-                                    NONE_FRAME as MV_REFERENCE_FRAME,
-                                ];
-                                if prune_ref_by_selective_ref_frame(
-                                    cpi,
-                                    ptr::null(),
-                                    refs.as_ptr(),
-                                    rdisp.as_mut_ptr(),
-                                ) != 0
-                                {
-                                    (*td).ref_frame[idx] = ptr::null();
-                                }
-                            }
-                        }
-                        let mut mbmi: MB_MODE_INFO = mem::zeroed();
-                        let mut mbmi_ptr: *mut MB_MODE_INFO = &raw mut mbmi;
-                        (*xd).mi = &raw mut mbmi_ptr;
-                        (*xd).block_ref_scale_factors = [&raw const (*td).sf; 2];
-                        let base_q = if (*cpi).use_ducky_encode != 0 {
-                            (*gf).q_val[fi]
-                        } else {
-                            pq
-                        };
-                        let rdm = av1_compute_rd_mult(
-                            base_q,
-                            (*(*cm).seq_params).bit_depth,
-                            (*gf).update_type[cur_gi],
-                            (*gf).layer_depth[cur_gi].min(6),
-                            ((*ppi).p_rc.gfu_boost / 100).min(15),
-                            (*cm).current_frame.frame_type,
-                            (*cpi).oxcf.q_cfg.use_fixed_qp_offsets,
-                            is_stat_consumption_stage(cpi),
-                            (*cpi).oxcf.tune_cfg.tuning,
-                            (*cpi).oxcf.mode,
-                        )
-                        .max(1);
-                        av1_set_error_per_bit(&raw mut (*x).errorperbit, rdm);
-                        av1_set_sad_per_bit(cpi, &raw mut (*x).sadperbit, base_q);
-                        (*tf).is_valid = 1;
-                        (*cm).quant_params.base_qindex = base_q;
-                        av1_frame_init_quantizer(cpi);
-                        let bd_i = get_bit_depth_info(xd);
-                        (*tf).base_rdmult = if (*cpi).use_ducky_encode != 0 {
-                            (*gf).rdmult_val[fi]
-                        } else {
-                            av1_compute_rd_mult_based_on_qindex(
-                                bd_i.bit_depth as aom_bit_depth_t,
-                                (*gf).update_type[cur_gi],
-                                base_q,
-                                (*cpi).oxcf.tune_cfg.tuning,
-                                (*cpi).oxcf.mode,
-                            ) / 6
-                        };
-                        av1_init_tpl_txfm_stats(&raw mut (*ctd).tpl_txfm_stats);
-                        if (*cpi).sf.tpl_sf.allow_compound_pred != 0 {
-                            (&raw mut (*x).mbmi_ext).write_bytes(0, 1);
-                        }
-                        c_assert!(
-                            (*xd).mi == &raw mut mbmi_ptr,
-                            c"xd->mi == &mbmi_ptr",
-                            c"upstream/aom/av1/encoder/tpl_model.c",
-                            1478,
-                            c"init_mc_flow_dispenser"
-                        );
-                        (*xd).mi = ptr::null_mut();
-                        let ld_th = if (*cpi).sf.tpl_sf.use_sad_for_mode_decision == 1 {
-                            5
-                        } else {
-                            0
-                        };
-                        (*tf).use_pred_sad = i32::from(
-                            (*cpi).sf.tpl_sf.use_sad_for_mode_decision != 0
-                                && u32::from((*gf).update_type[cur_gi]) != KF_UPDATE
-                                && (*gf).layer_depth[fi] >= ld_th,
-                        );
-                        if (*cpi).mt_info.num_workers > 1 {
-                            (*cpi).mt_info.tpl_row_mt.sync_read_ptr =
-                                Some(av1_tpl_row_mt_sync_read);
-                            (*cpi).mt_info.tpl_row_mt.sync_write_ptr =
-                                Some(av1_tpl_row_mt_sync_write);
-                            av1_mc_flow_dispenser_mt(cpi);
-                        } else {
-                            let bsize = convert_length_to_bsize(i32::from((*td).tpl_bsize_1d));
-                            let (tx_s, mh, mrs) = (
-                                core::tx_size_for_bsize(bsize),
-                                i32::from(mi_size_high[bsize as usize]),
-                                (*cm).mi_params.mi_rows,
-                            );
-                            let mut mr = 0i32;
-                            while mr < mrs {
-                                av1_set_mv_row_limits(
-                                    &raw const (*cm).mi_params,
-                                    &raw mut (*x).mv_limits,
-                                    mr,
-                                    mh,
-                                    (*td).border_in_pixels,
-                                );
-                                (*xd).mb_to_top_edge = -(mr * 32);
-                                (*xd).mb_to_bottom_edge = (mrs - mh - mr) * 32;
-                                av1_mc_flow_dispenser_row(
-                                    cpi,
-                                    &raw mut (*ctd).tpl_txfm_stats,
-                                    &raw mut (*ctd).tpl_tmp_buffers,
-                                    x,
-                                    mr,
-                                    bsize,
-                                    tx_s,
-                                );
-                                mr += mh;
-                            }
-                        }
-                        aom_extend_frame_borders_c(
-                            (*tf).rec_picture,
-                            if (*cpi).sf.tpl_sf.use_y_only_rate_distortion != 0 {
-                                1
-                            } else {
-                                av1_num_planes(cm)
-                            },
-                        );
-                        SetupFfiOut::Unit
-                    }
-                    SetupFfi::SynthMeta(fi) => {
-                        assert!(
-                            !tf_base.is_null()
-                                && fi >= -(REF_FRAMES as i32) - 1
-                                && fi < MAX_TPL_FRAME_IDX,
-                            "tpl SynthMeta frame index OOB"
-                        );
-                        let cf = tf_base.offset(fi as isize);
-                        SetupFfiOut::SynthMeta(
-                            (*tf_base).stride,
-                            (*td).tpl_stats_block_mis_log2,
-                            (*cf).ref_map_index,
-                        )
-                    }
-                    SetupFfi::SynthRead(fi, pos) => {
-                        assert!(
-                            !tf_base.is_null()
-                                && fi >= -(REF_FRAMES as i32) - 1
-                                && fi < MAX_TPL_FRAME_IDX,
-                            "tpl SynthRead frame index OOB"
-                        );
-                        let tf = tf_base.offset(fi as isize);
-                        let cap = ((*tf).height * (*tf).stride).max(0) as usize;
-                        assert!(
-                            !(*tf).tpl_stats_ptr.is_null() && pos >= 0 && (pos as usize) < cap,
-                            "tpl SynthRead pos OOB"
-                        );
-                        let s = *(*tf).tpl_stats_ptr.offset(pos as isize);
-                        let f0 = if s.ref_frame_index[0] >= 0 {
-                            get_fullmv_from_mv(&raw const s.mv[s.ref_frame_index[0] as usize].as_mv)
-                        } else {
-                            FULLPEL_MV { row: 0, col: 0 }
-                        };
-                        let f1 = if s.ref_frame_index[1] >= 0 {
-                            get_fullmv_from_mv(&raw const s.mv[s.ref_frame_index[1] as usize].as_mv)
-                        } else {
-                            FULLPEL_MV { row: 0, col: 0 }
-                        };
-                        SetupFfiOut::SynthBlock(s, [f0, f1])
-                    }
-                    SetupFfi::SynthDims(rmi) => {
-                        assert!(
-                            !tf_base.is_null()
-                                && rmi >= -(REF_FRAMES as i32) - 1
-                                && rmi < MAX_TPL_FRAME_IDX,
-                            "tpl SynthDims frame index OOB"
-                        );
-                        let rtf = tf_base.offset(rmi as isize);
-                        SetupFfiOut::Dims((*rtf).mi_rows, (*rtf).mi_cols, (*rtf).stride)
-                    }
-                    SetupFfi::SynthAccum(rmi, idx, dd, dr) => {
-                        assert!(
-                            !tf_base.is_null()
-                                && rmi >= -(REF_FRAMES as i32) - 1
-                                && rmi < MAX_TPL_FRAME_IDX,
-                            "tpl SynthAccum frame index OOB"
-                        );
-                        let rtf = tf_base.offset(rmi as isize);
-                        let cap = ((*rtf).height * (*rtf).stride).max(0) as usize;
-                        assert!(
-                            !(*rtf).tpl_stats_ptr.is_null() && idx < cap,
-                            "tpl SynthAccum pos OOB"
-                        );
-                        let des = (*rtf).tpl_stats_ptr.add(idx);
-                        (*des).mc_dep_dist += dd;
-                        (*des).mc_dep_rate += dr;
-                        SetupFfiOut::Unit
-                    }
-                    SetupFfi::FinishAndRestore(cur_ut, ft, sf, mut rf, approx) => {
-                        av1_configure_buffer_updates(cpi, &raw mut rf, cur_ut, cur_ut, 0);
-                        (*cpi).common.current_frame.frame_type = ft;
-                        (*cpi).common.show_frame = sf;
-                        tpl_dealloc_temp_buffers(&raw mut (*cpi).td.tpl_tmp_buffers);
-                        if !approx {
-                            (*td).ready = 1;
-                        }
-                        SetupFfiOut::Unit
-                    }
-                    SetupFfi::FrameImportance(idx) => {
-                        assert!(
-                            !tf_base.is_null() && (0..MAX_TPL_FRAME_IDX).contains(&idx),
-                            "tpl FrameImportance index OOB"
-                        );
-                        let tf = tf_base.offset(idx as isize);
-                        let len = ((*tf).height * (*tf).stride).max(0) as usize;
-                        assert!(
-                            len == 0 || !(*tf).tpl_stats_ptr.is_null(),
-                            "null tpl_stats_ptr"
-                        );
-                        let s = if len > 0 {
-                            slice::from_raw_parts((*tf).tpl_stats_ptr, len)
-                        } else {
-                            &[]
-                        };
-                        SetupFfiOut::F64(core::compute_frame_importance(
-                            s,
-                            (*tf).mi_rows,
-                            (*tf).mi_cols,
-                            (*tf).stride,
-                            (*tf).base_rdmult,
-                            (*td).tpl_stats_block_mis_log2,
-                        ))
-                    }
-                    SetupFfi::SetupBuffers(border, tpl_w, tpl_h, mi_rows, mi_cols) => {
-                        (*td).tpl_stats_block_mis_log2 = 2;
-                        (*td).tpl_bsize_1d = 16;
-                        (*td).border_in_pixels = border;
-                        let base = (&raw mut (*td).tpl_stats_buffer).cast::<TplDepFrame>();
-                        for f in 0..(MAX_TPL_FRAME_IDX + REF_FRAMES + 1) as isize {
-                            let tf = base.offset(f);
-                            (*tf).is_valid = 0;
-                            (*tf).width = tpl_w;
-                            (*tf).height = tpl_h;
-                            (*tf).stride = tpl_w;
-                            (*tf).mi_rows = mi_rows;
-                            (*tf).mi_cols = mi_cols;
-                        }
-                        (*td).tpl_frame = base.offset((REF_FRAMES + 1) as isize);
-                        SetupFfiOut::BufSetup((*ppi).error.setjmp)
-                    }
-                    SetupFfi::StoreTxfmList(p) => {
-                        (*td).txfm_stats_list = p;
-                        if p.is_null() {
-                            aom_internal_error(
-                                &raw mut (*ppi).error,
-                                AOM_CODEC_MEM_ERROR,
-                                c"Failed to allocate tpl_data->txfm_stats_list".as_ptr(),
-                            );
-                        }
-                        SetupFfiOut::Unit
-                    }
-                    SetupFfi::AllocRecFrame(f, pool, w, h, border, align) => {
-                        assert!(f < MAX_LAG_BUFFERS as usize, "tpl AllocRecFrame index OOB");
-                        (*td).tpl_stats_pool[f] = pool;
-                        if pool.is_null() {
-                            aom_internal_error(
-                                &raw mut (*ppi).error,
-                                AOM_CODEC_MEM_ERROR,
-                                c"Failed to allocate tpl_data->tpl_stats_pool[frame]".as_ptr(),
-                            );
-                        }
-                        let (seq, y_only) = (
-                            &raw const (*ppi).seq_params,
-                            i32::from((*cpi).sf.tpl_sf.use_y_only_rate_distortion != 0),
-                        );
-                        let rec = (&raw mut (*td).tpl_rec_pool)
-                            .cast::<YV12_BUFFER_CONFIG>()
-                            .add(f);
-                        if aom_alloc_frame_buffer(
-                            rec,
-                            w,
-                            h,
-                            (*seq).subsampling_x,
-                            (*seq).subsampling_y,
-                            i32::from((*seq).use_highbitdepth),
-                            border,
-                            align,
-                            false,
-                            y_only,
-                        ) != 0
-                        {
-                            aom_internal_error(
-                                &raw mut (*ppi).error,
-                                AOM_CODEC_MEM_ERROR,
-                                c"Failed to allocate frame buffer".as_ptr(),
-                            );
-                        }
-                        SetupFfiOut::Unit
-                    }
-                    SetupFfi::AllocPrevArf(w, h, border, align) => {
-                        let (seq, y_only) = (
-                            &raw const (*ppi).seq_params,
-                            i32::from((*cpi).sf.tpl_sf.use_y_only_rate_distortion != 0),
-                        );
-                        if aom_alloc_frame_buffer(
-                            &raw mut (*td).prev_gop_arf_src,
-                            w,
-                            h,
-                            (*seq).subsampling_x,
-                            (*seq).subsampling_y,
-                            i32::from((*seq).use_highbitdepth),
-                            border,
-                            align,
-                            false,
-                            y_only,
-                        ) != 0
-                        {
-                            aom_internal_error(
-                                &raw mut (*ppi).error,
-                                AOM_CODEC_MEM_ERROR,
-                                c"Failed to allocate prev gop arf buffer".as_ptr(),
-                            );
-                        }
-                        (*td).prev_gop_arf_disp_order = -1;
-                        SetupFfiOut::Unit
-                    }
-                }
             }
         }
     }
 
     impl core::TplSetupHost for RawTplSetupHost<'_> {
         fn read_cfg(&self) -> core::TplSetupCfg {
-            let SetupFfiOut::TplMeta(bit_depth, tpl_bsize_1d, block_mis_log2) =
-                self.setup_ffi(SetupFfi::ReadTplMeta)
+            let SetupPrimOut::TplMeta(bit_depth, tpl_bsize_1d, block_mis_log2) =
+                self.setup_prim(SetupPrim::ReadTplMeta)
             else {
                 unreachable!()
             };
-            let mut tmp = Self {
-                cpi: self.cpi,
-                ppi: self.ppi,
-                _marker: PhantomData,
-            };
-            tmp.with_cpi_gf_mut(|cpi, gf, p_rc| core::TplSetupCfg {
+            self.with_cpi_gf_mut(|cpi, gf, p_rc| core::TplSetupCfg {
                 gf_frame_index: cpi.gf_frame_index,
                 superres_mode: cpi.superres_mode,
                 gf_size: gf.size,
@@ -3882,7 +4441,7 @@ mod raw_host {
         fn setup_op(&mut self, op: core::TplSetupOp<'_>) -> core::TplSetupOut {
             match op {
                 core::TplSetupOp::InitTplStats => {
-                    self.setup_ffi(SetupFfi::InitTplStats);
+                    self.setup_prim(SetupPrim::InitTplStats);
                     core::TplSetupOut::Unit
                 }
                 core::TplSetupOp::ConfigureBufUpdates {
@@ -3891,11 +4450,14 @@ mod raw_host {
                     refbuf_state,
                     write_cpi_refresh,
                 } => {
-                    self.setup_ffi(SetupFfi::ConfigBufUpdates(
-                        frame_type,
+                    self.with_cpi_gf_mut(|cpi, _, _| {
+                        cpi.common.current_frame.frame_type = frame_type
+                    });
+                    self.setup_prim(SetupPrim::ConfigBufUpdates(
                         update_type,
                         refbuf_state,
                         write_cpi_refresh,
+                        None,
                     ));
                     core::TplSetupOut::Unit
                 }
@@ -3903,15 +4465,28 @@ mod raw_host {
                     q_val,
                     qstep_ratio,
                     bit_depth,
-                } => match self.setup_ffi(SetupFfi::ComputeVbrQ(q_val, qstep_ratio, bit_depth)) {
-                    SetupFfiOut::I32(v) => core::TplSetupOut::I32(v),
+                } => match self.setup_prim(SetupPrim::ComputeVbrQ(q_val, qstep_ratio, bit_depth)) {
+                    SetupPrimOut::I32(v) => core::TplSetupOut::I32(v),
                     _ => unreachable!(),
                 },
                 core::TplSetupOp::InitRefSlots {
                     frame_type,
                     ref_map_pairs,
                 } => {
-                    self.setup_ffi(SetupFfi::InitRefSlots(frame_type, ref_map_pairs));
+                    self.setup_prim(SetupPrim::InitRefMap(ref_map_pairs));
+                    let is_kf = u32::from(frame_type) == KEY_FRAME;
+                    let mut has_prev = false;
+                    for i in 0..REF_FRAMES as usize {
+                        if matches!(
+                            self.setup_prim(SetupPrim::BindRefSlot(i, is_kf)),
+                            SetupPrimOut::Bool(true)
+                        ) {
+                            has_prev = true;
+                        }
+                    }
+                    if !is_kf && !has_prev {
+                        self.setup_prim(SetupPrim::ClearPrevGopArf);
+                    }
                     core::TplSetupOut::Unit
                 }
                 core::TplSetupOp::BindGopFrame {
@@ -3927,24 +4502,54 @@ mod raw_host {
                     ref_map_pairs,
                     ref_picture_map,
                 } => {
-                    match self.setup_ffi(SetupFfi::BindFrame {
-                        is_extend: false,
+                    assert!(
+                        (0..MAX_TPL_FRAME_IDX).contains(&gf_index)
+                            && (is_overlay || process_frame_count < MAX_LAG_BUFFERS as usize),
+                        "tpl BindFrame index OOB"
+                    );
+                    let SetupPrimOut::BindRaw(found, disp_idx, true_disp, rmask, remapped) = self
+                        .setup_prim(SetupPrim::BindFrameRaw(BindFrameArgs {
+                            is_extend: false,
+                            gf_index,
+                            disp_or_la: lookahead_index,
+                            is_overlay,
+                            proc_cnt: process_frame_count,
+                            fp_copy,
+                            ut: frame_update_type,
+                            is_non_ref,
+                            rmp: ref_map_pairs,
+                        }))
+                    else {
+                        unreachable!()
+                    };
+                    if !found {
+                        return core::TplSetupOut::Bool(false);
+                    }
+                    let show_cnt =
+                        self.with_cpi_gf_mut(|cpi, _, _| cpi.frame_index_set.show_frame_count);
+                    c_assert!(
+                        disp_idx == show_cnt + lookahead_index,
+                        c"buf->display_idx == cpi->frame_index_set.show_frame_count + lookahead_index",
+                        c"upstream/aom/av1/encoder/tpl_model.c",
+                        1761,
+                        c"init_gop_frames_for_tpl"
+                    );
+                    let mut rmi = [0i32; 8];
+                    core::update_ref_map_after_bind(
+                        av1_get_refresh_ref_frame_map(rmask),
+                        rmask,
                         gf_index,
-                        disp_or_la: lookahead_index,
-                        is_overlay,
-                        proc_cnt: process_frame_count,
-                        leaf_q: 0,
-                        fp_copy,
-                        ut: frame_update_type,
-                        is_non_ref,
+                        true_disp,
                         layer_depth,
                         max_layer_depth,
-                        rmp: ref_map_pairs,
-                        rpm: ref_picture_map,
-                    }) {
-                        SetupFfiOut::Bool(b) => core::TplSetupOut::Bool(b),
-                        _ => unreachable!(),
-                    }
+                        &remapped,
+                        ref_map_pairs,
+                        ref_picture_map,
+                        &mut rmi,
+                        false,
+                    );
+                    self.setup_prim(SetupPrim::CommitBindRefMap(gf_index, rmi));
+                    core::TplSetupOut::Bool(true)
                 }
                 core::TplSetupOp::BindExtendFrame {
                     gf_index,
@@ -3957,35 +4562,70 @@ mod raw_host {
                     ref_map_pairs,
                     ref_picture_map,
                 } => {
-                    match self.setup_ffi(SetupFfi::BindFrame {
-                        is_extend: true,
+                    assert!(
+                        (0..MAX_TPL_FRAME_IDX).contains(&gf_index)
+                            && process_frame_count < MAX_LAG_BUFFERS as usize,
+                        "tpl BindFrame index OOB"
+                    );
+                    let SetupPrimOut::BindRaw(found, _, true_disp, rmask, remapped) = self
+                        .setup_prim(SetupPrim::BindFrameRaw(BindFrameArgs {
+                            is_extend: true,
+                            gf_index,
+                            disp_or_la: frame_display_index,
+                            is_overlay: false,
+                            proc_cnt: process_frame_count,
+                            fp_copy,
+                            ut: LF_UPDATE as FRAME_UPDATE_TYPE,
+                            is_non_ref: false,
+                            rmp: ref_map_pairs,
+                        }))
+                    else {
+                        unreachable!()
+                    };
+                    if !found {
+                        return core::TplSetupOut::Bool(false);
+                    }
+                    self.with_cpi_gf_mut(|_, gf, _| {
+                        gf.update_type[gf_index as usize] = LF_UPDATE as FRAME_UPDATE_TYPE;
+                        gf.q_val[gf_index as usize] = leaf_frame_qindex;
+                    });
+                    let mut rmi = [0i32; 8];
+                    core::update_ref_map_after_bind(
+                        av1_get_refresh_ref_frame_map(rmask),
+                        rmask,
                         gf_index,
-                        disp_or_la: frame_display_index,
-                        is_overlay: false,
-                        proc_cnt: process_frame_count,
-                        leaf_q: leaf_frame_qindex,
-                        fp_copy,
-                        ut: LF_UPDATE as FRAME_UPDATE_TYPE,
-                        is_non_ref: false,
+                        true_disp,
                         layer_depth,
                         max_layer_depth,
-                        rmp: ref_map_pairs,
-                        rpm: ref_picture_map,
-                    }) {
-                        SetupFfiOut::Bool(b) => core::TplSetupOut::Bool(b),
-                        _ => unreachable!(),
-                    }
+                        &remapped,
+                        ref_map_pairs,
+                        ref_picture_map,
+                        &mut rmi,
+                        true,
+                    );
+                    self.setup_prim(SetupPrim::CommitBindRefMap(gf_index, rmi));
+                    core::TplSetupOut::Bool(true)
                 }
                 core::TplSetupOp::PrepareDispenser {
                     pframe_qindex,
                     frame_type,
                     r0_adjust_factor,
                 } => {
-                    self.setup_ffi(SetupFfi::PrepareDispenser(
-                        pframe_qindex,
-                        frame_type,
-                        r0_adjust_factor,
-                    ));
+                    self.with_cpi_gf_mut(|cpi, _, p_rc| {
+                        p_rc.base_layer_qp = pframe_qindex;
+                        cpi.mt_info.tpl_row_mt.sync_read_ptr = Some(av1_tpl_row_mt_sync_read_dummy);
+                        cpi.mt_info.tpl_row_mt.sync_write_ptr =
+                            Some(av1_tpl_row_mt_sync_write_dummy);
+                    });
+                    if !matches!(
+                        self.setup_prim(SetupPrim::PrepareDispenserFfi(
+                            u32::from(frame_type) == KEY_FRAME,
+                            r0_adjust_factor,
+                        )),
+                        SetupPrimOut::Bool(true)
+                    ) {
+                        self.setup_prim(SetupPrim::MemErr(false, c"Error allocating tpl data"));
+                    }
                     core::TplSetupOut::Unit
                 }
                 core::TplSetupOp::RunFrameDispenser {
@@ -3993,11 +4633,104 @@ mod raw_host {
                     gop_length,
                     pframe_qindex,
                 } => {
-                    self.setup_ffi(SetupFfi::RunFrameDispenser(
-                        frame_idx,
-                        gop_length,
-                        pframe_qindex,
-                    ));
+                    assert!(
+                        (0..MAX_TPL_FRAME_IDX).contains(&frame_idx),
+                        "tpl RunFrameDispenser frame index OOB"
+                    );
+                    let SetupPrimOut::TplMeta(bd, _, _) = self.setup_prim(SetupPrim::ReadTplMeta)
+                    else {
+                        unreachable!()
+                    };
+                    let (base_q, ut, ld, bi, ft, fq, tn, md, bd_ducky, use_pred_sad, allow_comp) =
+                        self.with_cpi_gf_mut(|cpi, gf, p_rc| {
+                            let (fi, cur_gi) =
+                                (frame_idx as usize, usize::from(cpi.gf_frame_index));
+                            let base_q = if cpi.use_ducky_encode != 0 {
+                                gf.q_val[fi]
+                            } else {
+                                pframe_qindex
+                            };
+                            let ld_th = if cpi.sf.tpl_sf.use_sad_for_mode_decision == 1 {
+                                5
+                            } else {
+                                0
+                            };
+                            let use_pred_sad = i32::from(
+                                cpi.sf.tpl_sf.use_sad_for_mode_decision != 0
+                                    && u32::from(gf.update_type[cur_gi]) != KF_UPDATE
+                                    && gf.layer_depth[fi] >= ld_th,
+                            );
+                            (
+                                base_q,
+                                gf.update_type[cur_gi],
+                                gf.layer_depth[cur_gi].min(6),
+                                (p_rc.gfu_boost / 100).min(15),
+                                cpi.common.current_frame.frame_type,
+                                cpi.oxcf.q_cfg.use_fixed_qp_offsets,
+                                cpi.oxcf.tune_cfg.tuning,
+                                cpi.oxcf.mode,
+                                (cpi.use_ducky_encode != 0).then(|| gf.rdmult_val[fi]),
+                                use_pred_sad,
+                                cpi.sf.tpl_sf.allow_compound_pred != 0,
+                            )
+                        });
+                    let SetupPrimOut::I32(raw_rdm) = self.setup_prim(SetupPrim::ComputeRdMult(
+                        base_q, bd, ut, ld, bi, ft, fq, tn, md,
+                    )) else {
+                        unreachable!()
+                    };
+                    let disp_args = DispInitArgs {
+                        fi: frame_idx,
+                        gop_len: gop_length,
+                        base_q,
+                        rdm: raw_rdm.max(1),
+                        base_rdmult_ducky: bd_ducky,
+                        use_pred_sad,
+                        cur_ut: ut,
+                        tuning: tn,
+                        mode: md,
+                        allow_comp,
+                    };
+                    let SetupPrimOut::DispInit(mi_ok, bsize_1d, mrs) =
+                        self.setup_prim(SetupPrim::DispInitFrame(disp_args))
+                    else {
+                        unreachable!()
+                    };
+                    c_assert!(
+                        mi_ok,
+                        c"xd->mi == &mbmi_ptr",
+                        c"upstream/aom/av1/encoder/tpl_model.c",
+                        1478,
+                        c"init_mc_flow_dispenser"
+                    );
+                    let multi = self.with_cpi_gf_mut(|cpi, _, _| {
+                        let m = cpi.mt_info.num_workers > 1;
+                        if m {
+                            cpi.mt_info.tpl_row_mt.sync_read_ptr = Some(av1_tpl_row_mt_sync_read);
+                            cpi.mt_info.tpl_row_mt.sync_write_ptr = Some(av1_tpl_row_mt_sync_write);
+                        }
+                        m
+                    });
+                    if multi {
+                        self.setup_prim(SetupPrim::DispRunMt);
+                    } else {
+                        let bsize = convert_length_to_bsize(i32::from(bsize_1d));
+                        let (tx_s, mh) = (
+                            core::tx_size_for_bsize(bsize),
+                            i32::from(mi_size_high[bsize as usize]),
+                        );
+                        let mut mr = 0i32;
+                        while mr < mrs {
+                            self.with_cpi_gf_mut(|cpi, _, _| {
+                                let xd = &mut cpi.td.mb.e_mbd;
+                                (xd.mb_to_top_edge, xd.mb_to_bottom_edge) =
+                                    (-(mr * 32), (mrs - mh - mr) * 32);
+                            });
+                            self.setup_prim(SetupPrim::DispRunRow(mr, mh, bsize, tx_s));
+                            mr += mh;
+                        }
+                    }
+                    self.setup_prim(SetupPrim::DispExtendBorders(frame_idx));
                     core::TplSetupOut::Unit
                 }
                 core::TplSetupOp::SynthesizeFrame {
@@ -4006,8 +4739,12 @@ mod raw_host {
                     mi_rows,
                     mi_cols,
                 } => {
-                    let SetupFfiOut::SynthMeta(base_stride, bml, rmap) =
-                        self.setup_ffi(SetupFfi::SynthMeta(frame_idx))
+                    assert!(
+                        (-(REF_FRAMES as i32) - 1..MAX_TPL_FRAME_IDX).contains(&frame_idx),
+                        "tpl SynthMeta frame index OOB"
+                    );
+                    let SetupPrimOut::SynthMeta(base_stride, bml, rmap) =
+                        self.setup_prim(SetupPrim::SynthMeta(frame_idx))
                     else {
                         unreachable!()
                     };
@@ -4018,16 +4755,48 @@ mod raw_host {
                         base_stride,
                         bml,
                         &rmap,
-                        |pos| match self.setup_ffi(SetupFfi::SynthRead(frame_idx, pos)) {
-                            SetupFfiOut::SynthBlock(s, m) => (s, m),
-                            _ => unreachable!(),
+                        |pos| {
+                            let SetupPrimOut::SynthBlock(s) =
+                                self.setup_prim(SetupPrim::SynthRead(frame_idx, pos))
+                            else {
+                                unreachable!()
+                            };
+                            let mv_of_ref = |r: i8| {
+                                if r >= 0 {
+                                    let (rr, cc) = center_mv_t {
+                                        mv: s.mv[r as usize],
+                                        sad: 0,
+                                    }
+                                    .mv_row_col();
+                                    fullmv_of(&MV { row: rr, col: cc })
+                                } else {
+                                    FULLPEL_MV { row: 0, col: 0 }
+                                }
+                            };
+                            (
+                                s,
+                                [
+                                    mv_of_ref(s.ref_frame_index[0]),
+                                    mv_of_ref(s.ref_frame_index[1]),
+                                ],
+                            )
                         },
-                        |rmi| match self.setup_ffi(SetupFfi::SynthDims(rmi)) {
-                            SetupFfiOut::Dims(r, c, s) => (r, c, s),
-                            _ => unreachable!(),
+                        |rmi| {
+                            assert!(
+                                (-(REF_FRAMES as i32) - 1..MAX_TPL_FRAME_IDX).contains(&rmi),
+                                "tpl SynthDims frame index OOB"
+                            );
+                            match self.setup_prim(SetupPrim::SynthDims(rmi)) {
+                                SetupPrimOut::Dims(r, c, s) => (r, c, s),
+                                _ => unreachable!(),
+                            }
                         },
                         |rmi, idx, dd, dr| {
-                            self.setup_ffi(SetupFfi::SynthAccum(rmi, idx, dd, dr));
+                            assert!(
+                                (-(REF_FRAMES as i32) - 1..MAX_TPL_FRAME_IDX).contains(&rmi),
+                                "tpl SynthAccum frame index OOB"
+                            );
+                            self.setup_prim(SetupPrim::SynthAccum(rmi, idx, dd, dr));
                         },
                     );
                     core::TplSetupOut::Unit
@@ -4037,71 +4806,84 @@ mod raw_host {
                     frame_params,
                     approx_gop_eval,
                 } => {
-                    self.setup_ffi(SetupFfi::FinishAndRestore(
+                    self.setup_prim(SetupPrim::ConfigBufUpdates(
                         cur_ut,
-                        frame_params.frame_type,
-                        frame_params.show_frame,
-                        frame_params.refresh_frame,
-                        approx_gop_eval,
+                        cur_ut,
+                        false,
+                        Some(frame_params.refresh_frame),
                     ));
+                    self.with_cpi_gf_mut(|cpi, _, _| {
+                        cpi.common.current_frame.frame_type = frame_params.frame_type;
+                        cpi.common.show_frame = frame_params.show_frame;
+                    });
+                    self.setup_prim(SetupPrim::DeallocTmpAndReady(approx_gop_eval));
                     core::TplSetupOut::Unit
                 }
                 core::TplSetupOp::FrameImportance(idx) => {
-                    match self.setup_ffi(SetupFfi::FrameImportance(idx)) {
-                        SetupFfiOut::F64(v) => core::TplSetupOut::F64(v),
+                    assert!(
+                        (0..MAX_TPL_FRAME_IDX).contains(&idx),
+                        "tpl FrameImportance index OOB"
+                    );
+                    match self.setup_prim(SetupPrim::FrameImportance(idx)) {
+                        SetupPrimOut::F64(v) => core::TplSetupOut::F64(v),
                         _ => unreachable!(),
                     }
                 }
             }
         }
     }
+    pub(super) fn qstep_ratio_from_frame(tf: &TplDepFrame, s: &[TplDepStats], bml: u8) -> f64 {
+        (1.0 / core::compute_frame_importance(
+            s,
+            tf.mi_rows,
+            tf.mi_cols,
+            tf.stride,
+            tf.base_rdmult,
+            bml,
+        ))
+        .sqrt()
+    }
+
+    pub(super) fn mv_entropy_from_frame(tf: &TplDepFrame, s: &[TplDepStats], rs: u8) -> f64 {
+        core::tpl_compute_frame_mv_entropy_core(s, tf.mi_rows, tf.mi_cols, tf.stride, rs, |x| {
+            let (row, col) = center_mv_t {
+                mv: x.mv[x.ref_frame_index[0] as usize],
+                sad: 0,
+            }
+            .mv_row_col();
+            MV { row, col }
+        })
+    }
 }
+
+use raw_host::{RawTplRowHost, RawTplSetupHost};
 
 // SAFETY: caller guarantees `tpl_tmp_buffers` is valid and its pointers were
 // allocated by `tpl_alloc_temp_buffers` or are null.
 #[inline]
-pub(crate) unsafe extern "C-unwind" fn tpl_dealloc_temp_buffers(tpl_tmp_buffers: *mut TplBuffers) {
-    aom_free((*tpl_tmp_buffers).predictor8.cast::<c_void>());
-    (*tpl_tmp_buffers).predictor8 = ptr::null_mut();
-    aom_free((*tpl_tmp_buffers).src_diff.cast::<c_void>());
-    (*tpl_tmp_buffers).src_diff = ptr::null_mut();
-    aom_free((*tpl_tmp_buffers).coeff.cast::<c_void>());
-    (*tpl_tmp_buffers).coeff = ptr::null_mut();
-    aom_free((*tpl_tmp_buffers).qcoeff.cast::<c_void>());
-    (*tpl_tmp_buffers).qcoeff = ptr::null_mut();
-    aom_free((*tpl_tmp_buffers).dqcoeff.cast::<c_void>());
-    (*tpl_tmp_buffers).dqcoeff = ptr::null_mut();
+pub(crate) unsafe extern "C-unwind" fn tpl_dealloc_temp_buffers(b: *mut TplBuffers) {
+    let t = &*b;
+    for p in [
+        t.predictor8.cast(),
+        t.src_diff.cast(),
+        t.coeff.cast(),
+        t.qcoeff.cast(),
+        t.dqcoeff.cast(),
+    ] {
+        aom_free(p);
+    }
+    b.write_bytes(0, 1);
 }
 
 // SAFETY: caller guarantees `tpl_tmp_buffers` is writable. Clears pointers
 // before allocating so `tpl_dealloc_temp_buffers` on OOM never frees stale handles.
 #[inline]
-pub(crate) unsafe extern "C-unwind" fn tpl_alloc_temp_buffers(
-    tpl_tmp_buffers: *mut TplBuffers,
-    tpl_bsize_1d: u8,
-) -> bool {
-    let pels = (i32::from(tpl_bsize_1d) * i32::from(tpl_bsize_1d)) as usize;
-    let b = &mut *tpl_tmp_buffers;
-    b.predictor8 = ptr::null_mut();
-    b.src_diff = ptr::null_mut();
-    b.coeff = ptr::null_mut();
-    b.qcoeff = ptr::null_mut();
-    b.dqcoeff = ptr::null_mut();
-    b.predictor8 = aom_memalign(32, pels * 2) as *mut u8;
-    b.src_diff = aom_memalign(32, pels * ::core::mem::size_of::<i16>()) as *mut i16;
-    b.coeff = aom_memalign(32, pels * ::core::mem::size_of::<tran_low_t>()) as *mut tran_low_t;
-    b.qcoeff = aom_memalign(32, pels * ::core::mem::size_of::<tran_low_t>()) as *mut tran_low_t;
-    b.dqcoeff = aom_memalign(32, pels * ::core::mem::size_of::<tran_low_t>()) as *mut tran_low_t;
-    if b.predictor8.is_null()
-        || b.src_diff.is_null()
-        || b.coeff.is_null()
-        || b.qcoeff.is_null()
-        || b.dqcoeff.is_null()
-    {
-        tpl_dealloc_temp_buffers(tpl_tmp_buffers);
-        return false;
+pub(crate) unsafe extern "C-unwind" fn tpl_alloc_temp_buffers(b: *mut TplBuffers, sz: u8) -> bool {
+    let ok = core::alloc_tpl_buffers_safe(&mut *b, sz);
+    if !ok {
+        tpl_dealloc_temp_buffers(b);
     }
-    true
+    ok
 }
 
 // SAFETY: caller guarantees `tpl_txfm_stats` is valid for writes (it may be uninitialized).
@@ -4113,19 +4895,19 @@ pub unsafe extern "C-unwind" fn av1_init_tpl_txfm_stats(tpl_txfm_stats: *mut Tpl
 // with an active `ppi->error.setjmp` handler.
 pub unsafe extern "C-unwind" fn av1_setup_tpl_buffers(
     ppi: *mut AV1_PRIMARY,
-    mi_params: *mut CommonModeInfoParams,
-    width: i32,
-    height: i32,
-    byte_alignment: i32,
-    lag_in_frames: i32,
+    mp: *mut CommonModeInfoParams,
+    w: i32,
+    h: i32,
+    align: i32,
+    lag: i32,
 ) {
-    raw_host::RawTplSetupHost::setup_buffers(
-        ppi,
-        mi_params,
-        width,
-        height,
-        byte_alignment,
-        lag_in_frames,
+    RawTplSetupHost::new((*ppi).cpi, ppi).setup_buffers_safe(
+        (*mp).mi_rows,
+        (*mp).mi_cols,
+        w,
+        h,
+        align,
+        lag,
     );
 }
 
@@ -4163,30 +4945,31 @@ pub extern "C-unwind" fn av1_delta_rate_cost(
 // and `tpl_row_mt`; writes strictly the `(mi_row, mi_col)` cell in `(*tpl_frame).tpl_stats_ptr`.
 pub unsafe extern "C-unwind" fn av1_mc_flow_dispenser_row(
     cpi: *mut AV1_COMP,
-    _tpl_txfm_stats: *mut TplTxfmStats,
-    tpl_tmp_buffers: *mut TplBuffers,
+    _ts: *mut TplTxfmStats,
+    tmp: *mut TplBuffers,
     x: *mut MACROBLOCK,
     mi_row: i32,
     bsize: BLOCK_SIZE,
     tx_size: TX_SIZE,
 ) {
-    let (mut host, cfg) =
-        raw_host::RawTplRowHost::new(cpi, x, tpl_tmp_buffers, mi_row, bsize, tx_size);
+    let (mut host, cfg) = RawTplRowHost::new(cpi, x, tmp, mi_row, bsize, tx_size);
     core::mc_flow_dispenser_row_core(&mut host, &cfg, mi_row, bsize, tx_size);
 }
 
 // SAFETY: caller guarantees `tpl_data` is valid on the main thread. Uses raw
 // field projections on `tpl_stats_buffer` so `tpl_frame` self-pointer stays valid.
-pub unsafe extern "C-unwind" fn av1_init_tpl_stats(tpl_data: *mut TplParams) {
-    (*tpl_data).ready = 0;
-    (*tpl_data).tpl_stats_block_mis_log2 = 2;
-    (*tpl_data).tpl_bsize_1d = 16;
-    let base = (&raw mut (*tpl_data).tpl_stats_buffer).cast::<TplDepFrame>();
+pub unsafe extern "C-unwind" fn av1_init_tpl_stats(td: *mut TplParams) {
+    (
+        (*td).ready,
+        (*td).tpl_stats_block_mis_log2,
+        (*td).tpl_bsize_1d,
+    ) = (0, 2, 16);
+    let base = (&raw mut (*td).tpl_stats_buffer).cast::<TplDepFrame>();
     for f in 0..(MAX_TPL_FRAME_IDX + REF_FRAMES + 1) as isize {
         (*base.offset(f)).is_valid = 0;
     }
     for f in 0..MAX_LAG_BUFFERS as usize {
-        let p = (*tpl_data).tpl_stats_pool[f];
+        let p = (*td).tpl_stats_pool[f];
         if !p.is_null() {
             p.write_bytes(0, ((*base.add(f)).height * (*base.add(f)).width) as usize);
         }
@@ -4194,83 +4977,34 @@ pub unsafe extern "C-unwind" fn av1_init_tpl_stats(tpl_data: *mut TplParams) {
 }
 
 // SAFETY: caller guarantees `tpl_data` is initialized (if `ready != 0`, `tpl_frame` covers `0..MAX_TPL_FRAME_IDX`).
-pub unsafe extern "C-unwind" fn av1_tpl_stats_ready(
-    tpl_data: *const TplParams,
-    gf_frame_index: i32,
-) -> i32 {
-    if (*tpl_data).ready == 0 || gf_frame_index >= MAX_TPL_FRAME_IDX {
+pub unsafe extern "C-unwind" fn av1_tpl_stats_ready(td: *const TplParams, gi: i32) -> i32 {
+    if (*td).ready == 0 || gi >= MAX_TPL_FRAME_IDX {
         0
     } else {
-        i32::from((*(*tpl_data).tpl_frame.offset(gf_frame_index as isize)).is_valid)
+        i32::from((*(*td).tpl_frame.offset(gi as isize)).is_valid)
     }
 }
 
 // SAFETY: caller guarantees `cpi` and `frame_params` are valid on the main thread.
 pub unsafe extern "C-unwind" fn av1_tpl_preload_rc_estimate(
     cpi: *mut AV1_COMP,
-    frame_params: *const EncodeFrameParams,
+    fp: *const EncodeFrameParams,
 ) {
-    if (*cpi).use_ducky_encode != 0 {
-        return;
-    }
-    let cm = &raw mut (*cpi).common;
-    let gf = &raw mut (*(*cpi).ppi).gf_group;
-    let (mut b, mut t) = (0i32, 0i32);
-    (*cm).current_frame.frame_type = (*frame_params).frame_type;
-    for gi in i32::from((*cpi).gf_frame_index)..(*gf).size {
-        (*cm).current_frame.frame_type = (*gf).frame_type[gi as usize];
-        let ut = u32::from((*gf).update_type[gi as usize]);
-        (*cm).show_frame = i32::from(ut != ARF_UPDATE && ut != INTNL_ARF_UPDATE);
-        (*gf).q_val[gi as usize] =
-            av1_rc_pick_q_and_bounds(cpi, (*cm).width, (*cm).height, gi, &raw mut b, &raw mut t);
-    }
+    RawTplSetupHost::new(cpi, (*cpi).ppi).preload_rc_estimate(&*fp);
 }
 
 // SAFETY: caller guarantees `cpi` and `frame_params` are valid on the main thread with `gf_frame_index == 0`.
 pub unsafe extern "C-unwind" fn av1_tpl_setup_stats(
     cpi: *mut AV1_COMP,
     gop_eval: i32,
-    frame_params: *const EncodeFrameParams,
+    fp: *const EncodeFrameParams,
 ) -> i32 {
-    let mut host = raw_host::RawTplSetupHost::new(cpi);
-    core::tpl_setup_stats_core(&mut host, gop_eval, &*frame_params)
+    core::tpl_setup_stats_core(&mut RawTplSetupHost::new(cpi, (*cpi).ppi), gop_eval, &*fp)
 }
 
 // SAFETY: caller guarantees `cpi` is valid on the main thread with allocated `tpl_rdmult_scaling_factors`.
 pub unsafe extern "C-unwind" fn av1_tpl_rdmult_setup(cpi: *mut AV1_COMP) {
-    let cm = &raw const (*cpi).common;
-    let tpl_idx = i32::from((*cpi).gf_frame_index);
-    c_assert!(
-        !((*(*cpi).ppi).gf_group.size > 0) || tpl_idx < (*(*cpi).ppi).gf_group.size,
-        c"IMPLIES(cpi->ppi->gf_group.size > 0, tpl_idx < cpi->ppi->gf_group.size)",
-        c"upstream/aom/av1/encoder/tpl_model.c",
-        2277,
-        c"av1_tpl_rdmult_setup"
-    );
-    let td = &raw const (*(*cpi).ppi).tpl_data;
-    let tf = (*td).tpl_frame.offset(tpl_idx as isize);
-    if (*tf).is_valid == 0 {
-        return;
-    }
-    let (mi_cols_sr, out_len) =
-        core::tpl_rdmult_setup_dims((*cm).superres_upscaled_width, (*cm).mi_params.mi_rows);
-    let stats_len = ((*tf).height * (*tf).stride) as usize;
-    if out_len == 0 || stats_len == 0 {
-        return;
-    }
-    core::compute_tpl_rdmult_scaling_factors(
-        ::core::slice::from_raw_parts((*tf).tpl_stats_ptr, stats_len),
-        (*cm).mi_params.mi_rows,
-        mi_cols_sr,
-        (*tf).stride,
-        (*tf).base_rdmult,
-        (*td).tpl_stats_block_mis_log2,
-        (*cpi).rd.r0,
-        ::core::slice::from_raw_parts_mut(
-            (*cpi).tpl_rdmult_scaling_factors.cast::<MaybeUninit<f64>>(),
-            out_len,
-        ),
-    );
+    RawTplSetupHost::new(cpi, (*cpi).ppi).rdmult_setup();
 }
 
 // SAFETY: may be called concurrently from parallel tile/row-MT superblock workers.
@@ -4284,89 +5018,9 @@ pub unsafe extern "C-unwind" fn av1_tpl_rdmult_setup_sb(
     mi_row: i32,
     mi_col: i32,
 ) {
-    let (cm, gf, tpl_idx) = (
-        &raw const (*cpi).common,
-        &raw const (*(*cpi).ppi).gf_group,
-        i32::from((*cpi).gf_frame_index),
-    );
-    c_assert!(
-        !((*gf).size > 0) || tpl_idx < (*gf).size,
-        c"IMPLIES(cpi->ppi->gf_group.size > 0, cpi->gf_frame_index < cpi->ppi->gf_group.size)",
-        c"upstream/aom/av1/encoder/tpl_model.c",
-        2328,
-        c"av1_tpl_rdmult_setup_sb"
-    );
-    if tpl_idx >= MAX_TPL_FRAME_IDX {
-        return;
-    }
-    let tf = (*(*cpi).ppi).tpl_data.tpl_frame.offset(tpl_idx as isize);
-    if (*tf).is_valid == 0
-        || is_frame_tpl_eligible(gf, (*cpi).gf_frame_index) == 0
-        || u32::from((*cpi).oxcf.q_cfg.aq_mode) != NO_AQ
-    {
-        return;
-    }
-    let cur_gi = tpl_idx as usize;
-    let inp = core::SbRdmultInputs {
-        superres_scale_denominator: (*cm).superres_scale_denominator,
-        superres_upscaled_width: (*cm).superres_upscaled_width,
-        mi_rows: (*cm).mi_params.mi_rows,
-        base_qindex: (*cm).quant_params.base_qindex,
-        y_dc_delta_q: (*cm).quant_params.y_dc_delta_q,
-        frame_type: (*cm).current_frame.frame_type,
-        update_type: (*gf).update_type[cur_gi],
-        layer_depth: (*gf).layer_depth[cur_gi],
-        gfu_boost: (*(*cpi).ppi).p_rc.gfu_boost,
-        rdmult_delta_qindex: (*x).rdmult_delta_qindex,
-    };
-    let (src_base, dst_base) = (
-        (*cpi).tpl_rdmult_scaling_factors,
-        (*(*cpi).ppi).tpl_sb_rdmult_scaling_factors,
-    );
-    let (bd, fixed_qp, stat_cons, tuning, mode) = (
-        (*(*cm).seq_params).bit_depth,
-        (*cpi).oxcf.q_cfg.use_fixed_qp_offsets,
-        is_stat_consumption_stage(cpi),
-        (*cpi).oxcf.tune_cfg.tuning,
-        (*cpi).oxcf.mode,
-    );
-    core::run_tpl_rdmult_setup_sb(
-        &inp,
-        sb_size,
-        mi_row,
-        mi_col,
-        |off, span| {
-            let mut s = 0.0f64;
-            for &v in ::core::slice::from_raw_parts(src_base.add(off), span) {
-                s += v.ln();
-            }
-            (s, span as f64)
-        },
-        |q, p| {
-            av1_compute_rd_mult(
-                q,
-                bd,
-                p.update_type,
-                p.layer_depth,
-                p.boost_index,
-                p.frame_type,
-                fixed_qp,
-                stat_cons,
-                tuning,
-                mode,
-            )
-        },
-        |off, span, adj| {
-            core::scale_sb_rdmult_row(
-                ::core::slice::from_raw_parts(src_base.add(off), span),
-                ::core::slice::from_raw_parts_mut(
-                    dst_base.add(off).cast::<MaybeUninit<f64>>(),
-                    span,
-                ),
-                adj,
-            );
-        },
-    );
+    RawTplRowHost::new(cpi, x, ptr::null_mut(), mi_row, sb_size, TX_4X4 as TX_SIZE)
+        .0
+        .run_rdmult_setup_sb(sb_size, mi_row, mi_col);
 }
 
 pub extern "C-unwind" fn av1_exponential_entropy(q_step: f64, b: f64) -> f64 {
@@ -4385,29 +5039,18 @@ pub extern "C-unwind" fn av1_estimate_coeff_entropy(
 }
 
 // SAFETY: caller guarantees `tpl_data` is initialized.
-pub unsafe extern "C-unwind" fn av1_tpl_get_qstep_ratio(
-    tpl_data: *const TplParams,
-    gf_frame_index: i32,
-) -> f64 {
-    if av1_tpl_stats_ready(tpl_data, gf_frame_index) == 0 {
+pub unsafe extern "C-unwind" fn av1_tpl_get_qstep_ratio(td: *const TplParams, gi: i32) -> f64 {
+    if av1_tpl_stats_ready(td, gi) == 0 {
         return 1.0;
     }
-    let tf = (*tpl_data).tpl_frame.offset(gf_frame_index as isize);
-    let len = ((*tf).height * (*tf).stride) as usize;
+    let tf = &*(*td).tpl_frame.offset(gi as isize);
+    let len = (tf.height * tf.stride) as usize;
     let s = if len > 0 {
-        ::core::slice::from_raw_parts((*tf).tpl_stats_ptr, len)
+        ::core::slice::from_raw_parts(tf.tpl_stats_ptr, len)
     } else {
         &[]
     };
-    (1.0 / core::compute_frame_importance(
-        s,
-        (*tf).mi_rows,
-        (*tf).mi_cols,
-        (*tf).stride,
-        (*tf).base_rdmult,
-        (*tpl_data).tpl_stats_block_mis_log2,
-    ))
-    .sqrt()
+    raw_host::qstep_ratio_from_frame(tf, s, (*td).tpl_stats_block_mis_log2)
 }
 
 // SAFETY: calls safe `av1_dc_quant_QTX` for valid quantizer indices `0..=MAXQ`.
@@ -4421,69 +5064,51 @@ pub unsafe extern "C-unwind" fn av1_get_q_index_from_qstep_ratio(
 
 // SAFETY: caller guarantees `tpl_data` is initialized.
 pub unsafe extern "C-unwind" fn av1_tpl_get_q_index(
-    tpl_data: *const TplParams,
-    gf_frame_index: i32,
-    leaf_qindex: i32,
-    bit_depth: aom_bit_depth_t,
+    td: *const TplParams,
+    gi: i32,
+    lq: i32,
+    bd: aom_bit_depth_t,
 ) -> i32 {
-    core::get_q_index_from_qstep_ratio_safe(
-        leaf_qindex,
-        av1_tpl_get_qstep_ratio(tpl_data, gf_frame_index),
-        bit_depth,
-    )
+    core::get_q_index_from_qstep_ratio_safe(lq, av1_tpl_get_qstep_ratio(td, gi), bd)
 }
 
 // SAFETY: caller guarantees `tpl_frame` has a valid `tpl_stats_ptr` covering `(row, col)` and neighbors.
 pub unsafe extern "C-unwind" fn av1_compute_mv_difference(
-    tpl_frame: *const TplDepFrame,
+    tf: *const TplDepFrame,
     row: i32,
     col: i32,
     step: i32,
-    tpl_stride: i32,
-    right_shift: i32,
+    st: i32,
+    rs: i32,
 ) -> int_mv {
-    let base = (*tpl_frame).tpl_stats_ptr;
-    let rs = right_shift as u8;
-    let cur = &*base.offset(core::tpl_ptr_pos(row, col, tpl_stride, rs) as isize);
-    let up = (row - step >= 0).then(|| {
-        let s = &*base.offset(core::tpl_ptr_pos(row - step, col, tpl_stride, rs) as isize);
+    let base = (*tf).tpl_stats_ptr;
+    let rd = |r, c| {
+        let s = &*base.offset(core::tpl_ptr_pos(r, c, st, rs as u8) as isize);
         s.mv[s.ref_frame_index[0] as usize].as_mv
-    });
-    let left = (col - step >= 0).then(|| {
-        let s = &*base.offset(core::tpl_ptr_pos(row, col - step, tpl_stride, rs) as isize);
-        s.mv[s.ref_frame_index[0] as usize].as_mv
-    });
+    };
+    let up = (row - step >= 0).then(|| rd(row - step, col));
+    let left = (col - step >= 0).then(|| rd(row, col - step));
     int_mv {
-        as_mv: core::compute_mv_diff_from_values(
-            cur.mv[cur.ref_frame_index[0] as usize].as_mv,
-            up,
-            left,
-        ),
+        as_mv: core::compute_mv_diff_from_values(rd(row, col), up, left),
     }
 }
 
 // SAFETY: caller guarantees `tpl_frame` is initialized and `tpl_stats_ptr` covers `(0..mi_rows, 0..mi_cols)` at `stride`.
 pub unsafe extern "C-unwind" fn av1_tpl_compute_frame_mv_entropy(
-    tpl_frame: *const TplDepFrame,
-    right_shift: u8,
+    tf: *const TplDepFrame,
+    rs: u8,
 ) -> f64 {
-    if (*tpl_frame).is_valid == 0 {
+    let tf = &*tf;
+    if tf.is_valid == 0 {
         return 0.0;
     }
-    let len = ((*tpl_frame).height * (*tpl_frame).stride) as usize;
-    let stats = if len > 0 {
-        ::core::slice::from_raw_parts((*tpl_frame).tpl_stats_ptr, len)
+    let len = (tf.height * tf.stride) as usize;
+    let s = if len > 0 {
+        ::core::slice::from_raw_parts(tf.tpl_stats_ptr, len)
     } else {
         &[]
     };
-    core::tpl_compute_frame_mv_entropy_core(
-        stats,
-        (*tpl_frame).mi_rows,
-        (*tpl_frame).mi_cols,
-        (*tpl_frame).stride,
-        right_shift,
-        |s| s.mv[s.ref_frame_index[0] as usize].as_mv,
-    )
+    raw_host::mv_entropy_from_frame(tf, s, rs)
 }
 
 #[cfg(test)]
@@ -4665,7 +5290,7 @@ mod tests {
 
             // 4. `RawTplSetupHost` rejects OOB frame indices in `setup_op`.
             use super::core::TplSetupHost;
-            let mut setup_host = raw_host::RawTplSetupHost::new(cpi);
+            let mut setup_host = raw_host::RawTplSetupHost::new(cpi, ppi);
             assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 setup_host.setup_op(core::TplSetupOp::FrameImportance(MAX_TPL_FRAME_IDX));
             }))
@@ -4756,7 +5381,7 @@ mod tests {
             tmp_bufs.predictor8 = pred_buf.as_mut_ptr();
 
             // 1. `InitRefSlots` with non-keyframe and null `ref_frame_map[i]` panics cleanly.
-            let mut setup_host = raw_host::RawTplSetupHost::new(cpi);
+            let mut setup_host = raw_host::RawTplSetupHost::new(cpi, ppi);
             let mut rmp = [RefFrameMapPair {
                 disp_order: 0,
                 pyr_level: 0,

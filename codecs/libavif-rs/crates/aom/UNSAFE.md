@@ -24,11 +24,11 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 
 | Measure | Value |
 | --- | ---: |
-| Safe share of function-body lines | 79.28 % |
-| Function-body lines | 276,011 |
-| Safe function-body lines | 218,829 |
-| `unsafe` function-body lines | 57,182 |
-| `unsafe` regions | 4,199 |
+| Safe share of function-body lines | 80.31 % |
+| Function-body lines | 276,159 |
+| Safe function-body lines | 221,808 |
+| `unsafe` function-body lines | 54,351 |
+| `unsafe` regions | 4,185 |
 | Regions without a `SAFETY:` comment | 0 |
 | Modules | 324 |
 | Modules without an `unsafe` region | 47 |
@@ -47,7 +47,7 @@ No region is a measured exception so far.
 | foreign call | 5 | 0 | A region in a handwritten module that names a function or static of an `extern` block, or a `libc::` item. |
 | CPU feature dispatch | 0 | 0 | A region in a translated RTCD unit (`libaom/**/*_rtcd.rs`) or in the CPU detection (`simd/aom_ports/`). |
 | SIMD kernel | 1,525 | 0 | Any other region below `simd/`: the intrinsics kernels, which keep the raw-pointer signatures of the original. Not reviewed. |
-| translated C | 2,669 | 0 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
+| translated C | 2,655 | 0 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
 | unclassified | 0 | 0 | A region in a handwritten module that names nothing foreign. It needs a reviewed reason. |
 
 ## Regions with a `SAFETY:` comment
@@ -2039,15 +2039,15 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/ethread.rs` | `unsafe` block in `with_cpi_td_mut` | translated C | `i` is bounds-checked; for `i > 0`, `original_td` is a disjoint heap `ThreadData`. |
 | `libaom/av1/encoder/ethread.rs` | `unsafe` block in `with_ppi_td_mut` | translated C | `i` is bounds-checked in `1..num_workers`; `tile_thr_data[i].td` is exclusively owned. |
 | `libaom/av1/encoder/ethread.rs` | `unsafe` block in `with_tile_mut` | translated C | `idx` is bounds-checked in `0..allocated_tiles`; `tile_data` is disjoint from `*cpi`. |
-| `libaom/av1/encoder/ethread.rs` | `unsafe` block in `ffi_main` | translated C | central `check_ffi_host` verified required `cpi`/`ppi`/`row_sync`/`tpl_sync` pointers above; main-thread FFI primitives run while workers are idle (or during launch/sync) and all worker, tile, sync-row, and FPMT indices are bounds-checked. |
-| `libaom/av1/encoder/ethread.rs` | `unsafe` block in `with_pack_slices` | translated C | `num_tiles` is bounds-checked; slices are disjoint on idle main thread. |
+| `libaom/av1/encoder/ethread.rs` | `unsafe` block in `with_sync_mut` | translated C | exclusive main thread; target pointer and tile index are checked below. |
+| `libaom/av1/encoder/ethread.rs` | `unsafe` block in `with_pack_slices` | translated C | `num_tiles` is bounds-checked; slices and optional scalar out-ptrs are disjoint on idle main thread. |
+| `libaom/av1/encoder/ethread.rs` | `unsafe` block in `ffi_main_raw` | translated C | central `check_ffi_host` verified required `cpi`/`ppi` pointers; main-thread FFI primitives run while workers are idle (or during launch/sync) and all worker, tile, sync-row, and FPMT indices are bounds-checked by callers. |
 | `libaom/av1/encoder/ethread.rs` | `unsafe` block in `with_scope` | translated C | `RawEthreadHost` holds valid main-thread error info for `target`. |
 | `libaom/av1/encoder/ethread.rs` | `fn new` | translated C | `arg1` must point to an initialized `EncWorkerData` exclusively owned by this worker thread for `'a`; `arg2` and `wiener` must match the hook's contract. |
 | `libaom/av1/encoder/ethread.rs` | `unsafe` block in `with_td_mut` | translated C | `(*self.thread_data).td` is exclusively owned by this worker thread; borrow drops before any C-ABI call that takes `td` as `*mut`. |
-| `libaom/av1/encoder/ethread.rs` | `unsafe` block in `worker_raw` | translated C | worker-owned `self.thread_data`/`td`; shared `cpi`/`cm`/`tile_data`/`ppi` accessed strictly via disjoint raw leaf reads/writes under owning mutexes (zero `&*cpi`, `&*cm`, `&*tile_data`, or `&*ppi` references). |
+| `libaom/av1/encoder/ethread.rs` | `unsafe` block in `worker_raw_op` | translated C | worker-owned `h.thread_data`/`td`; shared `cpi`/`cm`/`tile_data`/`ppi` accessed strictly via disjoint raw leaf reads/writes under owning mutexes (zero `&*cpi`, `&*cm`, `&*tile_data`, or `&*ppi` references). |
 | `libaom/av1/encoder/ethread.rs` | `unsafe` block in `with_worker_scope` | translated C | `self.thread_data` is exclusively owned by this worker thread for the hook call. |
-| `libaom/av1/encoder/ethread.rs` | `fn sync_read` | translated C | caller guarantees `mtx`, `cond`, and `fin` point to arrays of `rows` initialized sync objects and `r == 0 \|\| (1..=rows).contains(&r)`. |
-| `libaom/av1/encoder/ethread.rs` | `fn sync_write` | translated C | caller guarantees `mtx`, `cond`, and `fin` point to arrays of `rows` initialized sync objects and `(0..rows).contains(&r)`. |
+| `libaom/av1/encoder/ethread.rs` | `fn sync_rw` | translated C | caller guarantees the sync struct and its `rows`-sized arrays are initialized and accessed via disjoint per-row mutexes (zero whole-struct `&*s` borrow). |
 | `libaom/av1/encoder/ethread.rs` | `fn av1_row_mt_sync_read` | translated C | caller guarantees `row_mt_sync` points to an initialized `AV1EncRowMultiThreadSync` with `r <= rows`. |
 | `libaom/av1/encoder/ethread.rs` | `fn av1_row_mt_sync_write` | translated C | caller guarantees `row_mt_sync` points to an initialized `AV1EncRowMultiThreadSync` with `0 <= r < rows`. |
 | `libaom/av1/encoder/ethread.rs` | `fn av1_row_mt_sync_mem_dealloc` | translated C | caller guarantees `row_mt_sync` is null or valid with no active workers. |
@@ -2197,21 +2197,21 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/lookahead.rs` | `fn av1_lookahead_pop_sz` | translated C | caller guarantees `ctx` points to an initialized `lookahead_ctx` with `stage` in range of `ctx->read_ctxs`. |
 | `libaom/av1/encoder/mcomp.rs` | `fn for_fullpel` | translated C | caller guarantees `fp` points to a valid `FULLPEL_MOTION_SEARCH_PARAMS` for `'a`. When `(*fp).mv_cost_params.mvjcost` / `mvcost[0..2]` are non-null, `mvjcost` must cover `0..MV_JOINTS` and each `mvcost[i]` must point to the center of an initialized `2 * MV_MAX + 1` (`MV_VALS`) array valid for signed offsets `-MV_MAX..=MV_MAX`. |
 | `libaom/av1/encoder/mcomp.rs` | `fn for_subpel` | translated C | caller guarantees `xd`, `cm`, `ms_params`, and optional `last_list` (covering `last_list_len` entries when non-null) are valid for `'a`. When `(*ms_params).mv_cost_params.mvjcost` / `mvcost[0..2]` are non-null, `mvjcost` must cover `0..MV_JOINTS` and each `mvcost[i]` must point to the center of an initialized `2 * MV_MAX + 1` (`MV_VALS`) array valid for signed offsets `-MV_MAX..=MV_MAX`. |
-| `libaom/av1/encoder/mcomp.rs` | `fn run_subpel` | translated C | caller guarantees `xd`, `cm`, `ms_params`, `bestmv`, `distortion`, `sse1`, and optional `start_mv_stats`/`last_list` are valid. |
+| `libaom/av1/encoder/mcomp.rs` | `fn run_subpel` | translated C | caller guarantees `xd`, `cm`, `mp`, `bmv`, `d`, `s1`, and optional `st`/`ll` are valid. |
 | `libaom/av1/encoder/mcomp.rs` | `fn for_misc` | translated C | caller guarantees all non-null pointers in `init` are valid for `'a`. When `mv_cost_params` is provided with non-null `mvjcost` / `mvcost[0..2]`, `mvjcost` must cover `0..MV_JOINTS` and each `mvcost[i]` must point to the center of an initialized `2 * MV_MAX + 1` (`MV_VALS`) array valid for signed offsets `-MV_MAX..=MV_MAX`. |
-| `libaom/av1/encoder/mcomp.rs` | `unsafe` block in `mop` | translated C | host mode, non-null pointers, and MV/table bounds verified above. |
-| `libaom/av1/encoder/mcomp.rs` | `unsafe` block in `mop` | translated C | `self.fp` mode and `off` within `[off_min, off_max]` verified above. |
-| `libaom/av1/encoder/mcomp.rs` | `unsafe` block in `mop` | translated C | host mode, non-null `fp`/`vfp`/`src`/`ref`, and `mv` within `full_limits` verified above. |
-| `libaom/av1/encoder/mcomp.rs` | `unsafe` block in `mop` | translated C | `self.fp` mode and all active offsets verified in `[off_min, off_max]`. |
-| `libaom/av1/encoder/mcomp.rs` | `unsafe` block in `mop` | translated C | host mode and `mv` within `full_limits` verified above. |
-| `libaom/av1/encoder/mcomp.rs` | `unsafe` block in `mop` | translated C | `self.fp` mode and offset/MV bounds verified above. |
-| `libaom/av1/encoder/mcomp.rs` | `unsafe` block in `mop` | translated C | `Subpel` host mode, non-null pointers, and `subpel_limits` verified above. |
-| `libaom/av1/encoder/mcomp.rs` | `unsafe` block in `mop` | translated C | `Subpel` host mode, non-null pointers, and `subpel_limits` verified above. |
-| `libaom/av1/encoder/mcomp.rs` | `unsafe` block in `mop` | translated C | `idx < self.last_list_len` verified above for non-null `self.last_list`. |
-| `libaom/av1/encoder/mcomp.rs` | `unsafe` block in `mop` | translated C | `Hash` host mode, non-null pointers, and remaining bucket count verified above. |
-| `libaom/av1/encoder/mcomp.rs` | `unsafe` block in `mop` | translated C | `hb`/`vb`/`sh`/`sv` are checked for null, freed before return, and `src_2d`/`ref_2d` bounds were validated against `intpro_bounds` above. |
-| `libaom/av1/encoder/mcomp.rs` | `unsafe` block in `mop` | translated C | `IntPro` mode and 1-pel neighbor bounds verified above. |
-| `libaom/av1/encoder/mcomp.rs` | `unsafe` block in `mop` | translated C | `Warp` host mode, non-null pointers, `bsize`, and `pts`/`pts_r` verified above. |
+| `libaom/av1/encoder/mcomp.rs` | `unsafe` block in `raw_ds_sad_pair` | translated C | `DsSad` mode, non-null `vfp`/`src_2d`/`ref_2d` bufs, and MV range verified by caller. |
+| `libaom/av1/encoder/mcomp.rs` | `unsafe` block in `raw_mv_cost` | translated C | non-null `self.mcp` and `d` in `-MV_MAX..=MV_MAX` verified by caller; `j`/`r`/`c` null-checked before indexing. |
+| `libaom/av1/encoder/mcomp.rs` | `unsafe` block in `raw_fullpel_sad` | translated C | non-null `src_2d`/`ref_2d`/`vfp`/`fp` and checked `off` verified above. |
+| `libaom/av1/encoder/mcomp.rs` | `unsafe` block in `raw_fullpel_batch` | translated C | `Fullpel` mode, non-null bufs, and active offsets verified by caller. |
+| `libaom/av1/encoder/mcomp.rs` | `unsafe` block in `raw_fullpel_var_or_retry` | translated C | host mode, non-null `vfp`/`src_2d`/`ref_2d` bufs, and checked `off` verified by caller. |
+| `libaom/av1/encoder/mcomp.rs` | `unsafe` block in `raw_obmc_fullpel` | translated C | `Fullpel` mode, non-null `fp`/`vfp`/`ref_2d`/`wsrc`/`obmc_mask`, and checked `off` verified by caller. |
+| `libaom/av1/encoder/mcomp.rs` | `unsafe` block in `raw_subpel_err` | translated C | `Subpel` mode, non-null `vp`/`vfp`/`src_2d`/`ref_2d`/`xd`/`cm`, and checked `off` verified by caller. |
+| `libaom/av1/encoder/mcomp.rs` | `unsafe` block in `raw_obmc_subpel` | translated C | `Subpel` mode, non-null `vp`/`vfp`/`ref_2d`/`wsrc`/`obmc_mask` (and `xd`/`cm` for `kind == 0`), and checked `off` verified by caller. |
+| `libaom/av1/encoder/mcomp.rs` | `unsafe` block in `raw_check_last_mv` | translated C | `idx < self.last_list_len` verified by caller for non-null `self.last_list`. |
+| `libaom/av1/encoder/mcomp.rs` | `unsafe` block in `raw_hash_op` | translated C | `Hash` mode, non-null pointers, and remaining bucket count verified by caller. |
+| `libaom/av1/encoder/mcomp.rs` | `unsafe` block in `raw_intpro_run` | translated C | `hb`/`vb`/`sh`/`sv` came from `aom_malloc` and are freed before return or OOM abort; `src_2d`/`ref_2d` bounds were validated by caller. |
+| `libaom/av1/encoder/mcomp.rs` | `unsafe` block in `raw_intpro_sad4` | translated C | `IntPro` mode, non-null `vfp`/`src_2d`/`ref_2d` bufs, and 1-pel neighbor bounds verified by caller. |
+| `libaom/av1/encoder/mcomp.rs` | `unsafe` block in `raw_warp_op` | translated C | `Warp` mode, non-null `cm`/`xd`/`vfp`/`src_2d` bufs, and `pts`/`pts_r`/`bsize` bounds verified by caller. |
 | `libaom/av1/encoder/mcomp.rs` | `fn av1_set_ms_compound_refs` | translated C | caller guarantees `ms_buffers` is valid for writes. |
 | `libaom/av1/encoder/mcomp.rs` | `fn av1_is_fullmv_in_range` | translated C | caller guarantees `mv_limits` points to an initialized `FullMvLimits`. |
 | `libaom/av1/encoder/mcomp.rs` | `fn av1_set_subpel_mv_search_range` | translated C | caller guarantees `subpel_limits` is valid for writes and `mv_limits` and `ref_mv` are initialized. |
@@ -2234,13 +2234,13 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/mcomp.rs` | `fn av1_vector_match` | translated C | caller guarantees `ref_0`, `src`, and `sad` are valid for the search bounds and `bwl`. |
 | `libaom/av1/encoder/mcomp.rs` | `fn av1_int_pro_motion_estimation` | translated C | caller guarantees `cpi`, `x`, `ref_mv`, and `y_sad_zero` are valid for `bsize`. |
 | `libaom/av1/encoder/mcomp.rs` | `fn av1_obmc_full_pixel_search` | translated C | caller guarantees `ms_params` has valid OBMC variance/SAD pointers and buffers, and `best_mv` is writable. |
-| `libaom/av1/encoder/mcomp.rs` | `fn av1_find_best_sub_pixel_tree_pruned_more` | translated C | caller guarantees `xd`, `cm`, `ms_params`, `bestmv`, `distortion`, `sse1`, and optional stats/list are valid. |
-| `libaom/av1/encoder/mcomp.rs` | `fn av1_find_best_sub_pixel_tree_pruned` | translated C | caller guarantees `xd`, `cm`, `ms_params`, `bestmv`, `distortion`, `sse1`, and optional stats/list are valid. |
-| `libaom/av1/encoder/mcomp.rs` | `fn av1_find_best_sub_pixel_tree` | translated C | caller guarantees `xd`, `cm`, `ms_params`, `bestmv`, `distortion`, `sse1`, and optional stats/list are valid. |
-| `libaom/av1/encoder/mcomp.rs` | `fn av1_return_max_sub_pixel_mv` | translated C | caller guarantees `ms_params`, `bestmv`, `distortion`, and `sse1` are valid. |
-| `libaom/av1/encoder/mcomp.rs` | `fn av1_return_min_sub_pixel_mv` | translated C | caller guarantees `ms_params`, `bestmv`, `distortion`, and `sse1` are valid. |
-| `libaom/av1/encoder/mcomp.rs` | `fn av1_refine_warped_mv` | translated C | caller guarantees `xd`, `cm`, `ms_params`, `pts0`, and `pts_inref0` (`total_samples * 2 <= 16`) are valid. |
-| `libaom/av1/encoder/mcomp.rs` | `fn av1_find_best_obmc_sub_pixel_tree_up` | translated C | caller guarantees `xd`, `cm`, `ms_params`, `bestmv`, `distortion`, and `sse1` are valid for OBMC subpel search. |
+| `libaom/av1/encoder/mcomp.rs` | `fn av1_find_best_sub_pixel_tree_pruned_more` | translated C | caller guarantees `xd`, `cm`, `mp`, `bmv`, `d`, `s1`, and optional stats/list are valid. |
+| `libaom/av1/encoder/mcomp.rs` | `fn av1_find_best_sub_pixel_tree_pruned` | translated C | caller guarantees `xd`, `cm`, `mp`, `bmv`, `d`, `s1`, and optional stats/list are valid. |
+| `libaom/av1/encoder/mcomp.rs` | `fn av1_find_best_sub_pixel_tree` | translated C | caller guarantees `xd`, `cm`, `mp`, `bmv`, `d`, `s1`, and optional stats/list are valid. |
+| `libaom/av1/encoder/mcomp.rs` | `fn av1_return_max_sub_pixel_mv` | translated C | caller guarantees `mp`, `bmv`, `d`, and `s1` are valid. |
+| `libaom/av1/encoder/mcomp.rs` | `fn av1_return_min_sub_pixel_mv` | translated C | caller guarantees `mp`, `bmv`, `d`, and `s1` are valid. |
+| `libaom/av1/encoder/mcomp.rs` | `fn av1_refine_warped_mv` | translated C | caller guarantees `xd`, `cm`, `mp`, `pts0`, and `pts_inref0` (`total_samples * 2 <= 16`) are valid. |
+| `libaom/av1/encoder/mcomp.rs` | `fn av1_find_best_obmc_sub_pixel_tree_up` | translated C | caller guarantees `xd`, `cm`, `mp`, `bmv`, `d`, and `s1` are valid for OBMC subpel search. |
 | `libaom/av1/encoder/mcomp.rs` | `fn av1_get_mvpred_sse` | translated C | caller guarantees `mv_cost_params`, `vfp`, `src`, and `pre` are valid. |
 | `libaom/av1/encoder/mcomp.rs` | `fn av1_refresh_search_site_config` | translated C | caller guarantees `ss_cfg_buf` points to `NUM_DISTINCT_SEARCH_METHODS` writable entries. |
 | `libaom/av1/encoder/mcomp.rs` | `fn av1_set_mv_col_limits` | translated C | caller guarantees `mi_params` is initialized and `mv_limits` is valid for writes. |
@@ -2374,31 +2374,17 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/partition_strategy.rs` | `fn av1_init_simple_motion_search_mvs_for_sb` | translated C | caller guarantees `cpi`, `x`, `sms`, and optional `ti` are valid. |
 | `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `as_mut_slice` | translated C | `self.ptr` is non-null and owns `self.len` zero-initialized `T` elements. |
 | `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `drop` | translated C | `self.ptr` was allocated by `aom_calloc` and is exclusively owned here. |
+| `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `run_raw_void` | translated C | `h.cpi` and `(*h.cpi).ppi` satisfy the `RawPass2Host` invariant, and callers pre-validate indices, nullability, and capacities before calling. |
+| `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `run_raw_i32` | translated C | `h.cpi` and `(*h.cpi).ppi` satisfy the `RawPass2Host` invariant, and callers pre-validate lookahead/ctx nullability and bounds before calling. |
+| `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `run_raw_stat` | translated C | `h.cpi` and `(*h.cpi).ppi` satisfy the `RawPass2Host` invariant, and callers pre-validate stats buffer pointers and `rem` bounds. |
 | `libaom/av1/encoder/pass2_strategy.rs` | `fn new` | translated C | caller guarantees `cpi` and `(*cpi).ppi` are valid and exclusively accessible on the main thread for the lifetime `'a`. |
-| `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `stats_ptrs` | translated C | `self.cpi` and `(*self.cpi).ppi` satisfy the `RawPass2Host` invariant. |
-| `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `all_stats` | translated C | `[start, end)` is an initialized `FIRSTPASS_STATS` buffer. |
+| `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `stats_meta` | translated C | `self.cpi` and `(*self.cpi).ppi` satisfy the `RawPass2Host` invariant. |
+| `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `all_stats` | translated C | `[start, end)` is an initialized `FIRSTPASS_STATS` buffer of `len` items. |
 | `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `read_cfg` | translated C | `self.cpi` and `(*self.cpi).ppi` satisfy the `RawPass2Host` invariant. |
 | `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `read_level_ctx` | translated C | `self.cpi`, `(*self.cpi).common.seq_params`, and `(*self.cpi).ppi` are valid. |
-| `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `with_state` | translated C | `cpi.rc`, `ppi.p_rc`, and `ppi.gf_group` are disjoint initialized fields without self-pointers; `twopass` scalars use raw projections only. |
-| `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `with_state` | translated C | disjoint raw scalar writeback after `rc`/`p_rc`/`gf` borrows end. |
-| `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `stats_op` | translated C | `self.cpi` satisfies the `RawPass2Host` invariant. |
-| `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `stats_op` | translated C | `p`, `start`, and `end` belong to the same stats buffer; `new_off` is verified within `[0, len]`. |
-| `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `stats_op` | translated C | `self.cpi` satisfies the `RawPass2Host` invariant. |
-| `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `stats_op` | translated C | `cur` is within `[start, end]` of the same stats allocation. |
-| `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `stats_op` | translated C | `cur` and `end` belong to the same stats allocation with `cur < end`. |
-| `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `stats_op` | translated C | `new_off` is clamped to `[0, end - start]` before offsetting `start`. |
-| `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `stats_op` | translated C | `cur > start && cur <= end` verified above. |
-| `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `stats_op` | translated C | `self.cpi` satisfies the `RawPass2Host` invariant. |
-| `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `stats_op` | translated C | `cur` is within `[start, end]` of the same stats allocation. |
-| `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `stats_op` | translated C | `start <= cur < end` in the initialized stats buffer; LAP pointers checked below. |
-| `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `stats_op` | translated C | `self.cpi` satisfies the `RawPass2Host` invariant. |
-| `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `stats_op` | translated C | `self.cpi` and `firstpass_info` are valid; `ctx` and its fields are checked below. |
-| `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `with_stats_slice` | translated C | `p` and `start` belong to the same stats allocation. |
-| `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `with_all_stats_and_smooth_buf` | translated C | `[stats_in_start, stats_in_end)` is exclusively writable during preprocessing. |
-| `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `call_ext` | translated C | disjoint borrows of `ppi.frame_probs` and `cpi` prob arrays. |
-| `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `call_ext` | translated C | `avg` and `cur` are valid non-overlapping references. |
-| `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `call_ext` | translated C | `self.cpi` satisfies the `RawPass2Host` invariant. |
-| `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `call_ext` | translated C | `self.cpi` and `(*self.cpi).ppi` satisfy the `RawPass2Host` invariant and no `&mut` borrow into `cpi`/`ppi` is active during C-ABI calls. |
+| `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `with_state` | translated C | `cpi.rc`, `ppi.p_rc`, `ppi.gf_group`, and the 21 scalar fields are disjoint initialized fields; `twopass` / `firstpass_info` are never reborrowed as whole structs. |
+| `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `with_all_stats_and_smooth_buf` | translated C | `[first, last)` is exclusively writable during preprocessing. |
+| `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `call_ext` | translated C | disjoint borrows of `cpi`, `ppi.frame_probs`, and `ppi.gf_group`. |
 | `libaom/av1/encoder/pass2_strategy.rs` | `fn av1_calc_arf_boost` | translated C | `twopass`, `(*twopass).stats_buf_ctx`, `twopass_frame`, `p_rc`, and `frame_info` are valid pointers; when `project_gfu_boost != 0`, output count pointers are non-null. |
 | `libaom/av1/encoder/pass2_strategy.rs` | `fn av1_gop_bit_allocation` | translated C | `cpi`, `(*cpi).ppi`, `rc`, and `gf_group` are valid pointers. |
 | `libaom/av1/encoder/pass2_strategy.rs` | `fn av1_setup_target_rate` | translated C | `cpi` and `(*cpi).ppi` are valid pointers. |
@@ -2443,8 +2429,8 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/random.rs` | `fn lcg_next` | translated C | caller guarantees `state` points to a valid, aligned, initialized `u32` that is exclusively accessible for the duration of the call. |
 | `libaom/av1/encoder/random.rs` | `fn lcg_rand16` | translated C | caller guarantees `state` points to a valid, aligned, initialized `u32` that is exclusively accessible for the duration of the call. |
 | `libaom/av1/encoder/ratectrl.rs` | `fn new` | translated C | caller guarantees any non-null `cpi` and `frame_input` are valid for `'a`; `RcAccess::MainMut` holds only on exclusive main-thread calls, `RcAccess::FpmtMut` holds only when `cpi` is mutable on the calling FPMT/main thread. |
-| `libaom/av1/encoder/ratectrl.rs` | `unsafe` block in `with_main_mut` | translated C | `RcAccess::MainMut` holds only on main-thread shims with valid `cpi`/`ppi`, and `self.borrowed` prevents re-entrant mutable borrows or `op` calls. |
-| `libaom/av1/encoder/ratectrl.rs` | `unsafe` block in `op` | translated C | `RawRcHost` invariant + access/re-entrancy/bounds checks above guarantee valid pointers. FPMT-reachable reads copy per-frame `cpi` sub-structs by value (no `&*cpi`) and read shared `ppi` (`gf_group`, `p_rc`, `twopass`, `rtc_ref`) strictly via leaf fields. |
+| `libaom/av1/encoder/ratectrl.rs` | `unsafe` block in `run_raw_op` | translated C | `RawRcHost` invariant + caller access/re-entrancy/null/bounds checks guarantee valid pointers. FPMT-reachable reads borrow only disjoint leaf sub-structs (never `&*cpi`, `&*cm`, or `&*ppi`). |
+| `libaom/av1/encoder/ratectrl.rs` | `unsafe` block in `with_main_raw` | translated C | `RcAccess::MainMut` holds only on main-thread shims with valid `cpi`/`ppi`, `self.borrowed` prevents re-entrancy, and all slice lengths were validated above. |
 | `libaom/av1/encoder/ratectrl.rs` | `fn av1_rc_bits_per_mb` | translated C | caller guarantees `cpi` points to a valid `AV1_COMP` with valid `common.seq_params`. |
 | `libaom/av1/encoder/ratectrl.rs` | `fn av1_estimate_bits_at_q` | translated C | caller guarantees `cpi` points to a valid `AV1_COMP`. |
 | `libaom/av1/encoder/ratectrl.rs` | `fn av1_primary_rc_init` | translated C | caller guarantees `oxcf` and `p_rc` point to valid structures. |
@@ -2647,12 +2633,12 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/tokenize.rs` | `fn free_token_info` | translated C | caller guarantees `token_info` points to a valid `TokenInfo` whose `tile_tok[0][0]` and `tplist[0][0]` pointers are either null or were allocated by `aom_malloc`/`aom_calloc` and are not aliased elsewhere. |
 | `libaom/av1/encoder/tokenize.rs` | `fn is_token_info_allocated` | translated C | caller guarantees `token_info` points to a readable `TokenInfo`. |
 | `libaom/av1/encoder/tpl_model.rs` | `unsafe` block in `mv_row_col` | translated C | `int_mv` is a `#[repr(C)]` union of `as_int: u32` and `as_mv: MV { row: i16, col: i16 }`; all bit patterns are valid. |
-| `libaom/av1/encoder/tpl_model.rs` | `fn new` | translated C | caller guarantees `cpi`, `x`, and `tpl_tmp_buffers` are valid for `'a`; `x` and `tpl_tmp_buffers` are thread-local; shared `cpi`/`ppi`/`tpl_data`/`tpl_frame` are accessed only via raw leaf projections and synchronized via `tpl_mt_sync`. |
-| `libaom/av1/encoder/tpl_model.rs` | `unsafe` block in `row_ffi` | translated C | `self.cpi`, thread-local `self.x`/`self.tpl_tmp_buffers`, and bounds-checked reference/plane/store indices satisfy `RawTplRowHost` invariants. |
-| `libaom/av1/encoder/tpl_model.rs` | `fn new` | translated C | caller guarantees `cpi` (if non-null) and `ppi` (either `(*cpi).ppi` or explicit) are valid on the exclusive main thread for `'a`. |
-| `libaom/av1/encoder/tpl_model.rs` | `fn setup_buffers` | translated C | caller guarantees `ppi` and `mi_params` are valid on the main thread with an active `ppi->error.setjmp` handler. |
+| `libaom/av1/encoder/tpl_model.rs` | `unsafe` block in `row_prim` | translated C | `h.cpi`, thread-local `h.x`/`h.tpl_tmp_buffers`, and bounds-checked reference/plane/store indices satisfy `RawTplRowHost` invariants; shared `cpi`/`cm`/`gf` are read strictly via leaf projections (zero `&*cpi`/`&*cm`/`&*gf`). |
+| `libaom/av1/encoder/tpl_model.rs` | `fn new` | translated C | caller guarantees `cpi`, `x`, and `tpl_tmp_buffers` (when non-null) are valid for `'a`; `x` and `tpl_tmp_buffers` are thread-local; shared `cpi`/`ppi`/`tpl_data`/`tpl_frame` are accessed only via raw leaf projections and synchronized via `tpl_mt_sync`. |
+| `libaom/av1/encoder/tpl_model.rs` | `unsafe` block in `with_x_mut` | translated C | `self.x` and optional `self.tpl_tmp_buffers` are thread-local to this row worker. |
+| `libaom/av1/encoder/tpl_model.rs` | `unsafe` block in `setup_prim` | translated C | exclusive main thread with valid `cpi`/`ppi`; raw projections on `tpl_data.tpl_stats_buffer` preserve `tpl_frame` self-pointer provenance. |
+| `libaom/av1/encoder/tpl_model.rs` | `fn new` | translated C | caller guarantees `cpi` and `ppi` are valid on the exclusive main thread for `'a`. |
 | `libaom/av1/encoder/tpl_model.rs` | `unsafe` block in `with_cpi_gf_mut` | translated C | exclusive main thread; never borrows `tpl_data` so `tpl_frame` provenance is untouched. |
-| `libaom/av1/encoder/tpl_model.rs` | `unsafe` block in `setup_ffi` | translated C | exclusive main thread with valid `cpi`/`ppi`; raw projections on `tpl_data.tpl_stats_buffer` preserve `tpl_frame` self-pointer provenance. |
 | `libaom/av1/encoder/tpl_model.rs` | `fn tpl_dealloc_temp_buffers` | translated C | caller guarantees `tpl_tmp_buffers` is valid and its pointers were allocated by `tpl_alloc_temp_buffers` or are null. |
 | `libaom/av1/encoder/tpl_model.rs` | `fn tpl_alloc_temp_buffers` | translated C | caller guarantees `tpl_tmp_buffers` is writable. Clears pointers before allocating so `tpl_dealloc_temp_buffers` on OOM never frees stale handles. |
 | `libaom/av1/encoder/tpl_model.rs` | `fn av1_init_tpl_txfm_stats` | translated C | caller guarantees `tpl_txfm_stats` is valid for writes (it may be uninitialized). |
@@ -4367,7 +4353,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/encoder_alloc.rs` | 9 | 0 | 8 | 289 | translated C |
 | `libaom/av1/encoder/encoder_utils.rs` | 22 | 0 | 1,325 | 508 | translated C |
 | `libaom/av1/encoder/encodetxb.rs` | 12 | 0 | 565 | 694 | translated C |
-| `libaom/av1/encoder/ethread.rs` | 58 | 0 | 3,525 | 2,589 | translated C |
+| `libaom/av1/encoder/ethread.rs` | 58 | 0 | 4,244 | 1,589 | translated C |
 | `libaom/av1/encoder/extend.rs` | 2 | 0 | 30 | 193 | translated C |
 | `libaom/av1/encoder/firstpass.rs` | 21 | 0 | 837 | 791 | translated C |
 | `libaom/av1/encoder/global_motion.rs` | 5 | 0 | 214 | 210 | translated C |
@@ -4381,7 +4367,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/intra_mode_search_utils.rs` | 4 | 0 | 122 | 107 | translated C |
 | `libaom/av1/encoder/level.rs` | 6 | 0 | 752 | 173 | translated C |
 | `libaom/av1/encoder/lookahead.rs` | 8 | 0 | 103 | 192 | translated C |
-| `libaom/av1/encoder/mcomp.rs` | 51 | 0 | 2,822 | 1,283 | translated C |
+| `libaom/av1/encoder/mcomp.rs` | 51 | 0 | 3,211 | 795 | translated C |
 | `libaom/av1/encoder/ml.rs` | 4 | 0 | 100 | 103 | translated C |
 | `libaom/av1/encoder/model_rd.rs` | 6 | 0 | 156 | 223 | translated C |
 | `libaom/av1/encoder/motion_search_facade.rs` | 9 | 0 | 833 | 909 | translated C |
@@ -4391,12 +4377,12 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/palette.rs` | 14 | 0 | 1,495 | 576 | translated C |
 | `libaom/av1/encoder/partition_search.rs` | 37 | 0 | 4,610 | 858 | translated C |
 | `libaom/av1/encoder/partition_strategy.rs` | 25 | 0 | 2,185 | 294 | translated C |
-| `libaom/av1/encoder/pass2_strategy.rs` | 34 | 0 | 4,141 | 452 | translated C |
+| `libaom/av1/encoder/pass2_strategy.rs` | 20 | 0 | 4,429 | 236 | translated C |
 | `libaom/av1/encoder/pickcdef.rs` | 12 | 0 | 1,228 | 491 | translated C |
 | `libaom/av1/encoder/picklpf.rs` | 4 | 0 | 206 | 282 | translated C |
 | `libaom/av1/encoder/pickrst.rs` | 18 | 0 | 1,904 | 471 | translated C |
 | `libaom/av1/encoder/random.rs` | 2 | 0 | 5 | 2 | translated C |
-| `libaom/av1/encoder/ratectrl.rs` | 29 | 0 | 3,967 | 947 | translated C |
+| `libaom/av1/encoder/ratectrl.rs` | 29 | 0 | 4,650 | 415 | translated C |
 | `libaom/av1/encoder/rc_utils.rs` | 2 | 0 | 43 | 31 | translated C |
 | `libaom/av1/encoder/rd.rs` | 31 | 0 | 1,071 | 474 | translated C |
 | `libaom/av1/encoder/rdopt.rs` | 49 | 0 | 6,794 | 858 | translated C |
@@ -4408,7 +4394,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/svc_layercontext.rs` | 18 | 0 | 270 | 610 | translated C |
 | `libaom/av1/encoder/temporal_filter.rs` | 20 | 0 | 903 | 853 | translated C |
 | `libaom/av1/encoder/tokenize.rs` | 5 | 0 | 217 | 195 | translated C |
-| `libaom/av1/encoder/tpl_model.rs` | 23 | 0 | 1,566 | 1,762 | translated C |
+| `libaom/av1/encoder/tpl_model.rs` | 23 | 0 | 2,466 | 1,167 | translated C |
 | `libaom/av1/encoder/tx_search.rs` | 33 | 0 | 3,878 | 393 | translated C |
 | `libaom/av1/encoder/txb_rdopt.rs` | 6 | 0 | 997 | 348 | translated C |
 | `libaom/av1/encoder/txb_rdopt_utils.rs` | 1 | 0 | 9 | 3 | translated C |
