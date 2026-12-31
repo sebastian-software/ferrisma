@@ -3133,11 +3133,12 @@ mod raw_host {
         cm_override: *mut AV1_COMMON,
         err_override: *mut aom_internal_error_info,
         pack: Option<PackBsCtx>,
-        pack_planned_tiles: Option<usize>,
+        pack_planned: Option<(usize, i32)>,
         sync_states: Vec<SyncAllocState>,
         workers_cap: i32,
         tile_thr_data_cap: i32,
         workers_inited: Vec<bool>,
+        num_tile_cols_done_cap: usize,
         fpmt_prepared: [bool; MAX_PARALLEL_FRAMES as usize],
         _borrow: PhantomData<&'a ()>,
     }
@@ -3158,11 +3159,12 @@ mod raw_host {
                 cm_override: ptr::null_mut(),
                 err_override: ptr::null_mut(),
                 pack: None,
-                pack_planned_tiles: None,
+                pack_planned: None,
                 sync_states: Vec::new(),
                 workers_cap: 0,
                 tile_thr_data_cap: 0,
                 workers_inited: Vec::new(),
+                num_tile_cols_done_cap: 0,
                 fpmt_prepared: [false; MAX_PARALLEL_FRAMES as usize],
                 _borrow: PhantomData,
             };
@@ -3906,13 +3908,18 @@ mod raw_host {
                             }
                             9 => {
                                 assert!(
+                                    !(*cm).seq_params.is_null(),
+                                    "CpiHelpers(9) null seq_params"
+                                );
+                                let num_planes = av1_num_planes(cm);
+                                assert!(
                                     !(*cpi_p).tile_data.is_null()
                                         && a >= 0
                                         && a < (*cpi_p).allocated_tiles
-                                        && !(*cm).seq_params.is_null()
                                         && b >= 0
                                         && b < (*cm).above_contexts.num_tile_rows
-                                        && !(*cm).above_contexts.entropy[0].is_null()
+                                        && (0..num_planes as usize)
+                                            .all(|p| !(*cm).above_contexts.entropy[p].is_null())
                                         && !(*cm).above_contexts.partition.is_null()
                                         && !(*cm).above_contexts.txfm.is_null(),
                                     "CpiHelpers(9) tile/above_contexts OOB or null"
@@ -4116,9 +4123,14 @@ mod raw_host {
                                     !(*ppi_p).p_mt_info.workers.is_null()
                                         && i >= 0
                                         && i < (*ppi_p).p_mt_info.num_workers
-                                        && (self.workers_cap == 0 || i < self.workers_cap),
-                                    "ethread worker OOB"
+                                        && (self.workers_cap == 0
+                                            || (i < self.workers_cap
+                                                && self.workers_inited[i as usize])),
+                                    "ethread worker OOB or not initialized"
                                 );
+                                if self.workers_cap != 0 {
+                                    self.workers_inited[i as usize] = false;
+                                }
                                 ((*wi).end.expect("non-null"))(
                                     (*ppi_p).p_mt_info.workers.offset(i as isize),
                                 );
@@ -4590,8 +4602,11 @@ mod raw_host {
                         match k {
                             0 => {
                                 assert!(
-                                    a < MAX_TILES as usize && b <= ctx.dst_size,
-                                    "ethread PackBsStep offset OOB"
+                                    a < MAX_TILES as usize
+                                        && b <= ctx.dst_size
+                                        && !(*cpi_p).ppi.is_null()
+                                        && !(*cpi_p).common.seq_params.is_null(),
+                                    "ethread PackBsStep offset OOB or null ppi/seq_params"
                                 );
                                 let p = ctx.params.add(a);
                                 let tg_dst = ctx.dst.add(b);
@@ -5147,25 +5162,31 @@ mod raw_host {
                 core::EthreadOp::AllocInto(slot, msg, line, func) => {
                     let spec = match slot {
                         core::AllocSlot::Workers(n) => Some((
-                            n.wrapping_mul(mem::size_of::<AVxWorker>()),
+                            n.checked_mul(mem::size_of::<AVxWorker>())
+                                .filter(|_| i32::try_from(n).is_ok())
+                                .expect("ethread Workers alloc overflow"),
                             0,
                             false,
                             core::ErrTarget::Ppi,
                         )),
                         core::AllocSlot::TileThrData(n) => Some((
-                            n.wrapping_mul(mem::size_of::<EncWorkerData>()),
+                            n.checked_mul(mem::size_of::<EncWorkerData>())
+                                .filter(|_| i32::try_from(n).is_ok())
+                                .expect("ethread TileThrData alloc overflow"),
                             0,
                             true,
                             core::ErrTarget::Ppi,
                         )),
                         core::AllocSlot::RowCtx(_, n) => Some((
-                            n.wrapping_mul(mem::size_of::<FRAME_CONTEXT>()),
+                            n.checked_mul(mem::size_of::<FRAME_CONTEXT>())
+                                .expect("ethread RowCtx alloc overflow"),
                             16,
                             false,
                             core::ErrTarget::CpiCm,
                         )),
                         core::AllocSlot::NumTileColsDone(n) => Some((
-                            n.wrapping_mul(mem::size_of::<i32>()),
+                            n.checked_mul(mem::size_of::<i32>())
+                                .expect("ethread NumTileColsDone alloc overflow"),
                             0,
                             false,
                             core::ErrTarget::CpiCm,
@@ -5232,6 +5253,12 @@ mod raw_host {
                         | core::AllocSlot::TdSmsTree(_)
                         | core::AllocSlot::TdObmcComp(_) => None,
                     };
+                    if matches!(slot, core::AllocSlot::Workers(_)) {
+                        assert!(
+                            !self.workers_inited.iter().any(|&inited| inited),
+                            "AllocInto(Workers) while workers are still initialized"
+                        );
+                    }
                     let ptr = match spec {
                         Some((bytes, align, zero, tgt)) => {
                             self.alloc_checked(bytes, align, zero, tgt, msg, line, func)
@@ -5251,9 +5278,12 @@ mod raw_host {
                         core::AllocSlot::RowCtx(idx, _) => {
                             self.with_tile_mut(idx, |_, t| t.row_ctx = ptr.cast())
                         }
-                        core::AllocSlot::NumTileColsDone(_) => self.with_cpi_mut(|cpi| {
-                            cpi.mt_info.enc_row_mt.num_tile_cols_done = ptr.cast()
-                        }),
+                        core::AllocSlot::NumTileColsDone(n) => {
+                            self.num_tile_cols_done_cap = n;
+                            self.with_cpi_mut(|cpi| {
+                                cpi.mt_info.enc_row_mt.num_tile_cols_done = ptr.cast()
+                            });
+                        }
                         core::AllocSlot::Td(i) => {
                             self.ffi_main(MainFfi::AllocTdSub(0, i, ptr, msg));
                         }
@@ -5444,6 +5474,7 @@ mod raw_host {
                     core::EthreadOut::Unit
                 }
                 core::EthreadOp::FinishRowMtDealloc => {
+                    self.num_tile_cols_done_cap = 0;
                     let p = self.with_cpi_mut(|cpi| {
                         let e = &mut cpi.mt_info.enc_row_mt;
                         let old = e.num_tile_cols_done.cast();
@@ -5475,6 +5506,10 @@ mod raw_host {
                     core::EthreadOut::Unit
                 }
                 core::EthreadOp::FinishRowMtAlloc(r, c, sb) => {
+                    assert!(
+                        sb >= 0 && (sb as usize) <= self.num_tile_cols_done_cap,
+                        "FinishRowMtAlloc sb_rows exceeds num_tile_cols_done_cap"
+                    );
                     self.with_cpi_mut(|cpi| {
                         let e = &mut cpi.mt_info.enc_row_mt;
                         e.allocated_rows = r;
@@ -6128,6 +6163,7 @@ mod raw_host {
                         cpi.mt_info.pack_bs_sync.next_job_idx = 0;
                         cpi.mt_info.pack_bs_sync.pack_bs_mt_exit = false;
                     });
+                    assert!(num_workers >= 0, "PreparePackBsPlan negative num_workers");
                     for i in (0..num_workers).rev() {
                         self.ffi_main(MainFfi::BindWorker(
                             i,
@@ -6142,7 +6178,7 @@ mod raw_host {
                         });
                         self.ffi_main(MainFfi::WorkerMbOp(13, i, 0));
                     }
-                    self.pack_planned_tiles = Some(num_tiles);
+                    self.pack_planned = Some((num_tiles, num_workers));
                     core::EthreadOut::Unit
                 }
                 core::EthreadOp::CompactAndAccumPackBs {
@@ -6150,10 +6186,10 @@ mod raw_host {
                     num_workers,
                 } => {
                     assert!(
-                        self.pack_planned_tiles == Some(num_tiles) && num_workers >= 0,
-                        "CompactAndAccumPackBs called before PreparePackBsPlan or tile mismatch"
+                        self.pack_planned == Some((num_tiles, num_workers)) && num_workers >= 0,
+                        "CompactAndAccumPackBs called before PreparePackBsPlan or dims mismatch"
                     );
-                    self.pack_planned_tiles = None;
+                    self.pack_planned = None;
                     self.ffi_main(MainFfi::PackBsCompact(num_tiles));
                     for idx in (0..num_workers).rev() {
                         self.ffi_main(MainFfi::WorkerMbOp(14, idx, 0));
@@ -9535,7 +9571,9 @@ mod tests {
                 ppi_host.op(core::EthreadOp::InitResetSyncWorker(1));
             }))
             .is_err());
-            // Repeated `InitResetSyncWorker(0)` must reject duplicate init / cap overflow.
+            // Repeated `InitResetSyncWorker(0)` must reject duplicate init / cap overflow;
+            // `AllocInto(Workers(_))` must reject reallocation while workers are live;
+            // `TerminateWorker` must reject uninitialized or already-terminated workers.
             assert!(matches!(
                 ppi_host.op(core::EthreadOp::InitResetSyncWorker(0)),
                 core::EthreadOut::Bool(true)
@@ -9544,12 +9582,117 @@ mod tests {
                 ppi_host.op(core::EthreadOp::InitResetSyncWorker(0));
             }))
             .is_err());
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                ppi_host.op(core::EthreadOp::AllocInto(
+                    core::AllocSlot::Workers(2),
+                    c"workers",
+                    1,
+                    c"test",
+                ));
+            }))
+            .is_err());
             ppi_host.op(core::EthreadOp::TerminateWorker(0));
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                ppi_host.op(core::EthreadOp::TerminateWorker(0));
+            }))
+            .is_err());
             (*ppi_raw).p_mt_info.num_workers = 0;
             aom_free((*ppi_raw).p_mt_info.tile_thr_data.cast());
             aom_free((*ppi_raw).p_mt_info.workers.cast());
             (*ppi_raw).p_mt_info.tile_thr_data = ptr::null_mut();
             (*ppi_raw).p_mt_info.workers = ptr::null_mut();
+
+            // 4c. `FinishRowMtAlloc` rejects `sb_rows > num_tile_cols_done_cap` (closes OOB `InitRowMtRun`),
+            //     `InitRowMtTile` (`CpiHelpers(9)`) rejects null chroma `entropy[1..3]` when `num_planes > 1`,
+            //     and `PreparePackBsPlan { num_workers: 0 }` -> `CompactAndAccumPackBs { num_workers: 1 }` panics.
+            let mut cpi_err = MaybeUninit::<aom_internal_error_info>::zeroed().assume_init();
+            cpi_err.setjmp = 1;
+            (*cpi_raw).common.error = &raw mut cpi_err;
+            cpi_host.op(core::EthreadOp::AllocInto(
+                core::AllocSlot::NumTileColsDone(1),
+                c"num_tile_cols_done",
+                1,
+                c"test",
+            ));
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                cpi_host.op(core::EthreadOp::FinishRowMtAlloc(0, 0, 64));
+            }))
+            .is_err());
+            cpi_host.op(core::EthreadOp::FinishRowMtDealloc);
+
+            // Non-monochrome (`monochrome == 0`, so `num_planes == 3`) with only `entropy[0]` set:
+            let mut ent_row: [ENTROPY_CONTEXT; 4] = [0; 4];
+            let mut ent_ptrs = [ent_row.as_mut_ptr()];
+            let mut part_row: [PARTITION_CONTEXT; 4] = [0; 4];
+            let mut part_ptrs = [part_row.as_mut_ptr()];
+            let mut txfm_row: [TXFM_CONTEXT; 4] = [0; 4];
+            let mut txfm_ptrs = [txfm_row.as_mut_ptr()];
+            (*cpi_raw).common.above_contexts.num_tile_rows = 1;
+            (*cpi_raw).common.above_contexts.entropy[0] = ent_ptrs.as_mut_ptr();
+            (*cpi_raw).common.above_contexts.entropy[1] = ptr::null_mut();
+            (*cpi_raw).common.above_contexts.entropy[2] = ptr::null_mut();
+            (*cpi_raw).common.above_contexts.partition = part_ptrs.as_mut_ptr();
+            (*cpi_raw).common.above_contexts.txfm = txfm_ptrs.as_mut_ptr();
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                cpi_host.op(core::EthreadOp::InitRowMtTile(0, 0, 0));
+            }))
+            .is_err());
+            (*cpi_raw).common.above_contexts.num_tile_rows = 0;
+
+            // `PreparePackBsPlan { num_workers: 0 }` followed by `CompactAndAccumPackBs { num_workers: 1 }` panics.
+            let mut pack_params = [MaybeUninit::<PackBSParams>::zeroed().assume_init(); 1];
+            let mut pack_dst = [0u8; 128];
+            let pack_fh = MaybeUninit::<FrameHeaderInfo>::zeroed().assume_init();
+            let mut pack_wb = MaybeUninit::<aom_write_bit_buffer>::zeroed().assume_init();
+            let mut pack_total = 0u32;
+            let mut pack_largest = 0i32;
+            let mut pack_max = 0u32;
+            let mut pack_obu = 0u32;
+            let pack_dst_ptr = pack_dst.as_mut_ptr();
+            let mut pack_tds = pack_dst_ptr;
+            (*cpi_raw).ppi = ppi_raw;
+            (*cpi_raw).num_tg = 2;
+            (*cpi_raw).common.mi_params.mi_rows = 4;
+            (*cpi_raw).common.mi_params.mi_cols = 4;
+            (*cpi_raw).common.tiles.rows = 1;
+            (*cpi_raw).common.tiles.cols = 1;
+            (*tile).tile_info = TileInfo {
+                mi_row_start: 0,
+                mi_row_end: 4,
+                mi_col_start: 0,
+                mi_col_end: 4,
+                tile_row: 0,
+                tile_col: 0,
+            };
+            pack_params[0].total_size = &raw mut pack_total;
+            let pack_ctx = raw_host::PackBsCtx::new(
+                pack_params.as_mut_ptr(),
+                pack_dst_ptr,
+                pack_dst.len(),
+                &raw const pack_fh,
+                &raw mut pack_wb,
+                &raw mut pack_total,
+                &raw mut pack_largest,
+                &raw mut pack_max,
+                &raw mut pack_obu,
+                &raw mut pack_tds,
+            );
+            let mut pack_host =
+                raw_host::RawEthreadHost::new(raw_host::RawEthreadInit::PackBs(cpi_raw, pack_ctx));
+            pack_host.op(core::EthreadOp::PreparePackBsPlan {
+                num_tiles: 1,
+                num_tg: 1,
+                dst_size: pack_dst.len(),
+                obu_extn_header: 0,
+                num_workers: 0,
+            });
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                pack_host.op(core::EthreadOp::CompactAndAccumPackBs {
+                    num_tiles: 1,
+                    num_workers: 1,
+                });
+            }))
+            .is_err());
 
             // 4b. `InitParallelFrameCtx` null `first_cpi_data`, `DecRefCountsFpmt` null `buffer_pool`,
             //     `PrepareFpmtFrame` zero / i32::MAX overflow, `RestoreFpmtFrame` before prepare,
