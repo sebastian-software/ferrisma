@@ -41,7 +41,7 @@ const AOM_HAS_AVX2: u64 = 0x80;
 
 /// Parse an integer matching C `strtol(s, NULL, 0)` / `strtoul(s, NULL, 0)`
 /// semantics used by `libaom`'s `AOM_SIMD_CAPS` and `AOM_SIMD_CAPS_MASK`.
-fn parse_c_radix0(s: &str) -> u64 {
+pub(crate) fn parse_c_radix0(s: &str) -> u64 {
     let bytes = s.as_bytes();
     let mut i = 0usize;
     while i < bytes.len() && matches!(bytes[i], b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c) {

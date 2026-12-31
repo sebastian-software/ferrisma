@@ -39,20 +39,36 @@ pub use crate::simd::av1__encoder__x86__av1_fwd_txfm1d_sse4::{
 
 #[inline]
 #[target_feature(enable = "sse2")]
-pub unsafe fn transpose_32_4x4(stride: i32, input: *const __m128i, output: *mut __m128i) {
-    let temp0 = _mm_unpacklo_epi32(*input.offset((0 * stride) as isize),
-                                   *input.offset((2 * stride) as isize));
-    let temp1 = _mm_unpackhi_epi32(*input.offset((0 * stride) as isize),
-                                   *input.offset((2 * stride) as isize));
-    let temp2 = _mm_unpacklo_epi32(*input.offset((1 * stride) as isize),
-                                   *input.offset((3 * stride) as isize));
-    let temp3 = _mm_unpackhi_epi32(*input.offset((1 * stride) as isize),
-                                   *input.offset((3 * stride) as isize));
+fn transpose_32_4x4_vals(r: [__m128i; 4]) -> [__m128i; 4] {
+    let temp0 = _mm_unpacklo_epi32(r[0], r[2]);
+    let temp1 = _mm_unpackhi_epi32(r[0], r[2]);
+    let temp2 = _mm_unpacklo_epi32(r[1], r[3]);
+    let temp3 = _mm_unpackhi_epi32(r[1], r[3]);
 
-    *output.offset((0 * stride) as isize) = _mm_unpacklo_epi32(temp0, temp2);
-    *output.offset((1 * stride) as isize) = _mm_unpackhi_epi32(temp0, temp2);
-    *output.offset((2 * stride) as isize) = _mm_unpacklo_epi32(temp1, temp3);
-    *output.offset((3 * stride) as isize) = _mm_unpackhi_epi32(temp1, temp3);
+    [
+        _mm_unpacklo_epi32(temp0, temp2),
+        _mm_unpackhi_epi32(temp0, temp2),
+        _mm_unpacklo_epi32(temp1, temp3),
+        _mm_unpackhi_epi32(temp1, temp3),
+    ]
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+pub unsafe fn transpose_32_4x4(stride: i32, input: *const __m128i, output: *mut __m128i) {
+    // SAFETY: caller guarantees `input` has 4 initialized `__m128i` rows spaced by `stride`
+    // and `output` has 4 writable `__m128i` rows spaced by `stride` (may alias `input`).
+    let s = stride as isize;
+    let out = transpose_32_4x4_vals([
+        *input,
+        *input.offset(s),
+        *input.offset(2 * s),
+        *input.offset(3 * s),
+    ]);
+    *output = out[0];
+    *output.offset(s) = out[1];
+    *output.offset(2 * s) = out[2];
+    *output.offset(3 * s) = out[3];
 }
 
 // the entire input block can be represent by a grid of 4x4 blocks
@@ -62,19 +78,20 @@ pub unsafe fn transpose_32_4x4(stride: i32, input: *const __m128i, output: *mut 
 #[inline]
 #[target_feature(enable = "sse2")]
 pub unsafe fn transpose_32(txfm_size: i32, input: *const __m128i, output: *mut __m128i) {
-    let num_per_128: i32 = 4;
-    let row_size: i32 = txfm_size;
-    let col_size: i32 = txfm_size / num_per_128;
-    let mut r: i32;
-    let mut c: i32;
-
-    // transpose each 4x4 block internally
-    r = 0;
-    while r < row_size {
-        c = 0;
+    // SAFETY: caller guarantees `txfm_size >= 0` is a multiple of 4, `input` points to
+    // `txfm_size * (txfm_size / 4)` initialized `__m128i` values, and `output` points to
+    // `txfm_size * (txfm_size / 4)` writable `__m128i` slots not overlapping `input`
+    // (or `txfm_size == 4` where `transpose_32_4x4` handles in-place aliasing).
+    let col_size: i32 = txfm_size / 4;
+    let mut r: i32 = 0;
+    while r < txfm_size {
+        let mut c: i32 = 0;
         while c < col_size {
-            transpose_32_4x4(col_size, input.offset((r * col_size + c) as isize),
-                             output.offset((c * 4 * col_size + r / 4) as isize));
+            transpose_32_4x4(
+                col_size,
+                input.offset((r * col_size + c) as isize),
+                output.offset((c * 4 * col_size + r / 4) as isize),
+            );
             c += 1;
         }
         r += 4;

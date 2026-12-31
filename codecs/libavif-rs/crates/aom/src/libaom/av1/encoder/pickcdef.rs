@@ -1885,29 +1885,6 @@ mod tests {
     }
 
     #[cfg(miri)]
-    unsafe extern "C-unwind" fn test_sse_u8(
-        a: *const u8,
-        a_stride: i32,
-        b: *const u8,
-        b_stride: i32,
-        width: i32,
-        height: i32,
-    ) -> i64 {
-        let mut sse = 0_i64;
-        for r in 0..height as isize {
-            let a_row =
-                core::slice::from_raw_parts(a.offset(r * a_stride as isize), width as usize);
-            let b_row =
-                core::slice::from_raw_parts(b.offset(r * b_stride as isize), width as usize);
-            for (&av, &bv) in a_row.iter().zip(b_row.iter()) {
-                let d = i64::from(av) - i64::from(bv);
-                sse += d * d;
-            }
-        }
-        sse
-    }
-
-    #[cfg(miri)]
     unsafe extern "C-unwind" fn test_copy_sb8_16(
         dst: *mut u16,
         dstride: i32,
@@ -1935,15 +1912,8 @@ mod tests {
 
     #[test]
     fn cdef_mse_calc_block_preserves_inbuf_provenance_across_planes() {
-        #[cfg(miri)]
-        unsafe {
-            aom_sse = Some(test_sse_u8);
-        }
-        #[cfg(not(miri))]
-        unsafe {
-            crate::aom_dsp::aom_dsp_rtcd::aom_dsp_rtcd();
-            crate::av1::common::av1_rtcd::av1_rtcd();
-        }
+        crate::aom_dsp::aom_dsp_rtcd::aom_dsp_rtcd();
+        crate::av1::common::av1_rtcd::av1_rtcd();
 
         // Single 64x64 superblock on all four frame boundaries with 2 planes
         // (4:2:0) so `av1_cdef_mse_calc_block` runs `copy_fn` +
