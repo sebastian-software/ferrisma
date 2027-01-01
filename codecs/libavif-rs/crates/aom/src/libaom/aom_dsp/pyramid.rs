@@ -206,19 +206,11 @@ mod core {
         frame_height: i32,
         frame_stride: i32,
     ) -> HbdLayer0Span {
-        c_assert!(
-            first_layer.width == frame_width,
-            c"first_layer->width == frame_width",
-            c"upstream/aom/aom_dsp/pyramid.c",
-            279,
-            c"fill_pyramid"
-        );
-        c_assert!(
-            first_layer.height == frame_height,
-            c"first_layer->height == frame_height",
-            c"upstream/aom/aom_dsp/pyramid.c",
-            280,
-            c"fill_pyramid"
+        // The original asserts equal sizes, but the frame is smaller than its layer if it reuses the
+        // buffer of a larger one (`av1_lookahead_push` after a change to a smaller size).
+        assert!(
+            frame_width <= first_layer.width && frame_height <= first_layer.height,
+            "frame is larger than layer 0 of its pyramid"
         );
         let pad = PYRAMID_PADDING as usize;
         let dst_stride = first_layer.stride as usize;
@@ -385,6 +377,9 @@ pub unsafe extern "C-unwind" fn aom_alloc_pyramid(
         );
         return null_mut();
     }
+    // Global motion can read a reference with the larger size of the source and then reaches bytes
+    // between the rows that are never filled. The original leaves them uninitialized.
+    buf.write_bytes(0, l.buffer_size);
     (*pyr).buffer_alloc = buf;
     core::init_pyramid_layers(
         ::core::slice::from_raw_parts_mut(layers, l.n_levels as usize),

@@ -17,6 +17,7 @@ use core::ptr;
 use crate::aom::aom_codec::aom_internal_error;
 use crate::aom_dsp::avg::{aom_avg_4x4_c, aom_int_pro_col_c, aom_int_pro_row_c};
 use crate::aom_mem::aom_mem::{aom_calloc, aom_free, aom_malloc};
+use crate::aom_scale::generic::yv12config::plane_extent;
 use crate::av1::common::av1_common_int::{frame_is_intra_only, frame_is_sframe};
 use crate::av1::common::common_data::{mi_size_high_log2, mi_size_wide_log2};
 use crate::av1::common::quant_common::av1_ac_quant_QTX;
@@ -6175,14 +6176,8 @@ mod raw_host {
                         let v = if (*usrc).c2rust_unnamed.widths == (*yv).c2rust_unnamed.widths
                             && (*usrc).c2rust_unnamed_0.heights == (*yv).c2rust_unnamed_0.heights
                         {
-                            let (sw, sh) = (
-                                (*usrc).c2rust_unnamed.c2rust_unnamed.y_width + (*usrc).border,
-                                (*usrc).c2rust_unnamed_0.c2rust_unnamed.y_height + (*usrc).border,
-                            );
-                            let (ow, oh) = (
-                                (*yv).c2rust_unnamed.widths[0] + (*yv).border,
-                                (*yv).c2rust_unnamed_0.heights[0] + (*yv).border,
-                            );
+                            let [sw, sh] = plane_extent!(usrc, 0);
+                            let [ow, oh] = plane_extent!(yv, 0);
                             assert!(
                                 sb_r * 64 <= sh
                                     && sb_c * 64 <= sw
@@ -6287,10 +6282,7 @@ mod raw_host {
                             "RunSpatialVar null frame_input or negative dims"
                         );
                         let src = (*self.frame_input).source;
-                        let (sw, sh) = (
-                            (*src).c2rust_unnamed.c2rust_unnamed.y_width + (*src).border,
-                            (*src).c2rust_unnamed_0.c2rust_unnamed.y_height + (*src).border,
-                        );
+                        let [sw, sh] = plane_extent!(src, 0);
                         assert!(
                             sb_r * 64 <= sh && sb_c * 64 <= sw,
                             "RunSpatialVar sb dims OOB"
@@ -6467,16 +6459,18 @@ mod raw_host {
                         } else {
                             &mut []
                         };
+                        let [sw, sh] = plane_extent!(usrc, 0);
+                        let [ow, oh] = plane_extent!(ulast, 0);
                         let h = Self::with_planes(
                             ptr::null_mut(),
                             (*usrc).c2rust_unnamed_4.c2rust_unnamed.y_buffer,
                             (*usrc).c2rust_unnamed_3.c2rust_unnamed.y_stride,
-                            (*usrc).c2rust_unnamed.c2rust_unnamed.y_width + (*usrc).border,
-                            (*usrc).c2rust_unnamed_0.c2rust_unnamed.y_height + (*usrc).border,
+                            sw,
+                            sh,
                             (*ulast).c2rust_unnamed_4.c2rust_unnamed.y_buffer,
                             (*ulast).c2rust_unnamed_3.c2rust_unnamed.y_stride,
-                            (*ulast).c2rust_unnamed.c2rust_unnamed.y_width + (*ulast).border,
-                            (*ulast).c2rust_unnamed_0.c2rust_unnamed.y_height + (*ulast).border,
+                            ow,
+                            oh,
                             (*ulast).border,
                             setup.sb_rows,
                             setup.sb_cols,

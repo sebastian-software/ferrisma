@@ -30,11 +30,14 @@ pub const UPSAMPLE_CENTER_OFFSET: i32 = (DOWNSAMPLE_FACTOR - 1) / 2;
 
 #[forbid(unsafe_code)]
 mod core {
+    use ::core::ops::Range;
+
     use crate::aom_dsp::aom_dsp_common::{clamp, fclamp};
     use crate::platform::c_assert;
     use crate::types::{
-        Correspondence, DISFLOW_DERIV_SCALE_LOG2, DISFLOW_INTERP_BITS, DISFLOW_MAX_ITR,
-        DISFLOW_PATCH_CENTER, DISFLOW_PATCH_SIZE, DISFLOW_STEP_SIZE, DISFLOW_STEP_SIZE_THRESOLD,
+        Correspondence, PyramidLayer, DISFLOW_DERIV_SCALE_LOG2, DISFLOW_INTERP_BITS,
+        DISFLOW_MAX_ITR, DISFLOW_PATCH_CENTER, DISFLOW_PATCH_SIZE, DISFLOW_STEP_SIZE,
+        DISFLOW_STEP_SIZE_THRESOLD, PYRAMID_PADDING,
     };
 
     use super::{
@@ -629,9 +632,65 @@ mod core {
         out
     }
 
+    /// Whether the flow of every layer, scaled up by two, fits into the flow field of layer 0.
+    fn flow_fits(src_layers: &[PyramidLayer]) -> bool {
+        let outer = FLOW_BORDER_OUTER as usize;
+        let dims = |l: &PyramidLayer| {
+            let shift = |v: i32| (v >> DOWNSAMPLE_SHIFT).max(0) as usize;
+            (shift(l.width), shift(l.height))
+        };
+        let Some((layer0, coarse)) = src_layers.split_first() else {
+            return false;
+        };
+        let (width, height) = dims(layer0);
+        let stride = width + 2 * outer;
+        let len = stride * (height + 2 * outer);
+        coarse.iter().map(dims).all(|(w, h)| {
+            let row_len = (2 * w).max(w + 2 * outer);
+            let upscaled_end = (2 * h + outer - 1) * stride + outer + 2 * w;
+            let border_end = (h + 2 * outer - 1) * stride + w + 2 * outer;
+            row_len <= stride && upscaled_end.max(border_end) <= len
+        })
+    }
+
+    /// Whether every patch that is read from the reference layer stays inside `memory`, the
+    /// address range of its allocation. The patches are placed with the size and the stride of
+    /// the source layer: 11x11 samples from one before `(-9, -9)` to one before `(w, h)`.
+    fn patches_fit(src: &PyramidLayer, buffer: usize, memory: &Range<usize>) -> bool {
+        let dims = [src.width, src.height, src.stride].map(usize::try_from);
+        let [Ok(w), Ok(h), Ok(stride)] = dims else {
+            return false;
+        };
+        let start = buffer.checked_sub(10 * stride + 10);
+        let end = buffer.checked_add((h + 9) * stride + w + 10);
+        start.is_some_and(|s| s >= memory.start) && end.is_some_and(|e| e <= memory.end)
+    }
+
+    /// Whether global motion stays inside the flow field and the memory of the reference, where
+    /// `memory0` holds layer 0 and `memory` the other ones.
+    pub(super) fn layers_fit(
+        src_layers: &[PyramidLayer],
+        ref_layers: &[PyramidLayer],
+        memory0: &Range<usize>,
+        memory: &Range<usize>,
+    ) -> bool {
+        let mut pairs = src_layers.iter().zip(ref_layers).enumerate();
+        src_layers.len() <= ref_layers.len()
+            && flow_fits(src_layers)
+            && pairs.all(|(level, (src, reference))| {
+                let memory = if level == 0 { memory0 } else { memory };
+                patches_fit(src, reference.buffer.addr(), memory)
+            })
+    }
+
+    /// Address range of the allocation that holds all layers of a pyramid, given its last one.
+    pub(super) fn pyramid_memory(buffer_alloc: usize, last: &PyramidLayer) -> Range<usize> {
+        let (pad, stride) = (PYRAMID_PADDING as usize, last.stride as usize);
+        buffer_alloc..last.buffer.addr() + (last.height as usize + pad) * stride - pad
+    }
+
     pub(super) fn run_disflow_pipeline<F>(
-        src_layers: &[crate::types::PyramidLayer],
-        ref_layers: &[crate::types::PyramidLayer],
+        src_layers: &[PyramidLayer],
         corners_xy: &[i32],
         num_corners: usize,
         mem_alloc_failed: &mut bool,
@@ -640,29 +699,8 @@ mod core {
     where
         F: FnMut(usize, i32, i32, &mut f64, &mut f64),
     {
-        c_assert!(
-            src_layers.len() == ref_layers.len(),
-            c"src_layers == ref_layers",
-            c"upstream/aom/aom_dsp/flow_estimation/disflow.c",
-            788,
-            c"av1_compute_global_motion_disflow"
-        );
         let src_width = src_layers[0].width;
         let src_height = src_layers[0].height;
-        c_assert!(
-            ref_layers[0].width == src_width,
-            c"ref_pyramid->layers[0].width == src_width",
-            c"upstream/aom/aom_dsp/flow_estimation/disflow.c",
-            792,
-            c"av1_compute_global_motion_disflow"
-        );
-        c_assert!(
-            ref_layers[0].height == src_height,
-            c"ref_pyramid->layers[0].height == src_height",
-            c"upstream/aom/aom_dsp/flow_estimation/disflow.c",
-            793,
-            c"av1_compute_global_motion_disflow"
-        );
         let Some(mut flow) = SafeFlowField::try_new(src_width, src_height) else {
             *mem_alloc_failed = true;
             return None;
@@ -744,13 +782,29 @@ pub unsafe extern "C-unwind" fn av1_compute_global_motion_disflow(
         return false;
     }
     let (s_ls, r_ls) = (sl((*sp).layers, slv as _), sl((*rp).layers, rlv as _));
+    // After a change to a smaller frame size the source stays in its larger buffer and keeps the
+    // layers of the old size (`av1_lookahead_push`), but the reference has the new size. The
+    // original asserts equal sizes, and without asserts it uses the size of the source for both.
+    // For a small change that stays inside its buffers, and the results are the same here. For a
+    // larger one it overflows them, and here the reference gets no global motion.
+    let (pyr_start, last) = (
+        (*rp).buffer_alloc.addr(),
+        &*(*rp).layers.add((*rp).max_levels as usize - 1),
+    );
+    let pyr = core::pyramid_memory(pyr_start, last);
+    let hbd = (*ref_0).flags & YV12_FLAG_HIGHBITDEPTH != 0;
+    let frame_start = (*ref_0).buffer_alloc.addr();
+    let frame = frame_start..frame_start + (*ref_0).buffer_alloc_sz;
+    if !core::layers_fit(s_ls, r_ls, if hbd { &pyr } else { &frame }, &pyr) {
+        return false;
+    }
     let nc = (*sc).num_corners.max(0) as usize;
     let c_xy = sl((&raw const (*sc).corners).cast(), 2 * nc);
     let flow = |l: usize, x, y, u: &mut f64, v: &mut f64| {
         let (a, b) = (&s_ls[l], &r_ls[l]);
         aom_compute_flow_at_point_c(a.buffer, b.buffer, x, y, a.width, a.height, a.stride, u, v);
     };
-    let Some(c) = core::run_disflow_pipeline(s_ls, r_ls, c_xy, nc, &mut *oom, flow) else {
+    let Some(c) = core::run_disflow_pipeline(s_ls, c_xy, nc, &mut *oom, flow) else {
         return false;
     };
     ransac(c.as_ptr(), c.len() as i32, ty, mm, nm, oom)
@@ -801,5 +855,60 @@ mod tests {
         }
         assert!((u - 1.0).abs() < 0.2, "expected u ~ 1.0, got {u}");
         assert!((v - 1.0).abs() < 0.2, "expected v ~ 1.0, got {v}");
+    }
+
+    /// The layers of a pyramid for a frame of this size whose memory starts at address 4096, and
+    /// the end of that memory.
+    fn layers(width: i32, height: i32) -> (Vec<PyramidLayer>, usize) {
+        let mut end = 4096;
+        let layers = (0..3).map(|level| {
+            let (width, height) = (width >> level, height >> level);
+            let stride = (width + 2 * PYRAMID_PADDING + 31) & !31;
+            let first = end + (PYRAMID_PADDING * stride + PYRAMID_PADDING) as usize;
+            end += (stride * (height + 2 * PYRAMID_PADDING)) as usize;
+            PyramidLayer {
+                buffer: ::core::ptr::without_provenance_mut(first),
+                width,
+                height,
+                stride,
+            }
+        });
+        (layers.collect(), end)
+    }
+
+    #[test]
+    fn layers_fit_only_if_patches_and_flow_stay_in_bounds() {
+        let fits = |source: (i32, i32), reference: (i32, i32)| {
+            let ((source, _), (reference, end)) =
+                (layers(source.0, source.1), layers(reference.0, reference.1));
+            let memory = core::pyramid_memory(4096, &reference[2]);
+            assert!(memory.start == 4096 && memory.end <= end);
+            core::layers_fit(&source, &reference, &memory, &memory)
+        };
+        assert!(fits((176, 144), (176, 144)));
+        // The end of the last layer is in the padding.
+        assert!(fits((176, 144), (174, 142)));
+        // The size of the source reaches past the last layer of a much smaller reference.
+        assert!(!fits((176, 144), (132, 108)));
+        assert!(!fits((320, 200), (240, 150)));
+
+        let (source, _) = layers(176, 144);
+        let memory = core::pyramid_memory(4096, &source[2]);
+        assert!(!core::layers_fit(&source, &source[..2], &memory, &memory));
+        assert!(!core::layers_fit(&[], &source, &memory, &memory));
+        // Layer 0 can be the frame itself, which has its own memory.
+        assert!(!core::layers_fit(&source, &source, &(0..4096), &memory));
+        // A coarse layer that is larger than half of layer 0 overflows the flow field.
+        let mut uneven = source.clone();
+        uneven[1].height = uneven[0].height;
+        assert!(!core::layers_fit(
+            &uneven,
+            &source,
+            &memory,
+            &(0..usize::MAX)
+        ));
+        uneven[1] = source[1];
+        uneven[1].stride = -1;
+        assert!(!core::layers_fit(&uneven, &source, &memory, &memory));
     }
 }

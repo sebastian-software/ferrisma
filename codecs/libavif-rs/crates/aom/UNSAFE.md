@@ -24,10 +24,10 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 
 | Measure | Value |
 | --- | ---: |
-| Safe share of function-body lines | 82.06 % |
-| Function-body lines | 277,598 |
-| Safe function-body lines | 227,816 |
-| `unsafe` function-body lines | 49,782 |
+| Safe share of function-body lines | 82.09 % |
+| Function-body lines | 277,521 |
+| Safe function-body lines | 227,824 |
+| `unsafe` function-body lines | 49,697 |
 | `unsafe` regions | 4,092 |
 | Regions without a `SAFETY:` comment | 0 |
 | Modules | 324 |
@@ -2395,7 +2395,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/pass2_strategy.rs` | `fn av1_init_second_pass` | translated C | `cpi`, `(*cpi).ppi`, and `(*(*cpi).ppi).twopass.stats_buf_ctx` are valid. |
 | `libaom/av1/encoder/pass2_strategy.rs` | `fn av1_init_single_pass_lap` | translated C | `cpi`, `(*cpi).ppi`, and `(*(*cpi).ppi).twopass.stats_buf_ctx` are valid pointers. |
 | `libaom/av1/encoder/pass2_strategy.rs` | `fn av1_twopass_postencode_update` | translated C | `cpi` and `(*cpi).ppi` are valid pointers. |
-| `libaom/av1/encoder/pickcdef.rs` | `fn new` | translated C | caller guarantees `c` is initialized by `av1_cdef_search`; this reads only immutable per-frame fields (never forming `&*c` while worker dispatch mutates `sb_count`), `ref_0` and `plane[0..num_planes].dst` point to valid frame buffers matching `use_highbitdepth` (with `border >> dec` readable border padding on `dst` for `CopyPlane`), and `copy_fn` / `compute_cdef_dist_fn` match `use_highbitdepth`. |
+| `libaom/av1/encoder/pickcdef.rs` | `fn new` | translated C | caller guarantees `c` is initialized by `av1_cdef_search`; this reads only immutable per-frame fields (never forming `&*c` while worker dispatch mutates `sb_count`), `ref_0` and `plane[0..num_planes].dst` point to valid frame buffers matching `use_highbitdepth` (with `border >> dec` readable border padding on both), and `copy_fn` / `compute_cdef_dist_fn` match `use_highbitdepth`. |
 | `libaom/av1/encoder/pickcdef.rs` | `unsafe` block in `exec` | translated C | `pl < np`, bit-depth compatibility, non-null plane pointers, slice lengths (including `toff + (h - 1) * TSTR + w`), `dlist` coordinates, `dir` entries when `dirinit != 0`, `bsize`, and plane rects against stored dimensions/strides are checked above; buffer allocations, `dst` border padding, and function pointers follow `RawCdefBlockOps::new`. |
 | `libaom/av1/encoder/pickcdef.rs` | `fn new` | translated C | caller guarantees `cpi` is valid and exclusively accessible on the main thread with initialized `common.seq_params`, `common.cur_frame`, `common.error` (active `setjmp`), `source`, `ppi`, and valid `mt_info` worker pool state when `mt_info.num_workers > 1`. |
 | `libaom/av1/encoder/pickcdef.rs` | `unsafe` block in `exec` | translated C | `cpi` is exclusively accessible on the main thread per `RawCdefSearchOps::new`; allocation/init state and block coordinates are validated above before dereference. |
@@ -4171,7 +4171,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_dsp/fft.rs` | 20 | 0 | 839 | 44 | translated C |
 | `libaom/aom_dsp/flow_estimation/corner_detect.rs` | 5 | 0 | 88 | 40 | translated C |
 | `libaom/aom_dsp/flow_estimation/corner_match.rs` | 3 | 0 | 204 | 44 | translated C |
-| `libaom/aom_dsp/flow_estimation/disflow.rs` | 2 | 0 | 464 | 25 | translated C |
+| `libaom/aom_dsp/flow_estimation/disflow.rs` | 2 | 0 | 476 | 36 | translated C |
 | `libaom/aom_dsp/flow_estimation/flow_estimation.rs` | 1 | 0 | 0 | 32 | translated C |
 | `libaom/aom_dsp/flow_estimation/ransac.rs` | 1 | 0 | 275 | 9 | translated C |
 | `libaom/aom_dsp/fwd_txfm.rs` | 2 | 0 | 95 | 18 | translated C |
@@ -4182,7 +4182,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_dsp/noise_util.rs` | 8 | 0 | 126 | 38 | translated C |
 | `libaom/aom_dsp/prob.rs` | 1 | 0 | 20 | 3 | translated C |
 | `libaom/aom_dsp/psnr.rs` | 23 | 0 | 291 | 80 | translated C |
-| `libaom/aom_dsp/pyramid.rs` | 6 | 0 | 197 | 122 | translated C |
+| `libaom/aom_dsp/pyramid.rs` | 6 | 0 | 187 | 123 | translated C |
 | `libaom/aom_dsp/quantize.rs` | 16 | 0 | 230 | 122 | translated C |
 | `libaom/aom_dsp/sad.rs` | 12 | 0 | 52 | 16 | translated C |
 | `libaom/aom_dsp/sad_av1.rs` | 4 | 0 | 53 | 21 | translated C |
@@ -4193,7 +4193,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_dsp/variance.rs` | 134 | 0 | 619 | 300 | translated C |
 | `libaom/aom_mem/aom_mem.rs` | 4 | 0 | 31 | 27 | translated C |
 | `libaom/aom_ports/mem_ops.rs` | 1 | 0 | 7 | 1 | translated C |
-| `libaom/aom_scale/generic/yv12config.rs` | 5 | 0 | 261 | 131 | translated C |
+| `libaom/aom_scale/generic/yv12config.rs` | 5 | 0 | 267 | 131 | translated C |
 | `libaom/aom_scale/generic/yv12extend.rs` | 16 | 0 | 324 | 72 | translated C |
 | `libaom/aom_util/aom_thread.rs` | 8 | 0 | 193 | 116 | translated C |
 | `libaom/av1/av1_cx_iface.rs` | 44 | 0 | 3,489 | 1,107 | translated C |
@@ -4253,7 +4253,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/dwt.rs` | 2 | 0 | 108 | 24 | translated C |
 | `libaom/av1/encoder/encode_strategy.rs` | 11 | 0 | 1,712 | 427 | translated C |
 | `libaom/av1/encoder/encodeframe.rs` | 20 | 0 | 2,190 | 1,195 | translated C |
-| `libaom/av1/encoder/encodeframe_utils.rs` | 35 | 0 | 1,843 | 1,228 | translated C |
+| `libaom/av1/encoder/encodeframe_utils.rs` | 35 | 0 | 1,844 | 1,136 | translated C |
 | `libaom/av1/encoder/encodemb.rs` | 22 | 0 | 772 | 426 | translated C |
 | `libaom/av1/encoder/encodemv.rs` | 8 | 0 | 382 | 27 | translated C |
 | `libaom/av1/encoder/encoder.rs` | 135 | 0 | 6,448 | 2,196 | translated C |
@@ -4280,16 +4280,16 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/motion_search_facade.rs` | 9 | 0 | 833 | 909 | translated C |
 | `libaom/av1/encoder/mv_prec.rs` | 6 | 0 | 433 | 109 | translated C |
 | `libaom/av1/encoder/nonrd_opt.rs` | 10 | 0 | 741 | 524 | translated C |
-| `libaom/av1/encoder/nonrd_pickmode.rs` | 15 | 0 | 4,576 | 464 | translated C |
-| `libaom/av1/encoder/palette.rs` | 14 | 0 | 1,495 | 576 | translated C |
+| `libaom/av1/encoder/nonrd_pickmode.rs` | 15 | 0 | 4,575 | 464 | translated C |
+| `libaom/av1/encoder/palette.rs` | 14 | 0 | 1,495 | 573 | translated C |
 | `libaom/av1/encoder/partition_search.rs` | 37 | 0 | 4,610 | 858 | translated C |
 | `libaom/av1/encoder/partition_strategy.rs` | 25 | 0 | 2,185 | 294 | translated C |
 | `libaom/av1/encoder/pass2_strategy.rs` | 34 | 0 | 4,141 | 452 | translated C |
-| `libaom/av1/encoder/pickcdef.rs` | 12 | 0 | 1,228 | 491 | translated C |
+| `libaom/av1/encoder/pickcdef.rs` | 12 | 0 | 1,228 | 496 | translated C |
 | `libaom/av1/encoder/picklpf.rs` | 4 | 0 | 449 | 154 | translated C |
 | `libaom/av1/encoder/pickrst.rs` | 18 | 0 | 1,904 | 471 | translated C |
 | `libaom/av1/encoder/random.rs` | 2 | 0 | 5 | 2 | translated C |
-| `libaom/av1/encoder/ratectrl.rs` | 29 | 0 | 3,967 | 947 | translated C |
+| `libaom/av1/encoder/ratectrl.rs` | 29 | 0 | 3,967 | 940 | translated C |
 | `libaom/av1/encoder/rc_utils.rs` | 2 | 0 | 43 | 31 | translated C |
 | `libaom/av1/encoder/rd.rs` | 31 | 0 | 1,260 | 335 | translated C |
 | `libaom/av1/encoder/rdopt.rs` | 49 | 0 | 6,794 | 858 | translated C |

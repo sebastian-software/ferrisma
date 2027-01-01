@@ -6093,7 +6093,6 @@ mod raw_host {
                         num_tiles > 0
                             && num_tiles <= MAX_TILES as usize
                             && num_tg > 0
-                            && (num_tg as usize) <= num_tiles
                             && dst_size <= dst_cap,
                         "PreparePackBsPlan dims or dst_size OOB"
                     );
@@ -6129,14 +6128,17 @@ mod raw_host {
                         mut off,
                         mut first_tile,
                     ) = ([0usize; 512], [0usize; 512], dst_size, 0usize, 0usize);
-                    for tg_idx in 0..num_tg as usize {
+                    // The tiles may not fill all `num_tg` groups. C also writes headers for the
+                    // groups without tiles, past the end of `dst`, and never reads them back.
+                    let used_tg = num_tiles.div_ceil(tg_size_in_tiles as usize);
+                    for tg_idx in 0..used_tg {
                         assert!(first_tile < num_tiles, "PreparePackBsPlan first_tile OOB");
                         let chunk = core::bs_chunk_size(
                             tg_size_mi[tg_idx],
                             frame_size_mi,
                             &mut remain,
                             dst_size,
-                            tg_idx as i32 == num_tg - 1,
+                            tg_idx + 1 == used_tg,
                         );
                         assert!(
                             off <= dst_cap && off.checked_add(chunk).is_some_and(|e| e <= dst_cap),
@@ -9758,13 +9760,17 @@ mod tests {
             );
             let mut pack_host =
                 raw_host::RawEthreadHost::new(raw_host::RawEthreadInit::PackBs(cpi_raw, pack_ctx));
-            pack_host.op(core::EthreadOp::PreparePackBsPlan {
-                num_tiles: 1,
-                num_tg: 1,
-                dst_size: pack_dst.len(),
-                obu_extn_header: 0,
-                num_workers: 0,
-            });
+            let dst_size = pack_dst.len();
+            // The groups after the first one have no tiles.
+            for num_tg in [3, 1] {
+                pack_host.op(core::EthreadOp::PreparePackBsPlan {
+                    num_tiles: 1,
+                    num_tg,
+                    dst_size,
+                    obu_extn_header: 0,
+                    num_workers: 0,
+                });
+            }
             assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 pack_host.op(core::EthreadOp::CompactAndAccumPackBs {
                     num_tiles: 1,
