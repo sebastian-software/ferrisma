@@ -26,9 +26,8 @@ use crate::aom::aom_codec::aom_internal_error;
 use crate::aom_mem::aom_mem::{aom_calloc, aom_free};
 use crate::av1::encoder::encode_strategy::is_forced_keyframe_pending;
 use crate::av1::encoder::encoder::{
-    av1_new_framerate, frame_is_kf_gf_arf, get_frame_update_type, has_no_stats_stage,
-    is_lossless_requested, is_one_pass_rt_lag_params, is_stat_consumption_stage,
-    is_stat_consumption_stage_twopass,
+    av1_new_framerate, frame_is_kf_gf_arf, has_no_stats_stage, is_lossless_requested,
+    is_one_pass_rt_lag_params, is_stat_consumption_stage, is_stat_consumption_stage_twopass,
 };
 use crate::av1::encoder::firstpass::{
     av1_accumulate_stats, av1_firstpass_info_future_count, av1_firstpass_info_peek,
@@ -4927,6 +4926,65 @@ mod core {
     }
 
     #[allow(clippy::too_many_arguments)]
+    pub(super) fn calc_arf_boost_shim(
+        stats: &[FIRSTPASS_STATS],
+        cur_idx: isize,
+        p_rc: &PRIMARY_RATE_CONTROL,
+        frame_info: &FRAME_INFO,
+        args: (i32, i32, i32, i32, bool),
+        mut num_fpstats_used: Option<&mut i32>,
+        has_required: bool,
+        num_fpstats_required: Option<&mut i32>,
+    ) -> i32 {
+        if let Some(u) = num_fpstats_used.as_deref_mut() {
+            *u = 0;
+        }
+        let (offset, f_frames, b_frames, project_gfu_boost, scale_max_boost) = args;
+        let (arf_boost, used, req) = calc_arf_boost_entry(
+            stats,
+            cur_idx,
+            p_rc,
+            frame_info,
+            offset,
+            f_frames,
+            b_frames,
+            num_fpstats_used.is_some(),
+            has_required,
+            project_gfu_boost,
+            scale_max_boost,
+        );
+        if let Some(u) = num_fpstats_used {
+            *u = used;
+        }
+        if let Some(r) = num_fpstats_required {
+            *r = req;
+        }
+        arf_boost
+    }
+
+    pub(super) fn gop_bit_allocation_shim(
+        cpi: &AV1_COMP,
+        seq: &SequenceHeader,
+        lp: &AV1LevelParams,
+        rc: &RATE_CONTROL,
+        p_rc: &mut PRIMARY_RATE_CONTROL,
+        gf: &mut GF_GROUP,
+        args: (i32, i32, i64),
+    ) {
+        gop_bit_allocation_entry(
+            &cpi.common,
+            seq,
+            lp,
+            cpi.framerate,
+            rc,
+            p_rc,
+            gf,
+            args.0,
+            args.1,
+            args.2,
+        );
+    }
+
     pub(super) fn calc_arf_boost_entry(
         stats: &[FIRSTPASS_STATS],
         cur_idx: isize,
@@ -5114,6 +5172,122 @@ mod raw_host {
         }
     }
 
+    struct TwoPassScalarMut<'a> {
+        gf_frame_index: &'a mut u8,
+        arf_gf_boost_lst: &'a mut i32,
+        internal_altref_allowed: &'a mut i32,
+        skip_tpl_setup_stats: &'a mut i32,
+        prev_gop_arf_disp_order: &'a mut i64,
+        framerate: &'a mut f64,
+        sr_update_lag: &'a mut i32,
+        bits_left: &'a mut i64,
+        modified_error_min: &'a mut f64,
+        modified_error_max: &'a mut f64,
+        modified_error_left: &'a mut f64,
+        kf_group_bits: &'a mut i64,
+        kf_group_error_left: &'a mut f64,
+        section_intra_rating: &'a mut u32,
+        kf_zeromotion_pct: &'a mut i32,
+        last_kfgroup_zeromotion_pct: &'a mut i32,
+        bpm_factor: &'a mut f64,
+        rolling_arf_group_target_bits: &'a mut i32,
+        rolling_arf_group_actual_bits: &'a mut i32,
+        extend_minq: &'a mut i32,
+        extend_maxq: &'a mut i32,
+    }
+
+    impl TwoPassScalarMut<'_> {
+        fn read(&self) -> core::TwoPassScalars {
+            core::TwoPassScalars {
+                gf_frame_index: *self.gf_frame_index,
+                arf_gf_boost_lst: *self.arf_gf_boost_lst,
+                internal_altref_allowed: *self.internal_altref_allowed,
+                skip_tpl_setup_stats: *self.skip_tpl_setup_stats,
+                prev_gop_arf_disp_order: *self.prev_gop_arf_disp_order,
+                framerate: *self.framerate,
+                sr_update_lag: *self.sr_update_lag,
+                bits_left: *self.bits_left,
+                modified_error_min: *self.modified_error_min,
+                modified_error_max: *self.modified_error_max,
+                modified_error_left: *self.modified_error_left,
+                kf_group_bits: *self.kf_group_bits,
+                kf_group_error_left: *self.kf_group_error_left,
+                section_intra_rating: *self.section_intra_rating,
+                kf_zeromotion_pct: *self.kf_zeromotion_pct,
+                last_kfgroup_zeromotion_pct: *self.last_kfgroup_zeromotion_pct,
+                bpm_factor: *self.bpm_factor,
+                rolling_arf_group_target_bits: *self.rolling_arf_group_target_bits,
+                rolling_arf_group_actual_bits: *self.rolling_arf_group_actual_bits,
+                extend_minq: *self.extend_minq,
+                extend_maxq: *self.extend_maxq,
+            }
+        }
+
+        fn write(&mut self, sc: &core::TwoPassScalars) {
+            *self.gf_frame_index = sc.gf_frame_index;
+            *self.arf_gf_boost_lst = sc.arf_gf_boost_lst;
+            *self.internal_altref_allowed = sc.internal_altref_allowed;
+            *self.skip_tpl_setup_stats = sc.skip_tpl_setup_stats;
+            *self.prev_gop_arf_disp_order = sc.prev_gop_arf_disp_order;
+            *self.framerate = sc.framerate;
+            *self.sr_update_lag = sc.sr_update_lag;
+            *self.bits_left = sc.bits_left;
+            *self.modified_error_min = sc.modified_error_min;
+            *self.modified_error_max = sc.modified_error_max;
+            *self.modified_error_left = sc.modified_error_left;
+            *self.kf_group_bits = sc.kf_group_bits;
+            *self.kf_group_error_left = sc.kf_group_error_left;
+            *self.section_intra_rating = sc.section_intra_rating;
+            *self.kf_zeromotion_pct = sc.kf_zeromotion_pct;
+            *self.last_kfgroup_zeromotion_pct = sc.last_kfgroup_zeromotion_pct;
+            *self.bpm_factor = sc.bpm_factor;
+            *self.rolling_arf_group_target_bits = sc.rolling_arf_group_target_bits;
+            *self.rolling_arf_group_actual_bits = sc.rolling_arf_group_actual_bits;
+            *self.extend_minq = sc.extend_minq;
+            *self.extend_maxq = sc.extend_maxq;
+        }
+    }
+
+    enum RawVoid<'a> {
+        SetStatsIn(usize),
+        SetStatsInStart,
+        SetStatsInOffset(usize),
+        StepBackOne,
+        SetThisFrame(Option<usize>),
+        WriteTwopassFrame(f64, Option<f64>, FRAME_CONTENT_TYPE),
+        CopyTotalToLeft,
+        ZeroGfGroup,
+        GopSetupStructure(i32),
+        RcSetFrameTarget(i32, i32, i32),
+        TfInfoReset,
+        TfInfoFiltering,
+        TplPreloadRcEstimate(&'a EncodeFrameParams),
+        NewFramerate(f64),
+        AccumulateStats(&'a mut FIRSTPASS_STATS, &'a FIRSTPASS_STATS),
+        InternalMemError(&'static ::core::ffi::CStr),
+    }
+
+    enum RawI32<'a> {
+        FpFutureCount(i32),
+        DetectAppForcedKey,
+        LookaheadDepth,
+        LookaheadPopSz,
+        CalcTargetOnePass(bool, bool, FRAME_UPDATE_TYPE),
+        TplSetupStats(i32, &'a EncodeFrameParams),
+        IsWaveletEnergyInvalid,
+        SceneDetectLagPair(i32),
+    }
+
+    enum RawStat {
+        InputStatsNonLap,
+        InputStatsLap(usize),
+        TotalStats,
+        TotalLeftStats,
+        InitSecondPassSummary,
+        FpPeek(i32),
+        FpTotalStats,
+    }
+
     /// Private boundary host for `mod core`.
     ///
     /// Safety invariant (established exclusively by `pub(super) unsafe fn new`):
@@ -5127,6 +5301,129 @@ mod raw_host {
         _marker: PhantomData<&'a mut ()>,
     }
 
+    fn run_raw_void(h: &RawPass2Host<'_>, op: RawVoid<'_>) {
+        use RawVoid::*;
+        // SAFETY: `h.cpi` and `(*h.cpi).ppi` satisfy the `RawPass2Host` invariant, and callers
+        // pre-validate indices, nullability, and capacities before calling.
+        unsafe {
+            let (c, p) = (h.cpi, (*h.cpi).ppi);
+            let (f, ctx) = (&raw mut (*c).twopass_frame, (*p).twopass.stats_buf_ctx);
+            match op {
+                SetStatsIn(m) => (*f).stats_in = h.saved_marks[m],
+                SetStatsInStart => {
+                    (*f).stats_in = if ctx.is_null() {
+                        ptr::null()
+                    } else {
+                        (*ctx).stats_in_start
+                    }
+                }
+                SetStatsInOffset(o) => (*f).stats_in = (*ctx).stats_in_start.add(o),
+                StepBackOne => (*f).stats_in = (*f).stats_in.offset(-1),
+                SetThisFrame(m) => (*f).this_frame = m.map_or(ptr::null(), |i| h.saved_marks[i]),
+                WriteTwopassFrame(e, haar, ft) => {
+                    ((*f).mb_av_energy, (*f).fr_content_type) = (e, ft);
+                    if let Some(v) = haar {
+                        (*f).frame_avg_haar_energy = v;
+                    }
+                }
+                CopyTotalToLeft => *(*ctx).total_left_stats = *(*ctx).total_stats,
+                ZeroGfGroup => ptr::write_bytes(&raw mut (*p).gf_group, 0, 1),
+                GopSetupStructure(v) => av1_gop_setup_structure(c, v),
+                RcSetFrameTarget(t, w, ht) => av1_rc_set_frame_target(c, t, w, ht),
+                TfInfoReset => av1_tf_info_reset(&raw mut (*p).tf_info),
+                TfInfoFiltering => {
+                    av1_tf_info_filtering(&raw mut (*p).tf_info, c, &raw mut (*p).gf_group)
+                }
+                TplPreloadRcEstimate(fp) => av1_tpl_preload_rc_estimate(c, fp),
+                NewFramerate(fr) => av1_new_framerate(c, fr),
+                AccumulateStats(a, b) => av1_accumulate_stats(a, b),
+                InternalMemError(m) => {
+                    aom_internal_error((*c).common.error, AOM_CODEC_MEM_ERROR, m.as_ptr())
+                }
+            }
+        }
+    }
+
+    fn run_raw_i32(h: &RawPass2Host<'_>, op: RawI32<'_>) -> i32 {
+        use RawI32::*;
+        // SAFETY: `h.cpi` and `(*h.cpi).ppi` satisfy the `RawPass2Host` invariant, and callers
+        // pre-validate lookahead/ctx nullability and bounds before calling.
+        unsafe {
+            let (c, p) = (h.cpi, (*h.cpi).ppi);
+            let (la, st) = ((*p).lookahead, (*c).compressor_stage);
+            match op {
+                FpFutureCount(i) => {
+                    av1_firstpass_info_future_count(&raw const (*p).twopass.firstpass_info, i)
+                }
+                DetectAppForcedKey => is_forced_keyframe_pending(la, (*la).max_sz, st),
+                LookaheadDepth => av1_lookahead_depth(la, st),
+                LookaheadPopSz => av1_lookahead_pop_sz(la, st),
+                CalcTargetOnePass(true, true, _) => av1_calc_iframe_target_size_one_pass_cbr(c),
+                CalcTargetOnePass(true, false, u) => av1_calc_pframe_target_size_one_pass_cbr(c, u),
+                CalcTargetOnePass(false, true, _) => av1_calc_iframe_target_size_one_pass_vbr(c),
+                CalcTargetOnePass(false, false, u) => {
+                    av1_calc_pframe_target_size_one_pass_vbr(c, u)
+                }
+                TplSetupStats(g, fp) => av1_tpl_setup_stats(c, g, fp),
+                IsWaveletEnergyInvalid => {
+                    is_fp_wavelet_energy_invalid((*(*p).twopass.stats_buf_ctx).total_stats)
+                }
+                SceneDetectLagPair(i) => {
+                    let (e, ep) = (
+                        av1_lookahead_peek(la, i, st),
+                        av1_lookahead_peek(la, i - 1, st),
+                    );
+                    if e.is_null() || ep.is_null() {
+                        return 0;
+                    }
+                    let mut fi = EncodeFrameInput {
+                        source: &raw mut (*e).img,
+                        last_source: &raw mut (*ep).img,
+                        ts_duration: 0,
+                    };
+                    av1_rc_scene_detection_onepass_rt(c, &raw mut fi);
+                    1
+                }
+            }
+        }
+    }
+
+    fn run_raw_stat(h: &RawPass2Host<'_>, op: RawStat) -> Option<FIRSTPASS_STATS> {
+        use RawStat::*;
+        // SAFETY: `h.cpi` and `(*h.cpi).ppi` satisfy the `RawPass2Host` invariant, and callers
+        // pre-validate stats buffer pointers and `rem` bounds.
+        unsafe {
+            let (c, tp) = (h.cpi, &raw mut (*(*h.cpi).ppi).twopass);
+            let ctx = (*tp).stats_buf_ctx;
+            match op {
+                InputStatsNonLap => {
+                    let p = (*c).twopass_frame.stats_in;
+                    (*c).twopass_frame.stats_in = p.add(1);
+                    Some(*p)
+                }
+                InputStatsLap(rem) => {
+                    let v = *(*c).twopass_frame.stats_in;
+                    if rem > 0 {
+                        ptr::copy((*tp).frame_stats_arr[1], (*tp).frame_stats_arr[0], rem);
+                    }
+                    (*ctx).stats_in_end = (*ctx).stats_in_end.offset(-1);
+                    Some(v)
+                }
+                TotalStats => Some(*(*ctx).total_stats),
+                TotalLeftStats => Some(*(*ctx).total_left_stats),
+                InitSecondPassSummary => {
+                    let s = *(*ctx).stats_in_end;
+                    (*(*ctx).total_stats, *(*ctx).total_left_stats) = (s, s);
+                    Some(s)
+                }
+                FpPeek(i) => av1_firstpass_info_peek(&raw const (*tp).firstpass_info, i)
+                    .as_ref()
+                    .copied(),
+                FpTotalStats => Some((*tp).firstpass_info.total_stats),
+            }
+        }
+    }
+
     impl<'a> RawPass2Host<'a> {
         // SAFETY: caller guarantees `cpi` and `(*cpi).ppi` are valid and exclusively
         // accessible on the main thread for the lifetime `'a`.
@@ -5135,6 +5432,10 @@ mod raw_host {
                 !cpi.is_null() && !(*cpi).ppi.is_null(),
                 "RawPass2Host::new null cpi or ppi"
             );
+            Self::from_validated(cpi)
+        }
+
+        fn from_validated(cpi: *mut AV1_COMP) -> Self {
             Self {
                 cpi,
                 saved_marks: [ptr::null(); 32],
@@ -5149,78 +5450,147 @@ mod raw_host {
             self.saved_marks[mark]
         }
 
-        fn stats_ptrs(
+        fn stats_meta(
             &self,
         ) -> (
+            *mut FIRSTPASS_STATS,
+            *mut FIRSTPASS_STATS,
             *const FIRSTPASS_STATS,
-            *const FIRSTPASS_STATS,
-            *const FIRSTPASS_STATS,
+            [bool; 6],
         ) {
             // SAFETY: `self.cpi` and `(*self.cpi).ppi` satisfy the `RawPass2Host` invariant.
-            unsafe {
-                let ctx = (*(*self.cpi).ppi).twopass.stats_buf_ctx;
-                let cur = (*self.cpi).twopass_frame.stats_in;
-                if ctx.is_null() {
-                    (ptr::null(), ptr::null(), cur)
-                } else {
-                    ((*ctx).stats_in_start, (*ctx).stats_in_end, cur)
-                }
+            let (cur, lap0, lap1, has_la, has_err, cp) = unsafe {
+                let (c, p) = (self.cpi, (*self.cpi).ppi);
+                let tp = &raw const (*p).twopass;
+                let ctx = (*tp).stats_buf_ctx;
+                let cp = (!ctx.is_null()).then(|| {
+                    (
+                        (*ctx).stats_in_start,
+                        (*ctx).stats_in_end,
+                        (*ctx).total_stats,
+                        (*ctx).total_left_stats,
+                    )
+                });
+                (
+                    (*c).twopass_frame.stats_in,
+                    (*tp).frame_stats_arr[0],
+                    (*tp).frame_stats_arr[1],
+                    !(*p).lookahead.is_null(),
+                    !(*c).common.error.is_null(),
+                    cp,
+                )
+            };
+            match cp {
+                None => (
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    cur,
+                    [false, false, false, false, has_la, has_err],
+                ),
+                Some((s, e, t, l)) => (
+                    s,
+                    e,
+                    cur,
+                    [
+                        true,
+                        !t.is_null(),
+                        !l.is_null(),
+                        !lap0.is_null() && !lap1.is_null(),
+                        has_la,
+                        has_err,
+                    ],
+                ),
             }
         }
 
+        fn stats_len_and_cur(&self) -> (usize, Option<usize>) {
+            let (start, end, cur, ..) = self.stats_meta();
+            if start.is_null() || end.is_null() || end < start {
+                return (0, None);
+            }
+            let len = (end.addr() - start.addr()) / mem::size_of::<FIRSTPASS_STATS>();
+            let cur_off = (!cur.is_null() && cur >= start.cast_const() && cur <= end.cast_const())
+                .then(|| (cur.addr() - start.addr()) / mem::size_of::<FIRSTPASS_STATS>());
+            (len, cur_off)
+        }
+
+        fn ptr_to_idx(
+            start: *const FIRSTPASS_STATS,
+            end: *const FIRSTPASS_STATS,
+            p: *const FIRSTPASS_STATS,
+        ) -> Option<usize> {
+            (!start.is_null() && !end.is_null() && !p.is_null() && p >= start && p <= end)
+                .then(|| (p.addr() - start.addr()) / mem::size_of::<FIRSTPASS_STATS>())
+        }
+
         fn all_stats(&self) -> &[FIRSTPASS_STATS] {
-            let (start, end, _) = self.stats_ptrs();
+            let (start, end, ..) = self.stats_meta();
             if start.is_null() || end.is_null() || end <= start {
                 &[]
             } else {
-                // SAFETY: `[start, end)` is an initialized `FIRSTPASS_STATS` buffer.
-                unsafe { slice::from_raw_parts(start, end.offset_from(start) as usize) }
+                let len = (end.addr() - start.addr()) / mem::size_of::<FIRSTPASS_STATS>();
+                // SAFETY: `[start, end)` is an initialized `FIRSTPASS_STATS` buffer of `len` items.
+                unsafe { slice::from_raw_parts(start, len) }
             }
+        }
+
+        fn raw_void(&self, op: RawVoid<'_>) {
+            run_raw_void(self, op);
+        }
+
+        fn raw_i32(&self, op: RawI32<'_>) -> i32 {
+            run_raw_i32(self, op)
+        }
+
+        fn raw_stat(&self, op: RawStat) -> Option<FIRSTPASS_STATS> {
+            run_raw_stat(self, op)
         }
     }
 
     impl core::Pass2Host for RawPass2Host<'_> {
         fn read_cfg(&self) -> core::CpiCfg {
             // SAFETY: `self.cpi` and `(*self.cpi).ppi` satisfy the `RawPass2Host` invariant.
-            let (cpi, seq, lap, frames_left, flags) = unsafe {
-                let c = self.cpi;
-                let p = (*c).ppi;
-                assert!(
-                    !(*c).common.seq_params.is_null(),
-                    "RawPass2Host::read_cfg null seq_params"
-                );
+            let (cpi, seq, lap, fl, flags) = unsafe {
+                let (c, p) = (self.cpi, (*self.cpi).ppi);
+                let f = [
+                    has_no_stats_stage(c) != 0,
+                    is_stat_consumption_stage(c) != 0,
+                    is_stat_consumption_stage_twopass(c) != 0,
+                    is_one_pass_rt_lag_params(c) != 0,
+                    is_lossless_requested(&raw const (*c).oxcf.rc_cfg) != 0,
+                    frame_is_kf_gf_arf(c) != 0,
+                ];
                 (
                     &*c,
-                    &*(*c).common.seq_params,
+                    (*c).common.seq_params.as_ref(),
                     (*p).lap_enabled,
                     (*p).frames_left,
-                    [
-                        has_no_stats_stage(c) != 0,
-                        is_stat_consumption_stage(c) != 0,
-                        is_stat_consumption_stage_twopass(c) != 0,
-                        is_one_pass_rt_lag_params(c) != 0,
-                        is_lossless_requested(&raw const (*c).oxcf.rc_cfg) != 0,
-                        frame_is_kf_gf_arf(c) != 0,
-                    ],
+                    f,
                 )
             };
-            core::build_cpi_cfg(cpi, seq, lap, frames_left, flags)
+            core::build_cpi_cfg(
+                cpi,
+                seq.expect("RawPass2Host::read_cfg null seq_params"),
+                lap,
+                fl,
+                flags,
+            )
         }
 
         fn read_level_ctx(&self) -> core::LevelCtx {
             // SAFETY: `self.cpi`, `(*self.cpi).common.seq_params`, and `(*self.cpi).ppi` are valid.
             let (cm, seq, lp) = unsafe {
-                assert!(
-                    !(*self.cpi).common.seq_params.is_null(),
-                    "RawPass2Host::read_level_ctx null seq_params"
-                );
                 (
                     &(*self.cpi).common,
-                    &*(*self.cpi).common.seq_params,
+                    (*self.cpi).common.seq_params.as_ref(),
                     &(*(*self.cpi).ppi).level_params,
                 )
             };
-            core::build_level_ctx(cm, seq, lp)
+            core::build_level_ctx(
+                cm,
+                seq.expect("RawPass2Host::read_level_ctx null seq_params"),
+                lp,
+            )
         }
 
         fn with_state<R>(
@@ -5232,72 +5602,49 @@ mod raw_host {
                 &mut core::TwoPassScalars,
             ) -> R,
         ) -> R {
-            // SAFETY: `cpi.rc`, `ppi.p_rc`, and `ppi.gf_group` are disjoint initialized
-            // fields without self-pointers; `twopass` scalars use raw projections only.
-            let (rc, p_rc, gf, mut sc) = unsafe {
+            // SAFETY: `cpi.rc`, `ppi.p_rc`, `ppi.gf_group`, and the 21 scalar fields are disjoint
+            // initialized fields; `twopass` / `firstpass_info` are never reborrowed as whole structs.
+            let (rc, p_rc, gf, mut refs) = unsafe {
                 let (c, p) = (self.cpi, (*self.cpi).ppi);
-                let tp = &raw const (*p).twopass;
+                let tp = &raw mut (*p).twopass;
                 (
                     &mut (*c).rc,
                     &mut (*p).p_rc,
                     &mut (*p).gf_group,
-                    core::TwoPassScalars {
-                        gf_frame_index: (*c).gf_frame_index,
-                        arf_gf_boost_lst: (*p).gf_state.arf_gf_boost_lst,
-                        internal_altref_allowed: (*p).internal_altref_allowed,
-                        skip_tpl_setup_stats: (*c).skip_tpl_setup_stats,
-                        prev_gop_arf_disp_order: (*p).tpl_data.prev_gop_arf_disp_order,
-                        framerate: (*c).framerate,
-                        sr_update_lag: (*tp).sr_update_lag,
-                        bits_left: (*tp).bits_left,
-                        modified_error_min: (*tp).modified_error_min,
-                        modified_error_max: (*tp).modified_error_max,
-                        modified_error_left: (*tp).modified_error_left,
-                        kf_group_bits: (*tp).kf_group_bits,
-                        kf_group_error_left: (*tp).kf_group_error_left,
-                        section_intra_rating: (*tp).section_intra_rating,
-                        kf_zeromotion_pct: (*tp).kf_zeromotion_pct,
-                        last_kfgroup_zeromotion_pct: (*tp).last_kfgroup_zeromotion_pct,
-                        bpm_factor: (*tp).bpm_factor,
-                        rolling_arf_group_target_bits: (*tp).rolling_arf_group_target_bits,
-                        rolling_arf_group_actual_bits: (*tp).rolling_arf_group_actual_bits,
-                        extend_minq: (*tp).extend_minq,
-                        extend_maxq: (*tp).extend_maxq,
+                    TwoPassScalarMut {
+                        gf_frame_index: &mut (*c).gf_frame_index,
+                        arf_gf_boost_lst: &mut (*p).gf_state.arf_gf_boost_lst,
+                        internal_altref_allowed: &mut (*p).internal_altref_allowed,
+                        skip_tpl_setup_stats: &mut (*c).skip_tpl_setup_stats,
+                        prev_gop_arf_disp_order: &mut (*p).tpl_data.prev_gop_arf_disp_order,
+                        framerate: &mut (*c).framerate,
+                        sr_update_lag: &mut (*tp).sr_update_lag,
+                        bits_left: &mut (*tp).bits_left,
+                        modified_error_min: &mut (*tp).modified_error_min,
+                        modified_error_max: &mut (*tp).modified_error_max,
+                        modified_error_left: &mut (*tp).modified_error_left,
+                        kf_group_bits: &mut (*tp).kf_group_bits,
+                        kf_group_error_left: &mut (*tp).kf_group_error_left,
+                        section_intra_rating: &mut (*tp).section_intra_rating,
+                        kf_zeromotion_pct: &mut (*tp).kf_zeromotion_pct,
+                        last_kfgroup_zeromotion_pct: &mut (*tp).last_kfgroup_zeromotion_pct,
+                        bpm_factor: &mut (*tp).bpm_factor,
+                        rolling_arf_group_target_bits: &mut (*tp).rolling_arf_group_target_bits,
+                        rolling_arf_group_actual_bits: &mut (*tp).rolling_arf_group_actual_bits,
+                        extend_minq: &mut (*tp).extend_minq,
+                        extend_maxq: &mut (*tp).extend_maxq,
                     },
                 )
             };
+            let mut sc = refs.read();
             let ret = f(rc, p_rc, gf, &mut sc);
-            // SAFETY: disjoint raw scalar writeback after `rc`/`p_rc`/`gf` borrows end.
-            unsafe {
-                let (c, p) = (self.cpi, (*self.cpi).ppi);
-                let tp = &raw mut (*p).twopass;
-                (*c).gf_frame_index = sc.gf_frame_index;
-                (*p).gf_state.arf_gf_boost_lst = sc.arf_gf_boost_lst;
-                (*p).internal_altref_allowed = sc.internal_altref_allowed;
-                (*c).skip_tpl_setup_stats = sc.skip_tpl_setup_stats;
-                (*p).tpl_data.prev_gop_arf_disp_order = sc.prev_gop_arf_disp_order;
-                (*c).framerate = sc.framerate;
-                (*tp).sr_update_lag = sc.sr_update_lag;
-                (*tp).bits_left = sc.bits_left;
-                (*tp).modified_error_min = sc.modified_error_min;
-                (*tp).modified_error_max = sc.modified_error_max;
-                (*tp).modified_error_left = sc.modified_error_left;
-                (*tp).kf_group_bits = sc.kf_group_bits;
-                (*tp).kf_group_error_left = sc.kf_group_error_left;
-                (*tp).section_intra_rating = sc.section_intra_rating;
-                (*tp).kf_zeromotion_pct = sc.kf_zeromotion_pct;
-                (*tp).last_kfgroup_zeromotion_pct = sc.last_kfgroup_zeromotion_pct;
-                (*tp).bpm_factor = sc.bpm_factor;
-                (*tp).rolling_arf_group_target_bits = sc.rolling_arf_group_target_bits;
-                (*tp).rolling_arf_group_actual_bits = sc.rolling_arf_group_actual_bits;
-                (*tp).extend_minq = sc.extend_minq;
-                (*tp).extend_maxq = sc.extend_maxq;
-            }
+            refs.write(&sc);
             ret
         }
 
         fn stats_op(&mut self, op: core::StatsOp) -> core::StatsOpOut {
-            let (start, end, cur) = self.stats_ptrs();
+            let (start, end, cur, [has_ctx, has_tot, has_left, has_lap_arr, ..]) =
+                self.stats_meta();
             match op {
                 core::StatsOp::SavePos => {
                     assert!(
@@ -5310,227 +5657,153 @@ mod raw_host {
                     core::StatsOpOut::Mark(idx)
                 }
                 core::StatsOp::ResetPos(m) => {
-                    let p = self.mark_ptr(m);
-                    // SAFETY: `self.cpi` satisfies the `RawPass2Host` invariant.
-                    unsafe { (*self.cpi).twopass_frame.stats_in = p };
+                    let _ = self.mark_ptr(m);
+                    self.raw_void(RawVoid::SetStatsIn(m));
                     core::StatsOpOut::Unit
                 }
                 core::StatsOp::SetPosFromMarkOffset { mark, offset } => {
                     let p = self.mark_ptr(mark);
+                    let (len, _) = self.stats_len_and_cur();
+                    let base = Self::ptr_to_idx(start, end, p)
+                        .expect("SetPosFromMarkOffset invalid stats mark");
+                    let new_off = (base as isize)
+                        .checked_add(offset)
+                        .expect("SetPosFromMarkOffset overflow");
                     assert!(
-                        !start.is_null()
-                            && !end.is_null()
-                            && !p.is_null()
-                            && start <= end
-                            && p >= start
-                            && p <= end,
-                        "SetPosFromMarkOffset invalid stats mark"
+                        new_off >= 0 && (new_off as usize) <= len,
+                        "SetPosFromMarkOffset out of bounds"
                     );
-                    // SAFETY: `p`, `start`, and `end` belong to the same stats buffer;
-                    // `new_off` is verified within `[0, len]`.
-                    unsafe {
-                        let len = end.offset_from(start);
-                        let new_off = p
-                            .offset_from(start)
-                            .checked_add(offset)
-                            .expect("SetPosFromMarkOffset overflow");
-                        assert!(
-                            new_off >= 0 && new_off <= len,
-                            "SetPosFromMarkOffset out of bounds"
-                        );
-                        (*self.cpi).twopass_frame.stats_in = start.offset(new_off);
-                    }
+                    self.raw_void(RawVoid::SetStatsInOffset(new_off as usize));
                     core::StatsOpOut::Unit
                 }
                 core::StatsOp::SetThisFrameFromMark(mark) => {
-                    let p = mark.map_or(ptr::null(), |m| self.mark_ptr(m));
-                    // SAFETY: `self.cpi` satisfies the `RawPass2Host` invariant.
-                    unsafe { (*self.cpi).twopass_frame.this_frame = p };
+                    if let Some(m) = mark {
+                        let _ = self.mark_ptr(m);
+                    }
+                    self.raw_void(RawVoid::SetThisFrame(mark));
                     core::StatsOpOut::Unit
                 }
                 core::StatsOp::StatsInIsNull => core::StatsOpOut::Bool(cur.is_null()),
-                core::StatsOp::StatsInAtEnd => core::StatsOpOut::Bool(cur == end),
-                core::StatsOp::StatsInGtStart => core::StatsOpOut::Bool(cur > start),
+                core::StatsOp::StatsInAtEnd => core::StatsOpOut::Bool(cur == end.cast_const()),
+                core::StatsOp::StatsInGtStart => core::StatsOpOut::Bool(cur > start.cast_const()),
                 core::StatsOp::StatsInEndIsNull => core::StatsOpOut::Bool(end.is_null()),
                 core::StatsOp::StatsInOffsetFromStart => {
                     if start.is_null() || cur.is_null() {
                         return core::StatsOpOut::Isize(0);
                     }
-                    assert!(
-                        !end.is_null() && cur >= start && cur <= end,
-                        "StatsInOffsetFromStart out of bounds"
-                    );
-                    // SAFETY: `cur` is within `[start, end]` of the same stats allocation.
-                    core::StatsOpOut::Isize(unsafe { cur.offset_from(start) })
+                    let idx = Self::ptr_to_idx(start, end, cur)
+                        .expect("StatsInOffsetFromStart out of bounds");
+                    core::StatsOpOut::Isize(idx as isize)
                 }
                 core::StatsOp::AvailableFramesFromCur => {
-                    if cur.is_null() || end.is_null() || end <= cur {
+                    if cur.is_null() || end.is_null() || end.cast_const() <= cur {
                         return core::StatsOpOut::I32(0);
                     }
-                    assert!(
-                        !start.is_null() && cur >= start,
-                        "AvailableFramesFromCur out of bounds"
-                    );
-                    // SAFETY: `cur` and `end` belong to the same stats allocation with `cur < end`.
-                    core::StatsOpOut::I32(unsafe { end.offset_from(cur) as i32 })
+                    let (len, cur_idx) = self.stats_len_and_cur();
+                    let idx = cur_idx.expect("AvailableFramesFromCur out of bounds");
+                    core::StatsOpOut::I32((len - idx) as i32)
                 }
                 core::StatsOp::AdvanceClamped(d) => {
-                    assert!(
-                        !start.is_null()
-                            && !end.is_null()
-                            && !cur.is_null()
-                            && start <= end
-                            && cur >= start
-                            && cur <= end,
-                        "AdvanceClamped invalid stats ptr"
-                    );
-                    // SAFETY: `new_off` is clamped to `[0, end - start]` before offsetting `start`.
-                    unsafe {
-                        let len = end.offset_from(start);
-                        let new_off = cur
-                            .offset_from(start)
-                            .saturating_add(d as isize)
-                            .clamp(0, len);
-                        (*self.cpi).twopass_frame.stats_in = start.offset(new_off);
-                    }
+                    let (len, cur_idx) = self.stats_len_and_cur();
+                    let cur_off = cur_idx.expect("AdvanceClamped invalid stats ptr") as isize;
+                    let new_off = cur_off.saturating_add(d as isize).clamp(0, len as isize);
+                    self.raw_void(RawVoid::SetStatsInOffset(new_off as usize));
                     core::StatsOpOut::Unit
                 }
                 core::StatsOp::StepBackOne => {
+                    let cur_idx = Self::ptr_to_idx(start, end, cur);
                     assert!(
-                        !start.is_null()
-                            && !end.is_null()
-                            && !cur.is_null()
-                            && cur > start
-                            && cur <= end,
+                        cur_idx.is_some_and(|i| i > 0),
                         "StepBackOne at or before start"
                     );
-                    // SAFETY: `cur > start && cur <= end` verified above.
-                    unsafe { (*self.cpi).twopass_frame.stats_in = cur.offset(-1) };
+                    self.raw_void(RawVoid::StepBackOne);
                     core::StatsOpOut::Unit
                 }
                 core::StatsOp::SetToStart => {
-                    // SAFETY: `self.cpi` satisfies the `RawPass2Host` invariant.
-                    unsafe { (*self.cpi).twopass_frame.stats_in = start };
+                    self.raw_void(RawVoid::SetStatsInStart);
                     core::StatsOpOut::Unit
                 }
                 core::StatsOp::ReadOffset(off) => {
                     let s = self.all_stats();
-                    if s.is_empty() || cur.is_null() || cur < start || cur > end {
+                    let Some(cur_idx) = Self::ptr_to_idx(start, end, cur) else {
                         return core::StatsOpOut::Stat(None);
-                    }
-                    // SAFETY: `cur` is within `[start, end]` of the same stats allocation.
-                    let cur_idx = unsafe { cur.offset_from(start) };
-                    let idx = cur_idx.checked_add(off as isize);
+                    };
+                    let idx = (cur_idx as isize).checked_add(off as isize);
                     core::StatsOpOut::Stat(
                         idx.and_then(|v| usize::try_from(v).ok())
                             .and_then(|u| s.get(u).copied()),
                     )
                 }
                 core::StatsOp::InputStats { lap } => {
-                    if start.is_null()
-                        || end.is_null()
-                        || cur.is_null()
-                        || cur < start
-                        || cur >= end
-                    {
+                    let (len, cur_idx) = self.stats_len_and_cur();
+                    let Some(idx) = cur_idx.filter(|&i| i < len) else {
                         return core::StatsOpOut::Stat(None);
-                    }
-                    // SAFETY: `start <= cur < end` in the initialized stats buffer; LAP pointers checked below.
-                    let fps = unsafe {
-                        let tp = &raw mut (*(*self.cpi).ppi).twopass;
-                        let ctx = (*tp).stats_buf_ctx;
-                        assert!(!ctx.is_null(), "InputStats null stats_buf_ctx");
-                        let v = *cur;
-                        if lap {
-                            let rem = ((*ctx).stats_in_end.offset_from(cur) - 1) as usize;
-                            let (dst, src) = ((*tp).frame_stats_arr[0], (*tp).frame_stats_arr[1]);
-                            assert!(
-                                !dst.is_null() && !src.is_null(),
-                                "InputStats LAP null frame_stats_arr"
-                            );
-                            if rem > 0 {
-                                ptr::copy(src, dst, rem);
-                            }
-                            (*ctx).stats_in_end = (*ctx).stats_in_end.offset(-1);
-                        } else {
-                            (*self.cpi).twopass_frame.stats_in = cur.offset(1);
-                        }
-                        v
                     };
-                    core::StatsOpOut::Stat(Some(fps))
+                    assert!(has_ctx, "InputStats null stats_buf_ctx");
+                    let stat = if lap {
+                        assert!(has_lap_arr, "InputStats LAP null frame_stats_arr");
+                        self.raw_stat(RawStat::InputStatsLap(len - idx - 1))
+                    } else {
+                        self.raw_stat(RawStat::InputStatsNonLap)
+                    };
+                    core::StatsOpOut::Stat(stat)
                 }
                 core::StatsOp::WriteTwopassFrameParams {
                     mb_av_energy,
                     haar_energy,
                     fr_content_type,
                 } => {
-                    // SAFETY: `self.cpi` satisfies the `RawPass2Host` invariant.
-                    unsafe {
-                        let tpf = &raw mut (*self.cpi).twopass_frame;
-                        (*tpf).mb_av_energy = mb_av_energy;
-                        if let Some(h) = haar_energy {
-                            (*tpf).frame_avg_haar_energy = h;
-                        }
-                        (*tpf).fr_content_type = fr_content_type;
-                    }
+                    self.raw_void(RawVoid::WriteTwopassFrame(
+                        mb_av_energy,
+                        haar_energy,
+                        fr_content_type,
+                    ));
                     core::StatsOpOut::Unit
                 }
-                other => {
-                    // SAFETY: `self.cpi` and `firstpass_info` are valid; `ctx` and its fields are checked below.
-                    unsafe {
-                        let tp = &raw mut (*(*self.cpi).ppi).twopass;
-                        let ctx = (*tp).stats_buf_ctx;
-                        match other {
-                            core::StatsOp::TotalStats => core::StatsOpOut::Stat(
-                                (!ctx.is_null() && !(*ctx).total_stats.is_null())
-                                    .then(|| *(*ctx).total_stats),
-                            ),
-                            core::StatsOp::TotalLeftStats => core::StatsOpOut::Stat(
-                                (!ctx.is_null() && !(*ctx).total_left_stats.is_null())
-                                    .then(|| *(*ctx).total_left_stats),
-                            ),
-                            core::StatsOp::CopyTotalToLeft => {
-                                assert!(
-                                    !ctx.is_null()
-                                        && !(*ctx).total_stats.is_null()
-                                        && !(*ctx).total_left_stats.is_null(),
-                                    "CopyTotalToLeft null stats_buf_ctx"
-                                );
-                                *(*ctx).total_left_stats = *(*ctx).total_stats;
-                                core::StatsOpOut::Unit
-                            }
-                            core::StatsOp::InitSecondPassSummary => {
-                                if ctx.is_null() || end.is_null() {
-                                    core::StatsOpOut::Stat(None)
-                                } else {
-                                    assert!(
-                                        !(*ctx).total_stats.is_null()
-                                            && !(*ctx).total_left_stats.is_null(),
-                                        "InitSecondPassSummary null total_stats"
-                                    );
-                                    let s = *end;
-                                    *(*ctx).total_stats = s;
-                                    *(*ctx).total_left_stats = s;
-                                    core::StatsOpOut::Stat(Some(s))
-                                }
-                            }
-                            core::StatsOp::IsWaveletEnergyInvalid => core::StatsOpOut::Bool(
-                                ctx.is_null()
-                                    || is_fp_wavelet_energy_invalid((*ctx).total_stats) != 0,
-                            ),
-                            core::StatsOp::FpFutureCount(i) => core::StatsOpOut::I32(
-                                av1_firstpass_info_future_count(&raw const (*tp).firstpass_info, i),
-                            ),
-                            core::StatsOp::FpPeek(i) => {
-                                let p = av1_firstpass_info_peek(&raw const (*tp).firstpass_info, i);
-                                core::StatsOpOut::Stat((!p.is_null()).then(|| *p))
-                            }
-                            core::StatsOp::FpTotalStats => {
-                                core::StatsOpOut::Stat(Some((*tp).firstpass_info.total_stats))
-                            }
-                            _ => unreachable!(),
-                        }
+                core::StatsOp::TotalStats => {
+                    if !has_ctx || !has_tot {
+                        return core::StatsOpOut::Stat(None);
                     }
+                    core::StatsOpOut::Stat(self.raw_stat(RawStat::TotalStats))
+                }
+                core::StatsOp::TotalLeftStats => {
+                    if !has_ctx || !has_left {
+                        return core::StatsOpOut::Stat(None);
+                    }
+                    core::StatsOpOut::Stat(self.raw_stat(RawStat::TotalLeftStats))
+                }
+                core::StatsOp::CopyTotalToLeft => {
+                    assert!(
+                        has_ctx && has_tot && has_left,
+                        "CopyTotalToLeft null stats_buf_ctx"
+                    );
+                    self.raw_void(RawVoid::CopyTotalToLeft);
+                    core::StatsOpOut::Unit
+                }
+                core::StatsOp::InitSecondPassSummary => {
+                    if !has_ctx || end.is_null() {
+                        return core::StatsOpOut::Stat(None);
+                    }
+                    assert!(
+                        has_tot && has_left,
+                        "InitSecondPassSummary null total_stats"
+                    );
+                    core::StatsOpOut::Stat(self.raw_stat(RawStat::InitSecondPassSummary))
+                }
+                core::StatsOp::IsWaveletEnergyInvalid => {
+                    if !has_ctx {
+                        return core::StatsOpOut::Bool(true);
+                    }
+                    core::StatsOpOut::Bool(self.raw_i32(RawI32::IsWaveletEnergyInvalid) != 0)
+                }
+                core::StatsOp::FpFutureCount(i) => {
+                    core::StatsOpOut::I32(self.raw_i32(RawI32::FpFutureCount(i)))
+                }
+                core::StatsOp::FpPeek(i) => {
+                    core::StatsOpOut::Stat(self.raw_stat(RawStat::FpPeek(i)))
+                }
+                core::StatsOp::FpTotalStats => {
+                    core::StatsOpOut::Stat(self.raw_stat(RawStat::FpTotalStats))
                 }
             }
         }
@@ -5540,17 +5813,17 @@ mod raw_host {
             origin: core::StatsSliceOrigin,
             f: impl FnOnce(&[FIRSTPASS_STATS], isize) -> R,
         ) -> R {
-            let (start, _end, cur) = self.stats_ptrs();
+            let (start, _end, cur, ..) = self.stats_meta();
             let all = self.all_stats();
             if all.is_empty() {
                 return f(&[], 0);
             }
+            let elem = mem::size_of::<FIRSTPASS_STATS>() as isize;
             let ptr_off = |p: *const FIRSTPASS_STATS| -> isize {
                 if p.is_null() {
                     0
                 } else {
-                    // SAFETY: `p` and `start` belong to the same stats allocation.
-                    unsafe { p.offset_from(start) }
+                    (p.addr() as isize).wrapping_sub(start.addr() as isize) / elem
                 }
             };
             let (slice_ref, idx) = match origin {
@@ -5585,19 +5858,13 @@ mod raw_host {
             &mut self,
             f: impl FnOnce(&mut [FIRSTPASS_STATS], Option<&mut [f64]>),
         ) {
-            // SAFETY: `[stats_in_start, stats_in_end)` is exclusively writable during preprocessing.
-            let stats = unsafe {
-                let ctx = (*(*self.cpi).ppi).twopass.stats_buf_ctx;
-                if ctx.is_null() {
-                    &mut []
-                } else {
-                    let (first, last) = ((*ctx).stats_in_start, (*ctx).stats_in_end);
-                    if !first.is_null() && !last.is_null() && last > first {
-                        slice::from_raw_parts_mut(first, last.offset_from(first) as usize)
-                    } else {
-                        &mut []
-                    }
-                }
+            let (first, last, ..) = self.stats_meta();
+            let stats = if !first.is_null() && !last.is_null() && last > first {
+                let len = (last.addr() - first.addr()) / mem::size_of::<FIRSTPASS_STATS>();
+                // SAFETY: `[first, last)` is exclusively writable during preprocessing.
+                unsafe { slice::from_raw_parts_mut(first, len) }
+            } else {
+                &mut []
             };
             let mut smooth = AomCallocBuf::<f64>::new(stats.len());
             f(stats, smooth.as_mut().map(AomCallocBuf::as_mut_slice));
@@ -5626,48 +5893,39 @@ mod raw_host {
         }
 
         fn call_ext(&mut self, call: core::ExtCall<'_>) -> core::ExtCallOut {
+            let (_, _, _, [_, _, _, _, has_la, has_err]) = self.stats_meta();
             match call {
                 core::ExtCall::UpdateFrameProbs {
                     frame_parallel_level,
                 } => {
-                    // SAFETY: disjoint borrows of `ppi.frame_probs` and `cpi` prob arrays.
-                    let (fp, new_p, tx, obmc, warp, interp, recode, ut) = unsafe {
-                        let (c, p) = (self.cpi, (*self.cpi).ppi);
-                        assert!(
-                            ((*c).gf_frame_index as usize) < MAX_STATIC_GF_GROUP_LENGTH as usize,
-                            "UpdateFrameProbs gf_frame_index OOB"
-                        );
-                        let ut = get_frame_update_type(
-                            &raw const (*p).gf_group,
-                            (*c).gf_frame_index as i32,
-                        );
+                    // SAFETY: disjoint borrows of `cpi`, `ppi.frame_probs`, and `ppi.gf_group`.
+                    let (c, fp, gf) = unsafe {
                         (
-                            &mut (*p).frame_probs,
-                            &(*c).frame_new_probs,
-                            &(*c).do_update_frame_probs_txtype,
-                            &(*c).do_update_frame_probs_obmc,
-                            &(*c).do_update_frame_probs_warp,
-                            &(*c).do_update_frame_probs_interpfilter,
-                            (*c).num_frame_recode,
-                            ut,
+                            &*self.cpi,
+                            &mut (*(*self.cpi).ppi).frame_probs,
+                            &(*(*self.cpi).ppi).gf_group,
                         )
                     };
+                    let idx = c.gf_frame_index as usize;
+                    assert!(
+                        idx < MAX_STATIC_GF_GROUP_LENGTH as usize,
+                        "UpdateFrameProbs gf_frame_index OOB"
+                    );
                     core::postencode_update_frame_probs(
                         fp,
-                        new_p,
-                        tx,
-                        obmc,
-                        warp,
-                        interp,
-                        recode,
+                        &c.frame_new_probs,
+                        &c.do_update_frame_probs_txtype,
+                        &c.do_update_frame_probs_obmc,
+                        &c.do_update_frame_probs_warp,
+                        &c.do_update_frame_probs_interpfilter,
+                        c.num_frame_recode,
                         frame_parallel_level,
-                        ut,
+                        gf.update_type[idx],
                     );
                     core::ExtCallOut::Unit
                 }
                 core::ExtCall::AccumulateStats { avg, cur } => {
-                    // SAFETY: `avg` and `cur` are valid non-overlapping references.
-                    unsafe { av1_accumulate_stats(avg, cur) };
+                    self.raw_void(RawVoid::AccumulateStats(avg, cur));
                     core::ExtCallOut::Unit
                 }
                 core::ExtCall::CalcTargetOnePass {
@@ -5675,223 +5933,172 @@ mod raw_host {
                     update_type,
                 } => {
                     let kf = u32::from(update_type) == KF_UPDATE;
-                    // SAFETY: `self.cpi` satisfies the `RawPass2Host` invariant.
-                    let t = unsafe {
-                        match (is_cbr, kf) {
-                            (true, true) => av1_calc_iframe_target_size_one_pass_cbr(self.cpi),
-                            (true, false) => {
-                                av1_calc_pframe_target_size_one_pass_cbr(self.cpi, update_type)
-                            }
-                            (false, true) => av1_calc_iframe_target_size_one_pass_vbr(self.cpi),
-                            (false, false) => {
-                                av1_calc_pframe_target_size_one_pass_vbr(self.cpi, update_type)
-                            }
-                        }
-                    };
-                    core::ExtCallOut::I32(t)
+                    core::ExtCallOut::I32(self.raw_i32(RawI32::CalcTargetOnePass(
+                        is_cbr,
+                        kf,
+                        update_type,
+                    )))
                 }
-                other => {
-                    // SAFETY: `self.cpi` and `(*self.cpi).ppi` satisfy the `RawPass2Host`
-                    // invariant and no `&mut` borrow into `cpi`/`ppi` is active during C-ABI calls.
-                    unsafe {
-                        let (c, p) = (self.cpi, (*self.cpi).ppi);
-                        match other {
-                            core::ExtCall::DetectAppForcedKey => {
-                                let la = (*p).lookahead;
-                                assert!(!la.is_null(), "DetectAppForcedKey null lookahead");
-                                core::ExtCallOut::I32(is_forced_keyframe_pending(
-                                    la,
-                                    (*la).max_sz,
-                                    (*c).compressor_stage,
-                                ))
-                            }
-                            core::ExtCall::LookaheadDepth => {
-                                assert!(!(*p).lookahead.is_null(), "LookaheadDepth null lookahead");
-                                core::ExtCallOut::I32(av1_lookahead_depth(
-                                    (*p).lookahead,
-                                    (*c).compressor_stage,
-                                ))
-                            }
-                            core::ExtCall::LookaheadPopSz => {
-                                assert!(!(*p).lookahead.is_null(), "LookaheadPopSz null lookahead");
-                                core::ExtCallOut::I32(av1_lookahead_pop_sz(
-                                    (*p).lookahead,
-                                    (*c).compressor_stage,
-                                ))
-                            }
-                            core::ExtCall::ZeroGfGroup => {
-                                ptr::write_bytes(&raw mut (*p).gf_group, 0, 1);
-                                core::ExtCallOut::Unit
-                            }
-                            core::ExtCall::GopSetupStructure { is_final_pass } => {
-                                av1_gop_setup_structure(c, is_final_pass);
-                                core::ExtCallOut::Unit
-                            }
-                            core::ExtCall::RcSetFrameTarget {
-                                target,
-                                width,
-                                height,
-                            } => {
-                                av1_rc_set_frame_target(c, target, width, height);
-                                core::ExtCallOut::Unit
-                            }
-                            core::ExtCall::TfInfoReset => {
-                                av1_tf_info_reset(&raw mut (*p).tf_info);
-                                core::ExtCallOut::Unit
-                            }
-                            core::ExtCall::TfInfoFiltering => {
-                                av1_tf_info_filtering(
-                                    &raw mut (*p).tf_info,
-                                    c,
-                                    &raw mut (*p).gf_group,
-                                );
-                                core::ExtCallOut::Unit
-                            }
-                            core::ExtCall::TplPreloadRcEstimate(fp) => {
-                                av1_tpl_preload_rc_estimate(c, fp);
-                                core::ExtCallOut::Unit
-                            }
-                            core::ExtCall::TplSetupStats {
-                                gop_eval,
-                                frame_params,
-                            } => core::ExtCallOut::I32(av1_tpl_setup_stats(
-                                c,
-                                gop_eval,
-                                frame_params,
-                            )),
-                            core::ExtCall::SceneDetectLagPair(i) => {
-                                assert!(
-                                    !(*p).lookahead.is_null()
-                                        && i >= 0
-                                        && (i as usize) < (*c).rc.high_source_sad_lag.len(),
-                                    "SceneDetectLagPair null lookahead or OOB"
-                                );
-                                let (e, ep) = (
-                                    av1_lookahead_peek((*p).lookahead, i, (*c).compressor_stage),
-                                    av1_lookahead_peek(
-                                        (*p).lookahead,
-                                        i - 1,
-                                        (*c).compressor_stage,
-                                    ),
-                                );
-                                if !e.is_null() && !ep.is_null() {
-                                    let mut fi = EncodeFrameInput {
-                                        source: &raw mut (*e).img,
-                                        last_source: &raw mut (*ep).img,
-                                        ts_duration: 0,
-                                    };
-                                    (*c).rc.high_source_sad_lag[i as usize] = -1;
-                                    (*c).rc.frame_source_sad_lag[i as usize] = 0;
-                                    av1_rc_scene_detection_onepass_rt(c, &raw mut fi);
-                                    core::ExtCallOut::Bool(true)
-                                } else {
-                                    core::ExtCallOut::Bool(false)
-                                }
-                            }
-                            core::ExtCall::NewFramerate(fr) => {
-                                av1_new_framerate(c, fr);
-                                core::ExtCallOut::Unit
-                            }
-                            core::ExtCall::InternalMemError(msg) => {
-                                assert!(
-                                    !(*c).common.error.is_null(),
-                                    "InternalMemError null error"
-                                );
-                                aom_internal_error(
-                                    (*c).common.error,
-                                    AOM_CODEC_MEM_ERROR,
-                                    msg.as_ptr(),
-                                );
-                                core::ExtCallOut::Unit
-                            }
-                            _ => unreachable!(),
-                        }
+                core::ExtCall::DetectAppForcedKey => {
+                    assert!(has_la, "DetectAppForcedKey null lookahead");
+                    core::ExtCallOut::I32(self.raw_i32(RawI32::DetectAppForcedKey))
+                }
+                core::ExtCall::LookaheadDepth => {
+                    assert!(has_la, "LookaheadDepth null lookahead");
+                    core::ExtCallOut::I32(self.raw_i32(RawI32::LookaheadDepth))
+                }
+                core::ExtCall::LookaheadPopSz => {
+                    assert!(has_la, "LookaheadPopSz null lookahead");
+                    core::ExtCallOut::I32(self.raw_i32(RawI32::LookaheadPopSz))
+                }
+                core::ExtCall::ZeroGfGroup => {
+                    self.raw_void(RawVoid::ZeroGfGroup);
+                    core::ExtCallOut::Unit
+                }
+                core::ExtCall::GopSetupStructure { is_final_pass } => {
+                    self.raw_void(RawVoid::GopSetupStructure(is_final_pass));
+                    core::ExtCallOut::Unit
+                }
+                core::ExtCall::RcSetFrameTarget {
+                    target,
+                    width,
+                    height,
+                } => {
+                    self.raw_void(RawVoid::RcSetFrameTarget(target, width, height));
+                    core::ExtCallOut::Unit
+                }
+                core::ExtCall::TfInfoReset => {
+                    self.raw_void(RawVoid::TfInfoReset);
+                    core::ExtCallOut::Unit
+                }
+                core::ExtCall::TfInfoFiltering => {
+                    self.raw_void(RawVoid::TfInfoFiltering);
+                    core::ExtCallOut::Unit
+                }
+                core::ExtCall::TplPreloadRcEstimate(fp) => {
+                    self.raw_void(RawVoid::TplPreloadRcEstimate(fp));
+                    core::ExtCallOut::Unit
+                }
+                core::ExtCall::TplSetupStats {
+                    gop_eval,
+                    frame_params,
+                } => core::ExtCallOut::I32(
+                    self.raw_i32(RawI32::TplSetupStats(gop_eval, frame_params)),
+                ),
+                core::ExtCall::SceneDetectLagPair(i) => {
+                    assert!(
+                        has_la && i >= 0 && (i as usize) < 32,
+                        "SceneDetectLagPair null lookahead or OOB"
+                    );
+                    let idx = i as usize;
+                    let (old_h, old_s) = self.with_state(|rc, _, _, _| {
+                        let old = (rc.high_source_sad_lag[idx], rc.frame_source_sad_lag[idx]);
+                        (rc.high_source_sad_lag[idx], rc.frame_source_sad_lag[idx]) = (-1, 0);
+                        old
+                    });
+                    let ok = self.raw_i32(RawI32::SceneDetectLagPair(i)) != 0;
+                    if !ok {
+                        self.with_state(|rc, _, _, _| {
+                            (rc.high_source_sad_lag[idx], rc.frame_source_sad_lag[idx]) =
+                                (old_h, old_s);
+                        });
                     }
+                    core::ExtCallOut::Bool(ok)
+                }
+                core::ExtCall::NewFramerate(fr) => {
+                    self.raw_void(RawVoid::NewFramerate(fr));
+                    core::ExtCallOut::Unit
+                }
+                core::ExtCall::InternalMemError(msg) => {
+                    assert!(has_err, "InternalMemError null error");
+                    self.raw_void(RawVoid::InternalMemError(msg));
+                    core::ExtCallOut::Unit
                 }
             }
+        }
+    }
+    pub(super) fn stats_len_and_off(
+        start: *const FIRSTPASS_STATS,
+        end: *const FIRSTPASS_STATS,
+        cur: *const FIRSTPASS_STATS,
+    ) -> (usize, isize) {
+        if start.is_null() || end <= start {
+            return (0, 0);
+        }
+        let sz = mem::size_of::<FIRSTPASS_STATS>();
+        let len = (end.addr() - start.addr()) / sz;
+        let idx = (cur.addr() as isize).wrapping_sub(start.addr() as isize) / (sz as isize);
+        (len, idx)
+    }
+
+    pub(super) fn init_single_pass_lap_checked(host: &mut RawPass2Host<'_>) {
+        if !matches!(
+            core::Pass2Host::stats_op(host, core::StatsOp::StatsInEndIsNull),
+            core::StatsOpOut::Bool(true)
+        ) {
+            core::init_single_pass_lap_safe(host);
         }
     }
 }
 
 // SAFETY: `twopass`, `(*twopass).stats_buf_ctx`, `twopass_frame`, `p_rc`, and `frame_info`
 // are valid pointers; when `project_gfu_boost != 0`, output count pointers are non-null.
+#[allow(clippy::too_many_arguments)]
 pub unsafe extern "C-unwind" fn av1_calc_arf_boost(
-    twopass: *const TWO_PASS,
-    twopass_frame: *const TWO_PASS_FRAME,
+    tp: *const TWO_PASS,
+    tf: *const TWO_PASS_FRAME,
     p_rc: *const PRIMARY_RATE_CONTROL,
-    frame_info: *mut FRAME_INFO,
-    offset: i32,
-    f_frames: i32,
-    b_frames: i32,
-    num_fpstats_used: *mut i32,
-    num_fpstats_required: *mut i32,
-    project_gfu_boost: i32,
-    scale_max_boost: bool,
+    fi: *mut FRAME_INFO,
+    off: i32,
+    f: i32,
+    b: i32,
+    used: *mut i32,
+    req: *mut i32,
+    proj: i32,
+    scale: bool,
 ) -> i32 {
-    if !num_fpstats_used.is_null() {
-        *num_fpstats_used = 0;
-    }
-    let ctx = (*twopass).stats_buf_ctx;
-    let stats = if !ctx.is_null()
-        && !(*ctx).stats_in_start.is_null()
-        && !(*ctx).stats_in_end.is_null()
-        && (*ctx).stats_in_end > (*ctx).stats_in_start
-    {
-        slice::from_raw_parts(
-            (*ctx).stats_in_start,
-            (*ctx).stats_in_end.offset_from((*ctx).stats_in_start) as usize,
-        )
+    let ctx = (*tp).stats_buf_ctx;
+    let (n, i) = if ctx.is_null() {
+        (0, 0)
     } else {
-        &[]
+        raw_host::stats_len_and_off((*ctx).stats_in_start, (*ctx).stats_in_end, (*tf).stats_in)
     };
-    let cur_idx = if stats.is_empty() {
-        0
+    let s = if n == 0 {
+        &[][..]
     } else {
-        (*twopass_frame).stats_in.offset_from((*ctx).stats_in_start)
+        slice::from_raw_parts((*ctx).stats_in_start, n)
     };
-    let (arf_boost, used, req) = core::calc_arf_boost_entry(
-        stats,
-        cur_idx,
+    core::calc_arf_boost_shim(
+        s,
+        i,
         &*p_rc,
-        &*frame_info,
-        offset,
-        f_frames,
-        b_frames,
-        !num_fpstats_used.is_null(),
-        !num_fpstats_required.is_null(),
-        project_gfu_boost,
-        scale_max_boost,
-    );
-    if !num_fpstats_used.is_null() {
-        *num_fpstats_used = used;
-    }
-    if project_gfu_boost != 0 {
-        *num_fpstats_required = req;
-    }
-    arf_boost
+        &*fi,
+        (off, f, b, proj, scale),
+        used.as_mut(),
+        !req.is_null(),
+        (proj != 0).then(|| &mut *req),
+    )
 }
 
 // SAFETY: `cpi`, `(*cpi).ppi`, `rc`, and `gf_group` are valid pointers.
 pub unsafe extern "C-unwind" fn av1_gop_bit_allocation(
-    cpi: *const AV1_COMP,
+    c: *const AV1_COMP,
     rc: *mut RATE_CONTROL,
-    gf_group: *mut GF_GROUP,
-    is_key_frame: i32,
-    use_arf: i32,
-    gf_group_bits: i64,
+    gf: *mut GF_GROUP,
+    kf: i32,
+    arf: i32,
+    bits: i64,
 ) {
-    let ppi = (*cpi).ppi;
-    core::gop_bit_allocation_entry(
-        &(*cpi).common,
-        &*(*cpi).common.seq_params,
-        &(*ppi).level_params,
-        (*cpi).framerate,
+    let p = (*c).ppi;
+    let a = (kf, arf, bits);
+    core::gop_bit_allocation_shim(
+        &*c,
+        &*(*c).common.seq_params,
+        &(*p).level_params,
         &*rc,
-        &mut (*ppi).p_rc,
-        &mut *gf_group,
-        is_key_frame,
-        use_arf,
-        gf_group_bits,
+        &mut (*p).p_rc,
+        &mut *gf,
+        a,
     );
 }
 
@@ -5902,15 +6109,11 @@ pub unsafe extern "C-unwind" fn av1_setup_target_rate(cpi: *mut AV1_COMP) {
 
 // SAFETY: `cpi`, `(*cpi).ppi`, and `frame_params` are valid pointers.
 pub unsafe extern "C-unwind" fn av1_get_second_pass_params(
-    cpi: *mut AV1_COMP,
-    frame_params: *mut EncodeFrameParams,
-    frame_flags: u32,
+    c: *mut AV1_COMP,
+    fp: *mut EncodeFrameParams,
+    fl: u32,
 ) {
-    core::get_second_pass_params_safe(
-        &mut raw_host::RawPass2Host::new(cpi),
-        &mut *frame_params,
-        frame_flags,
-    );
+    core::get_second_pass_params_safe(&mut raw_host::RawPass2Host::new(c), &mut *fp, fl);
 }
 
 // SAFETY: `cpi`, `(*cpi).ppi`, and `(*(*cpi).ppi).twopass.stats_buf_ctx` are valid.
@@ -5920,12 +6123,7 @@ pub unsafe extern "C-unwind" fn av1_init_second_pass(cpi: *mut AV1_COMP) {
 
 // SAFETY: `cpi`, `(*cpi).ppi`, and `(*(*cpi).ppi).twopass.stats_buf_ctx` are valid pointers.
 pub unsafe extern "C-unwind" fn av1_init_single_pass_lap(cpi: *mut AV1_COMP) {
-    if !(*(*(*cpi).ppi).twopass.stats_buf_ctx)
-        .stats_in_end
-        .is_null()
-    {
-        core::init_single_pass_lap_safe(&mut raw_host::RawPass2Host::new(cpi));
-    }
+    raw_host::init_single_pass_lap_checked(&mut raw_host::RawPass2Host::new(cpi));
 }
 
 // SAFETY: `cpi` and `(*cpi).ppi` are valid pointers.
