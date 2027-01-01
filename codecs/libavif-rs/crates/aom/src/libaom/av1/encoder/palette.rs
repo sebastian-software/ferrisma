@@ -883,6 +883,31 @@ mod safe {
         pub early_term_chroma: bool,
     }
 
+    impl PalMeta {
+        /// Block size in samples: `(width, height, visible rows, visible columns)`.
+        pub(super) fn set_dims(&mut self, dims: (usize, usize, usize, usize)) {
+            (self.bw, self.bh, self.rows, self.cols) = dims;
+        }
+
+        pub(super) fn set_frame(
+            &mut self,
+            allow_sct: i32,
+            seq: &SequenceHeader,
+            sf: &super::SPEED_FEATURES,
+            high_source_sad: i32,
+        ) {
+            self.allow_sct = allow_sct;
+            self.is_hbd = seq.use_highbitdepth != 0;
+            self.bit_depth = seq.bit_depth as i32;
+            self.use_nonrd_pick_mode = sf.rt_sf.use_nonrd_pick_mode;
+            self.inc_color_thresh = sf.rt_sf.increase_color_thresh_palette;
+            self.high_source_sad = high_source_sad;
+            self.prune_luma_level = sf.intra_sf.prune_luma_palette_size_search_level;
+            self.prune_search_level = sf.intra_sf.prune_palette_search_level;
+            self.early_term_chroma = sf.intra_sf.early_term_chroma_palette_size_search != 0;
+        }
+    }
+
     pub(super) enum PalFfi<'a> {
         ReadMbmiState(&'a mut (BLOCK_SIZE, bool, PALETTE_MODE_INFO)),
         ReadMeta(i32, BLOCK_SIZE, &'a mut PalMeta),
@@ -2298,26 +2323,18 @@ mod raw_palette {
                             self.max_cols,
                             self.meta_read,
                         ) = (new_area, bsize, rows as usize, cols as usize, true);
-                        m.allow_sct = (*cpi).common.features.allow_screen_content_tools as i32;
-                        m.is_hbd = (*seq).use_highbitdepth != 0;
-                        m.bit_depth = (*seq).bit_depth as i32;
-                        m.bw = bw as usize;
-                        m.bh = bh as usize;
-                        m.rows = rows as usize;
-                        m.cols = cols as usize;
+                        m.set_dims((bw as usize, bh as usize, rows as usize, cols as usize));
+                        m.set_frame(
+                            (*cpi).common.features.allow_screen_content_tools as i32,
+                            &*seq,
+                            &(*cpi).sf,
+                            (*cpi).rc.high_source_sad,
+                        );
                         m.rdmult = (*x).rdmult;
                         m.color_palette_thresh = (*x).color_palette_thresh;
-                        m.use_nonrd_pick_mode = (*cpi).sf.rt_sf.use_nonrd_pick_mode;
-                        m.inc_color_thresh = (*cpi).sf.rt_sf.increase_color_thresh_palette;
-                        m.high_source_sad = (*cpi).rc.high_source_sad;
                         m.source_variance = (*x).source_variance;
                         m.color_sensitivity = (*x).color_sensitivity;
                         m.min_dist_inter_uv = (*x).min_dist_inter_uv;
-                        m.prune_luma_level =
-                            (*cpi).sf.intra_sf.prune_luma_palette_size_search_level;
-                        m.prune_search_level = (*cpi).sf.intra_sf.prune_palette_search_level;
-                        m.early_term_chroma =
-                            (*cpi).sf.intra_sf.early_term_chroma_palette_size_search != 0;
                         0
                     }
                     F::CountColorsY(rows, cols, hbd, bd, cb, cb8, out) => {

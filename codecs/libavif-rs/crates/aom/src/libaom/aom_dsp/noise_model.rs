@@ -2086,6 +2086,69 @@ mod core {
         }
         1
     }
+
+    /// Bytes of a plane of `height` rows at `stride` samples, `None` if they don't fit a `usize`.
+    pub(super) fn plane_bytes(stride: i32, height: i32, hbd: i32) -> Option<usize> {
+        usize::try_from(stride)
+            .ok()?
+            .checked_mul(usize::try_from(height).ok()?)?
+            .checked_shl(hbd as u32)
+    }
+
+    pub(super) fn grid_len(w: i32, h: i32) -> Option<usize> {
+        usize::try_from(w)
+            .ok()?
+            .checked_mul(usize::try_from(h).ok()?)
+    }
+
+    /// Number of `bs x bs` blocks that cover a `w x h` plane.
+    pub(super) fn block_count(w: i32, h: i32, bs: i32) -> usize {
+        (((w + bs - 1) / bs) * ((h + bs - 1) / bs)) as usize
+    }
+
+    /// Sizes of the buffers that an existing context carries over from the last frame.
+    pub(super) struct CarriedCaps {
+        pub denoised: [usize; 3],
+        pub flat: usize,
+        pub psd: usize,
+        pub finder_ready: bool,
+        pub model_ready: bool,
+    }
+
+    pub(super) fn carried_caps(
+        c: &super::aom_denoise_and_model_t,
+        m: &DenoiseRunMeta,
+    ) -> CarriedCaps {
+        let plane = |p: *mut u8, stride, height| {
+            if m.need_realloc || p.is_null() {
+                0
+            } else {
+                plane_bytes(stride, height, m.hbd).unwrap_or(0)
+            }
+        };
+        CarriedCaps {
+            denoised: [
+                plane(c.denoised[0], m.ys, m.yh),
+                plane(c.denoised[1], m.uvs, m.uvh),
+                plane(c.denoised[2], m.uvs, m.uvh),
+            ],
+            flat: if m.need_realloc || c.flat_blocks.is_null() {
+                0
+            } else {
+                grid_len(c.num_blocks_w, c.num_blocks_h).unwrap_or(0)
+            },
+            psd: if c.noise_psd.iter().all(|p| !p.is_null()) {
+                grid_len(m.bs, m.bs).unwrap_or(0)
+            } else {
+                0
+            },
+            finder_ready: !c.flat_block_finder.A.is_null()
+                && !c.flat_block_finder.AtA_inv.is_null()
+                && c.flat_block_finder.block_size == m.bs,
+            model_ready: !c.noise_model.coords.is_null()
+                && c.noise_model.params.use_highbd == m.hbd,
+        }
+    }
 }
 
 // SAFETY: returns a `aom_malloc`-allocated buffer for `n` elements of `T` (zeroed when `zero` is true), or null on OOM.
@@ -2239,59 +2302,8 @@ mod raw_denoise {
                 (*sd).subsampling_x,
                 i32::from((*sd).monochrome),
             );
-            let need_y = usize::try_from(ys)
-                .ok()
-                .and_then(|s| s.checked_mul(usize::try_from(yh).ok()?))
-                .and_then(|v| v.checked_shl(hbd as u32))
-                .unwrap_or(0);
-            let need_uv = usize::try_from(uvs)
-                .ok()
-                .and_then(|s| s.checked_mul(usize::try_from(uvh).ok()?))
-                .and_then(|v| v.checked_shl(hbd as u32))
-                .unwrap_or(0);
-            let denoised_cap = if !meta.need_realloc {
-                [
-                    if !(*ctx).denoised[0].is_null() {
-                        need_y
-                    } else {
-                        0
-                    },
-                    if !(*ctx).denoised[1].is_null() {
-                        need_uv
-                    } else {
-                        0
-                    },
-                    if !(*ctx).denoised[2].is_null() {
-                        need_uv
-                    } else {
-                        0
-                    },
-                ]
-            } else {
-                [0; 3]
-            };
-            let flat_cap = if !meta.need_realloc && !(*ctx).flat_blocks.is_null() {
-                usize::try_from((*ctx).num_blocks_w)
-                    .ok()
-                    .and_then(|w| w.checked_mul(usize::try_from((*ctx).num_blocks_h).ok()?))
-                    .unwrap_or(0)
-            } else {
-                0
-            };
-            let finder_ready = !(*ctx).flat_block_finder.A.is_null()
-                && !(*ctx).flat_block_finder.AtA_inv.is_null()
-                && (*ctx).flat_block_finder.block_size == meta.bs;
-            let model_ready = !(*ctx).noise_model.coords.is_null()
-                && (*ctx).noise_model.params.use_highbd == meta.hbd;
-            let psd_cap = if (*ctx).noise_psd.iter().all(|p| !p.is_null()) {
-                usize::try_from(meta.bs)
-                    .ok()
-                    .and_then(|b| b.checked_mul(b))
-                    .unwrap_or(0)
-            } else {
-                0
-            };
-            let psd_initialized = !meta.need_realloc && psd_cap > 0;
+            let caps = core::carried_caps(&*ctx, &meta);
+            let psd_initialized = !meta.need_realloc && caps.psd > 0;
             Self {
                 ctx,
                 bit_depth: (*ctx).bit_depth,
@@ -2304,11 +2316,11 @@ mod raw_denoise {
                 sts: [ys, uvs, uvs],
                 sub: [(*sd).subsampling_x, (*sd).subsampling_y],
                 meta,
-                denoised_cap,
-                flat_cap,
-                finder_ready,
-                model_ready,
-                psd_cap,
+                denoised_cap: caps.denoised,
+                flat_cap: caps.flat,
+                finder_ready: caps.finder_ready,
+                model_ready: caps.model_ready,
+                psd_cap: caps.psd,
                 psd_initialized,
                 flat_initialized: false,
                 denoised_initialized: false,
@@ -2332,33 +2344,20 @@ mod raw_denoise {
                 self.bit_depth,
                 self.noise_level,
             );
-            let need_y = usize::try_from(m.ys)
-                .ok()
-                .and_then(|s| s.checked_mul(usize::try_from(m.yh).ok()?))
-                .and_then(|v| v.checked_shl(m.hbd as u32))
-                .expect("denoise y size overflow");
+            let need_y = core::plane_bytes(m.ys, m.yh, m.hbd).expect("denoise y size overflow");
             let uv_h_eff = m.uvh.max(m.yh >> self.sub[1]);
             let need_uv = if m.monochrome == 0 || !raw[1].is_null() || !raw[2].is_null() {
-                usize::try_from(m.uvs)
-                    .ok()
-                    .and_then(|s| s.checked_mul(usize::try_from(uv_h_eff).ok()?))
-                    .and_then(|v| v.checked_shl(m.hbd as u32))
-                    .expect("denoise uv size overflow")
+                core::plane_bytes(m.uvs, uv_h_eff, m.hbd).expect("denoise uv size overflow")
             } else {
                 0
             };
             let need_flat = if m.bs > 0 {
-                usize::try_from((m.yw + m.bs - 1) / m.bs)
-                    .ok()
-                    .and_then(|w| w.checked_mul(usize::try_from((m.yh + m.bs - 1) / m.bs).ok()?))
+                core::grid_len((m.yw + m.bs - 1) / m.bs, (m.yh + m.bs - 1) / m.bs)
                     .expect("flat blocks size overflow")
             } else {
                 0
             };
-            let need_psd = usize::try_from(m.bs)
-                .ok()
-                .and_then(|b| b.checked_mul(b))
-                .expect("psd size overflow");
+            let need_psd = core::grid_len(m.bs, m.bs).expect("psd size overflow");
             let uv_caps_ok = (raw[1].is_null() || self.denoised_cap[1] >= need_uv)
                 && (raw[2].is_null() || self.denoised_cap[2] >= need_uv)
                 && (m.monochrome != 0
@@ -2825,10 +2824,7 @@ pub unsafe extern "C-unwind" fn aom_flat_block_finder_run(
     fb: *mut u8,
 ) -> i32 {
     let (bs, k) = ((*bf).block_size, core::K_LOW_POLY_PARAMS);
-    let (n, tot) = (
-        (bs as usize) * (bs as usize),
-        (((w + bs - 1) / bs) * ((h + bs - 1) / bs)) as usize,
-    );
+    let (n, tot) = ((bs as usize) * (bs as usize), core::block_count(w, h, bs));
     ::core::ptr::write_bytes(fb, 0, tot);
     core::flat_block_finder_run(
         ::core::slice::from_raw_parts((*bf).A, k * n),
@@ -2926,7 +2922,7 @@ pub unsafe extern "C-unwind" fn aom_noise_model_update(
         return err;
     }
     let (fs, sts, sc, hbd) = (
-        ::core::slice::from_raw_parts(fb, (((w + bs - 1) / bs) * ((h + bs - 1) / bs)) as usize),
+        ::core::slice::from_raw_parts(fb, core::block_count(w, h, bs)),
         [*st, *st.add(1), *st.add(2)],
         [*sub, *sub.add(1)],
         (*nm).params.use_highbd,
@@ -3096,6 +3092,17 @@ pub unsafe extern "C-unwind" fn aom_denoise_and_model_run(
 mod tests {
     use super::*;
     use ::core::mem::MaybeUninit;
+
+    #[test]
+    fn plane_sizes_reject_negative_and_oversized_dimensions() {
+        assert_eq!(core::plane_bytes(64, 32, 0), Some(2048));
+        assert_eq!(core::plane_bytes(64, 32, 1), Some(4096));
+        assert_eq!(core::plane_bytes(-64, 32, 0), None);
+        assert_eq!(core::plane_bytes(64, -1, 1), None);
+        assert_eq!(core::grid_len(3, 5), Some(15));
+        assert_eq!(core::grid_len(-1, 5), None);
+        assert_eq!(core::block_count(33, 32, 32), 2);
+    }
 
     #[test]
     fn strength_solver_fit_and_lut_eval_miri_clean() {
