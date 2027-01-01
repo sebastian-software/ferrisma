@@ -18,7 +18,9 @@ use ::core::ptr;
 use crate::aom_dsp::aom_dsp_rtcd::{
     aom_highbd_subtract_block, aom_subtract_block, aom_sum_squares_i16,
 };
-use crate::av1::common::blockd::{get_plane_block_size, is_cur_buf_hbd, is_global_mv_block};
+use crate::av1::common::blockd::{
+    get_plane_block_size, is_cur_buf_hbd, is_global_mv_block, is_masked_compound_type,
+};
 use crate::av1::common::common_data::{block_size_high, block_size_wide, max_txsize_rect_lookup};
 use crate::av1::common::mvref_common::av1_ref_frame_type;
 use crate::av1::common::pred_common::{
@@ -2181,6 +2183,12 @@ mod env {
             F::Wp(bs) => {
                 (bw, bh) = comp_bufs_ok(e, *bs);
                 need(e.fill.pred == [true; 2], "prediction not filled");
+                let m = &*e.state_mut().3;
+                need(
+                    i32::from(m.ref_frame[1]) > INTRA_FRAME as i32
+                        && is_masked_compound_type(m.interinter_comp.type_0) != 0,
+                    "no compound mask",
+                );
                 seg_ok(e, *bs, true);
             }
             F::VfQuad(bs, i) => {
@@ -2752,6 +2760,12 @@ mod env {
             };
             e.init_bufs(b.as_ref(), ii);
             e
+        }
+
+        /// Marks both prediction buffers as written, as after `F::SubComp`.
+        #[cfg(test)]
+        pub(super) fn mark_predicted(&mut self) {
+            self.fill.pred = [true; 2];
         }
 
         #[inline(always)]
@@ -3404,6 +3418,17 @@ mod tests {
         /// Runs one request on an environment for an inter-intra block that also
         /// has compound buffers for blocks up to 1024 pixels.
         fn call(&mut self, f: F<'_>) {
+            self.call_with(false, f);
+        }
+
+        /// Blends two finished predictions with the mask of compound type `t`.
+        fn wedge_pred(&mut self, t: COMPOUND_TYPE) {
+            self.mbmi.interinter_comp.type_0 = t;
+            self.mv = Some([int_mv { as_int: 0 }; 2]);
+            self.call_with(true, F::Wp(B8));
+        }
+
+        fn call_with(&mut self, predicted: bool, f: F<'_>) {
             self.x.e_mbd.cur_buf = &raw const self.cur_buf;
             self.cpi.common.seq_params = &raw mut self.seq;
             let (b, r) = (self.bytes.as_mut_ptr(), self.res.as_mut_ptr());
@@ -3422,6 +3447,9 @@ mod tests {
                 p.set_compound([b.add(4096), b.add(6144)], [r, r.add(1024)], mv);
                 p.set_stride(i32::from(block_size_wide[self.mbmi.bsize as usize]));
                 let mut e = CompEnv::new(p, ::core::ptr::null(), true);
+                if predicted {
+                    e.mark_predicted();
+                }
                 super::env::ct_ffi(&mut e, f);
             }
         }
@@ -3500,6 +3528,14 @@ mod tests {
         }
         ct_wedge_pred_from_buf_rejects_unfilled_predictions, "prediction not filled", |fx| {
             fx.call(F::Wp(B8));
+        }
+        ct_wedge_pred_from_buf_rejects_block_without_mask, "no compound mask", |fx| {
+            fx.mbmi.ref_frame = [1, 2];
+            fx.wedge_pred(0);
+        }
+        ct_wedge_pred_from_buf_rejects_single_reference, "no compound mask", |fx| {
+            fx.mbmi.ref_frame = [1, 0];
+            fx.wedge_pred(COMPOUND_WEDGE as COMPOUND_TYPE);
         }
         ct_wsse_self_rejects_unfilled_residuals, "residual not filled", |fx| {
             fx.call(F::WsseSelf(B8, 0, 0));

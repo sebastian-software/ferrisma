@@ -3356,13 +3356,6 @@ mod env {
     }
 
     #[inline(always)]
-    fn efu_ssim_cap(mr: i32, mc: i32) -> usize {
-        let nr = usize::try_from(mr.checked_add(3).unwrap_or(-1) / 4).unwrap_or(0);
-        let nc = usize::try_from(mc.checked_add(3).unwrap_or(-1) / 4).unwrap_or(0);
-        nr.checked_mul(nc).unwrap_or(0)
-    }
-
-    #[inline(always)]
     fn efu_seg_ok(r: i32, k: i32, mr: i32, mc: i32) -> (i32, i32) {
         efu_chk(r >= 0 && k >= 0 && r < mr && k < mc, "seg");
         (r, k)
@@ -3496,13 +3489,10 @@ mod env {
                         })
                 }),
                 R::SsimOk => O::Bool(!(*c).ssim_rdmult_scaling_factors.is_null()),
-                R::Ssim(n) => {
-                    let mp = &(*efu_nnc(m)).mi_params;
-                    O::Ssim(sl(
-                        efu_nnc((*c).ssim_rdmult_scaling_factors),
-                        efu_len(n, efu_ssim_cap(mp.mi_rows, mp.mi_cols)),
-                    ))
-                }
+                R::Ssim(n) => O::Ssim(sl(
+                    efu_nnc((*c).ssim_rdmult_scaling_factors),
+                    efu_len(n, (*c).ssim_rdmult_alloc_len),
+                )),
                 R::MiOff => O::Off(
                     efu_nnc((*t).mb.e_mbd.mi).offset_from(efu_nnc((*m).mi_params.mi_grid_base)),
                 ),
@@ -6344,6 +6334,21 @@ mod tests {
     }
 
     #[test]
+    #[should_panic(expected = "len")]
+    fn read_ssim_factor_rejects_frame_larger_than_buffer() {
+        // SAFETY: All structs are zero-initialized and dropped on unwind.
+        unsafe {
+            let mut cpi: Box<AV1_COMP> = box_zeroed();
+            let mut factors = [1.0_f64; 4];
+            (cpi.common.mi_params.mi_rows, cpi.common.mi_params.mi_cols) = (16, 16);
+            cpi.ssim_rdmult_scaling_factors = factors.as_mut_ptr();
+            cpi.ssim_rdmult_alloc_len = factors.len();
+            let mut env = super::env::UtilsEnv::new(super::env::p_cpi(&raw mut *cpi));
+            env.op(super::env::UOp::ReadSsimFactor(4));
+        }
+    }
+
+    #[test]
     #[should_panic(expected = "ReadSsimFactor: index out of bounds")]
     fn read_ssim_factor_rejects_oob() {
         // Rule A Miri probe: out-of-bounds SSIM index must panic cleanly.
@@ -6354,6 +6359,7 @@ mod tests {
             cpi.common.mi_params.mi_rows = 8;
             cpi.common.mi_params.mi_cols = 8;
             cpi.ssim_rdmult_scaling_factors = factors.as_mut_ptr();
+            cpi.ssim_rdmult_alloc_len = factors.len();
             let mut env = super::env::UtilsEnv::new(super::env::p_cpi(&raw mut *cpi));
             env.op(super::env::UOp::ReadSsimFactor(4));
         }

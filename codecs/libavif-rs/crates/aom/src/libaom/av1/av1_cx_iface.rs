@@ -5351,7 +5351,9 @@ mod env {
         /// - `UpdateSvcLocked`, `InitSvcUnlocked`: in an error scope of the main compressor, after
         ///   `CxOp::AllocAndPopulateSvc` for its layer counts.
         /// - `InitLookahead`, `CheckInitWidth`, `ReceiveRaw`: in this order, with the format that
-        ///   `CxOp::ImageToYuv` reported and the borders that belong to the settings.
+        ///   `CxOp::ImageToYuv` reported for this picture and the borders that belong to the
+        ///   settings. The look-ahead may come from an earlier picture with another chroma layout:
+        ///   `ReceiveRaw` allocates its entry again when the layout changes.
         /// - `TeardownWorkers`, `CreateAndInitWorkers`, `ReinitTileThreadData`, `InitFrameMt`: in
         ///   the order of `prep_workers_and_lap`, with the counts that the encoder computed.
         /// - `RunLapFrame`, `EncodeOneStep`: after the workers are set up, in the error scope of the
@@ -5821,7 +5823,9 @@ mod env {
                 }
                 B::HasPar(i) => O::B(!(*cx_nn(p)).parallel_cpi[i].is_null()),
                 B::BindMain => {
-                    (*cx_nn(p)).cpi = (*p).parallel_cpi[0];
+                    // `a.f = b` evaluates `b` first, so the check can't stand on the left side.
+                    let p = cx_nn(p);
+                    (*p).cpi = (*p).parallel_cpi[0];
                     e.s.cur_cpi = (*p).cpi;
                     O::S(())
                 }
@@ -6237,7 +6241,8 @@ mod env {
     /// - `ZeroSj`: nothing raises an error afterwards in the current error scope.
     /// - `La`: border, depth, subsampling and lag come from the sequence and the speed features of this
     ///   encoder, as the picture extension and the encoder read the borders without checking them.
-    /// - `Ciw`: same sample format as `La`.
+    /// - `Ciw`: after `La`, with the sample size and the chroma layout of the picture that `Rrf`
+    ///   receives next. The chroma layout may differ from that of `La`.
     /// - `Rrf`: `La` and `Ciw` succeeded, and the image has the frame size of the settings.
     /// - `Cw`, `Rttd`, `Ifmt`, `Imts`, `FreeWorkers`: no worker runs. `Cw` needs empty worker arrays
     ///   and `Rttd` existing ones, both inside an error scope. `Ifmt` and `Imts` come after them.
@@ -6710,6 +6715,7 @@ mod life {
     use super::*;
     use crate::aom::aom_integer::aom_uleb_size_in_bytes;
     use crate::aom_dsp::aom_dsp_common::clamp;
+    use crate::av1::encoder::encoder_utils;
 
     /// Creates the compressors for the settings in the context.
     ///
@@ -6877,6 +6883,19 @@ mod life {
         let mut res = AOM_CODEC_OK;
         if has_img {
             res = validate_img_via_env(env);
+            // Refused before the picture is queued: a frame that fails while it is encoded would
+            // stay in the look-ahead, and rate control would still have the previous size.
+            if res == AOM_CODEC_OK
+                && env.with_cpi(|ctx, cpi| {
+                    let refused = encoder_utils::av1_roi_map_refused(cpi);
+                    if refused {
+                        ctx.base.err_detail = encoder_utils::ROI_MAP_SIZE.as_ptr();
+                    }
+                    refused
+                })
+            {
+                res = AOM_CODEC_INVALID_PARAM;
+            }
             if res == AOM_CODEC_OK {
                 let (gw, gh) = env.with_ctx(|c| (c.cfg.g_w, c.cfg.g_h));
                 let bps = get_image_bps(env.img_fmt());
@@ -6952,7 +6971,8 @@ mod life {
             }
             let parallel = (0..num_fp as usize).map(CpiTarget::Parallel);
             for target in parallel.chain(has_lap.then_some(CpiTarget::Lap)) {
-                // SAFETY: same format as the lookahead.
+                // SAFETY: the format is that of this picture. It can differ from the one that the
+                // look-ahead was opened with; `ReceiveRaw` below follows the picture as well.
                 let step = unsafe { env.op_c(CxOpC::CheckInitWidth(target, hbd, sx, sy)) };
                 let CxOut::Err(e) = step else { unreachable!() };
                 if e != AOM_CODEC_OK {
@@ -9840,6 +9860,11 @@ mod tests {
                 ::core::mem::replace(e, other).destroy();
                 AOM_CODEC_OK
             });
+        };
+        bind_main_without_primary, "null", |a: &Arena| {
+            let c = ctx(a);
+            (*c).ppi = ::core::ptr::null_mut();
+            cx_brw(&mut E::new(c, np(), np()), B::BindMain);
         };
         output_position_past_end, "AdvCxPtr OOB", |a: &Arena| {
             let c = ctx(a);

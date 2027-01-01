@@ -3277,6 +3277,14 @@ mod env {
         }
     }
 
+    /// Every entry names a slot of `ref_frame_map` or none.
+    fn ef_map_ok(map: &[i32]) {
+        ef_chk(
+            map.iter().all(|i| (-1..REF_FRAMES as i32).contains(i)),
+            "ref map OOB",
+        );
+    }
+
     #[inline(always)]
     fn ef_mul(a: i32, b: i32) -> usize {
         usize::try_from(a)
@@ -3896,8 +3904,11 @@ mod env {
     /// - `Sfp`, `Vbp`: `RowOp::SetOffsets` ran for this superblock.
     /// - `Nrup`, `Rup`: the partitioning of this superblock is set, `td.pc_root` is a tree for its
     ///   size, and the quantizers are set up for its segment.
-    /// - `Rpp`: `td.pc_root` is an unused tree for its size, `td.sms_root` is reset, and the
-    ///   quantizers and the partition size limits in `td.mb.sb_enc` are set.
+    /// - `Rpp`: `td.pc_root` is an unused tree for its size, `td.sms_root` is a live tree for the
+    ///   superblock size, and the quantizers and the partition size limits in `td.mb.sb_enc` are
+    ///   set. `td.sms_root` may hold the results of an earlier search, and the QP sweep relies
+    ///   on that: they are valid partition types or `PARTITION_INVALID`, and the search takes them
+    ///   as hints.
     /// - `Gtpl`, `Gpf`, `Isms`, `Scs`: nothing beyond the superblock.
     /// - `Rsms`: no reference into the motion-search tree is live.
     /// - `Bsb`: the buffer of that kind is allocated.
@@ -4236,6 +4247,11 @@ mod env {
                             "Gm OOB",
                         ),
                         F::Tsr(fi) => ef_chk((0..MAX_TPL_FRAME_IDX).contains(fi), "Tsr OOB"),
+                        F::RefInfo(_) | F::Ssma | F::Sfsb | F::Emrf(..) => {
+                            ef_map_ok(&(*cm).remapped_ref_idx)
+                        }
+                        #[cfg(debug_assertions)]
+                        F::RefPyr(_) => ef_map_ok(&(*cm).remapped_ref_idx),
                         // Each step reads the plane the previous one wrote, so order matters.
                         F::HashStep(sz, _, si) => ef_chk(
                             !e.st.hash_bufs[0].is_null()
@@ -6782,6 +6798,34 @@ mod bad_arguments {
     fn frame_env(a: &Arena) -> FrameEnv<'_> {
         // SAFETY: `fx` builds a valid compressor in the arena.
         unsafe { FrameEnv::new(fx(a).0) }
+    }
+
+    #[test]
+    fn frame_requests_refuse_a_reference_map_out_of_range() {
+        let a = Arena::default();
+        let (c, _) = fx(&a);
+        for bad in [-2, REF_FRAMES as i32, 1000] {
+            // SAFETY: `fx` builds a valid compressor in the arena.
+            let mut e = unsafe {
+                (*c).common.remapped_ref_idx[2] = bad;
+                FrameEnv::new(c)
+            };
+            let hints = [0; 7];
+            #[cfg_attr(not(debug_assertions), allow(unused_mut))]
+            let mut calls = vec![FF::RefInfo(1), FF::Ssma, FF::Sfsb, FF::Emrf(&hints, 0)];
+            #[cfg(debug_assertions)]
+            calls.push(FF::RefPyr(1));
+            for call in calls {
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    frm_ffi(&mut e, call);
+                }));
+                let msg = r.expect_err("must refuse");
+                assert!(msg
+                    .downcast_ref::<String>()
+                    .unwrap()
+                    .contains("ref map OOB"));
+            }
+        }
     }
 
     /// Each request is sent straight to the interpreter: the check must be there, not in the caller.

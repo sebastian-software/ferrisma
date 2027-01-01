@@ -2431,7 +2431,8 @@ mod env {
     ///
     /// `e` must belong to an opened compressor, and the state named here must hold:
     /// - `EndFp`: a first pass is running and this is its end.
-    /// - `AllocMbmi`: `mi_params` holds the limits that the compressor was opened with.
+    /// - `AllocMbmi`: `common.width` and `height` are the size of this frame. The callee allocates
+    ///   again when the mode info is too small for it.
     /// - `SetupTpl`: the TPL buffers are not allocated yet.
     /// - `SecondPass`: the look-ahead or second-pass statistics are set up, and the state shared
     ///   with `ppi` was copied to `cpi` (`SyncSecondPassPpiToCpi`).
@@ -2442,7 +2443,9 @@ mod env {
     /// - `OnePassRt`, `ScOpts`, `EstN`: `BindInput` bound the source of this frame.
     /// - `CycRef`: `cyclic_refresh` is allocated and the frame target is set.
     /// - `PastIndep`: `cur_frame`, `fc` and the default contexts can be written.
-    /// - `FrameSz`: the size lies inside the limits that the compressor was opened with.
+    /// - `FrameSz`: the size was accepted by the configuration. It may be larger than any earlier
+    ///   frame; the callee then replaces the buffers that are sized by the frame, so nothing may
+    ///   borrow them.
     /// - `MvSearch`: the frame size and the speed features are set.
     /// - `TplPre`, `TplSet`, `InitTpl`: the TPL buffers exist; for the first two a GF group starts
     ///   here and its sources are in the look-ahead.
@@ -2450,8 +2453,10 @@ mod env {
     /// - `TfArf2`: `Ra2` succeeded for this frame and the offset lies in the look-ahead.
     /// - `CsA`, `ExtArf2`: `TfArf2` has filled the second ARF.
     /// - `CsT`: `TfGetFilteredBuf` found a buffer for this frame.
-    /// - `CopyMeta`: the saved source and the bound source are different live pictures.
-    /// - `Rasr`: a source was saved and has the size of this frame.
+    /// - `CopyMeta`: the saved and the bound source are live pictures. They may be the same one or
+    ///   share their metadata; the callee returns early then.
+    /// - `Rasr`: a source was saved and is still live. It may have another size than this frame;
+    ///   the callee scales it into `scaled_source` then.
     /// - `Enc`: source, references and `fp` are settled for this frame, `p.dest` can take the output.
     /// - `CopyTl0`: `unscaled_source` is the live source of the encoded frame.
     pub(super) unsafe fn ffi(e: &mut StrategyEnv<'_>, call: F<'_>) -> FO {
@@ -3228,7 +3233,7 @@ pub unsafe extern "C-unwind" fn av1_encode_strategy(
         }
     }
 
-    // SAFETY: the caller passes an opened compressor, whose frame size limits are set.
+    // SAFETY: the caller passes an opened compressor, whose frame size is set.
     unsafe {
         env::ffi(env, F::AllocMbmi);
     }
@@ -3396,7 +3401,7 @@ pub unsafe extern "C-unwind" fn av1_encode_strategy(
         let cm = &mut env.state_mut().common;
         cm.current_frame.frame_type = frame_params.frame_type;
         let (cm_w, cm_h) = (cm.width, cm.height);
-        // SAFETY: the size is the current one, which lies inside the configured limits.
+        // SAFETY: the size is the current one, and `env` lends no frame-sized buffer here.
         unsafe {
             env::ffi(env, F::FrameSz(cm_w, cm_h));
         }
@@ -3462,7 +3467,8 @@ pub unsafe extern "C-unwind" fn av1_encode_strategy(
                 }
                 env.state_mut().common.showable_frame |= 1;
             }
-            // SAFETY: the saved source is the look-ahead entry; the other buffer is bound.
+            // SAFETY: the saved source is the look-ahead entry, which is still queued; the other
+            // one is the filtered picture, or the same entry when filtering was skipped.
             if unsafe { env::ffi(env, F::CopyMeta).vb } {
                 env.run(
                     RunOp::InternalMemError(
@@ -3507,7 +3513,7 @@ pub unsafe extern "C-unwind" fn av1_encode_strategy(
         return AOM_CODEC_ERROR as i32;
     }
     if let Some((filter, border, alloc_pyr)) = psnr_scaling(env, frame_params, apply_filtering) {
-        // SAFETY: filtering ran, so the unfiltered source was saved; its size is that of this frame.
+        // SAFETY: filtering ran, so the unfiltered source was saved, and it is still queued.
         unsafe {
             env::ffi(env, F::Rasr(filter, border, alloc_pyr));
         }

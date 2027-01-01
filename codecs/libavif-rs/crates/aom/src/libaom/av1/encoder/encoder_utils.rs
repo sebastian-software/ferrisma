@@ -873,6 +873,7 @@ mod core {
         IsStatConsumptionStageTwopass,
         ReleaseScaledRef(usize, bool),
         ZeroSegMap,
+        RefuseRoiMapSize,
         CopyRoiMapToSegMap,
         CopyActiveMapToSegMap,
         ComputeQDelta(f64, f64, aom_bit_depth_t),
@@ -1063,6 +1064,32 @@ mod core {
         }
     }
 
+    /// Whether a ROI map of `map` cells can be used for a frame of `frame` cells, both as rows and
+    /// columns. libaom also uses the map of the configured size for a frame that the encoder
+    /// itself scaled down (resize modes, superres and spatial layers).
+    pub(super) fn roi_map_fits(map: (u32, u32), frame: (i32, i32), configured: (i32, i32)) -> bool {
+        let is_map =
+            |(r, c): (i32, i32)| u32::try_from(r) == Ok(map.0) && u32::try_from(c) == Ok(map.1);
+        is_map(frame) || (is_map(configured) && frame.0 <= configured.0 && frame.1 <= configured.1)
+    }
+
+    /// Whether the encoder has to refuse a frame because its ROI map has another size. Maps that
+    /// the original ignores in this configuration don't count.
+    pub(super) fn roi_map_refused(cpi: &AV1_COMP) -> bool {
+        let (mp, dim) = (&cpi.common.mi_params, &cpi.oxcf.frm_dim_cfg);
+        let in_mi = |px: i32| ((px + 7) >> 3) << 1;
+        !should_skip_roi_map(
+            cpi.roi.enabled,
+            cpi.active_map.enabled,
+            cpi.oxcf.speed,
+            cpi.oxcf.mode,
+        ) && !roi_map_fits(
+            (cpi.roi.rows, cpi.roi.cols),
+            (mp.mi_rows, mp.mi_cols),
+            (in_mi(dim.height), in_mi(dim.width)),
+        )
+    }
+
     pub(super) fn apply_roi_map(env: &mut super::env::UtilsEnv<'_>) {
         let (
             delta_q,
@@ -1085,6 +1112,12 @@ mod core {
                 cpi.roi.enabled = 0;
                 cpi.roi.delta_qp_enabled = 0;
                 cpi.roi.reference_enabled = 0;
+                return;
+            }
+            // `roi_map_refused` has stopped a map of another configured size before the frame was
+            // queued. A map that was set while the encoder had scaled the frame down is seen here.
+            if roi_map_refused(cpi) {
+                env.exec(UtilsOp::RefuseRoiMapSize);
                 return;
             }
             cpi.roi.reference_enabled = 0;
@@ -2101,7 +2134,9 @@ mod env {
                     &[],
                 ),
                 B::Seg(1, n) => {
-                    let k = eu_len(n, eu_mul((*mp).mi_rows, (*mp).mi_cols));
+                    // The ROI map keeps the size of the frame that it was set for.
+                    let roi = ((*c).roi.rows as usize).saturating_mul((*c).roi.cols as usize);
+                    let k = eu_len(n, roi.min(eu_mul((*mp).mi_rows, (*mp).mi_cols)));
                     O::Seg(
                         slm(eu_nn((*c).enc_seg.map), k),
                         sl(eu_nnc((*c).roi.roi_map), k),
@@ -2150,7 +2185,7 @@ mod env {
                 B::SwCounts => O::SwCounts((*eu_nn((*c).td.counts)).switchable_interp),
                 B::Ssim(n) => O::Ssim(slm(
                     eu_nn((*c).ssim_rdmult_scaling_factors),
-                    eu_len(n, core::ssim_grid_len((*mp).mi_rows, (*mp).mi_cols)),
+                    eu_len(n, (*c).ssim_rdmult_alloc_len),
                 )),
                 B::Yv(0, _) => O::Yv(y0.as_ref()),
                 B::Yv(1, _) => O::Yv(y1.as_ref()),
@@ -2194,7 +2229,8 @@ mod env {
     ///   pass or with look-ahead statistics, `ppi.twopass` were set up for the current frame;
     ///   `gf_frame_index` lies inside the GF group.
     /// - `TplRdSetup`, `TplGetQ`: the TPL statistics of frame `gf_frame_index` are complete for the
-    ///   current frame size and `tpl_rdmult_scaling_factors` is allocated for it.
+    ///   current frame size. `tpl_rdmult_scaling_factors` keeps the size from the creation of the
+    ///   compressor, so the frame must not have grown since then.
     /// - `Reb`: the reference is present and the plane count is that of the sequence.
     /// - `Rnfb`: `new_fb` is bound to a slot that nobody else reads, and the size, subsampling and
     ///   bit depth are those of the sequence.
@@ -2675,6 +2711,10 @@ mod env {
                         };
                         m.fill(0);
                     }
+                    Out::Unit
+                }
+                Op::RefuseRoiMapSize => {
+                    eu_brw(self, EuB::Err(AOM_CODEC_INVALID_PARAM, ROI_MAP_SIZE));
                     Out::Unit
                 }
                 Op::CopyRoiMapToSegMap => {
@@ -4911,9 +4951,17 @@ pub static default_switchable_interp_probs: [[[i32; 3]; 16]; 7] = [
         [512, 512, 512],
     ],
 ];
+pub(crate) const ROI_MAP_SIZE: &::core::ffi::CStr = c"ROI map size must match the frame size";
+
+/// See [`core::roi_map_refused`].
+pub(crate) fn av1_roi_map_refused(cpi: &AV1_COMP) -> bool {
+    core::roi_map_refused(cpi)
+}
+
 // SAFETY: `cpi` and `(*cpi).ppi` must be valid; when ROI is enabled and active,
-// `(*cpi).enc_seg.map` and `(*cpi).roi.roi_map` must be valid for
-// `mi_rows * mi_cols` bytes and non-overlapping.
+// `(*cpi).enc_seg.map` must be valid for `mi_rows * mi_cols` bytes and `(*cpi).roi.roi_map` for
+// `roi.rows * roi.cols` bytes, and they must not overlap. A map that doesn't fit the frame
+// raises `AOM_CODEC_INVALID_PARAM`.
 pub unsafe extern "C-unwind" fn av1_apply_roi_map(c: *mut AV1_COMP) {
     core::apply_roi_map(&mut env::UtilsEnv::new(env::p_cpi(c)));
 }
@@ -4955,7 +5003,10 @@ pub unsafe extern "C-unwind" fn av1_set_size_dependent_vars(
                 env.exec_c(UtilsOpC::GopBitAllocAndTargetRate(is_kf, has_arf, gf_bits));
             }
         }
-        // SAFETY: `TplStatsReady` holds for this frame, and its statistics are kept until the GF group ends.
+        // SAFETY: `TplStatsReady` holds for this frame, and its statistics are kept until the GF
+        // group ends. TPL statistics exist only with a look-ahead of more than one frame or in two
+        // passes, and then the settings refuse another frame size or a shorter look-ahead. So the
+        // factors, which are allocated with the compressor, still fit the frame.
         unsafe {
             env.exec_c(UtilsOpC::TplRdmultSetup);
         }
@@ -5783,6 +5834,19 @@ mod bad_arguments {
         gf_index_past_group, "gf OOB", |a| {
             eu_brw(&mut cpi_env(a), EuB::GfA0(250));
         };
+        ssim_factors_past_allocation, "len", |a: &Arena| {
+            let mut e = cpi_env(a);
+            let c = e.state_mut();
+            (c.ssim_rdmult_scaling_factors, c.ssim_rdmult_alloc_len) = (a.zeroed(4), 4);
+            eu_brw(&mut e, EuB::Ssim(16));
+        };
+        roi_map_smaller_than_frame, "len", |a: &Arena| {
+            let mut e = cpi_env(a);
+            let c = e.state_mut();
+            (c.enc_seg.map, c.roi.roi_map) = (a.zeroed(256), a.zeroed(64));
+            (c.roi.rows, c.roi.cols) = (8, 8);
+            eu_brw(&mut e, EuB::Seg(1, 256));
+        };
         tpl_frame_past_group, "tpl OOB", |a| {
             eu_brw(&mut cpi_env(a), EuB::TplF(usize::MAX));
         };
@@ -5865,5 +5929,178 @@ mod growing_frame {
     fn integer_mv_search_reads_past_a_smaller_previous_picture() {
         compare(false);
         compare(true);
+    }
+
+    #[cfg(not(miri))]
+    mod through_the_encoder {
+        use super::*;
+        use crate::aom::aom_codec::aom_codec_control;
+        use crate::aom::aom_encoder::{
+            enc_config_default, enc_encode, enc_next_packet, enc_open, enc_set_config,
+        };
+        use crate::aom::aom_image::{aom_img_alloc_with_cb, aom_img_free};
+        use crate::av1::av1_cx_iface::aom_codec_alg_priv;
+        use crate::Packet;
+
+        struct Enc {
+            ctx: crate::aom::aom_codec::CodecContext,
+            cfg: aom_codec_enc_cfg_t,
+            pts: i64,
+        }
+
+        impl Enc {
+            fn new(usage: u32, cpu: i32, size: u32, max: u32) -> Self {
+                let mut cfg = enc_config_default(usage).expect("default config").0;
+                (cfg.g_w, cfg.g_h, cfg.g_threads, cfg.g_lag_in_frames) = (size, size, 1, 0);
+                (cfg.g_forced_max_frame_width, cfg.g_forced_max_frame_height) = (max, max);
+                let ctx = enc_open(&cfg, 0).expect("open encoder");
+                let mut e = Self { ctx, cfg, pts: 0 };
+                e.control(AOME_SET_CPUUSED as i32, cpu);
+                e
+            }
+
+            fn control(&mut self, id: i32, v: i32) {
+                // SAFETY: the context is open and both controls take an integer.
+                let r = unsafe { aom_codec_control(&raw mut self.ctx.ctx, id, v) };
+                assert_eq!(r, AOM_CODEC_OK);
+            }
+
+            fn resize(&mut self, size: u32) {
+                (self.cfg.g_w, self.cfg.g_h) = (size, size);
+                enc_set_config(&mut self.ctx, &self.cfg).expect("change the frame size");
+            }
+
+            /// A ROI map for `size`, with two segments of another quantizer.
+            fn set_roi(&mut self, size: u32) -> aom_codec_err_t {
+                let n = size.div_ceil(8) * 2;
+                let mut cells: Vec<u8> = (0..n * n).map(|i| (i % 3) as u8).collect();
+                // SAFETY: plain data, valid when zeroed.
+                let mut roi: aom_roi_map_t = unsafe { ::core::mem::zeroed() };
+                (roi.enabled, roi.roi_map, roi.rows, roi.cols) = (1, cells.as_mut_ptr(), n, n);
+                (roi.delta_q[1], roi.delta_q[2], roi.ref_frame) = (10, -10, [-1; 8]);
+                // SAFETY: the context is open; the encoder copies the map before it returns.
+                unsafe {
+                    aom_codec_control(
+                        &raw mut self.ctx.ctx,
+                        AOME_SET_ROI_MAP as i32,
+                        (&raw mut roi).cast::<::core::ffi::c_void>(),
+                    )
+                }
+            }
+
+            /// Rows of the last coded frame, which is smaller than configured after scaling.
+            fn coded_mi_rows(&self) -> i32 {
+                let ctx = self.ctx.ctx.priv_0.cast::<aom_codec_alg_priv>();
+                // SAFETY: the context is open, so both compressors exist.
+                unsafe { (*(*(*ctx).ppi).cpi).common.mi_params.mi_rows }
+            }
+
+            /// Encodes one frame of the current size and returns its bytes.
+            fn encode(&mut self) -> Result<Vec<u8>, aom_codec_err_t> {
+                let size = self.cfg.g_w;
+                // SAFETY: the picture is allocated here, filled inside its planes and freed.
+                unsafe {
+                    let img = aom_img_alloc_with_cb(
+                        ptr::null_mut(),
+                        AOM_IMG_FMT_I420,
+                        size,
+                        size,
+                        1,
+                        None,
+                        ptr::null_mut(),
+                    );
+                    assert!(!img.is_null());
+                    for p in 0..3 {
+                        let n = if p == 0 { size } else { size.div_ceil(2) } as usize;
+                        for y in 0..n {
+                            let row =
+                                (*img).planes[p].offset(y as isize * (*img).stride[p] as isize);
+                            for x in 0..n {
+                                row.add(x).write((x * 3 + y * 5 + ((x * y) >> 3)) as u8);
+                            }
+                        }
+                    }
+                    let r = enc_encode(&mut self.ctx, Some(&*img), self.pts, 1, 0);
+                    aom_img_free(img);
+                    self.pts += 1;
+                    r.map_err(|_| self.ctx.ctx.err)?;
+                }
+                let mut out = Vec::new();
+                while let Some(pkt) = enc_next_packet(&mut self.ctx) {
+                    if let Packet::Frame(f) = pkt {
+                        out.extend_from_slice(f.data);
+                    }
+                }
+                Ok(out)
+            }
+        }
+
+        #[test]
+        fn ssim_factors_grow_with_the_frame() {
+            for (usage, cpu, tune) in [
+                (AOM_USAGE_REALTIME, 7, AOM_TUNE_SSIM),
+                (AOM_USAGE_GOOD_QUALITY, 6, AOM_TUNE_SSIM),
+                (AOM_USAGE_ALL_INTRA, 8, AOM_TUNE_IQ),
+                (AOM_USAGE_ALL_INTRA, 8, AOM_TUNE_SSIMULACRA2),
+            ] {
+                let mut e = Enc::new(usage, cpu, 64, 0);
+                e.control(AOME_SET_TUNING as i32, tune as i32);
+                // The size isn't fixed before the first frame, so the larger one encodes.
+                e.resize(512);
+                assert!(!e.encode().expect("first frame after growth").is_empty());
+                e.resize(64);
+                assert!(!e.encode().expect("smaller frame").is_empty());
+                e.resize(512);
+                assert!(!e.encode().expect("grown again").is_empty());
+            }
+        }
+
+        #[test]
+        fn roi_map_of_another_size_is_refused() {
+            let mut e = Enc::new(AOM_USAGE_REALTIME, 7, 64, 200);
+            let wrong_size = e.set_roi(128);
+            assert_eq!(wrong_size, AOM_CODEC_INVALID_PARAM);
+            assert_eq!(e.set_roi(64), AOM_CODEC_OK);
+            e.encode().expect("map of this size");
+            // The frame outgrows the map: the same error, for every frame until the map changes.
+            e.resize(200);
+            assert_eq!(e.encode(), Err(wrong_size));
+            assert_eq!(e.encode(), Err(wrong_size));
+            assert_eq!(e.set_roi(200), AOM_CODEC_OK);
+            assert!(!e.encode().expect("new map").is_empty());
+            // A map that is too large is refused as well.
+            e.resize(64);
+            assert_eq!(e.encode(), Err(wrong_size));
+            assert_eq!(e.set_roi(64), AOM_CODEC_OK);
+            assert!(!e.encode().expect("map of this size again").is_empty());
+        }
+
+        /// The configured size doesn't change here, so the map stays in use as in libaom.
+        #[test]
+        fn roi_map_survives_scaling_by_the_encoder() {
+            let mut e = Enc::new(AOM_USAGE_REALTIME, 7, 200, 200);
+            assert_eq!(e.set_roi(200), AOM_CODEC_OK);
+            (e.cfg.rc_resize_mode, e.cfg.rc_resize_denominator) = (RESIZE_FIXED as u32, 16);
+            (e.cfg.rc_resize_kf_denominator, e.cfg.kf_max_dist) = (16, 2);
+            e.resize(200);
+            for _ in 0..5 {
+                assert!(!e.encode().expect("scaled frame").is_empty());
+            }
+            assert_eq!(e.coded_mi_rows(), 26);
+        }
+    }
+
+    #[test]
+    fn roi_map_is_kept_for_frames_scaled_by_the_encoder() {
+        use super::core::roi_map_fits;
+        assert!(roi_map_fits((16, 16), (16, 16), (16, 16)));
+        // Scaled down by the encoder, as in libaom.
+        assert!(roi_map_fits((16, 16), (8, 12), (16, 16)));
+        // Set while the frame was scaled down, and then the scaling ends.
+        assert!(!roi_map_fits((8, 12), (16, 16), (16, 16)));
+        // Grown and shrunk by the configuration, and the same area in another shape.
+        assert!(!roi_map_fits((16, 16), (50, 50), (50, 50)));
+        assert!(!roi_map_fits((50, 50), (16, 16), (16, 16)));
+        assert!(!roi_map_fits((8, 32), (16, 16), (16, 16)));
     }
 }
