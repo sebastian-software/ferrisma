@@ -194,28 +194,21 @@ fn call_dec_ctx(ctx: &mut CodecContext, op: DecCtxOp<'_>) -> aom_codec_err_t {
 }
 
 pub(crate) fn dec_stream_info(ctx: &mut CodecContext) -> Result<StreamInfo, Error> {
+    ctx.check_usable()?;
     let mut si = core::empty_stream_info();
     let res = call_dec_ctx(ctx, DecCtxOp::GetSi(&mut si));
-    ctx.ctx.err = res;
-    if res == AOM_CODEC_OK {
-        Ok(StreamInfo::from_raw(si))
-    } else {
-        Err(ctx.error(res))
-    }
+    ctx.finish(res).map(|()| StreamInfo::from_raw(si))
 }
 
 pub(crate) fn dec_decode(ctx: &mut CodecContext, data: Option<&[u8]>) -> Result<(), Error> {
+    ctx.check_usable()?;
     ctx.iter = ::core::ptr::null();
     let res = call_dec_ctx(ctx, DecCtxOp::Decode(data));
-    ctx.ctx.err = res;
-    if res == AOM_CODEC_OK {
-        Ok(())
-    } else {
-        Err(ctx.error(res))
-    }
+    ctx.finish(res)
 }
 
 pub(crate) fn dec_next_picture(ctx: &mut CodecContext) -> Result<Option<Picture<'_>>, Error> {
+    ctx.check_usable()?;
     let (iface, priv_0, iter) = (ctx.ctx.iface, ctx.ctx.priv_0.cast(), &raw mut ctx.iter);
     // SAFETY: `ctx.ctx` is an initialized decoder context; returned `Picture` borrows `&mut ctx`.
     let img = unsafe { ((*iface).dec.get_frame).expect("non-null")(priv_0, iter).as_ref() };
@@ -233,7 +226,7 @@ pub(crate) fn dec_next_picture(ctx: &mut CodecContext) -> Result<Option<Picture<
     match failure {
         Some((code, detail)) => {
             ctx.ctx.err = code;
-            Err(core::error_from_dec_code(code, detail))
+            Err(ctx.note(core::error_from_dec_code(code, detail)))
         }
         None => Ok(None),
     }

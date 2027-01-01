@@ -4652,9 +4652,8 @@ mod env {
                     }
                     (*p).cpi = nm();
                     let lap = ::core::mem::replace(&mut (*p).cpi_lap, nm());
-                    if !lap.is_null() {
-                        dcb(lap, bl);
-                    }
+                    // The pool can exist without a compressor, if creating that one failed.
+                    dcb(lap, bl);
                     ((*c).ppi = nm(), rpc(p));
                 }
                 let (tl, ts, fsb) = (

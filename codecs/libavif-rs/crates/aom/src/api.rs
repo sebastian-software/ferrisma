@@ -814,6 +814,10 @@ impl<'a> Packets<'a> {
 }
 
 /// Encodes planar YUV frames into AV1 bitstreams.
+///
+/// A lack of memory ([`ErrorCode::OutOfMemory`]) or of threads is final: every
+/// later call returns the same error, because the encoder may miss buffers or
+/// workers it needs. Open a new encoder to try again.
 #[cfg(feature = "encode")]
 pub struct Encoder {
     ctx: CodecContext,
@@ -1180,6 +1184,10 @@ impl<'a> Picture<'a> {
 }
 
 /// Decodes AV1 bitstreams into planar YUV [`Picture`] views.
+///
+/// A lack of memory ([`ErrorCode::OutOfMemory`]) or of threads is final: every
+/// later call returns the same error, because the decoder may miss buffers or
+/// workers it needs. Open a new decoder to try again.
 #[cfg(feature = "decode")]
 pub struct Decoder {
     ctx: CodecContext,
