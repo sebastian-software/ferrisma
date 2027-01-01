@@ -48,6 +48,7 @@ mod core {
     use crate::av1::common::reconinter::av1_init_wedge_masks;
     use crate::av1::common::reconintra::av1_init_intra_predictors;
     use crate::av1::common::restoration::av1_loop_restoration_precal;
+    use crate::av1::decoder::types::AV1Decoder;
     use crate::platform::c_assert;
     use crate::types::*;
 
