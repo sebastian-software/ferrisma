@@ -77,13 +77,12 @@ fn av1_wiener_convolve_add_src_avx2_body<
     _F5: Fn(isize) -> __m128i,
     _F6: Fn(isize, i64),
 >(
-    (_op2, w, h): (_F0, i32, i32),
-    (_op7, _op0): (_F1, _F2),
-    (_op6, _op3, src_stride): (_F3, _F4, isize),
-    (dst_stride, x_step_q4, y_step_q4, _op5, _op9): (isize, i32, i32, _F5, _F6),
-    _op1: impl Fn(isize) -> i32,
-    _op4: impl Fn(isize) -> i32,
-    _op8: impl Fn(&[__m256i], isize, &[__m256i], isize) -> __m256i,
+    (_op1, w, h): (_F0, i32, i32),
+    (_op5, _op0): (_F1, _F2),
+    (_op4, _op2, conv_params): (_F3, _F4, &WienerConvolveParams),
+    (src_stride, dst_stride, x_step_q4, y_step_q4): (isize, isize, i32, i32),
+    (_op3, _op7): (_F5, _F6),
+    _op6: impl Fn(&[__m256i], isize, &[__m256i], isize) -> __m256i,
 ) {
     let bd: i32 = 8;
     debug_assert!(x_step_q4 == 16 && y_step_q4 == 16);
@@ -101,7 +100,7 @@ fn av1_wiener_convolve_add_src_avx2_body<
     let mut coeffs_h: [__m256i; 4] = [_mm256_setzero_si256(); 4];
     let mut coeffs_v: [__m256i; 4] = [_mm256_setzero_si256(); 4];
     let mut filt_center: __m256i;
-    debug_assert!(_op1(0_isize) > 0);
+    debug_assert!(conv_params.round_0 > 0);
     filt[0] = _mm256_setr_epi8(
         filt1_global_avx2.0[0] as i8,
         filt1_global_avx2.0[1] as i8,
@@ -272,7 +271,7 @@ fn av1_wiener_convolve_add_src_avx2_body<
         filt_center_global_avx2.0[30] as i8,
         filt_center_global_avx2.0[31] as i8,
     );
-    let coeffs_x: __m128i = _op2(0, 0_isize);
+    let coeffs_x: __m128i = _op1(0, 0_isize);
     let filter_coeffs_x: __m256i = _mm256_broadcastsi128_si256(coeffs_x);
     // coeffs 0 1 0 1 0 1 0 1
     coeffs_h[0] = _mm256_shuffle_epi8(filter_coeffs_x, _mm256_set1_epi16(0x0200_u32 as i16));
@@ -282,15 +281,17 @@ fn av1_wiener_convolve_add_src_avx2_body<
     coeffs_h[2] = _mm256_shuffle_epi8(filter_coeffs_x, _mm256_set1_epi16(0x0a08_u32 as i16));
     // coeffs 6 7 6 7 6 7 6 7
     coeffs_h[3] = _mm256_shuffle_epi8(filter_coeffs_x, _mm256_set1_epi16(0x0e0c_u32 as i16));
-    let round_const_h: __m256i = _mm256_set1_epi16((1 << (_op1(0_isize) - 1)) as i16);
-    let round_const_horz: __m256i = _mm256_set1_epi16((1 << (bd + 7 - _op1(0_isize) - 1)) as i16);
+    let round_const_h: __m256i = _mm256_set1_epi16((1 << (conv_params.round_0 - 1)) as i16);
+    let round_const_horz: __m256i =
+        _mm256_set1_epi16((1 << (bd + 7 - conv_params.round_0 - 1)) as i16);
     let clamp_low: __m256i = _mm256_setzero_si256();
-    let clamp_high: __m256i = _mm256_set1_epi16(((1 << (bd + 1 + 7 - _op1(0_isize))) - 1) as i16);
-    let round_shift_h: __m128i = _mm_cvtsi32_si128(_op1(0_isize));
+    let clamp_high: __m256i =
+        _mm256_set1_epi16(((1 << (bd + 1 + 7 - conv_params.round_0)) - 1) as i16);
+    let round_shift_h: __m128i = _mm_cvtsi32_si128(conv_params.round_0);
     // Add an offset to account for the "add_src" part of the convolve function.
     let zero_128: __m128i = _mm_setzero_si128();
     let offset_0: __m128i = _mm_insert_epi16::<3>(zero_128, 1 << 7);
-    let coeffs_y: __m128i = _mm_add_epi16(_op3(0_isize), offset_0);
+    let coeffs_y: __m128i = _mm_add_epi16(_op2(0_isize), offset_0);
     let filter_coeffs_y: __m256i = _mm256_broadcastsi128_si256(coeffs_y);
     // coeffs 0 1 0 1 0 1 0 1
     coeffs_v[0] = _mm256_shuffle_epi32::<0x00>(filter_coeffs_y);
@@ -301,22 +302,22 @@ fn av1_wiener_convolve_add_src_avx2_body<
     // coeffs 6 7 6 7 6 7 6 7
     coeffs_v[3] = _mm256_shuffle_epi32::<0xff>(filter_coeffs_y);
     let round_const_v: __m256i =
-        _mm256_set1_epi32((1 << (_op4(0_isize) - 1)) - (1 << (bd + _op4(0_isize) - 1)));
-    let round_shift_v: __m128i = _mm_cvtsi32_si128(_op4(0_isize));
+        _mm256_set1_epi32((1 << (conv_params.round_1 - 1)) - (1 << (bd + conv_params.round_1 - 1)));
+    let round_shift_v: __m128i = _mm_cvtsi32_si128(conv_params.round_1);
     {
         j = 0;
         while j < w {
             {
                 i = 0;
                 while i < im_h {
-                    let mut data: __m256i = _mm256_castsi128_si256(_op5(
+                    let mut data: __m256i = _mm256_castsi128_si256(_op3(
                         src_ptr + (i as isize * src_stride + j as isize),
                     ));
                     // Load the next line
                     if i + 1 < im_h {
                         data = _mm256_inserti128_si256::<1>(
                             data,
-                            _op5(src_ptr + (i as isize * src_stride + j as isize + src_stride)),
+                            _op3(src_ptr + (i as isize * src_stride + j as isize + src_stride)),
                         );
                     }
                     let mut res: __m256i = convolve_lowbd_x_core(data, &coeffs_h, &filt);
@@ -324,23 +325,23 @@ fn av1_wiener_convolve_add_src_avx2_body<
                     let mut data_0: __m256i = _mm256_shuffle_epi8(data, filt_center);
                     // multiply the center pixel by 2^(FILTER_BITS - round_0) and add it to
                     // the result
-                    data_0 = _mm256_sll_epi16(data_0, _mm_cvtsi32_si128(7 - _op1(0_isize)));
+                    data_0 = _mm256_sll_epi16(data_0, _mm_cvtsi32_si128(7 - conv_params.round_0));
                     res = _mm256_add_epi16(res, data_0);
                     res = _mm256_add_epi16(res, round_const_horz);
                     let res_clamped: __m256i =
                         _mm256_min_epi16(_mm256_max_epi16(res, clamp_low), clamp_high);
-                    _op6(((i * im_stride) as isize) * 2_isize, res_clamped);
+                    _op4(((i * im_stride) as isize) * 2_isize, res_clamped);
                     i += 2;
                 }
             }
             // Vertical filter
             {
-                let mut src_0: __m256i = _op7(((0 * im_stride) as isize) * 2_isize);
-                let mut src_1: __m256i = _op7(((1 * im_stride) as isize) * 2_isize);
-                let mut src_2: __m256i = _op7(((2 * im_stride) as isize) * 2_isize);
-                let mut src_3: __m256i = _op7(((3 * im_stride) as isize) * 2_isize);
-                let mut src_4: __m256i = _op7(((4 * im_stride) as isize) * 2_isize);
-                let mut src_5: __m256i = _op7(((5 * im_stride) as isize) * 2_isize);
+                let mut src_0: __m256i = _op5(((0 * im_stride) as isize) * 2_isize);
+                let mut src_1: __m256i = _op5(((1 * im_stride) as isize) * 2_isize);
+                let mut src_2: __m256i = _op5(((2 * im_stride) as isize) * 2_isize);
+                let mut src_3: __m256i = _op5(((3 * im_stride) as isize) * 2_isize);
+                let mut src_4: __m256i = _op5(((4 * im_stride) as isize) * 2_isize);
+                let mut src_5: __m256i = _op5(((5 * im_stride) as isize) * 2_isize);
                 let mut s: [__m256i; 8] = [_mm256_setzero_si256(); 8];
                 s[0] = _mm256_unpacklo_epi16(src_0, src_1);
                 s[1] = _mm256_unpacklo_epi16(src_2, src_3);
@@ -352,13 +353,13 @@ fn av1_wiener_convolve_add_src_avx2_body<
                     i = 0;
                     while i < h - 1 {
                         let mut data: isize = (i * im_stride) as isize;
-                        let s6: __m256i = _op7((data + ((6 * im_stride) as isize)) * 2_isize);
-                        let s7: __m256i = _op7((data + ((7 * im_stride) as isize)) * 2_isize);
+                        let s6: __m256i = _op5((data + ((6 * im_stride) as isize)) * 2_isize);
+                        let s7: __m256i = _op5((data + ((7 * im_stride) as isize)) * 2_isize);
                         s[3] = _mm256_unpacklo_epi16(s6, s7);
                         s[7] = _mm256_unpackhi_epi16(s6, s7);
                         let mut res_a: __m256i =
                             convolve_core((&s[..4]).try_into().unwrap(), &coeffs_v);
-                        let mut res_b: __m256i = _op8(&s[..], 4 as isize, &coeffs_v[..], 0_isize);
+                        let mut res_b: __m256i = _op6(&s[..], 4 as isize, &coeffs_v[..], 0_isize);
                         let res_a_round: __m256i =
                             _mm256_sra_epi32(_mm256_add_epi32(res_a, round_const_v), round_shift_v);
                         let res_b_round: __m256i =
@@ -373,8 +374,8 @@ fn av1_wiener_convolve_add_src_avx2_body<
                         // Store values into the destination buffer
                         let mut p_0: isize = i as isize * dst_stride + j as isize;
                         let mut p_1: isize = i as isize * dst_stride + j as isize + dst_stride;
-                        _op9(p_0, _mm_cvtsi128_si64(res_0));
-                        _op9(p_1, _mm_cvtsi128_si64(res_1));
+                        _op7(p_0, _mm_cvtsi128_si64(res_0));
+                        _op7(p_1, _mm_cvtsi128_si64(res_1));
                         s[0] = s[1];
                         s[1] = s[2];
                         s[2] = s[3];
@@ -389,8 +390,8 @@ fn av1_wiener_convolve_add_src_avx2_body<
                     s[1] = _mm256_permute2x128_si256::<0x20>(s[1], s[5]);
                     s[2] = _mm256_permute2x128_si256::<0x20>(s[2], s[6]);
                     let mut data: isize = (i * im_stride) as isize;
-                    let s6_: __m128i = _op2(1, (data + ((6 * im_stride) as isize)) * 2_isize);
-                    let s7_: __m128i = _op2(1, (data + ((7 * im_stride) as isize)) * 2_isize);
+                    let s6_: __m128i = _op1(1, (data + ((6 * im_stride) as isize)) * 2_isize);
+                    let s7_: __m128i = _op1(1, (data + ((7 * im_stride) as isize)) * 2_isize);
                     let mut s3: __m128i = _mm_unpacklo_epi16(s6_, s7_);
                     let mut s7: __m128i = _mm_unpackhi_epi16(s6_, s7_);
                     s[3] = _mm256_inserti128_si256::<1>(_mm256_castsi128_si256(s3), s7);
@@ -408,7 +409,7 @@ fn av1_wiener_convolve_add_src_avx2_body<
                     // 8 bit conversion and saturation to uint8
                     let res_8b: __m128i = _mm_packus_epi16(res_16bit, res_16bit);
                     let mut p_0: isize = i as isize * dst_stride + j as isize;
-                    _op9(p_0, _mm_cvtsi128_si64(res_8b));
+                    _op7(p_0, _mm_cvtsi128_si64(res_8b));
                 }
             }
             j += 8;
@@ -437,10 +438,9 @@ pub unsafe extern "C-unwind" fn av1_wiener_convolve_add_src_avx2(
     av1_wiener_convolve_add_src_avx2_body(
         (_rdu_bn([filter_x, _p_im_block.cast_const()]), w, h),
         (_rdu_b(_p_im_block.cast_const()), _wbytes(_p_im_block)),
-        (_wra_b(_p_im_block), _rdu(filter_y), src_stride),
-        (dst_stride, x_step_q4, y_step_q4, _rdu(src), _wru(dst)),
-        |o| unsafe { (*conv_params.offset(o)).round_0 },
-        |o| unsafe { (*conv_params.offset(o)).round_1 },
+        (_wra_b(_p_im_block), _rdu(filter_y), &*conv_params),
+        (src_stride, dst_stride, x_step_q4, y_step_q4),
+        (_rdu(src), _wru(dst)),
         |a0, o0, a1, o1| unsafe { convolve(a0.as_ptr().offset(o0), a1.as_ptr().offset(o1)) },
     );
 }

@@ -688,8 +688,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_sse_avx2(
     height: i32,
 ) -> i64 {
     // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`a8`, `b8`) are valid for the region and alignment accessed by `aom_highbd_sse_avx2`.
-    let _b_2 = ((a8 as usize) << 1) as *mut u16;
-    let _b_3 = ((b8 as usize) << 1) as *mut u16;
+    let _b_2 = (a8.addr() << 1) as *mut u16;
+    let _b_3 = (b8.addr() << 1) as *mut u16;
     return aom_highbd_sse_avx2_body(
         (_rdu_n([_b_2.cast_const(), _b_3.cast_const()]), height),
         (_rdu_n([_b_2.cast_const(), _b_3.cast_const()]), width),
