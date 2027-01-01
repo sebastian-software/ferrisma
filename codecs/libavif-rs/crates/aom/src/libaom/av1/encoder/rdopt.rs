@@ -75,6 +75,7 @@ use crate::av1::encoder::motion_search_facade::{
     av1_get_default_mv_search_method, av1_get_search_site_config, av1_single_motion_search,
 };
 use crate::av1::encoder::palette::av1_restore_uv_color_map;
+use crate::av1::encoder::partition_search::FrameArea;
 use crate::av1::encoder::rd::{
     av1_get_scaled_ref_frame, av1_get_switchable_rate, av1_mv_pred, av1_setup_pred_block,
     av1_update_rd_thresh_fact,
@@ -13248,10 +13249,11 @@ pub(crate) fn block_layout(x: &MACROBLOCK) -> impl PartialEq + use<> {
     )
 }
 
-/// Whether the translations of `planes` by the vectors of `m` stay inside the allocated references.
+/// Whether the translations of `planes` by the vectors of `m` stay inside the memory of a reference or
+/// of its scaled copy.
 ///
 /// The predictor clamps a position at `AOM_BORDER_IN_PIXELS` outside the frame, and references often
-/// have a smaller border.
+/// have a smaller border. Like libaom, a block may reach past the side of the border, into the next row.
 // SAFETY: caller guarantees that `cpi` and its references are valid, and that `xd` describes the
 // current block with a valid scale factor for each of the first `refs` references.
 pub(crate) unsafe fn vectors_in_border(
@@ -13264,6 +13266,7 @@ pub(crate) unsafe fn vectors_in_border(
     const EXTEND: i32 = AOM_INTERP_EXTEND as i32;
     let map = &*(&raw const (*cpi).common.ref_frame_map);
     let index = &*(&raw const (*cpi).common.remapped_ref_idx);
+    let copies = &*(&raw const (*cpi).scaled_ref_buf);
     // Position and last sample, in 1/1024 samples, of `n` samples at `pix`, moved by `mv`.
     let span =
         |pix: i32, mv: i16, ss: i32, n: i32, size: i32, step: i32, pos: &dyn Fn(i32) -> i32| {
@@ -13291,13 +13294,6 @@ pub(crate) unsafe fn vectors_in_border(
                     return true;
                 }
             }
-            let buf = usize::try_from(i32::from(rf) - 1)
-                .ok()
-                .and_then(|r| usize::try_from(index[r]).ok())
-                .and_then(|r| map[r].as_ref())
-                .map(|b| &b.buf)
-                .filter(|b| b.c2rust_unnamed_4.buffers[p as usize] == pre.buf0);
-            let border = buf.map_or((*cpi).oxcf.border_in_pixels, |b| b.border);
             let mv = m.mv[i].as_mv;
             let scaled = av1_is_scaled(sf) != 0;
             let (x0, x1) = span(
@@ -13319,11 +13315,20 @@ pub(crate) unsafe fn vectors_in_border(
                 &|v| if scaled { av1_scaled_y(v, sf) } else { v * 64 },
             );
             // The filters read 3 samples before and 4 after each position.
-            let inside = |a: i32, b: i32, size: i32, ss: i32| {
-                let aligned = (((size << ss) + 7) & !7) >> ss;
-                a - 3 >= -(border >> ss) && b + 4 < aligned + (border >> ss)
+            let start = (y0 - 3) as isize * pre.stride as isize + (x0 - 3) as isize;
+            let read = buf_2d {
+                buf: pre.buf0.wrapping_offset(start),
+                ..*pre
             };
-            inside(x0, x1, pre.width, ssx) && inside(y0, y1, pre.height, ssy)
+            let holds = |b: &*mut RefCntBuffer| {
+                b.as_ref().is_some_and(|b| {
+                    FrameArea::of(Some(&b.buf)).holds(&read, (0, 0), (x1 - x0 + 8, y1 - y0 + 8))
+                })
+            };
+            // Mostly it is the reference itself. Searches put its scaled copy in its place.
+            let own = usize::try_from(i32::from(rf) - 1).ok();
+            let own = own.and_then(|r| map.get(usize::try_from(*index.get(r)?).ok()?));
+            own.is_some_and(holds) || map.iter().chain(copies).any(holds)
         })
     })
 }

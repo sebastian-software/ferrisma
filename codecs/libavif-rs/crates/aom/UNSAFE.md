@@ -25,9 +25,9 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 | Measure | Value |
 | --- | ---: |
 | Safe share of function-body lines | 87.66 % |
-| Function-body lines | 283,578 |
+| Function-body lines | 283,580 |
 | Safe function-body lines | 248,592 |
-| `unsafe` function-body lines | 34,986 |
+| `unsafe` function-body lines | 34,988 |
 | `unsafe` regions | 3,235 |
 | Regions without a `SAFETY:` comment | 0 |
 | Modules | 324 |
@@ -3435,7 +3435,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/ratectrl.rs` | 29 | 0 | 4,650 | 420 | translated C |
 | `libaom/av1/encoder/rc_utils.rs` | 2 | 0 | 43 | 31 | translated C |
 | `libaom/av1/encoder/rd.rs` | 31 | 0 | 1,260 | 335 | translated C |
-| `libaom/av1/encoder/rdopt.rs` | 43 | 0 | 8,264 | 305 | translated C |
+| `libaom/av1/encoder/rdopt.rs` | 43 | 0 | 8,264 | 307 | translated C |
 | `libaom/av1/encoder/rdopt_utils.rs` | 14 | 0 | 439 | 109 | translated C |
 | `libaom/av1/encoder/reconinter_enc.rs` | 21 | 0 | 675 | 660 | translated C |
 | `libaom/av1/encoder/segmentation.rs` | 5 | 0 | 13 | 7 | translated C |
