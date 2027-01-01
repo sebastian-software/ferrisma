@@ -6046,6 +6046,7 @@ const REF_CDF_FNS: [unsafe extern "C-unwind" fn(*const MACROBLOCKD) -> *mut aom_
 
 mod raw_tile {
     use super::*;
+    use crate::av1::common::blockd::av1_get_max_eob;
     use crate::av1::common::common_data::{tx_size_high_unit, tx_size_wide_unit};
 
     /// Rounds `n` up to a multiple of `1 << log2`, as the context buffers are allocated.
@@ -6060,6 +6061,11 @@ mod raw_tile {
         tile_buf_size: usize,
         tok_cur: *const TokenExtra,
         tok_end: *const TokenExtra,
+        /// Row and column of the only tile this value may pack.
+        own: (i32, i32),
+        /// Mode info rows and columns of that tile; the columns cover whole superblocks.
+        own_rows: (i32, i32),
+        own_cols: (i32, i32),
         /// `InitTile` has set the above context pointers of `td`.
         tile_set: bool,
         /// `SetCbCoefBuff` has set the coefficient buffer of `td`.
@@ -6087,16 +6093,27 @@ mod raw_tile {
         // used, and that its mode info and context arrays match the dimensions stored next to them.
         // `td` is exclusively owned by this worker and disjoint from `(*cpi).common`; its
         // `tile_ctx` and `error_info` are valid or null. `tile_dst` is null or has `tile_buf_size`
-        // bytes that only this worker writes.
+        // bytes that only this worker writes. No other worker uses the blocks and contexts of the tile
+        // at row and column `own`. The segment maps cover the frame. Mode info, mode info extensions
+        // and coefficients of the tile are the ones the encoder has recorded for it, and the closures
+        // given to `with_td` and `with_mi` keep them, and the pointers in `td`, that way.
         #[inline(always)]
         pub(super) unsafe fn new(
             cpi: *mut AV1_COMP,
             td: *mut ThreadData,
             tile_dst: *mut u8,
             tile_buf_size: usize,
+            own: (i32, i32),
         ) -> Self {
             let cm = &raw const (*cpi).common;
             let seq = *(*cm).seq_params;
+            let tiles = (*cm).tiles;
+            assert!(
+                (0..tiles.rows).contains(&own.0) && (0..tiles.cols).contains(&own.1),
+                "tile outside the frame"
+            );
+            let (tr, tc, log2) = (own.0 as usize, own.1 as usize, seq.mib_size_log2);
+            let (rows, cols) = (&tiles.row_start_sb, &tiles.col_start_sb);
             let above = (*cm).above_contexts;
             Self {
                 cpi,
@@ -6105,6 +6122,9 @@ mod raw_tile {
                 tile_buf_size: if tile_dst.is_null() { 0 } else { tile_buf_size },
                 tok_cur: core::ptr::null(),
                 tok_end: core::ptr::null(),
+                own,
+                own_rows: (rows[tr] << log2, rows[tr + 1] << log2),
+                own_cols: (cols[tc] << log2, cols[tc + 1] << log2),
                 tile_set: false,
                 cb_set: false,
                 block: None,
@@ -6139,14 +6159,22 @@ mod raw_tile {
             (0..self.mp.mi_rows).contains(&r) && (0..self.mp.mi_cols).contains(&c)
         }
 
+        /// Whether (`r`, `c`) lies inside this worker's tile.
+        #[inline(always)]
+        fn holds_own(&self, r: i32, c: i32) -> bool {
+            self.holds_mi(r, c)
+                && (self.own_rows.0..self.own_rows.1).contains(&r)
+                && (self.own_cols.0..self.own_cols.1).contains(&c)
+        }
+
         /// Whether the above and left contexts at (`r`, `c`) hold `w` by `h` mode info units.
         #[inline(always)]
         fn holds_ctx(&self, r: i32, c: i32, w: i32, h: i32) -> bool {
             self.tile_set
-                && self.holds_mi(r, c)
+                && self.holds_own(r, c)
                 && w >= 0
                 && h >= 0
-                && i64::from(c) + i64::from(w) <= i64::from(self.ctx_cols)
+                && i64::from(c) + i64::from(w) <= i64::from(self.ctx_cols.min(self.own_cols.1))
                 && i64::from(r & MAX_MIB_MASK) + i64::from(h) <= i64::from(MAX_MIB_SIZE)
         }
 
@@ -6171,21 +6199,20 @@ mod raw_tile {
             let units = |t: TX_SIZE| (tx_size_wide_unit[t as usize], tx_size_high_unit[t as usize]);
             match op {
                 T::InitTile(t, _, np) => {
-                    let width = i64::from(t.mi_col_end) - i64::from(t.mi_col_start);
-                    let mib = 1i64 << self.seq.mib_size_log2.clamp(0, 5);
                     (0..self.ctx_rows).contains(&t.tile_row)
+                        && t.tile_row == self.own.0
                         && (0..=self.ctx_planes).contains(np)
-                        && t.mi_col_start >= 0
-                        && width >= 0
-                        && i64::from(t.mi_col_start) + (width + mib - 1) / mib * mib
-                            <= i64::from(self.ctx_cols)
+                        && t.mi_col_start == self.own_cols.0
+                        && t.mi_col_end == self.own_cols.1.min(self.mp.mi_cols)
+                        && self.own_cols.1 <= self.ctx_cols
                 }
                 T::SbRowSetup(tr, tc, sr) => {
                     let (rows, cols) = (
                         self.rd_cpi(fld!(AV1_COMP, common.tiles.rows)),
                         self.rd_cpi(fld!(AV1_COMP, common.tiles.cols)),
                     );
-                    (0..rows.min(MAX_TILE_ROWS as i32)).contains(tr)
+                    (*tr, *tc) == self.own
+                        && (0..rows.min(MAX_TILE_ROWS as i32)).contains(tr)
                         && (0..cols.min(MAX_TILE_COLS as i32)).contains(tc)
                         && {
                             let start = self.rd_cpi(fld!(AV1_COMP, common.tiles.row_start_sb));
@@ -6193,7 +6220,7 @@ mod raw_tile {
                             (0..start[i + 1].saturating_sub(start[i])).contains(sr)
                         }
                 }
-                T::SetCbCoefBuff(r, c) => self.holds_mi(*r, *c),
+                T::SetCbCoefBuff(r, c) => self.holds_own(*r, *c),
                 T::PartitionGather(_, x, b) => *x < 20 && bsize(*b),
                 T::UpdateExtPartCtx(r, c, s, b, p) => {
                     bsize(*s)
@@ -6208,10 +6235,10 @@ mod raw_tile {
                 }
                 T::SetupBlock(t, r, c) => {
                     self.tile_set
-                        && self.holds_mi(*r, *c)
-                        && t.mi_row_start >= 0
-                        && t.mi_col_start >= 0
-                        && (0..self.ctx_rows).contains(&t.tile_row)
+                        && self.holds_own(*r, *c)
+                        && t.mi_row_start == self.own_rows.0
+                        && t.mi_col_start == self.own_cols.0
+                        && t.tile_row == self.own.0
                 }
                 T::TxfmPartUpdate(c, r, t, pt) => {
                     let (w, h) = if tx(*pt) { units(*pt) } else { (-1, -1) };
@@ -6239,7 +6266,7 @@ mod raw_tile {
                     } else {
                         self.cur_seg_map
                     };
-                    bsize(*bs) && self.holds_mi(*r, *c) && !map.is_null()
+                    self.block == Some((*r, *c, *bs)) && !map.is_null()
                 }
                 T::GetSpatialSegPred(_) => in_block && !self.cur_seg_map.is_null(),
                 T::SetRefPtrs(a, b) => (-1..=7).contains(a) && (-1..=7).contains(b),
@@ -6260,7 +6287,8 @@ mod raw_tile {
                         .is_some_and(|e| e <= self.tile_buf_size)
                 }
                 T::TileError(m) => !m.to_bytes().contains(&b'%'),
-                T::TokensExhausted | T::StartTileEncode(..) => true,
+                T::StartTileEncode(_, tr, tc, ..) => (*tr, *tc) == self.own,
+                T::TokensExhausted => true,
                 T::Query(q) => match q {
                     Q::MaxBlockHigh(b, p) | Q::MaxBlockWide(b, p) => {
                         bsize(*b) && (0..MAX_MB_PLANE as i32).contains(p)
@@ -6510,7 +6538,7 @@ mod raw_tile {
             let (mut res_i32, mut res_i32_b, mut res_ext) = (0i32, 0i32, None);
             let (mut new_toks, mut post_rlf, mut post_zlc) = (None, None, false);
             let (mut post_blk, mut rm_v) = (None, int_mv { as_int: 0 });
-            let mut blk_bs = 0 as BLOCK_SIZE;
+            let (mut blk_bs, mut cb_cap, mut cb_n) = (0 as BLOCK_SIZE, 0, 0);
             let (mut stop_err, mut msg_p) = (false, core::ptr::null());
             let (mut pal_ofp, mut pal_ocp) = (core::ptr::null_mut(), core::ptr::null_mut());
             let set_mi = match op_opt {
@@ -6642,6 +6670,14 @@ mod raw_tile {
                         (8, 0)
                     }
                     T::WriteCoeffsTxb(r, c, p, b, t) => {
+                        let (s, sx, sy) = (
+                            self.seq.sb_size as usize,
+                            self.seq.subsampling_x,
+                            self.seq.subsampling_y,
+                        );
+                        let sb = i32::from(mi_size_wide[s]) * i32::from(mi_size_high[s]);
+                        cb_cap = if *p == 0 { sb } else { sb >> (sx + sy) };
+                        cb_n = tx_size_wide_unit[*t as usize] * tx_size_high_unit[*t as usize];
                         (a0, a1, a2, a3, b0) = (*r, *c, *p, *b, *t);
                         (9, 0)
                     }
@@ -6946,7 +6982,18 @@ mod raw_tile {
                     6 => f_tu(atx_p, ltx_p, b0, a0 as u8),
                     7 => f_st(b0, a0, a1, a2, xd),
                     8 => f_wi(cm, mb_p, w_, b0),
-                    9 => f_wt(cm, mb_p, w_, a0, a1, a2, a3, b0),
+                    9 => {
+                        // The block's coefficients start at its offset in the superblock's buffers.
+                        let (cb, e) = ((*mb_p).cb_coef_buff, ext_cur.as_ref());
+                        let e = e.expect("mode info extension");
+                        let at = i32::from(e.cb_offset[usize::from(a2 > 0)]) / 16 + a3;
+                        let eob = (*cb).eobs[a2 as usize].offset(at as isize);
+                        assert!(
+                            at + cb_n <= cb_cap && i32::from(*eob) <= av1_get_max_eob(b0),
+                            "coefficients outside the superblock's buffers"
+                        );
+                        f_wt(cm, mb_p, w_, a0, a1, a2, a3, b0);
+                    }
                     10 => f_ss(p_seg, a0, a1, a2, a3, b0),
                     11 => (res_i32, res_i32_b) = (i32::from(f_sp(cm, xd, cnp, a0)), cn),
                     12 => f_sr(cm, xd, a0 as i8, a1 as i8),
@@ -7716,7 +7763,8 @@ mod raw_pack {
             self.select_tile_ctx(tr, tc, tidx);
             // SAFETY: `self.cpi` and its `td` are valid on the main thread per `new`, and
             // `out_ptr[..out_len]` lies inside the output buffer (checked above).
-            let mut tile_ops = unsafe { RawTileOps::new(self.cpi, td_p, out_ptr, out_len) };
+            let mut tile_ops =
+                unsafe { RawTileOps::new(self.cpi, td_p, out_ptr, out_len, (tr, tc)) };
             aom_start_encode(&mut bc, out_ptr, out_len);
             core_impl::write_modes_core(&mut tile_ops, ti, &mut bc, tr, tc);
             let mut dummy_w = aom_writer {
@@ -7880,6 +7928,15 @@ mod raw_pack {
                 P::WriteTileObuMt(off, avail, ext, fh, nw, id, ms, oh, tdso) => {
                     self.span_end(off, avail);
                     self.grow_init(off);
+                    let tiles = self.rd_cpi(fld!(AV1_COMP, common.tiles));
+                    let count = i64::from(tiles.rows) * i64::from(tiles.cols);
+                    let data = self.rd_cpi(fld!(AV1_COMP, tile_data));
+                    assert!(
+                        (1..=i64::from(self.rd_cpi(fld!(AV1_COMP, allocated_tiles))))
+                            .contains(&count)
+                            && !data.is_null(),
+                        "tiles not allocated"
+                    );
                     assert!(
                         nw >= 1 && nw <= self.rd_cpi(fld!(AV1_COMP, mt_info.num_workers)).max(1)
                     );
@@ -7896,12 +7953,14 @@ mod raw_pack {
                         "output not written yet"
                     );
                     let extra = if *ift == 0 { fh.total_length } else { 0 };
-                    let grown = crate::aom::aom_integer::aom_uleb_size_in_bytes(pay as u64)
+                    let field = crate::aom::aom_integer::aom_uleb_size_in_bytes(pay as u64);
+                    let grown = field
                         .checked_add(extra)
                         .and_then(|n| n.checked_add(*ctds))
                         .expect("tile group size overflows");
                     self.span_end(ctso, grown);
-                    self.span_end(*tdso, 0);
+                    // The tile data moves behind the length field.
+                    self.span_end(*tdso, field);
                     let limit = if *ift == 0 { ctso } else { usize::MAX };
                     header = Some(self.resolve_frame_header(&fh, limit));
                     start = dst.wrapping_add(*tdso);
@@ -8181,14 +8240,15 @@ pub unsafe extern "C-unwind" fn av1_write_obu_tg_tile_headers(
 }
 
 // SAFETY: caller guarantees `cpi` is valid for concurrent read access across tile workers and
-// `td`/`p` (including `p.dst[..p.tile_buf_size]`) are exclusively owned by this worker thread.
+// `td`/`p` (including `p.dst[..p.tile_buf_size]`) and the tile at `p.tile_row` and `p.tile_col` are
+// exclusively owned by this worker thread.
 pub unsafe extern "C-unwind" fn av1_pack_tile_info(
     cpi: *mut AV1_COMP,
     td: *mut ThreadData,
     p: *mut PackBSParams,
 ) {
     let (ts, p) = (&mut *(*p).total_size, &mut *p);
-    let mut ops = RawTileOps::new(cpi, td, p.dst, p.tile_buf_size);
+    let mut ops = RawTileOps::new(cpi, td, p.dst, p.tile_buf_size, (p.tile_row, p.tile_col));
     let dcu = (*cpi).common.features.disable_cdf_update;
     _ = pack_tile_info_run(&mut ops, dcu, p, ts)
         .map(|(v, d)| d.cast::<[u8; 4]>().write(v.to_le_bytes()));
@@ -8820,5 +8880,18 @@ mod tests {
         };
         core_impl::PackOps::with_written(&mut ops, 0, 4, |s| assert_eq!(s, [7; 4]));
         core_impl::PackOps::with_written(&mut ops, 0, 5, |_| ());
+    }
+
+    #[test]
+    #[should_panic(expected = "tile outside the frame")]
+    fn tile_writer_rejects_a_foreign_tile() {
+        // SAFETY: all are POD.
+        let (mut cpi, mut td, mut seq): (Box<AV1_COMP>, Box<ThreadData>, Box<SequenceHeader>) =
+            unsafe { (box_zeroed(), box_zeroed(), box_zeroed()) };
+        cpi.common.seq_params = seq.as_mut();
+        (cpi.common.tiles.rows, cpi.common.tiles.cols) = (1, 1);
+        // SAFETY: all structs outlive the call, and there is no output buffer.
+        let _ =
+            unsafe { RawTileOps::new(cpi.as_mut(), td.as_mut(), core::ptr::null_mut(), 0, (0, 1)) };
     }
 }

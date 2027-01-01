@@ -4768,7 +4768,9 @@ mod core {
 
 mod search_env {
     use super::*;
-    use crate::av1::common::common_data::{tx_size_high_unit, tx_size_wide_unit};
+    use crate::av1::common::common_data::{
+        num_pels_log2_lookup, tx_size_high_unit, tx_size_wide_unit,
+    };
 
     /// Number of single and compound reference types with their own motion vector stack.
     const REF_TYPES: usize = 29;
@@ -4797,8 +4799,35 @@ mod search_env {
     #[derive(Clone, Copy)]
     pub(super) struct ModeCache([Option<Pmc>; 3]);
 
-    /// Contexts saved for the block and plane count stored next to them.
-    pub(super) struct SavedCtx(RD_SEARCH_MACROBLOCK_CONTEXT, (i32, i32, BLOCK_SIZE, i32));
+    /// Contexts saved for the block and plane count stored next to them, and the position the
+    /// transform contexts belong to.
+    pub(super) struct SavedCtx(
+        RD_SEARCH_MACROBLOCK_CONTEXT,
+        (i32, i32, BLOCK_SIZE, i32),
+        (i32, i32),
+    );
+
+    /// The mode context whose buffers `td` points at.
+    #[derive(Clone, Copy, PartialEq)]
+    struct Attached {
+        pmc: Pmc,
+        /// The buffers hold a block of this size.
+        bsize: BLOCK_SIZE,
+        /// The current mode info was copied from the context.
+        loaded: bool,
+    }
+
+    /// What `td` holds of the references of the current block.
+    #[derive(Clone, Copy, Default)]
+    struct Refs {
+        /// The scale factors are set.
+        scales: bool,
+        /// The prediction planes of the first and second reference are set.
+        planes: [bool; 2],
+    }
+
+    /// Position, context, size, transform size and segment of an encoded block.
+    type IntraKey = ((i32, i32), Pmc, BLOCK_SIZE, TX_SIZE, u8);
 
     use crate::av1::encoder::encoder::field::{fld, Element as _, Field, Project as _};
 
@@ -4813,8 +4842,18 @@ mod search_env {
         tile_data: *mut TileDataEnc,
         tp: *mut *mut TokenExtra,
         pc_root: *mut PC_TREE,
-        /// The mode context whose buffers `td` currently points at.
-        attached: Option<Pmc>,
+        /// The superblock this value works on.
+        sb: (i32, i32),
+        /// The position the transform context pointers of `td` belong to.
+        txfm_at: (i32, i32),
+        /// End of the room for the tokens of the superblock.
+        tokens_end: usize,
+        attached: Option<Attached>,
+        refs: Refs,
+        /// Number of planes for which this value has set the first prediction buffer.
+        pred_planes: i32,
+        /// The intra block whose planes were encoded last, and a bit for each of these planes.
+        intra: Option<(IntraKey, u32)>,
         /// Prediction planes of the last frame, set by `zeromv` checks.
         last_pred: Option<[buf_2d; 3]>,
         /// Allocated size of the above contexts.
@@ -4924,6 +4963,7 @@ mod search_env {
             mib: *mut *mut MB_MODE_INFO,
             pc: *mut PC_TREE,
             sms: *mut SIMPLE_MOTION_DATA_TREE,
+            at: (i32, i32),
             refs: (
                 &'a SPEED_FEATURES,
                 &'a AV1EncoderConfig,
@@ -5010,7 +5050,13 @@ mod search_env {
                 tile_data: t,
                 tp,
                 pc_root: pc,
+                sb: (0, 0),
+                txfm_at: (0, 0),
+                tokens_end: 0,
                 attached: None,
+                refs: Refs::default(),
+                pred_planes: 0,
+                intra: None,
                 last_pred: None,
                 ctx_rows: 0,
                 ctx_cols: 0,
@@ -5073,6 +5119,13 @@ mod search_env {
                 ),
                 (np, is_io, allow_ibc, us, lkf),
             );
+            env.sb = env.superblock(at.0, at.1);
+            env.txfm_at = env.position();
+            if !tp.is_null() {
+                let area = num_pels_log2_lookup[usize::from(env.cfg.sb_size)];
+                let tokens = (size_of::<TokenExtra>() << area) * env.cfg.num_planes.min(2) as usize;
+                env.tokens_end = env.tp_addr().saturating_add(tokens);
+            }
             (
                 env,
                 MibPtr(mib),
@@ -5089,6 +5142,9 @@ mod search_env {
         //   `allow_update_cdf` are immutable for `'a` (disjoint from `row_mt_sync`/`tctx`).
         // - `tp`, `mib`, `pc`, and `sms` are null or valid and exclusively owned, with everything
         //   reachable from the two trees. Only this value changes or frees the `pc` tree.
+        // - The superblock that contains the mode info unit `at` lies in the tile of `t`, `mib` and
+        //   the coefficient buffers and mode info extensions of `td` belong to it, no other thread
+        //   uses its mode info, contexts and maps, and `*tp` has room for its palette tokens.
         // - The buffers, tables and mode info arrays that `cpi` and `td` point to match the frame
         //   dimensions stored next to them, and the current block pointers of `td` are null or
         //   as the encoder left them for its current position.
@@ -5104,6 +5160,7 @@ mod search_env {
             mib: *mut *mut MB_MODE_INFO,
             pc: *mut PC_TREE,
             sms: *mut SIMPLE_MOTION_DATA_TREE,
+            at: (i32, i32),
         ) -> (Self, MibPtr, PcNode, Option<SmsNode>) {
             let (sf, ox, sp) = (&(*cpi).sf, &(*cpi).oxcf, *(*cpi).common.seq_params);
             let (ti, au, pp) = ((*t).tile_info, (*t).allow_update_cdf, (*cpi).ppi);
@@ -5115,7 +5172,8 @@ mod search_env {
             let lk = (us != 0)
                 .then(|| (*lc.offset(id)).is_key_frame)
                 .unwrap_or(0);
-            Self::init_from_raw(cpi, td, t, tp, mib, pc, sms, (sf, ox, sp, ti, au, us, lk))
+            let refs = (sf, ox, sp, ti, au, us, lk);
+            Self::init_from_raw(cpi, td, t, tp, mib, pc, sms, at, refs)
         }
 
         #[inline(always)]
@@ -5417,6 +5475,25 @@ mod search_env {
             assert!(!ext.is_null());
             // SAFETY: `ext` points to a valid `MB_MODE_INFO_EXT_FRAME` owned by this thread.
             unsafe { set_cb_offsets((*ext).cb_offset.as_mut_ptr(), cb[0], cb[1]) };
+        }
+
+        /// Whether the coefficients of a block of size `bs` at the offsets of the current mode info
+        /// extension lie inside the superblock's buffers.
+        #[inline]
+        fn holds_coeffs(&self, bs: BLOCK_SIZE) -> bool {
+            let ext = self.rd_td(fld!(ThreadData, mb.mbmi_ext_frame));
+            if ext.is_null() || self.rd_td(fld!(ThreadData, mb.cb_coef_buff)).is_null() {
+                return false;
+            }
+            // SAFETY: a non-null `mbmi_ext_frame` is valid and owned by this thread per `new`.
+            let at = unsafe { (*ext).cb_offset };
+            let area = |b: BLOCK_SIZE| 1u32 << num_pels_log2_lookup[usize::from(b)];
+            let shift = self.cfg.subsampling_x + self.cfg.subsampling_y;
+            let (own, all) = (area(bs), area(self.cfg.sb_size));
+            u32::from(at[0]) + own <= all
+                && (self.cfg.num_planes == 1
+                    || !self.rd_td(fld!(ThreadData, mb.e_mbd.is_chroma_ref))
+                    || u32::from(at[1]) + (own >> shift).max(16) <= all >> shift)
         }
 
         #[inline]
@@ -5749,6 +5826,7 @@ mod search_env {
             let bufs = self.td.at(fld!(ThreadData, shared_coeff_buf));
             let err = self.rd_td(fld!(ThreadData, mb.e_mbd.error_info));
             let (mut dst, mut src) = (::core::ptr::null_mut(), ::core::ptr::null_mut());
+            self.intra = None;
             match op {
                 TreeOp::Reset(p) => dst = self.pmc_ptr(p),
                 TreeOp::Copy(d, s) => {
@@ -5767,7 +5845,11 @@ mod search_env {
                     self.wr_td(fld!(ThreadData, mb.use_mb_mode_cache), 0);
                     self.wr_td(fld!(ThreadData, mb.mb_mode_cache), ::core::ptr::null());
                 }
-                TreeOp::AllocPmc(bs) | TreeOp::AllocNode(bs) => assert!(bs < BLOCK_SIZES_ALL),
+                TreeOp::AllocPmc(bs) | TreeOp::AllocNode(bs) => {
+                    assert!(bs < BLOCK_SIZES_ALL);
+                    // The result may replace the context whose buffers are in use.
+                    self.attached = None;
+                }
                 TreeOp::Oom(_) => assert!(!err.is_null()),
             }
             // SAFETY: `dst`, `src` and `node` are live parts of the tree owned by `self` (checked
@@ -5788,17 +5870,30 @@ mod search_env {
             }
             (node, pmc)
         }
-        /// Whether (`r`, `c`) lies inside the frame.
+        /// Origin of the superblock that contains (`r`, `c`).
+        #[inline(always)]
+        fn superblock(&self, r: i32, c: i32) -> (i32, i32) {
+            let mask = !(self.cfg.mib_size - 1);
+            (r & mask, c & mask)
+        }
+
+        /// Whether (`r`, `c`) lies inside the frame and in the superblock of this value.
         #[inline(always)]
         fn holds_mi(&self, r: i32, c: i32) -> bool {
-            (0..self.cfg.mi_rows).contains(&r) && (0..self.cfg.mi_cols).contains(&c)
+            (0..self.cfg.mi_rows).contains(&r)
+                && (0..self.cfg.mi_cols).contains(&c)
+                && self.superblock(r, c) == self.sb
         }
 
         /// Whether the above and left contexts at (`r`, `c`) hold `w` by `h` mode info units.
         #[inline(always)]
         fn holds_ctx(&self, r: i32, c: i32, w: i32, h: i32) -> bool {
-            self.holds_mi(r, c)
-                && w >= 0
+            self.holds_mi(r, c) && self.spans_ctx(r, c, w, h)
+        }
+
+        #[inline(always)]
+        fn spans_ctx(&self, r: i32, c: i32, w: i32, h: i32) -> bool {
+            w >= 0
                 && h >= 0
                 && i64::from(c) + i64::from(w) <= i64::from(self.ctx_cols)
                 && i64::from(r & MAX_MIB_MASK) + i64::from(h) <= i64::from(MAX_MIB_SIZE)
@@ -5809,7 +5904,12 @@ mod search_env {
         fn holds_block(&self, r: i32, c: i32, bs: BLOCK_SIZE) -> bool {
             bs < BLOCK_SIZES_ALL && {
                 let (w, h) = Self::mi_dims(bs);
-                r & (h - 1) == 0 && c & (w - 1) == 0 && self.holds_ctx(r, c, w, h)
+                let (sb_w, sb_h) = Self::mi_dims(self.cfg.sb_size);
+                r & (h - 1) == 0
+                    && c & (w - 1) == 0
+                    && w <= sb_w
+                    && h <= sb_h
+                    && self.holds_ctx(r, c, w, h)
             }
         }
 
@@ -5832,6 +5932,37 @@ mod search_env {
                         i32::from(self.rd_td(fld!(ThreadData, mb.e_mbd.height))),
                     )
                 && !self.rd_td(fld!(ThreadData, mb.e_mbd.mi)).is_null()
+        }
+
+        /// Whether the current block of size `bs` can be encoded: its modes come from the context
+        /// whose buffers are in use, and an intra transform is not larger than the block. For inter
+        /// blocks the encoder derives the transform from the block size.
+        #[inline]
+        fn is_loaded(&mut self, bs: BLOCK_SIZE) -> bool {
+            self.attached.is_some_and(|a| a.bsize == bs && a.loaded)
+                && self.is_current(bs)
+                && self.with_mi_cur(|m, _| {
+                    let (tx, (w, h)) = (usize::from(m.tx_size), Self::mi_dims(bs));
+                    m.bsize == bs
+                        && (mbmi_is_inter(m)
+                            || tx_size_wide_unit[tx] <= w && tx_size_high_unit[tx] <= h)
+                })
+        }
+
+        /// Identifies the current intra block and its coefficients.
+        #[inline]
+        fn intra_key(&mut self) -> Option<IntraKey> {
+            let (at, pmc) = (self.position(), self.attached?.pmc);
+            Some(self.with_mi_cur(|m, _| (at, pmc, m.bsize, m.tx_size, m.segment_id())))
+        }
+
+        /// Whether the mode context `p` has buffers for a block of size `bs`.
+        #[inline]
+        fn fits_pmc(&mut self, p: Pmc, bs: BLOCK_SIZE) -> bool {
+            bs < BLOCK_SIZES_ALL && {
+                let (w, h) = Self::mi_dims(bs);
+                self.with_pmc(p, |c| c.num_4x4_blk) >= w * h
+            }
         }
 
         /// Position of the current block of `td`.
@@ -5873,6 +6004,10 @@ mod search_env {
         }
         #[inline]
         pub(super) fn attach_ctx_plane_buffers_ext(&mut self, p: Pmc, bs: BLOCK_SIZE, np: usize) {
+            assert!(
+                np as i32 == self.cfg.num_planes && self.fits_pmc(p, bs),
+                "mode context too small"
+            );
             let tmap = self
                 .td
                 .at(fld!(ThreadData, mb.txfm_search_info.tx_type_map_))
@@ -5882,7 +6017,11 @@ mod search_env {
                 fld!(ThreadData, mb.e_mbd.tx_type_map_stride),
                 i32::from(mi_size_wide[bs as usize]),
             );
-            self.attached = Some(p);
+            self.attached = Some(Attached {
+                pmc: p,
+                bsize: bs,
+                loaded: false,
+            });
             let (co, qc, dq, eo, ec, cm0, cm1) = self.with_pmc(p, |d| {
                 (
                     d.coeff,
@@ -6087,11 +6226,20 @@ mod search_env {
                     dry(c)
                         && self.is_current(bs)
                         && self.position() == (a, b)
-                        && p.is_some_and(|p| self.with_pmc(p, |m| m.mic.bsize) == bs)
+                        && p.is_some_and(|p| {
+                            self.with_pmc(p, |m| m.mic.bsize) == bs && self.fits_pmc(p, bs)
+                        })
                 }
-                15 | 16 | 19 => {
-                    has_mi && has_ctx && !self.rd_td(fld!(ThreadData, counts)).is_null()
+                15 => {
+                    has_mi
+                        && has_ctx
+                        && !self.rd_td(fld!(ThreadData, counts)).is_null()
+                        && self.with_mi_cur(|m, _| {
+                            m.mode < INTRA_MODES as PREDICTION_MODE
+                                && u32::from(m.uv_mode) < UV_INTRA_MODES
+                        })
                 }
+                16 | 19 => has_mi && has_ctx && !self.rd_td(fld!(ThreadData, counts)).is_null(),
                 17 => has_mi && has_ctx && (0..=1).contains(&a) && (-1..=1).contains(&b),
                 18 => self.with_mi_cur(|m, _| m.ref_frame.iter().all(|r| (-1..=7).contains(r))),
                 20 => {
@@ -6282,11 +6430,29 @@ mod search_env {
                     }
                 }
             }
-            if k <= 1 {
-                // The planes and buffers of the previous block are out of date.
-                (self.attached, self.last_pred) = (None, None);
-            } else if k == 14 {
-                self.attached = p;
+            match k {
+                0 | 1 => {
+                    // The planes and buffers of the previous block are out of date.
+                    (self.attached, self.last_pred) = (None, None);
+                    (self.refs, self.txfm_at) = (Refs::default(), (a, b));
+                }
+                2 => self.txfm_at = (b, c),
+                14 => {
+                    self.refs = Refs::default();
+                    self.attached = p.map(|pmc| Attached {
+                        pmc,
+                        bsize: bs,
+                        loaded: true,
+                    });
+                }
+                18 => {
+                    self.refs = Refs {
+                        scales: true,
+                        planes: [false; 2],
+                    }
+                }
+                20 => self.txfm_at = self.position(),
+                _ => {}
             }
             if let Some(mc) = upd_m {
                 self.with_tile_ctx(|fc| {
@@ -6455,7 +6621,7 @@ mod search_env {
             let has_mi = !self.rd_td(fld!(ThreadData, mb.e_mbd.mi)).is_null();
             // Contexts `row` and `col` units into the current block.
             let holds_ctx = |s: &Self, row: i32, col: i32, w: i32, h: i32| {
-                let (r, c) = s.position();
+                let (r, c) = s.txfm_at;
                 (0..MAX_MIB_SIZE).contains(&row)
                     && (0..MAX_MIB_SIZE).contains(&col)
                     && s.holds_ctx(r, c, col.saturating_add(w), row.saturating_add(h))
@@ -6478,7 +6644,19 @@ mod search_env {
                         holds_ctx(self, a, b, w, h)
                     }
                 }
-                (1, 4) => has_mi && is_tx(tx),
+                // `a` is the distance in the mode info grid from the block's first unit.
+                (1, 4) => {
+                    let (stride, (r, c)) = (self.cfg.mi_stride.max(1), self.position());
+                    let (row, col) = (a / stride, a % stride);
+                    let w = i32::from(self.rd_td(fld!(ThreadData, mb.e_mbd.width)));
+                    let h = i32::from(self.rd_td(fld!(ThreadData, mb.e_mbd.height)));
+                    has_mi
+                        && is_tx(tx)
+                        && a >= 0
+                        && row < h
+                        && col < w
+                        && self.holds_mi(r + row, c + col)
+                }
                 (1, 5) => is_tx(tx) && holds_ctx(self, 0, 0, a, b),
                 (1, 6) => has_mi,
                 (1, 7) => {
@@ -6498,45 +6676,89 @@ mod search_env {
                 (2, _) => !m.0.is_null(),
                 // Encoding of the current block.
                 (3, 0) => has_mi,
-                (3, 1..=4 | 7) => {
-                    self.attached.is_some()
-                        && self.is_current(bs)
-                        && u32::from(dry) <= DRY_RUN_COSTCOEFFS
-                        && match k {
-                            1 => (0..planes).contains(&a),
-                            2 | 3 => {
-                                (0..planes.min(2)).contains(&a)
-                                    && self.with_mi_cur(|m, _| {
-                                        m.palette_mode_info.palette_size[a as usize]
-                                    }) > 0
-                            }
-                            _ => true,
-                        }
-                        && (k == 3 || !self.tp.is_null())
+                (3, 1) => {
+                    (0..planes).contains(&a) && self.is_loaded(bs) && {
+                        let luma = self.intra_key().zip(self.intra);
+                        let luma = luma.is_some_and(|(k, (e, done))| k == e && done & 1 != 0);
+                        let cfl = self.rd_td(fld!(ThreadData, mb.e_mbd.cfl.store_y)) != 0;
+                        self.with_mi_cur(|m, _| {
+                            m.mode < INTRA_MODES as PREDICTION_MODE
+                                && (a == 0
+                                        || u32::from(m.uv_mode) < UV_CFL_PRED
+                                        // Chroma from luma needs the luma of this block.
+                                        || u32::from(m.uv_mode) == UV_CFL_PRED && luma && cfl)
+                        })
+                    }
+                }
+                (3, 2 | 3) => {
+                    let (w, h) = Self::mi_dims(bs.min(BLOCK_SIZES_ALL - 1));
+                    let area = (w * h) as usize * 16 * size_of::<TokenExtra>();
+                    (0..planes.min(2)).contains(&a)
+                        && self.is_loaded(bs)
+                        && bs >= BLOCK_8X8
+                        && w <= 16
+                        && h <= 16
+                        && !self.rd_td(fld!(ThreadData, mb.e_mbd.plane))[a as usize]
+                            .color_index_map
+                            .is_null()
+                        && self.with_mi_cur(|m, _| {
+                            (2..=8).contains(&m.palette_mode_info.palette_size[a as usize])
+                        })
+                        && (k == 3
+                            || !self.tp.is_null()
+                                && self.tp_addr().saturating_add(area) <= self.tokens_end)
+                }
+                (3, 4) => {
+                    u32::from(dry) <= DRY_RUN_COSTCOEFFS
+                        && self.is_loaded(bs)
+                        && (dry != 0 || self.holds_coeffs(bs))
+                        // The stored end-of-block positions must be those of this block.
+                        && self.intra_key().is_some_and(|k| self.intra == Some((k, (1 << planes) - 1)))
+                }
+                (3, 7) => {
+                    u32::from(dry) <= DRY_RUN_COSTCOEFFS
+                        && self.is_loaded(bs)
+                        && (dry != 0 || self.holds_coeffs(bs))
                 }
                 (3, 5) => {
                     let refs =
                         |m: &mut MB_MODE_INFO, _| m.ref_frame.iter().all(|r| (-1..=7).contains(r));
                     (0..=1).contains(&a)
                         && self.holds_mi(b, c)
+                        && self.position() == (b, c)
                         && (1..=planes).contains(&i32::from(cdf))
+                        && self.refs.scales
                         && self.with_mi_cur(refs)
                 }
                 (3, 6) => {
+                    let (second, warp) = self.with_mi_cur(|m, _| {
+                        let warp = crate::av1::encoder::rdopt::warp_in_range(m);
+                        (mbmi_has_second_ref(m), warp)
+                    });
                     self.is_current(bs)
                         && self.position() == (a, b)
+                        && warp
                         && c >= 0
                         && (1..=planes).contains(&i32::from(cdf))
+                        && self.refs.planes[0]
+                        && (!second || self.refs.planes[1])
                 }
-                (3, 8 | 9) => has_mi,
+                (3, 9) => self.is_current(bs) && self.refs.scales,
+                (3, 8) => has_mi,
                 // Queries.
                 // Blocks past the frame edge have contexts too, and no partition.
                 (4, 1) => bs < BLOCK_SIZES_ALL && a >= 0 && (0..self.ctx_cols).contains(&b),
-                (4, 2) => bs < BLOCK_SIZES_ALL && a >= 0 && b >= 0,
-                (4, 4 | 15) => bs < BLOCK_SIZES_ALL && self.holds_mi(a, b),
+                (4, 2) => {
+                    self.holds_source(0, 0, bs)
+                        && a >= 0
+                        && b >= 0
+                        && self.superblock(a, b) == self.sb
+                }
+                (4, 4 | 15) => self.holds_block(a, b, bs),
                 (4, 11) => self.holds_mi(a, b),
                 (4, 6) => self.is_current(bs),
-                (4, 8 | 9 | 17) => has_mi,
+                (4, 8) => has_mi && self.refs.scales,
+                (4, 9 | 17) => has_mi,
                 (4, 10) => (0..REF_TYPES as i32).contains(&a),
                 (4, 12 | 16) => self.holds_source(0, 0, bs),
                 (4, 13) => (-1..MAX_SEGMENTS).contains(&a),
@@ -6544,7 +6766,11 @@ mod search_env {
                 (4, _) => true,
                 // Variance and SAD of source blocks.
                 (5, 0) => (1..=planes).contains(&a) && bs < BLOCK_SIZES_ALL,
-                (5, 1) => (0..planes).contains(&a) && self.holds_source(0, 0, bs),
+                (5, 1) => {
+                    (0..planes).contains(&a)
+                        && self.holds_source(0, 0, bs)
+                        && (b != 0 || a < self.pred_planes)
+                }
                 (5, 2) => (1..=planes).contains(&c) && self.holds_mi(a, b),
                 (5, 3) => self.holds_source(a.saturating_mul(4), b.saturating_mul(4), bs),
                 (5, 4) => self.holds_source(a, b, BLOCK_4X4),
@@ -7021,6 +7247,27 @@ mod search_env {
                     _ => _ = f_sms(cpi, x, a, b, bs, c, mv5, 1, 1, ssep, pvp),
                 }
             }
+            match (grp, k) {
+                // The searches below move the prediction planes.
+                (2, 0) | (5, 5..) => self.refs = Refs::default(),
+                (3, 1) => {
+                    if let Some(key) = self.intra_key() {
+                        let done = self.intra.filter(|e| e.0 == key).map_or(0, |e| e.1);
+                        self.intra = Some((key, done | 1 << a));
+                    }
+                }
+                (3, 5) => {
+                    self.refs.planes[ai] = out != 0;
+                    if a == 0 && out != 0 {
+                        self.pred_planes = self.pred_planes.max(ci);
+                    }
+                }
+                (5, 2) => {
+                    self.refs.planes = [false; 2];
+                    self.pred_planes = self.pred_planes.max(c);
+                }
+                _ => {}
+            }
             if grp == 5 && k == 0 {
                 self.last_pred = Some(last_pred);
                 return thresh as i32;
@@ -7309,16 +7556,48 @@ mod search_env {
         #[inline]
         pub(super) fn save_context(&mut self, r: i32, c: i32, bs: BLOCK_SIZE, np: i32) -> SavedCtx {
             assert!(self.holds_block(r, c, bs) && (1..=self.cfg.num_planes).contains(&np));
+            let (at, (w, h)) = (self.txfm_at, Self::mi_dims(bs));
+            let (aw, lh) = self.txfm_len(at, w, h);
             let mut ctx = MaybeUninit::<RD_SEARCH_MACROBLOCK_CONTEXT>::zeroed();
-            // SAFETY: `td` is valid per `new` and its contexts hold the block (checked above).
-            // `av1_save_context` only fills the part the block covers; the rest stays zero, which
-            // is a valid value for the integers and pointers of the struct.
+            let (mut above, mut left) = ([0 as TXFM_CONTEXT; 32], [0 as TXFM_CONTEXT; 32]);
+            let x = self.mb_ptr();
+            // SAFETY: `td` is valid per `new` and its contexts hold the block (checked above). The
+            // transform contexts hold `aw` and `lh` entries behind `txfm_at`; if that is less than
+            // the block, a copy stands in for them. `av1_save_context` only fills the part the
+            // block covers; the rest stays zero, which is a valid value for the integers and
+            // pointers of the struct.
             let ctx = unsafe {
-                av1_save_context(self.mb_ptr(), ctx.as_mut_ptr(), r, c, bs, np);
-                ctx.assume_init()
+                let (pa, pl) = (
+                    x.at(fld!(MACROBLOCK, e_mbd.above_txfm_context)),
+                    x.at(fld!(MACROBLOCK, e_mbd.left_txfm_context)),
+                );
+                let (a, l) = (*pa, *pl);
+                let whole = (aw, lh) == (w as usize, h as usize);
+                if !whole {
+                    a.copy_to_nonoverlapping(above.as_mut_ptr(), aw);
+                    l.copy_to_nonoverlapping(left.as_mut_ptr(), lh);
+                    (*pa, *pl) = (above.as_mut_ptr(), left.as_mut_ptr());
+                }
+                av1_save_context(x, ctx.as_mut_ptr(), r, c, bs, np);
+                let mut ctx = ctx.assume_init();
+                if !whole {
+                    ((*pa, *pl), (ctx.p_ta, ctx.p_tl)) = ((a, l), (a, l));
+                }
+                ctx
             };
-            SavedCtx(ctx, (r, c, bs, np))
+            SavedCtx(ctx, (r, c, bs, np), at)
         }
+
+        /// How many of `w` above and `h` left transform contexts behind `at` exist. libaom saves
+        /// the contexts of a block at the position of the last child, where fewer may be left.
+        #[inline]
+        fn txfm_len(&self, at: (i32, i32), w: i32, h: i32) -> (usize, usize) {
+            (
+                w.min(self.ctx_cols - at.1).max(0) as usize,
+                h.min(MAX_MIB_SIZE - (at.0 & MAX_MIB_MASK)) as usize,
+            )
+        }
+
         #[inline]
         pub(super) fn restore_context(
             &mut self,
@@ -7329,8 +7608,26 @@ mod search_env {
             np: i32,
         ) {
             assert!(ctx.1 == (r, c, bs, np), "contexts of another block");
-            // SAFETY: `td` is valid per `new`, and `save_context` has checked the same block.
-            unsafe { av1_restore_context(self.mb_ptr(), &raw const ctx.0, r, c, bs, np) }
+            let (w, h) = Self::mi_dims(bs);
+            let (aw, lh) = self.txfm_len(ctx.2, w, h);
+            let (mut above, mut left) = ([0 as TXFM_CONTEXT; 32], [0 as TXFM_CONTEXT; 32]);
+            let x = self.mb_ptr();
+            // SAFETY: `td` is valid per `new`, and `save_context` has checked the same block. As
+            // there, a copy stands in for transform contexts that do not hold the whole block.
+            unsafe {
+                if (aw, lh) == (w as usize, h as usize) {
+                    av1_restore_context(x, &raw const ctx.0, r, c, bs, np);
+                } else {
+                    let (mut part, a, l) = (ctx.0, ctx.0.p_ta, ctx.0.p_tl);
+                    (part.p_ta, part.p_tl) = (above.as_mut_ptr(), left.as_mut_ptr());
+                    av1_restore_context(x, &raw const part, r, c, bs, np);
+                    part.ta.as_ptr().copy_to_nonoverlapping(a, aw);
+                    part.tl.as_ptr().copy_to_nonoverlapping(l, lh);
+                    *x.at(fld!(MACROBLOCK, e_mbd.above_txfm_context)) = a;
+                    *x.at(fld!(MACROBLOCK, e_mbd.left_txfm_context)) = l;
+                }
+            }
+            self.txfm_at = ctx.2;
         }
 
         #[inline]
@@ -7345,6 +7642,11 @@ mod search_env {
                 .checked_add(off as usize)
                 .expect("mib_offset overflow");
             assert!(next < grid_len, "mib_offset out of MI grid bounds");
+            let stride = mp.mi_stride.max(1) as usize;
+            assert!(
+                self.superblock((next / stride) as i32, (next % stride) as i32) == self.sb,
+                "mode info of another superblock"
+            );
             MibPtr(base.wrapping_add(next))
         }
         #[inline]
@@ -7695,10 +7997,14 @@ mod search_env {
         ) {
             assert!(
                 self.is_current(bs)
-                    && self.attached == Some(ctx)
-                    && (K != 1 || self.position() == (r, c)),
+                    && self.attached.is_some_and(|a| a.pmc == ctx && a.bsize == bs)
+                    && (K != 1 || self.position() == (r, c))
+                    && (K > 2 || self.with_mi_cur(|m, _| m.bsize == bs)),
                 "mode search outside the current block"
             );
+            // The search changes the mode info, the planes and the coefficients.
+            (self.refs, self.intra) = (Refs::default(), None);
+            self.attached = self.attached.map(|a| Attached { loaded: false, ..a });
             let (cpi, tile, x, pmc) = (self.cpi, self.tile_data, self.mb_ptr(), self.pmc_ptr(ctx));
             // SAFETY: `cpi`, `tile` and `x` are valid per `new`; `x` points at the block of size
             // `bs` and at the buffers of the live context `pmc` (checked above).
@@ -7849,6 +8155,14 @@ mod search_env {
             st: &mut PartitionSearchState,
         ) {
             let (cpi, x) = (self.cpi, self.mb_ptr());
+            let bp = st.part_blk_params;
+            let info = self
+                .td
+                .at::<PartitionSearchInfo>(fld!(ThreadData, mb.part_search_info));
+            assert!(
+                self.holds_block(bp.mi_row, bp.mi_col, bp.bsize) && st.intra_part_info == info,
+                "search state of another block"
+            );
             let sms = sms.map_or(::core::ptr::null_mut(), |s| s.0);
             let pc = match &op {
                 PruneOp::Ab(n, ..) => self.pc_ptr(*n),
@@ -7997,6 +8311,10 @@ mod search_env {
             if xmis == 0 || ymis == 0 {
                 return;
             }
+            assert!(
+                self.holds_block(mi_row, mi_col, bsize),
+                "block of another superblock"
+            );
             let (base, cap) = (
                 self.rd_cpi(fld!(AV1_COMP, consec_zero_mv)),
                 self.rd_cpi(fld!(AV1_COMP, consec_zero_mv_alloc_size))
@@ -8366,7 +8684,7 @@ pub unsafe extern "C-unwind" fn av1_rd_use_partition(
     recon: i32,
     pc: *mut PC_TREE,
 ) {
-    let (mut e, m, p, _) = SearchEnv::new(cpi, td, t, tp, mib, pc, ::core::ptr::null_mut());
+    let (mut e, m, p, _) = SearchEnv::new(cpi, td, t, tp, mib, pc, ::core::ptr::null_mut(), (r, c));
     e.rd_use_entry(m, r, c, bs, &mut *rate, &mut *dist, recon, p);
 }
 
@@ -8383,7 +8701,7 @@ pub unsafe extern "C-unwind" fn av1_nonrd_use_partition(
     bs: BLOCK_SIZE,
     pc: *mut PC_TREE,
 ) {
-    let (mut e, m, p, _) = SearchEnv::new(cpi, td, t, tp, mib, pc, ::core::ptr::null_mut());
+    let (mut e, m, p, _) = SearchEnv::new(cpi, td, t, tp, mib, pc, ::core::ptr::null_mut(), (r, c));
     core::nonrd_use_partition(&mut e, m, r, c, bs, p);
 }
 
@@ -8405,7 +8723,7 @@ pub unsafe extern "C-unwind" fn av1_rd_pick_partition(
     mp: SB_MULTI_PASS_MODE,
     win: *mut RD_RECT_PART_WIN_INFO,
 ) -> bool {
-    let (mut e, _, p, s) = SearchEnv::new(cpi, td, t, tp, ::core::ptr::null_mut(), pc, sms);
+    let (mut e, _, p, s) = SearchEnv::new(cpi, td, t, tp, ::core::ptr::null_mut(), pc, sms, (r, c));
     let (r_m, n_m, w_m) = (&mut *rdc, nr.as_mut(), win.as_mut());
     e.rd_pick_entry(r, c, bs, r_m, best, p, s, n_m, mp, w_m)
 }
@@ -8570,6 +8888,7 @@ mod tests {
                     ::core::ptr::null_mut(),
                     ::core::ptr::null_mut(),
                     ::core::ptr::null_mut(),
+                    (0, 0),
                 )
             };
             for _ in 0..iters {
@@ -8833,6 +9152,7 @@ mod tests {
                     ::core::ptr::null_mut(),
                     ::core::ptr::null_mut(),
                     ::core::ptr::null_mut(),
+                    (0, 0),
                 )
             };
             let mut interior = env.init_part_search_state(0, 0, BLOCK_32X32);
@@ -8864,6 +9184,7 @@ mod tests {
                     ::core::ptr::null_mut(),
                     ::core::ptr::null_mut(),
                     ::core::ptr::null_mut(),
+                    (0, 0),
                 )
             };
             let mut edge = env.init_part_search_state(0, 0, BLOCK_32X32);
@@ -8937,6 +9258,7 @@ mod tests {
                             ::core::ptr::null_mut(),
                             ::core::ptr::null_mut(),
                             ::core::ptr::null_mut(),
+                            (0, 0),
                         )
                     };
                     let cfg = env.frame_cfg();
@@ -9067,9 +9389,18 @@ mod tests {
                 grid.as_mut_ptr(),
                 pc.as_mut(),
                 ::core::ptr::null_mut(),
+                (0, 0),
             )
         };
         f(&mut env, mib, root);
+    }
+
+    #[test]
+    #[should_panic(expected = "argument out of range")]
+    fn encoding_needs_a_loaded_mode_context() {
+        with_env(|env, _, _| {
+            env.encode_intra_superblock(BLOCK_8X8, 1, 0, 3, 0, false, 0, None);
+        });
     }
 
     #[test]

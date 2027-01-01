@@ -8467,6 +8467,7 @@ mod env_boundary {
         Source,
         UnscaledSource,
         UnfilteredSource,
+        UnscaledLastSource,
         OrigSource,
         ScaledSource,
         ScaledLastSource,
@@ -8525,6 +8526,7 @@ mod env_boundary {
         addr: usize,
         /// Number of segmentation map entries (0 without a map).
         seg_map_len: i64,
+        seg_map: *const u8,
         /// Reference count, display order hint and pyramid level.
         meta: (i32, u32, u32),
         buf: YV12_BUFFER_CONFIG,
@@ -8609,6 +8611,7 @@ mod env_boundary {
         w: i32,
         h: i32,
         stride: i32,
+        border: i32,
         y_non_null: bool,
         y_ptr: *mut u8,
         crop_h: [i32; 2],
@@ -9648,6 +9651,10 @@ mod env_boundary {
         // - pointers inside `AV1_COMP` and `AV1_PRIMARY` are null or refer to what the encoder
         //   stores there, and every C frame description or configuration lent to a method of the
         //   returned value describes live buffers of the stated size.
+        // - the returned value is only lent to the frame functions of this module. They set the
+        //   frame size, buffers, references and quantizer up before they code, filter or pack the
+        //   frame, and only store sizes and pointers in the lent fields that fit these buffers.
+        //   The requests that run a whole stage of libaom rely on that and cannot check it.
         #[inline]
         pub(super) unsafe fn new(cpi: *mut AV1_COMP) -> Self {
             Self {
@@ -9962,6 +9969,7 @@ mod env_boundary {
                 YvSlot::Source => Some(self.rd(fld!(AV1_COMP, source))),
                 YvSlot::UnscaledSource => Some(self.rd(fld!(AV1_COMP, unscaled_source))),
                 YvSlot::UnfilteredSource => Some(self.rd(fld!(AV1_COMP, unfiltered_source))),
+                YvSlot::UnscaledLastSource => Some(self.rd(fld!(AV1_COMP, unscaled_last_source))),
                 YvSlot::OrigSource => Some(c.at(fld!(AV1_COMP, orig_source))),
                 YvSlot::ScaledSource => Some(c.at(fld!(AV1_COMP, scaled_source))),
                 YvSlot::ScaledLastSource => Some(c.at(fld!(AV1_COMP, scaled_last_source))),
@@ -10020,6 +10028,7 @@ mod env_boundary {
                 w,
                 h,
                 stride,
+                border: b.border,
                 y_non_null: !yb.is_null(),
                 y_ptr: yb,
                 crop_h,
@@ -10037,6 +10046,7 @@ mod env_boundary {
                 YvSlot::Source => self.rd(fld!(AV1_COMP, source)),
                 YvSlot::UnscaledSource => self.rd(fld!(AV1_COMP, unscaled_source)),
                 YvSlot::UnfilteredSource => self.rd(fld!(AV1_COMP, unfiltered_source)),
+                YvSlot::UnscaledLastSource => self.rd(fld!(AV1_COMP, unscaled_last_source)),
                 YvSlot::OrigSource => c.at(fld!(AV1_COMP, orig_source)),
                 YvSlot::ScaledSource => c.at(fld!(AV1_COMP, scaled_source)),
                 YvSlot::ScaledLastSource => c.at(fld!(AV1_COMP, scaled_last_source)),
@@ -10154,9 +10164,10 @@ mod env_boundary {
             let packets = matches!(op, CpiCall::AddPacket(_))
                 .then(|| self.rd(fld!(AV1_PRIMARY, output_pkt_list)));
             // SAFETY: `cpi` is a valid, exclusively accessible encoder per `EncEnv::new`, and so
-            // are its `common`, `error` and packet list. The functions in the tables need nothing
-            // else and accept any speed or quantizer index. All other pointers come from live
-            // locals or references, and the frames and output buffer described by them are live.
+            // are its `common`, `error` and packet list. The functions in the tables accept any speed
+            // or quantizer index; the frame they work on is set up, also per `new`. All other pointers
+            // come from live locals or references, and the frames and output buffer described by them
+            // are live.
             unsafe {
                 match op {
                     CpiCall::Void(i) => VOID[i](cpi),
@@ -10231,6 +10242,7 @@ mod env_boundary {
                     seg_map_len: i64::from(has_map)
                         * i64::from((*b).mi_rows)
                         * i64::from((*b).mi_cols),
+                    seg_map: (*b).seg_map,
                     meta: ((*b).ref_count, (*b).display_order_hint, (*b).pyramid_level),
                     buf: (*b).buf,
                 }
@@ -11108,6 +11120,37 @@ mod env_boundary {
             }
         }
 
+        /// Whether frame buffer `a` has the sample depth of `b` and at least its luma size. The
+        /// size aligned to whole mode info units may reach into the border of `a`.
+        #[inline]
+        fn covers(&self, a: YvSlot, b: YvSlot) -> bool {
+            self.yv_meta(a).zip(self.yv_meta(b)).is_some_and(|(a, b)| {
+                i64::from(a.w) + i64::from(a.border) >= i64::from(b.w)
+                    && i64::from(a.h) + i64::from(a.border) >= i64::from(b.h)
+                    && a.cw >= b.cw
+                    && a.ch >= b.ch
+                    && a.y_non_null
+                    && b.y_non_null
+                    && (a.flags ^ b.flags) & YV12_FLAG_HIGHBITDEPTH == 0
+            })
+        }
+
+        /// Number of segment ids that the current frame can take over from the previous one.
+        /// After a change of the frame size the previous map may be smaller.
+        #[inline]
+        fn common_seg_len(&self) -> i64 {
+            let last = self.rd(fld!(AV1_COMP, common.last_frame_seg_map));
+            match (
+                self.ref_info(RefSlot::Current),
+                self.ref_info(RefSlot::Previous),
+            ) {
+                (Some(c), Some(p)) if p.seg_map == last.cast_const() && c.seg_map != p.seg_map => {
+                    c.seg_map_len.min(p.seg_map_len)
+                }
+                _ => 0,
+            }
+        }
+
         /// Checks the integer arguments of a `raw_enc` op, and that the pointers of `self.cpi` it
         /// dereferences are set.
         #[inline]
@@ -11127,12 +11170,14 @@ mod env_boundary {
             };
             let ok = match k {
                 0 => below(c, 4) && (c != 3 || below(a, MAXQ as i64 + 1)),
-                2 | 8 => cf && src,
+                2 | 8 => cf && src && self.covers(YvSlot::Source, YvSlot::CurFrameBuf),
                 3 => cf && below(b, workers + 1),
                 4 | 33 | 126 => cf,
                 5 => {
                     let hbd = Some(a != 0);
-                    depth(YvSlot::Source) == hbd && depth(YvSlot::CurFrameBuf) == hbd
+                    depth(YvSlot::Source) == hbd
+                        && depth(YvSlot::CurFrameBuf) == hbd
+                        && self.covers(YvSlot::CurFrameBuf, YvSlot::Source)
                 }
                 6 | 9 => cf && below(a, workers + 1),
                 10 => {
@@ -11158,17 +11203,12 @@ mod env_boundary {
                 38 => self.yv_meta(YvSlot::UnfilteredSource).is_some_and(|m| {
                     below(a, i64::from(m.h) / 8 + 1) && below(b, i64::from(m.w) / 8 + 1)
                 }),
-                39 => src && !self.rd(fld!(AV1_COMP, unscaled_last_source)).is_null(),
+                39 => self.covers(YvSlot::UnscaledLastSource, YvSlot::Source),
                 40 => self
                     .yv_meta(YvSlot::Source)
                     .is_some_and(|m| m.y_non_null && m.w > 1),
                 41 => src,
-                42 => {
-                    a >= 0
-                        && [RefSlot::Current, RefSlot::Previous]
-                            .into_iter()
-                            .all(|s| a <= self.ref_info(s).map_or(0, |r| r.seg_map_len))
-                }
+                42 => below(a, self.common_seg_len() + 1),
                 43 => {
                     fc && !self.rd(fld!(AV1_COMP, tile_data)).is_null()
                         && below(a, i64::from(self.rd(fld!(AV1_COMP, allocated_tiles))))
@@ -12050,7 +12090,8 @@ mod env_boundary {
                     let fimv = self.rd(fld!(SequenceHeader, force_integer_mv));
                     let force_int = if ns && sc && !io && nonrd {
                         if fimv == 2 {
-                            !self.rd(fld!(AV1_COMP, unscaled_last_source)).is_null()
+                            // A smaller last frame, as after a size change, cannot be compared.
+                            self.covers(YvSlot::UnscaledLastSource, YvSlot::Source)
                                 && self.enc_op(39, 0, 0, 0) != 0
                         } else {
                             fimv != 0
@@ -12144,9 +12185,7 @@ mod env_boundary {
                         && self.rd(fld!(AV1_COMP, common.seg.update_map)) == 0
                         && !self.rd(fld!(AV1_COMP, common.last_frame_seg_map)).is_null()
                     {
-                        let len = i64::from(self.rd(fld!(RefCntBuffer, mi_cols)))
-                            * i64::from(self.rd(fld!(RefCntBuffer, mi_rows)));
-                        self.enc_op(42, len, 0, 0);
+                        self.enc_op(42, self.common_seg_len(), 0, 0);
                     }
                     let gi = self.rd(fld!(AV1_COMP, gf_frame_index)) as usize;
                     if self.rd(fld!(AV1_PRIMARY, gf_group.frame_parallel_level))[gi] == 0 && !io {
@@ -13463,6 +13502,49 @@ mod env_boundary {
         #[should_panic(expected = "arguments of op 21 are out of range")]
         fn raw_enc_rejects_a_quantizer_index_past_the_tables() {
             with_env(|e| _ = e.enc_op(21, MAXQ as i64 + 1, 0, 0));
+        }
+
+        #[test]
+        #[should_panic(expected = "arguments of op 39 are out of range")]
+        fn a_smaller_last_frame_is_not_compared() {
+            with_env(|e| {
+                let (mut cur, mut last) = (
+                    zeroed::<YV12_BUFFER_CONFIG>(),
+                    zeroed::<YV12_BUFFER_CONFIG>(),
+                );
+                let mut luma = [0_u8; 16];
+                for (f, h) in [(&mut cur, 2), (&mut last, 1)] {
+                    f.c2rust_unnamed_4.c2rust_unnamed.y_buffer = luma.as_mut_ptr();
+                    (
+                        f.c2rust_unnamed.c2rust_unnamed.y_width,
+                        f.c2rust_unnamed_0.c2rust_unnamed.y_height,
+                        f.c2rust_unnamed_1.c2rust_unnamed.y_crop_width,
+                        f.c2rust_unnamed_2.c2rust_unnamed.y_crop_height,
+                    ) = (8, h, 8, h);
+                }
+                e.wr(fld!(AV1_COMP, source), cur.as_mut());
+                e.wr(fld!(AV1_COMP, unscaled_last_source), last.as_mut());
+                assert!(!e.covers(YvSlot::UnscaledLastSource, YvSlot::Source));
+                assert!(e.covers(YvSlot::Source, YvSlot::UnscaledLastSource));
+                _ = e.enc_op(39, 0, 0, 0);
+            });
+        }
+
+        #[test]
+        #[should_panic(expected = "arguments of op 42 are out of range")]
+        fn a_smaller_previous_segment_map_limits_the_copy() {
+            with_env(|e| {
+                let (mut a, mut b) = ([0_u8; 16], [0_u8; 4]);
+                let mut prev = zeroed::<RefCntBuffer>();
+                (prev.mi_rows, prev.mi_cols, prev.seg_map) = (2, 2, b.as_mut_ptr());
+                e.wr(fld!(RefCntBuffer, mi_rows), 4);
+                e.wr(fld!(RefCntBuffer, mi_cols), 4);
+                e.wr(fld!(RefCntBuffer, seg_map), a.as_mut_ptr());
+                e.wr(fld!(AV1_COMP, common.last_frame_seg_map), prev.seg_map);
+                e.wr(fld!(AV1_COMP, common.prev_frame), prev.as_mut());
+                assert_eq!(e.common_seg_len(), 4);
+                _ = e.enc_op(42, 16, 0, 0);
+            });
         }
 
         #[test]

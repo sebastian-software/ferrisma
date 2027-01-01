@@ -6157,6 +6157,7 @@ mod raw_nonrd {
             };
             *planes.start() >= 0
                 && *planes.end() < self.num_planes
+                && crate::av1::encoder::rdopt::warp_in_range(&mi)
                 && self.with_x_ref(|x| {
                     let xd = &x.e_mbd;
                     (0..refs).all(|i| {

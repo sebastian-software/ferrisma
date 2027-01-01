@@ -44509,7 +44509,6 @@ mod strategy_ctx {
         AuxOff(
             Option<(i32, i32, BLOCK_SIZE)>,
             Option<&'a PartitionBlkParams>,
-            Option<&'a PC_TREE>,
         ),
         Sms(
             i32,
@@ -44540,6 +44539,8 @@ mod strategy_ctx {
         cpi: *mut AV1_COMP,
         x: *mut MACROBLOCK,
         sms_tree: SmsHandle,
+        /// A request moved `x` away from the block the caller had set up.
+        moved: bool,
         _marker: ::core::marker::PhantomData<&'a mut ()>,
     }
 
@@ -44565,6 +44566,11 @@ mod strategy_ctx {
         //   point to a valid initialized `MACROBLOCK` exclusively owned by the current thread.
         //   A whole superblock is readable at every source position inside the frame, and at the
         //   current one, because the source border is at least that wide.
+        // - `x` is set up for a block of the current tile: its source and mode info pointers, its
+        //   neighbors (each null or valid) and its tile limits belong together. The encoder has
+        //   allocated what it uses for `cpi`'s frame size, for every tile, and each used entry of
+        //   `ref_frame_map` and `scaled_ref_buf` is null or a live buffer with a border of
+        //   `oxcf.border_in_pixels`.
         // - `cpi` and `x` may be null; methods that need them then panic.
         // - When `sms_tree` is non-null, it and all reachable non-null `split` descendants
         //   must be valid, disjoint, exclusively owned `SIMPLE_MOTION_DATA_TREE` nodes for `'a`.
@@ -44578,6 +44584,7 @@ mod strategy_ctx {
                 cpi,
                 x,
                 sms_tree: SmsHandle(sms_tree),
+                moved: false,
                 _marker: ::core::marker::PhantomData,
             }
         }
@@ -44608,18 +44615,67 @@ mod strategy_ctx {
                 .x_p(fld!(MACROBLOCK, plane))
                 .elem(0)
                 .at(fld!(macroblock_plane, src.stride));
-            // SAFETY: `cpi` and `x` are non-null and valid per `new`; only leaf fields are read.
-            let (rows, cols, tile_rows, seq, stride) =
-                unsafe { (*rows_p, *cols_p, *tiles_p, (*seq_p).as_ref(), *stride_p) };
+            let border_p = self.cpi_p(fld!(AV1_COMP, oxcf.border_in_pixels));
+            let (w_p, h_p) = (
+                self.cpi_p(fld!(AV1_COMP, common.width)),
+                self.cpi_p(fld!(AV1_COMP, common.height)),
+            );
+            let (remap_p, map_p, scaled_p) = (
+                self.cpi_p(fld!(AV1_COMP, common.remapped_ref_idx)),
+                self.cpi_p(fld!(AV1_COMP, common.ref_frame_map)),
+                self.cpi_p(fld!(AV1_COMP, scaled_ref_buf)),
+            );
+            let ref_idx = match op {
+                RawOp::Sms(_, _, _, rf, ..) => usize::try_from(i64::from(*rf) - 1).ok(),
+                _ => None,
+            }
+            .filter(|i| *i < INTER_REFS_PER_FRAME as usize);
+            // SAFETY: `cpi` and `x` are non-null and valid per `new`; only leaf fields are read. Every
+            // used reference is null or a live buffer.
+            let (rows, cols, tile_rows, seq, stride, border, ref_ok) = unsafe {
+                let size = |b: *mut RefCntBuffer| {
+                    (!b.is_null()).then(|| {
+                        let (w, h) = (&(*b).buf.c2rust_unnamed_1, &(*b).buf.c2rust_unnamed_2);
+                        (
+                            w.c2rust_unnamed.y_crop_width,
+                            h.c2rust_unnamed.y_crop_height,
+                        )
+                    })
+                };
+                let found = ref_idx.and_then(|i| {
+                    let m = usize::try_from((*remap_p)[i]).ok()?;
+                    Some((size(*(*map_p).get(m)?)?, size((*scaled_p)[i])))
+                });
+                // A reference of another size is only searched through its scaled copy.
+                let ref_ok = found.is_some_and(|(r, s)| s.unwrap_or(r) == (*w_p, *h_p));
+                (
+                    *rows_p,
+                    *cols_p,
+                    *tiles_p,
+                    (*seq_p).as_ref(),
+                    *stride_p,
+                    *border_p,
+                    ref_ok,
+                )
+            };
             let holds = |r: i32, c: i32, bs: BLOCK_SIZE| {
                 (0..rows).contains(&r)
                     && (0..cols).contains(&c)
                     && bs < BLOCK_SIZES_ALL as BLOCK_SIZE
             };
+            // The prediction is written at the block, so what hangs over the frame must fit the border.
+            let fits = |pos: i32, n_mi: u8, end: i32| {
+                let n = i64::from(n_mi);
+                i64::from(pos) % n == 0
+                    && (i64::from(pos) + n - i64::from(end)) * 4 <= i64::from(border)
+            };
             match op {
                 RawOp::AuxOff(off, ..) => off.is_none_or(|(r, c, bs)| holds(r, c, bs)),
-                RawOp::Sms(r, c, bs, rf, ..) => {
-                    holds(*r, *c, *bs) && (LAST_FRAME as i32..=ALTREF_FRAME as i32).contains(rf)
+                RawOp::Sms(r, c, bs, ..) => {
+                    holds(*r, *c, *bs)
+                        && ref_ok
+                        && fits(*r, mi_size_high[*bs as usize], rows)
+                        && fits(*c, mi_size_wide[*bs as usize], cols)
                 }
                 RawOp::SrcVar(Some((r, c, b)), ..) => holds(*r, *c, *b),
                 RawOp::SrcVar(None, off, bs, ..) => {
@@ -44641,11 +44697,16 @@ mod strategy_ctx {
                     **chs == core::CNN_OUT_CHANNELS && **dims == core::CNN_OUT_DIMS
                 }
                 RawOp::InitSbMvs(ti, r, c, ..) => {
+                    // Without a tile the search starts from the block the caller set up.
                     holds(*r, *c, BLOCK_4X4)
-                        && ti.is_none_or(|t| {
+                        && ti.map_or(!self.moved, |t| {
                             (0..tile_rows).contains(&t.tile_row)
                                 && t.mi_row_start >= 0
                                 && t.mi_col_start >= 0
+                                && t.mi_row_end <= rows
+                                && t.mi_col_end <= cols
+                                && (t.mi_row_start..t.mi_row_end).contains(r)
+                                && (t.mi_col_start..t.mi_col_end).contains(c)
                         })
                 }
             }
@@ -44892,7 +44953,7 @@ mod strategy_ctx {
             c: i32,
             bs: BLOCK_SIZE,
         ) -> (i32, i32, Option<BLOCK_SIZE>, Option<BLOCK_SIZE>) {
-            let (lb, ab, _, _, _, _, q, bd) = self.aux_or_offsets(Some((r, c, bs)), None, None);
+            let (lb, ab, _, _, _, q, bd) = self.aux_or_offsets(Some((r, c, bs)), None);
             (q, bd, ab, lb)
         }
 
@@ -44929,7 +44990,7 @@ mod strategy_ctx {
 
         #[inline(always)]
         pub(super) fn set_offsets(&mut self, r: i32, c: i32, bs: BLOCK_SIZE) {
-            self.aux_or_offsets(Some((r, c, bs)), None, None);
+            self.aux_or_offsets(Some((r, c, bs)), None);
         }
 
         #[inline(always)]
@@ -44937,18 +44998,16 @@ mod strategy_ctx {
             &mut self,
             offsets: Option<(i32, i32, BLOCK_SIZE)>,
             part_blk: Option<&PartitionBlkParams>,
-            pc_tree: Option<&PC_TREE>,
         ) -> (
             Option<BLOCK_SIZE>,
             Option<BLOCK_SIZE>,
             bool,
             i16,
-            [Option<PARTITION_TYPE>; 4],
             Option<PartitionSearchInfo>,
             i32,
             i32,
         ) {
-            self.raw_op(RawOp::AuxOff(offsets, part_blk, pc_tree))
+            self.raw_op(RawOp::AuxOff(offsets, part_blk))
         }
 
         #[cfg_attr(not(debug_assertions), inline(always))]
@@ -44960,7 +45019,6 @@ mod strategy_ctx {
             Option<BLOCK_SIZE>,
             bool,
             i16,
-            [Option<PARTITION_TYPE>; 4],
             Option<PartitionSearchInfo>,
             i32,
             i32,
@@ -44969,6 +45027,7 @@ mod strategy_ctx {
                 self.check_op(&op),
                 "block, tile or source range out of bounds"
             );
+            self.moved |= matches!(&op, RawOp::AuxOff(Some(_), ..) | RawOp::Sms(..));
             let (cpi, x, nl) = (self.cpi, self.x, ::core::ptr::null_mut());
             let mut buf = buf_2d {
                 buf: ::core::ptr::null_mut(),
@@ -44999,12 +45058,7 @@ mod strategy_ctx {
                 x.at(fld!(MACROBLOCK, e_mbd.ref_mv_stack)).elem(0),
                 x.at(fld!(MACROBLOCK, e_mbd.weight)).elem(0),
             );
-            let (mut tag, mut offsets, mut part_blk, mut pc_splits) = (
-                0u8,
-                None,
-                None::<&PartitionBlkParams>,
-                None::<[*mut PC_TREE; 4]>,
-            );
+            let (mut tag, mut offsets, mut part_blk) = (0u8, None, None::<&PartitionBlkParams>);
             let (mut a0, mut a1, mut a2, mut a3, mut bs0, mut off0) =
                 (0i32, 0i32, 0i32, 0i32, BLOCK_4X4, 0isize);
             let (mut smv0, mut p_s0, mut p_s1, mut p_mv) = (
@@ -45018,11 +45072,9 @@ mod strategy_ctx {
                 ::core::ptr::null_mut::<usize>(),
                 ::core::ptr::null::<TileInfo>(),
             );
-            let (mut sv_setup, mut sp) = (None, [None; 4]);
+            let mut sv_setup = None;
             match op {
-                RawOp::AuxOff(o, pb, pc) => {
-                    (tag, offsets, part_blk, pc_splits) = (0, o, pb, pc.map(|n| n.split));
-                }
+                RawOp::AuxOff(o, pb) => (tag, offsets, part_blk) = (0, o, pb),
                 RawOp::Sms(r, c, bs, rf, smv, sp_a, sse, var, mv) => {
                     (tag, a0, a1, bs0, a2, smv0, a3, p_s0, p_s1, p_mv) = (
                         1,
@@ -45063,8 +45115,6 @@ mod strategy_ctx {
             let (cm, xd_m, mip, ext, mvl, pl, ow, oh) =
                 compute_offsets_ptrs(cpi, x, offsets.map_or(BLOCK_4X4, |(_, _, b)| b));
             let xd = xd_m.cast_const();
-            let pe_p =
-                self.cpi_p::<i32>(fld!(AV1_COMP, sf.part_sf.prune_ext_part_using_split_info));
             let p0 = self.x_p(fld!(MACROBLOCK, plane)).elem(0);
             let dqp_p = p0.at(fld!(macroblock_plane, dequant_QTX));
             let psi_p = self.x_p::<PartitionSearchInfo>(fld!(MACROBLOCK, part_search_info));
@@ -45172,10 +45222,6 @@ mod strategy_ctx {
                         (mr, mc, q, bd) = ((*mip).mi_rows, (*mip).mi_cols, *q_p, (*xd).bd);
                         if !t5 {
                             (dq, pi) = ((*dqp_p).as_ref().copied().unwrap_or(0), Some(*psi_p));
-                            _ = (*pe_p >= 2).then(|| {
-                                pc_splits
-                                    .map(|c| sp = c.map(|p| p.as_ref().map(|n| n.partitioning)))
-                            });
                         }
                     }
                     1 => *p_mv = f_sms(cpi, x, a0, a1, bs0, a2, smv0, 1, a3, p_s0, p_s1).as_mv,
@@ -45214,24 +45260,22 @@ mod strategy_ctx {
                 b.mi_row + i32::from(mi_size_high[b.bsize as usize]) <= mr
                     && b.mi_col + i32::from(mi_size_wide[b.bsize as usize]) <= mc
             });
-            (lb, ab, whole, dq, sp, pi, q, bd)
+            (lb, ab, whole, dq, pi, q, bd)
         }
 
         #[inline(always)]
         fn aux_read(
             &mut self,
             part_blk: Option<&PartitionBlkParams>,
-            pc_tree: Option<&PC_TREE>,
         ) -> (
             Option<BLOCK_SIZE>,
             Option<BLOCK_SIZE>,
             bool,
             i16,
-            [Option<PARTITION_TYPE>; 4],
             PartitionSearchInfo,
         ) {
-            let (lb, ab, w, dq, sp, pi, _, _) = self.aux_or_offsets(None, part_blk, pc_tree);
-            (lb, ab, w, dq, sp, pi.unwrap())
+            let (lb, ab, w, dq, pi, _, _) = self.aux_or_offsets(None, part_blk);
+            (lb, ab, w, dq, pi.unwrap())
         }
 
         #[inline(always)]
@@ -45286,7 +45330,7 @@ mod strategy_ctx {
             bd: i32,
             st: &mut PartitionSearchState,
         ) {
-            let dq = self.aux_read(None, None).3;
+            let dq = self.aux_read(None).3;
             core::ml_predict_breakout_env(self, rd, dq, var, bd, st);
         }
 
@@ -45295,7 +45339,7 @@ mod strategy_ctx {
             &mut self,
             st: &mut PartitionSearchState,
         ) -> PartitionSearchInfo {
-            let (lb, ab, whole, _, _, mut pi) = self.aux_read(Some(&st.part_blk_params), None);
+            let (lb, ab, whole, _, mut pi) = self.aux_read(Some(&st.part_blk_params));
             core::prune_partitions_before_search_env(self, lb, ab, whole, &mut pi, st);
             pi
         }
@@ -45304,16 +45348,16 @@ mod strategy_ctx {
         #[allow(clippy::too_many_arguments)]
         pub(super) fn prune_ab_entry(
             &mut self,
-            pc: &PC_TREE,
+            partitioning: PARTITION_TYPE,
+            split: [Option<PARTITION_TYPE>; 4],
             var: i32,
             b: i64,
             win: Option<&RD_RECT_PART_WIN_INFO>,
             ext: bool,
             st: &mut PartitionSearchState,
         ) -> [i32; 4] {
-            let sp = self.aux_read(None, Some(pc)).4;
             let w = win.map(|x| x.rect_part_win);
-            core::prune_ab_partitions_env(self, pc.partitioning, var, b, w, sp, ext, st)
+            core::prune_ab_partitions_env(self, partitioning, var, b, w, split, ext, st)
         }
     }
 }
@@ -45521,8 +45565,20 @@ pub unsafe extern "C-unwind" fn av1_prune_ab_partitions(
     al: *mut i32,
 ) {
     let mut e = StrategyCtx::new(cpi, x.cast_mut(), ::core::ptr::null_mut());
-    al.cast::<[i32; 4]>()
-        .write(e.prune_ab_entry(&*pc, var, b, win.as_ref(), ext, &mut *st));
+    let split = match (*cpi).sf.part_sf.prune_ext_part_using_split_info >= 2 {
+        true => (*pc).split.map(|p| p.as_ref().map(|n| n.partitioning)),
+        false => [None; 4],
+    };
+    let out = e.prune_ab_entry(
+        (*pc).partitioning,
+        split,
+        var,
+        b,
+        win.as_ref(),
+        ext,
+        &mut *st,
+    );
+    al.cast::<[i32; 4]>().write(out);
 }
 
 // SAFETY: caller guarantees `cpi`, `x`, `sms`, and optional `ti` are valid.

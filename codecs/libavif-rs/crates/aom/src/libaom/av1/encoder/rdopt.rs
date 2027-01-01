@@ -9977,6 +9977,7 @@ mod raw_rdopt {
             };
             from >= 0
                 && to < self.num_planes
+                && warp_in_range(&mi)
                 && self.with_x_ref(|x| {
                     let xd = &x.e_mbd;
                     (0..refs).all(|i| {
@@ -10079,8 +10080,13 @@ mod raw_rdopt {
             match q {
                 Q::IsRefScaled(rf) => self.has_ref(*rf),
                 Q::TxSizeCost(bs, tx) => *bs == self.block && u32::from(*tx) < TX_SIZES_ALL,
-                Q::IntraModeInfoCostUv(bs, _)
-                | Q::InterModeRdModelReady(bs)
+                Q::IntraModeInfoCostUv(bs, _) => {
+                    use core::RdoptOps as _;
+                    *bs == self.block
+                        && (self.read_mbmi().palette_mode_info.palette_size[1] == 0
+                            || self.holds_uv_palette())
+                }
+                Q::InterModeRdModelReady(bs)
                 | Q::BlockTempVar(bs, _)
                 | Q::IsAnyMaskedCompoundUsed(bs) => *bs == self.block,
                 Q::PickedRefFramesMask(bs, mib) => *bs == self.block && matches!(mib, 16 | 32),
@@ -10252,14 +10258,80 @@ mod raw_rdopt {
         fn check_intra(&self, op: &core::IntraOp<'_>) -> bool {
             use core::IntraOp as I;
             match op {
-                I::PickSby(bs, _)
-                | I::PickSbuv(bs)
-                | I::HandleIntraY(_, bs, ..)
-                | I::SearchIntraUv(_, bs, ..) => *bs == self.block,
-                I::SearchPalette(_, bs, ..) => *bs == self.block && av1_allow_palette(1, *bs) != 0,
+                I::PickSby(bs, _) => *bs == self.block && self.is_intra(),
+                I::PickSbuv(bs) => *bs == self.block && self.num_planes > 1 && self.holds_intra(0),
+                I::HandleIntraY(s, bs, ..) => {
+                    *bs == self.block && self.holds_intra(0) && Self::holds_uv_state(s)
+                }
+                I::SearchIntraUv(s, bs, ..) => {
+                    *bs == self.block
+                        && self.num_planes > 1
+                        && self.holds_intra(0)
+                        && Self::holds_uv_state(s)
+                }
+                I::SearchPalette(s, bs, ..) => {
+                    *bs == self.block
+                        && self.is_intra()
+                        && Self::holds_uv_state(s)
+                        && self.holds_color_maps(self.num_planes.min(2))
+                }
                 I::SetYModeAndDeltaAngle(m, _) => (0..INTRA_MODES as i32 + 48).contains(m),
-                I::RestoreUvColorMap => true,
+                I::RestoreUvColorMap => self.holds_uv_palette(),
             }
+        }
+
+        /// Whether the current mode info is that of an intra block.
+        #[inline(always)]
+        fn is_intra(&self) -> bool {
+            use core::RdoptOps as _;
+            let mi = self.read_mbmi();
+            mi.ref_frame[0] == INTRA_FRAME as i8 && mi.use_intrabc() == 0
+        }
+
+        /// Whether plane type `plane` of the current block can be intra predicted from its mode info.
+        #[inline(always)]
+        fn holds_intra(&self, plane: usize) -> bool {
+            use core::RdoptOps as _;
+            let mi = self.read_mbmi();
+            self.is_intra()
+                && u32::from(mi.mode) < INTRA_MODES
+                && (plane == 0 || u32::from(mi.uv_mode) < UV_INTRA_MODES)
+                && (-MAX_ANGLE_DELTA..=MAX_ANGLE_DELTA).contains(&i32::from(mi.angle_delta[plane]))
+                && u32::from(mi.filter_intra_mode_info.filter_intra_mode) < FILTER_INTRA_MODES
+                && (mi.palette_mode_info.palette_size[plane] == 0
+                    || self.holds_color_maps(plane as i32 + 1))
+        }
+
+        /// Whether the chroma mode in `s` may become that of the current block.
+        #[inline(always)]
+        fn holds_uv_state(s: &IntraModeSearchState) -> bool {
+            s.pmi_uv
+                .palette_size
+                .iter()
+                .all(|&n| i32::from(n) <= PALETTE_MAX_SIZE)
+                && u32::from(s.mode_uv) <= UV_MODE_INVALID
+        }
+
+        /// Whether the current block may use a palette and has color maps for the first `n` planes.
+        #[inline(always)]
+        fn holds_color_maps(&self, n: i32) -> bool {
+            av1_allow_palette(1, self.block) != 0
+                && self.with_x_ref(|x| {
+                    !x.palette_buffer.is_null()
+                        && x.e_mbd.plane[..n as usize]
+                            .iter()
+                            .all(|p| !p.color_index_map.is_null())
+                })
+        }
+
+        /// Whether the current block has a chroma palette.
+        #[inline(always)]
+        fn holds_uv_palette(&self) -> bool {
+            use core::RdoptOps as _;
+            self.num_planes > 1
+                && self.with_x_ref(|x| x.e_mbd.is_chroma_ref)
+                && self.read_mbmi().palette_mode_info.palette_size[1] >= 2
+                && self.holds_color_maps(2)
         }
 
         /// Whether block vector search `op` stays inside the tile of the current block.
@@ -11635,7 +11707,7 @@ mod raw_rdopt {
             ref_best_rd: i64,
         ) -> bool {
             assert!(
-                bsize == self.block,
+                bsize == self.block && !self.is_intra(),
                 "transform search outside the current block"
             );
             let (f, c, x, bs, r, ry, ru, mr, rb) = (
@@ -11657,8 +11729,16 @@ mod raw_rdopt {
         fn refine_tx_op(&mut self, op: core::RefineTxOp<'_>) {
             use core::RefineTxOp as F;
             let ok = match &op {
-                F::SubtractY(bs) | F::PickYrd(bs, ..) => *bs == self.block,
-                F::PickUvrd(bs, _) => *bs == self.block && self.num_planes > 1,
+                F::SubtractY(bs) => *bs == self.block,
+                // Only inter blocks can split their transform blocks.
+                F::PickYrd(bs, recursive, _) => {
+                    *bs == self.block && (!self.is_intra() || !*recursive && self.holds_intra(0))
+                }
+                F::PickUvrd(bs, _) => {
+                    *bs == self.block
+                        && self.num_planes > 1
+                        && (!self.is_intra() || self.holds_intra(1))
+                }
             };
             assert!(ok, "transform search outside the current block");
             self.dist_or_refine(None, Some(op), None);
@@ -13059,6 +13139,16 @@ pub(crate) fn mode_info_in_range(m: &MB_MODE_INFO, bs: BLOCK_SIZE) -> bool {
             .all(|&n| i32::from(n) <= PALETTE_MAX_SIZE)
 }
 
+/// Whether a prediction from `m` keeps the warp filter inside its coefficient table.
+#[inline(always)]
+pub(crate) fn warp_in_range(m: &MB_MODE_INFO) -> bool {
+    let (w, size) = (&m.wm_params, |v: i16| i32::from(v).abs());
+    u32::from(m.motion_mode) != WARPED_CAUSAL
+        || w.invalid != 0
+        || 4 * size(w.alpha) + 7 * size(w.beta) < 1 << WARPEDMODEL_PREC_BITS
+            && 4 * (size(w.gamma) + size(w.delta)) < 1 << WARPEDMODEL_PREC_BITS
+}
+
 #[inline(always)]
 pub(crate) fn copy_mbmi_ext_safe(d: &mut MB_MODE_INFO_EXT_FRAME, s: &MB_MODE_INFO_EXT, rft: u8) {
     let i = rft as usize;
@@ -14353,6 +14443,46 @@ mod tests {
             let mut mi = core::RdoptOps::read_mbmi(ops);
             mi.ref_frame[0] = 100;
             core::RdoptOps::write_mbmi(ops, &mi);
+        });
+    }
+
+    /// Stores an intra block of the current size in `ops`.
+    fn store_intra(ops: &mut RawRdoptOps) {
+        let mut mi = core::RdoptOps::read_mbmi(ops);
+        (mi.bsize, mi.ref_frame) = (BLOCK_8X8, [INTRA_FRAME as i8, NONE_FRAME as i8]);
+        core::RdoptOps::write_mbmi(ops, &mi);
+    }
+
+    #[test]
+    #[should_panic(expected = "intra search outside the current block")]
+    fn chroma_palette_needs_a_chroma_palette_block() {
+        with_ops_8x8(|ops| {
+            store_intra(ops);
+            let _ = core::RdoptOps::intra_op(ops, core::IntraOp::RestoreUvColorMap);
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "transform search outside the current block")]
+    fn intra_blocks_cannot_split_their_transform() {
+        with_ops_8x8(|ops| {
+            store_intra(ops);
+            let mut rd = core::ZERO_RD_STATS;
+            let op = core::RefineTxOp::PickYrd(BLOCK_8X8, true, &mut rd);
+            core::RdoptOps::refine_tx_op(ops, op);
+        });
+    }
+
+    #[test]
+    fn warp_outside_the_filter_table_is_refused() {
+        with_ops_8x8(|ops| {
+            let mut mi = core::RdoptOps::read_mbmi(ops);
+            mi.motion_mode = WARPED_CAUSAL as MOTION_MODE;
+            assert!(warp_in_range(&mi));
+            mi.wm_params.alpha = 1 << 14;
+            assert!(!warp_in_range(&mi));
+            mi.wm_params.invalid = 1;
+            assert!(warp_in_range(&mi));
         });
     }
 
