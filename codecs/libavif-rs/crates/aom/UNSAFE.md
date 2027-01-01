@@ -25,8 +25,8 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 | Measure | Value |
 | --- | ---: |
 | Safe share of function-body lines | 87.66 % |
-| Function-body lines | 283,575 |
-| Safe function-body lines | 248,589 |
+| Function-body lines | 283,578 |
+| Safe function-body lines | 248,592 |
 | `unsafe` function-body lines | 34,986 |
 | `unsafe` regions | 3,235 |
 | Regions without a `SAFETY:` comment | 0 |
@@ -3426,7 +3426,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/nonrd_pickmode.rs` | 15 | 0 | 5,503 | 150 | translated C |
 | `libaom/av1/encoder/palette.rs` | 14 | 0 | 1,495 | 573 | translated C |
 | `libaom/av1/encoder/partition_search.rs` | 36 | 0 | 5,719 | 490 | translated C |
-| `libaom/av1/encoder/partition_strategy.rs` | 23 | 0 | 2,521 | 145 | translated C |
+| `libaom/av1/encoder/partition_strategy.rs` | 23 | 0 | 2,524 | 145 | translated C |
 | `libaom/av1/encoder/pass2_strategy.rs` | 20 | 0 | 4,429 | 236 | translated C |
 | `libaom/av1/encoder/pickcdef.rs` | 12 | 0 | 1,228 | 496 | translated C |
 | `libaom/av1/encoder/picklpf.rs` | 4 | 0 | 449 | 154 | translated C |

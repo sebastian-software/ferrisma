@@ -43209,16 +43209,14 @@ mod core {
 
     #[allow(clippy::too_many_arguments)]
     pub(super) fn intra_mode_cnn_partition(
+        env: &mut StrategyCtx<'_>,
         sb_size: BLOCK_SIZE,
         cm_width: i32,
         cm_height: i32,
-        quad_tree_idx: i32,
         intra_cnn_based_part_prune_level: i32,
         qindex: i32,
         bit_depth: i32,
-        part_info: &mut PartitionSearchInfo,
         part_state: &mut PartitionSearchState,
-        run_cnn: impl FnOnce(&mut [f32; 1636], &[i32; 4], &[i32; 4]),
     ) {
         c_assert!(
             sb_size >= BLOCK_64X64,
@@ -43232,15 +43230,13 @@ mod core {
         if bsize == BLOCK_128X128 {
             return;
         }
-        if bsize == BLOCK_64X64 && part_info.cnn_output_valid == 0 {
-            let (output_dims, out_chs) = (CNN_OUT_DIMS, CNN_OUT_CHANNELS);
-            let dc_q = dc_q_shifted(qindex, bit_depth);
-            part_info.log_q = intra_cnn_log_q(dc_q);
-            run_cnn(&mut part_info.cnn_buffer, &out_chs, &output_dims);
-            part_info.cnn_output_valid = 1;
-        }
-        if part_info.cnn_output_valid == 0 {
-            return;
+        if bsize == BLOCK_64X64 {
+            let mut valid = false;
+            env.with_part_info(&mut |info| valid = info.cnn_output_valid != 0);
+            if !valid {
+                let dc_q = dc_q_shifted(qindex, bit_depth);
+                env.run_intra_cnn(intra_cnn_log_q(dc_q));
+            }
         }
         let dnn_configs: [Option<&'static SyncNnConfig>; 5] = [
             None,
@@ -43252,12 +43248,21 @@ mod core {
         let Some(dnn_config) = dnn_configs[bsize_idx as usize] else {
             return;
         };
-        let dnn_features = build_intra_cnn_dnn_features(
-            bsize,
-            quad_tree_idx,
-            &part_info.cnn_buffer,
-            part_info.log_q,
-        );
+        // Borrowed, not copied: the CNN output alone is 6.5 KB, and this runs for every block.
+        let mut dnn_features = None;
+        env.with_part_info(&mut |info| {
+            dnn_features = (info.cnn_output_valid != 0).then(|| {
+                build_intra_cnn_dnn_features(
+                    bsize,
+                    info.quad_tree_idx,
+                    &info.cnn_buffer,
+                    info.log_q,
+                )
+            });
+        });
+        let Some(dnn_features) = dnn_features else {
+            return;
+        };
         let mut logits = [0.0f32; 4];
         nn_predict(&dnn_features, dnn_config, 1, &mut logits);
         let mut flags = read_partition_flags(part_state);
@@ -44146,7 +44151,6 @@ mod core {
         left_bsize: Option<BLOCK_SIZE>,
         above_bsize: Option<BLOCK_SIZE>,
         whole_in_frame: bool,
-        part_info: &mut PartitionSearchInfo,
         part_state: &mut PartitionSearchState,
     ) {
         let (h, path) = env.header_and_path();
@@ -44186,18 +44190,14 @@ mod core {
             && cfg.whole_in_frame
         {
             intra_mode_cnn_partition(
+                env,
                 cfg.sb_size,
                 cfg.cm_width,
                 cfg.cm_height,
-                part_info.quad_tree_idx,
                 cfg.intra_cnn_based_part_prune_level,
                 cfg.qindex,
                 h.bd,
-                part_info,
                 part_state,
-                |cnn_buf, out_chs, output_dims| {
-                    env.run_intra_cnn(cnn_buf, out_chs, output_dims);
-                },
             );
         }
 
@@ -44528,7 +44528,10 @@ mod strategy_ctx {
             &'a mut i32,
             &'a mut u32,
         ),
-        Cnn(&'a mut [f32; 1636], &'a [i32; 4], &'a [i32; 4]),
+        /// Runs the intra CNN on `x` and stores this `log_q` with its output.
+        Cnn(f32),
+        /// Lends the output of the intra CNN.
+        Info(&'a mut dyn FnMut(&PartitionSearchInfo)),
         InitSbMvs(&'a mut usize, &'a mut MV),
     }
 
@@ -44709,16 +44712,13 @@ mod strategy_ctx {
                             )
                         })
                 }
-                // The network writes its fixed branch sizes, whatever the caller passes. It reads 65
-                // by 65 samples, from the row above and the column to the left of `x` on.
-                RawOp::Cnn(_, chs, dims) => {
-                    **chs == core::CNN_OUT_CHANNELS
-                        && **dims == core::CNN_OUT_DIMS
-                        && area.is_some_and(|a| {
-                            let buf = now.buf.wrapping_offset(-(now.stride as isize) - 1);
-                            a.holds(&buf_2d { buf, ..now }, (0, 0), (65, 65))
-                        })
-                }
+                // The network reads 65 by 65 samples, from the row above and the column to the left of
+                // `x` on. Its output sizes are fixed.
+                RawOp::Cnn(_) => area.is_some_and(|a| {
+                    let buf = now.buf.wrapping_offset(-(now.stride as isize) - 1);
+                    a.holds(&buf_2d { buf, ..now }, (0, 0), (65, 65))
+                }),
+                RawOp::Info(_) => true,
                 // Without a tile the search starts from the block the caller set up.
                 RawOp::InitSbMvs(..) => {
                     holds(self.at.0, self.at.1, BLOCK_4X4) && (!self.tile.is_null() || !self.moved)
@@ -44967,7 +44967,7 @@ mod strategy_ctx {
             c: i32,
             bs: BLOCK_SIZE,
         ) -> (i32, i32, Option<BLOCK_SIZE>, Option<BLOCK_SIZE>) {
-            let (lb, ab, _, _, _, q, bd) = self.aux_or_offsets(Some((r, c, bs)), None);
+            let (lb, ab, _, _, q, bd) = self.aux_or_offsets(Some((r, c, bs)), None);
             (q, bd, ab, lb)
         }
 
@@ -44984,13 +44984,14 @@ mod strategy_ctx {
         }
 
         #[inline]
-        pub(super) fn run_intra_cnn(
-            &mut self,
-            cnn_buf: &mut [f32; 1636],
-            out_chs: &[i32; 4],
-            output_dims: &[i32; 4],
-        ) {
-            self.raw_op(RawOp::Cnn(cnn_buf, out_chs, output_dims));
+        pub(super) fn run_intra_cnn(&mut self, log_q: f32) {
+            self.raw_op(RawOp::Cnn(log_q));
+        }
+
+        /// Shows `f` what the intra CNN left in `x` for this superblock.
+        #[inline(always)]
+        pub(super) fn with_part_info(&mut self, f: &mut dyn FnMut(&PartitionSearchInfo)) {
+            self.raw_op(RawOp::Info(f));
         }
 
         #[inline]
@@ -45012,15 +45013,7 @@ mod strategy_ctx {
             &mut self,
             offsets: Option<(i32, i32, BLOCK_SIZE)>,
             part_blk: Option<&PartitionBlkParams>,
-        ) -> (
-            Option<BLOCK_SIZE>,
-            Option<BLOCK_SIZE>,
-            bool,
-            i16,
-            Option<PartitionSearchInfo>,
-            i32,
-            i32,
-        ) {
+        ) -> (Option<BLOCK_SIZE>, Option<BLOCK_SIZE>, bool, i16, i32, i32) {
             self.raw_op(RawOp::AuxOff(offsets, part_blk))
         }
 
@@ -45028,15 +45021,7 @@ mod strategy_ctx {
         fn raw_op(
             &mut self,
             op: RawOp<'_>,
-        ) -> (
-            Option<BLOCK_SIZE>,
-            Option<BLOCK_SIZE>,
-            bool,
-            i16,
-            Option<PartitionSearchInfo>,
-            i32,
-            i32,
-        ) {
+        ) -> (Option<BLOCK_SIZE>, Option<BLOCK_SIZE>, bool, i16, i32, i32) {
             assert!(
                 self.check_op(&op),
                 "block, tile or source range out of bounds"
@@ -45086,7 +45071,9 @@ mod strategy_ctx {
                 ::core::ptr::null_mut::<usize>(),
                 ::core::ptr::null::<TileInfo>(),
             );
-            let mut sv_setup = None;
+            let (mut sv_setup, mut log_q) = (None, 0.0);
+            let mut see_info = None::<&mut dyn FnMut(&PartitionSearchInfo)>;
+            let psi_p = x.at(fld!(MACROBLOCK, part_search_info));
             match op {
                 RawOp::AuxOff(o, pb) => (tag, offsets, part_blk) = (0, o, pb),
                 RawOp::Sms(r, c, bs, rf, smv, sp_a, sse, var, mv) => {
@@ -45107,9 +45094,11 @@ mod strategy_ctx {
                     (tag, sv_setup, off0, bs0, p_st, p_s0) =
                         (2, setup, off, bs, st as *mut _, v as *mut _);
                 }
-                RawOp::Cnn(cb, ochs, odims) => {
+                RawOp::Cnn(q) => {
+                    let (ochs, odims) = (&core::CNN_OUT_CHANNELS, &core::CNN_OUT_DIMS);
                     let offs = core::cnn_output_offsets(ochs, odims);
-                    let base = cb.as_mut_ptr();
+                    let base = psi_p.at(fld!(PartitionSearchInfo, cnn_buffer)).elem(0);
+                    log_q = q;
                     for i in 0..64 {
                         out_ptrs[i] = base.wrapping_add(offs[i]);
                     }
@@ -45120,6 +45109,7 @@ mod strategy_ctx {
                     ) = (ochs.as_ptr(), odims.as_ptr(), out_ptrs.as_mut_ptr());
                     tag = 3;
                 }
+                RawOp::Info(f) => (tag, see_info) = (7, Some(f)),
                 RawOp::InitSbMvs(rf, mv) => {
                     ((a0, a1), ti_p) = (self.at, self.tile);
                     (tag, p_rf, p_mv) = (4, rf as *mut _, mv as *mut _);
@@ -45131,7 +45121,6 @@ mod strategy_ctx {
             let xd = xd_m.cast_const();
             let p0 = self.x_p(fld!(MACROBLOCK, plane)).elem(0);
             let dqp_p = p0.at(fld!(macroblock_plane, dequant_QTX));
-            let psi_p = self.x_p::<PartitionSearchInfo>(fld!(MACROBLOCK, part_search_info));
             let q_p = self.x_p::<i32>(fld!(MACROBLOCK, qindex));
             let src_p = p0.at(fld!(macroblock_plane, src));
             let (cf_p, bip_p, si_p) = (
@@ -45188,8 +45177,8 @@ mod strategy_ctx {
                 (l, a)
             };
             let (mut mr, mut mc, mut dq, mut q, mut bd) = (0, 0, 0i16, 0, 0);
-            let mut pi = None::<PartitionSearchInfo>;
             let (mut lb, mut ab) = (None, None);
+            let first_dequant = |q: Option<&i16>| q.copied().unwrap_or(0);
             let pick_mv = |i: MB_MODE_INFO_EXT, s: int_mv, r: usize| {
                 if i.ref_mv_count[r] > 0 {
                     s
@@ -45235,10 +45224,9 @@ mod strategy_ctx {
                         lb = lp.and_then(|p| p.as_ref()).map(|m| m.bsize);
                         ab = ap.and_then(|p| p.as_ref()).map(|m| m.bsize);
                         (mr, mc, q, bd) = ((*mip).mi_rows, (*mip).mi_cols, *q_p, (*xd).bd);
-                        if !t5 {
-                            (dq, pi) = ((*dqp_p).as_ref().copied().unwrap_or(0), Some(*psi_p));
-                        }
+                        dq = first_dequant((*dqp_p).as_ref());
                     }
+                    7 => _ = see_info.map(|f| f(&*psi_p)),
                     1 => *p_mv = f_sms(cpi, x, a0, a1, bs0, a2, smv0, 1, a3, p_s0, p_s1).as_mv,
                     6 => {
                         assert!(!(*si_p).is_null());
@@ -45261,6 +45249,7 @@ mod strategy_ctx {
                             f_lbd(p8.as_mut_ptr(), 65, 65, s.stride, cfg, tdp, outp)
                         };
                         _ = (!ok).then(|| f_err(ei, mem_e, errp));
+                        ((*psi_p).log_q, (*psi_p).cnn_output_valid) = (log_q, 1);
                     }
                     _ => {
                         _ = (!ti_p.is_null()).then(|| f_off(cpi, ti_p, x, a0, a1, sb4));
@@ -45275,22 +45264,16 @@ mod strategy_ctx {
                 b.mi_row + i32::from(mi_size_high[b.bsize as usize]) <= mr
                     && b.mi_col + i32::from(mi_size_wide[b.bsize as usize]) <= mc
             });
-            (lb, ab, whole, dq, pi, q, bd)
+            (lb, ab, whole, dq, q, bd)
         }
 
         #[inline(always)]
         fn aux_read(
             &mut self,
             part_blk: Option<&PartitionBlkParams>,
-        ) -> (
-            Option<BLOCK_SIZE>,
-            Option<BLOCK_SIZE>,
-            bool,
-            i16,
-            PartitionSearchInfo,
-        ) {
-            let (lb, ab, w, dq, pi, _, _) = self.aux_or_offsets(None, part_blk);
-            (lb, ab, w, dq, pi.unwrap())
+        ) -> (Option<BLOCK_SIZE>, Option<BLOCK_SIZE>, bool, i16) {
+            let (lb, ab, w, dq, _, _) = self.aux_or_offsets(None, part_blk);
+            (lb, ab, w, dq)
         }
 
         #[inline(always)]
@@ -45350,13 +45333,9 @@ mod strategy_ctx {
         }
 
         #[inline(always)]
-        pub(super) fn prune_before_entry(
-            &mut self,
-            st: &mut PartitionSearchState,
-        ) -> PartitionSearchInfo {
-            let (lb, ab, whole, _, mut pi) = self.aux_read(Some(&st.part_blk_params));
-            core::prune_partitions_before_search_env(self, lb, ab, whole, &mut pi, st);
-            pi
+        pub(super) fn prune_before_entry(&mut self, st: &mut PartitionSearchState) {
+            let (lb, ab, whole, _) = self.aux_read(Some(&st.part_blk_params));
+            core::prune_partitions_before_search_env(self, lb, ab, whole, st);
         }
 
         #[inline(always)]
@@ -45569,7 +45548,7 @@ pub unsafe extern "C-unwind" fn av1_prune_partitions_before_search(
     sms: *mut SIMPLE_MOTION_DATA_TREE,
     st: *mut PartitionSearchState,
 ) {
-    (*x).part_search_info = ctx_at_block(cpi, x, sms).prune_before_entry(&mut *st);
+    ctx_at_block(cpi, x, sms).prune_before_entry(&mut *st);
 }
 
 // SAFETY: caller guarantees `sb` and `st` point to valid initialized structs.
