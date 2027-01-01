@@ -25,8 +25,8 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 | Measure | Value |
 | --- | ---: |
 | Safe share of function-body lines | 87.75 % |
-| Function-body lines | 283,589 |
-| Safe function-body lines | 248,874 |
+| Function-body lines | 283,580 |
+| Safe function-body lines | 248,865 |
 | `unsafe` function-body lines | 34,715 |
 | `unsafe` regions | 3,237 |
 | Regions without a `SAFETY:` comment | 0 |
@@ -3299,7 +3299,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 
 | Module | Regions | Without `SAFETY:` | Safe lines | `unsafe` lines | Category |
 | --- | ---: | ---: | ---: | ---: | --- |
-| `libaom/aom/src/aom_codec.rs` | 14 | 0 | 159 | 73 | translated C |
+| `libaom/aom/src/aom_codec.rs` | 14 | 0 | 150 | 73 | translated C |
 | `libaom/aom/src/aom_decoder.rs` | 6 | 0 | 127 | 14 | translated C |
 | `libaom/aom/src/aom_encoder.rs` | 9 | 0 | 186 | 73 | translated C |
 | `libaom/aom/src/aom_image.rs` | 15 | 0 | 360 | 133 | translated C |

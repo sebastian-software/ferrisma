@@ -65,22 +65,6 @@ mod core {
         ctx.err = AOM_CODEC_OK;
     }
 
-    pub(super) fn validate_control_ctx(
-        ctx: &mut aom_codec_ctx_t,
-        ctrl_id: i32,
-        ctrl_maps_null: bool,
-    ) -> Result<(), aom_codec_err_t> {
-        if ctrl_id == 0 {
-            ctx.err = AOM_CODEC_INVALID_PARAM;
-            return Err(AOM_CODEC_INVALID_PARAM);
-        }
-        if ctx.iface.is_null() || ctx.priv_0.is_null() || ctrl_maps_null {
-            ctx.err = AOM_CODEC_ERROR;
-            return Err(AOM_CODEC_ERROR);
-        }
-        Ok(())
-    }
-
     /// Writes a NUL-terminated C string into `dst`, truncating to at most
     /// `dst.len() - 1` bytes and stopping at the first NUL byte in `msg`.
     #[cfg(any(feature = "encode", test))]
@@ -363,15 +347,15 @@ pub(crate) unsafe extern "C-unwind" fn aom_codec_control(
     let Some(c) = ctx.as_mut() else {
         return AOM_CODEC_INVALID_PARAM;
     };
-    let maps = if c.iface.is_null() {
-        ::core::ptr::null()
-    } else {
-        (*c.iface).ctrl_maps
-    };
-    if let Err(e) = core::validate_control_ctx(c, ctrl_id, maps.is_null()) {
-        return e;
+    if ctrl_id == 0 {
+        c.err = AOM_CODEC_INVALID_PARAM;
+        return AOM_CODEC_INVALID_PARAM;
     }
-    let mut entry = maps;
+    if c.iface.is_null() || c.priv_0.is_null() || (*c.iface).ctrl_maps.is_null() {
+        c.err = AOM_CODEC_ERROR;
+        return AOM_CODEC_ERROR;
+    }
+    let mut entry = (*c.iface).ctrl_maps;
     while (*entry).ctrl_id != 0 || (*entry).fn_0.is_some() {
         if (*entry).ctrl_id == ctrl_id {
             c.err = ((*entry).fn_0).expect("non-null")(c.priv_0.cast(), args.clone());
