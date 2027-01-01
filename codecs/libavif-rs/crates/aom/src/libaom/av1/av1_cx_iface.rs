@@ -9553,6 +9553,7 @@ mod tests {
         ($($name:ident, $msg:literal, $body:expr;)*) => {$(
             #[test]
             #[should_panic(expected = $msg)]
+            #[allow(unused_unsafe)] // Only some bodies dereference raw pointers.
             fn $name() {
                 use super::env::{CpiTarget, B, F};
                 let _ = (CpiTarget::Main, B::Ctx, F::Cnwm);

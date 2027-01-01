@@ -6727,6 +6727,7 @@ mod bad_arguments {
         ($($name:ident, $msg:literal, $body:expr;)*) => {$(
             #[test]
             #[should_panic(expected = $msg)]
+            #[allow(unused_unsafe)] // Only some bodies dereference raw pointers.
             fn $name() {
                 let a = Arena::default();
                 // SAFETY: the arena outlives the environment built over it.
