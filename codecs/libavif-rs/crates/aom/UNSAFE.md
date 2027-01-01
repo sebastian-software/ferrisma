@@ -24,11 +24,11 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 
 | Measure | Value |
 | --- | ---: |
-| Safe share of function-body lines | 81.35 % |
-| Function-body lines | 275,194 |
-| Safe function-body lines | 223,891 |
-| `unsafe` function-body lines | 51,303 |
-| `unsafe` regions | 3,605 |
+| Safe share of function-body lines | 83.93 % |
+| Function-body lines | 275,918 |
+| Safe function-body lines | 231,602 |
+| `unsafe` function-body lines | 44,316 |
+| `unsafe` regions | 3,493 |
 | Regions without a `SAFETY:` comment | 0 |
 | Modules | 324 |
 | Modules without an `unsafe` region | 47 |
@@ -46,8 +46,8 @@ No region is a measured exception so far.
 | --- | ---: | ---: | --- |
 | foreign call | 5 | 0 | A region in a handwritten module that names a function or static of an `extern` block, or a `libc::` item. |
 | CPU feature dispatch | 0 | 0 | A region in a translated RTCD unit (`libaom/**/*_rtcd.rs`) or in the CPU detection (`simd/aom_ports/`). |
-| SIMD kernel | 940 | 0 | Any other region below `simd/`: the intrinsics kernels, which keep the raw-pointer signatures of the original. Not reviewed. |
-| translated C | 2,660 | 0 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
+| SIMD kernel | 845 | 0 | Any other region below `simd/`: the intrinsics kernels, which keep the raw-pointer signatures of the original. Not reviewed. |
+| translated C | 2,643 | 0 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
 | unclassified | 0 | 0 | A region in a handwritten module that names nothing foreign. It needs a reviewed reason. |
 
 ## Regions with a `SAFETY:` comment
@@ -1593,14 +1593,14 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/decoder/obu.rs` | `fn copy_hbd_yv12_tile_to_lbd` | translated C | caller guarantees `src` is a valid HBD `YV12_BUFFER_CONFIG` with exposed plane provenance, `dst` is a valid LBD `YV12_BUFFER_CONFIG`, and `rect` lies within both buffers for `plane`. |
 | `libaom/av1/decoder/obu.rs` | `fn aom_get_num_layers_from_operating_point_idc` | translated C | caller guarantees `number_spatial_layers` and `number_temporal_layers` are either null (which returns `AOM_CODEC_INVALID_PARAM`) or valid writable `u32` pointers. |
 | `libaom/av1/decoder/obu.rs` | `fn aom_decode_frame_from_obus` | translated C | caller guarantees `pbi` is an initialized `AV1Decoder` with `pbi->error.setjmp != 0`, `data..data_end` (when `data <= data_end`) is a readable byte range, and `p_data_end` is valid for writes. |
-| `libaom/av1/encoder/allintra_vis.rs` | `fn alloc_calloc_checked` | translated C | caller guarantees `error` points to an initialized `aom_internal_error_info` with `setjmp != 0`. |
-| `libaom/av1/encoder/allintra_vis.rs` | `fn weber_grid` | translated C | caller guarantees `cpi` points to a valid `AV1_COMP` whose `mb_weber_stats` covers `frame_info.mi_rows * frame_info.mi_cols` initialized entries (no concurrent writer to `mb_weber_stats`). |
+| `libaom/av1/encoder/allintra_vis.rs` | `unsafe` block in `read_setup_inner` | translated C | `c` is non-null and satisfies `AllIntraEnv::new`; only immutable sub-structs (`oxcf`/`frame_info`/`quant_params`/`delta_q_info`) and disjoint leaf raw fields (including `seq_params`) are read (never `&*cpi`/`&*cm`/`&*seq_params`). |
+| `libaom/av1/encoder/allintra_vis.rs` | `unsafe` block in `exec_op` | translated C | all required pointers were null-checked and all indices, capacities, and frame coordinates were validated above against `AllIntraEnv`'s stored capacities/dims; shared `cpi`/`cm`/`ppi` use disjoint raw projections. |
+| `libaom/av1/encoder/allintra_vis.rs` | `fn new` | translated C | caller guarantees every non-null pointer in `p` satisfies the preconditions of the `pub unsafe extern "C-unwind" fn` entrypoint constructing this adapter, with concurrent workers touching only disjoint per-row slots and thread-local scratch buffers, and with non-null `coeff`, `qcoeff`, `dqcoeff`, and `pred_buffer` scratch buffers 32-byte aligned (as required by x86-64 AVX2 quantize/txfm kernels and satisfied by `Aligned32` / `aom_memalign(32, ...)`). |
+| `libaom/av1/encoder/allintra_vis.rs` | `unsafe` block in `with_weber_grid` | translated C | `self.p.cpi` is non-null and each slice length uses `self.caps`'s tracked slot capacity (`weber_stats_cap`, `ext_rate_cap`, `prep_rate_cap`), which is initialized from `frame_info` under `AllIntraEnv::new`'s caller contract and updated on every `alloc_zeroed_slot` call. |
 | `libaom/av1/encoder/allintra_vis.rs` | `fn av1_alloc_mb_wiener_var_pred_buf` | translated C | caller guarantees `cm` and `td` point to valid structures with `(*(*cm).error).setjmp != 0` installed to catch `AOM_CODEC_MEM_ERROR`. |
 | `libaom/av1/encoder/allintra_vis.rs` | `fn av1_dealloc_mb_wiener_var_pred_buf` | translated C | caller guarantees `td` points to a valid `ThreadData` whose `wiener_tmp_pred_buf` is null or was allocated by `av1_alloc_mb_wiener_var_pred_buf`. |
 | `libaom/av1/encoder/allintra_vis.rs` | `fn av1_init_mb_wiener_var_buffer` | translated C | caller guarantees `cpi` points to an exclusively accessible `AV1_COMP` during frame setup with `(*(*cpi).common.error).setjmp != 0`. |
 | `libaom/av1/encoder/allintra_vis.rs` | `fn av1_calc_mb_wiener_var_row` | translated C | caller guarantees `cpi` is valid, `x`/`xd` and all scratch buffers (`src_diff`, `coeff`, `qcoeff`, `dqcoeff`, `pred_buffer`, `sum_rec_distortion`, `sum_est_rate`) are exclusively owned by this worker thread, and no other thread writes to row `mi_row / mb_step` of `mb_weber_stats` or `prep_rate_estimates`. Uses field-level raw projections on `cpi`/`cm` so concurrent worker threads never alias `&mut AV1_COMP` or `&mut [WeberStats]`. |
-| `libaom/av1/encoder/allintra_vis.rs` | `fn calc_mb_wiener_var` | translated C | caller guarantees `cpi` is exclusively accessible and `sum_rec_distortion` / `sum_est_rate` are valid for reads and writes. |
-| `libaom/av1/encoder/allintra_vis.rs` | `fn ext_rate_guided_quantization` | translated C | caller guarantees `cpi` is exclusively accessible during single-threaded frame setup, with `rate_distribution_info` pointing to a NUL-terminated path and `prep_rate_estimates`/`ext_rate_distribution` covering `mi_rows * mi_cols`. |
 | `libaom/av1/encoder/allintra_vis.rs` | `fn av1_set_mb_wiener_variance` | translated C | caller guarantees `cpi` points to an exclusively accessible `AV1_COMP` during single-threaded frame setup with `(*(*cpi).common.error).setjmp != 0`. |
 | `libaom/av1/encoder/allintra_vis.rs` | `fn av1_get_sbq_perceptual_ai` | translated C | caller guarantees `cpi` points to a valid `AV1_COMP` whose `mb_weber_stats` (and `ext_rate_distribution`/`prep_rate_estimates` when rate-guided deltaq is enabled) are initialized and read-only during tile encoding. |
 | `libaom/av1/encoder/allintra_vis.rs` | `fn av1_init_mb_ur_var_buffer` | translated C | caller guarantees `cpi` points to an exclusively accessible `AV1_COMP` during frame setup with `(*(*cpi).common.error).setjmp != 0`. |
@@ -1665,10 +1665,9 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/av1_noise_estimate.rs` | `fn av1_noise_estimate_init` | translated C | caller guarantees `ne` is valid for writes (it may be uninitialized). |
 | `libaom/av1/encoder/av1_noise_estimate.rs` | `fn av1_noise_estimate_extract_level` | translated C | caller guarantees `ne` points to an initialized `NOISE_ESTIMATE`. |
 | `libaom/av1/encoder/av1_noise_estimate.rs` | `fn av1_update_noise_estimate` | translated C | caller guarantees `cpi` points to an initialized `AV1_COMP` with valid `common.seq_params`, `ppi`, `source`, `consec_zero_mv` (at least `(mi_rows * mi_cols) >> 2` initialized entries when active), and valid `last_source` y-plane when non-null. |
-| `libaom/av1/encoder/av1_quantize.rs` | `unsafe` block in `dc_quant_qtx` | translated C | `av1_dc_quant_QTX` performs a bounds-clamped lookup in static tables and takes no pointers. |
-| `libaom/av1/encoder/av1_quantize.rs` | `unsafe` block in `ac_quant_qtx` | translated C | `av1_ac_quant_QTX` performs a bounds-clamped lookup in static tables and takes no pointers. |
 | `libaom/av1/encoder/av1_quantize.rs` | `unsafe` block in `call_quantize_fp_qmatrix` | translated C | `avx2_enabled()` verified AVX2 CPU support at runtime. |
 | `libaom/av1/encoder/av1_quantize.rs` | `unsafe` block in `call_quantize_fp_qmatrix` | translated C | NEON is mandatory on `aarch64` and permitted by `neon_enabled()`. |
+| `libaom/av1/encoder/av1_quantize.rs` | `fn quantize_facade_raw` | translated C | caller upholds the quantize facade contract (`FP`/`B`/`DC`, lowbd/highbd) including valid `p`, `sc` (when `KIND != 2`), `qparam`, aligned buffers, and RTCD init. |
 | `libaom/av1/encoder/av1_quantize.rs` | `fn av1_quantize_skip` | translated C | caller guarantees `eob_ptr` is valid for writes and, when `n_coeffs > 0`, `qcoeff_ptr` and `dqcoeff_ptr` point to `n_coeffs` non-aliasing writable (possibly uninitialized) `tran_low_t` entries. |
 | `libaom/av1/encoder/av1_quantize.rs` | `fn av1_quantize_fp_no_qmatrix` | translated C | caller guarantees `quant_ptr`, `dequant_ptr`, and `round_ptr` each point to at least 2 readable `i16` entries; when `coeff_count > 0`, `scan` and `coeff_ptr` point to `coeff_count` readable entries, `qcoeff_ptr` and `dqcoeff_ptr` point to `coeff_count` non-aliasing writable (possibly uninitialized) `tran_low_t` entries, and `scan` values are in `0..coeff_count`. |
 | `libaom/av1/encoder/av1_quantize.rs` | `fn quantize_fp_helper_raw` | translated C | caller guarantees `round_ptr`, `quant_ptr`, and `dequant_ptr` each point to at least 2 readable `i16` entries; `eob_ptr` is valid for writes; and when `n_coeffs > 0`, `coeff_ptr` and `scan` (and non-null `iscan`, `qm_ptr`, `iqm_ptr`) point to `n_coeffs` readable entries, `qcoeff_ptr` and `dqcoeff_ptr` point to `n_coeffs` non-aliasing writable (possibly uninitialized) `tran_low_t` entries, and `scan` values are in `0..n_coeffs`. |
@@ -1676,18 +1675,18 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/av1_quantize.rs` | `fn av1_quantize_lp_c` | translated C | caller guarantees `round_ptr`, `quant_ptr`, and `dequant_ptr` each point to at least 2 readable `i16` entries; `eob_ptr` is valid for writes; and when `n_coeffs > 0`, `coeff_ptr` and `scan` point to `n_coeffs` readable `i16` entries, `qcoeff_ptr` and `dqcoeff_ptr` point to `n_coeffs` non-aliasing writable (possibly uninitialized) `i16` entries, and `scan` values are in `0..n_coeffs`. |
 | `libaom/av1/encoder/av1_quantize.rs` | `fn av1_quantize_fp_32x32_c` | translated C | caller upholds `quantize_fp_helper_raw`'s buffer contract. |
 | `libaom/av1/encoder/av1_quantize.rs` | `fn av1_quantize_fp_64x64_c` | translated C | caller upholds `quantize_fp_helper_raw`'s buffer contract. |
-| `libaom/av1/encoder/av1_quantize.rs` | `fn av1_quantize_fp_facade` | translated C | caller guarantees `p`, `sc`, and `qparam` point to valid structs whose embedded quant/scan/matrix pointers satisfy the active quantizer's buffer and alignment contracts (`coeff_ptr`/`qcoeff_ptr`/`dqcoeff_ptr` 32-byte aligned for AVX2 / 16-byte for SSE2, and `zbin_ptr`/`round_ptr`/ `quant_ptr`/`quant_shift_ptr`/`dequant_ptr`/`iscan` 16-byte aligned when dispatched through x86 SIMD kernels), `coeff_ptr`/`qcoeff_ptr`/`dqcoeff_ptr`/ `eob_ptr` are valid for `n_coeffs`, and RTCD quantizer pointers are initialized. |
+| `libaom/av1/encoder/av1_quantize.rs` | `fn av1_quantize_fp_facade` | translated C | caller guarantees `p`, `sc`, and `qparam` point to valid structs whose embedded quant/scan/matrix pointers satisfy the active quantizer's buffer and alignment contracts, `coeff_ptr`/`qcoeff_ptr`/`dqcoeff_ptr`/ `eob_ptr` are valid for `n_coeffs`, and RTCD quantizer pointers are initialized. |
 | `libaom/av1/encoder/av1_quantize.rs` | `fn av1_quantize_b_facade` | translated C | caller upholds `av1_quantize_fp_facade`'s struct, buffer, and RTCD contract. |
-| `libaom/av1/encoder/av1_quantize.rs` | `fn av1_quantize_dc_facade` | translated C | caller guarantees `p` and `qparam` point to valid structs whose DC quant/matrix pointers are valid, `eob_ptr` is valid for writes, and when `n_coeffs > 0`, `coeff_ptr` points to at least 1 readable `tran_low_t` and `qcoeff_ptr`/`dqcoeff_ptr` point to `n_coeffs` non-aliasing writable (possibly uninitialized) `tran_low_t` entries. |
+| `libaom/av1/encoder/av1_quantize.rs` | `fn av1_quantize_dc_facade` | translated C | caller guarantees `p` and `qparam` point to valid structs whose DC quant/matrix pointers are valid, `eob_ptr` is valid for writes, and when `n_coeffs > 0`, `coeff_ptr` points to at least 1 readable `tran_low_t` and `qcoeff_ptr`/`dqcoeff_ptr` point to `n_coeffs` non-aliasing writable entries. |
 | `libaom/av1/encoder/av1_quantize.rs` | `fn av1_highbd_quantize_fp_facade` | translated C | caller upholds `av1_quantize_fp_facade`'s struct, buffer, and RTCD contract. |
 | `libaom/av1/encoder/av1_quantize.rs` | `fn av1_highbd_quantize_b_facade` | translated C | caller upholds `av1_quantize_fp_facade`'s struct, buffer, and RTCD contract. |
 | `libaom/av1/encoder/av1_quantize.rs` | `fn av1_highbd_quantize_dc_facade` | translated C | caller upholds `av1_quantize_dc_facade`'s buffer contract. |
 | `libaom/av1/encoder/av1_quantize.rs` | `fn av1_highbd_quantize_fp_c` | translated C | caller upholds `quantize_fp_helper_raw`'s buffer contract. |
 | `libaom/av1/encoder/av1_quantize.rs` | `fn av1_build_quantizer` | translated C | caller guarantees `quants` and `deq` are valid, exclusively accessible pointers to `QUANTS` and `Dequants`. |
 | `libaom/av1/encoder/av1_quantize.rs` | `fn av1_init_quantizer` | translated C | caller guarantees `enc_quant_dequant_params` and `quant_params` are valid, non-aliasing mutable pointers. |
-| `libaom/av1/encoder/av1_quantize.rs` | `fn av1_init_plane_quantizers` | translated C | caller guarantees `cpi` points to a valid `AV1_COMP` (with valid `ppi` and `common.seq_params`), `x` points to a valid mutable `MACROBLOCK` distinct from `cpi`'s read-only quantizer tables, and `segment_id` is in `0..MAX_SEGMENTS`. |
+| `libaom/av1/encoder/av1_quantize.rs` | `fn av1_init_plane_quantizers` | translated C | caller guarantees `cpi` points to a valid `AV1_COMP` (with valid `ppi` and `common.seq_params`), `x` points to a valid mutable `MACROBLOCK` distinct from `cpi`'s read-only quantizer tables, and `segment_id` is in `0..MAX_SEGMENTS`. Uses leaf-field raw projections on `cpi` and `ppi` so concurrent tile workers never form whole-struct `&*cpi` or `&(*cpi).common`. |
 | `libaom/av1/encoder/av1_quantize.rs` | `fn av1_frame_init_quantizer` | translated C | caller guarantees `cpi` points to a valid `AV1_COMP` whose `td.mb.e_mbd.mi[0]` is valid and satisfies `av1_init_plane_quantizers`. |
-| `libaom/av1/encoder/av1_quantize.rs` | `fn av1_set_quantizer` | translated C | caller guarantees `cm` points to a valid mutable `AV1_COMMON` whose `seq_params` points to a valid mutable `SequenceHeader`. |
+| `libaom/av1/encoder/av1_quantize.rs` | `fn av1_set_quantizer` | translated C | caller guarantees `cm` points to a valid `AV1_COMMON` whose `quant_params` is exclusively writable and `seq_params` points to a valid `SequenceHeader`. Uses single-field raw reads/writes on `seq_params` (never `&mut *seq_params`) so concurrent FPMT threads reading immutable fields such as `bit_depth` never race under Stacked/Tree Borrows. |
 | `libaom/av1/encoder/bitstream.rs` | `fn av1_write_tx_type` | translated C | caller guarantees `cm`, `xd`, `(*xd).mi[0]`, `(*xd).tile_ctx`, and `w` are valid, with `(*xd).tile_ctx` and `w` exclusively owned by this tile thread. |
 | `libaom/av1/encoder/bitstream.rs` | `fn new` | translated C | caller guarantees `cpi` is valid for concurrent read access across tile workers, `td` is exclusively owned by this worker thread and disjoint from `(*cpi).common`, and when `tile_buf_size > 0`, `tile_dst[..tile_buf_size]` is exclusively writable by this worker. |
 | `libaom/av1/encoder/bitstream.rs` | `unsafe` block in `with_td` | translated C | `self.td` is owned exclusively by this tile thread and no alias into `self.td` (or `(*self.cpi).td`) is accessed while `f` runs. |
@@ -1815,6 +1814,8 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/encodeframe_utils.rs` | `fn av1_dealloc_mb_data` | translated C | `mb` must point to a valid `macroblock` whose sub-buffers were allocated by `av1_alloc_mb_data` (or are null). |
 | `libaom/av1/encoder/encodeframe_utils.rs` | `fn av1_is_whole_blk_in_frame` | translated C | `blk_params` and `mi_params` must point to valid initialized structs. |
 | `libaom/av1/encoder/encodeframe_utils.rs` | `fn enforce_max_ref_frames` | translated C | `cpi`, `ref_frame_flags`, and `ref_display_order_hint` (at least `INTER_REFS_PER_FRAME` readable entries) must be valid. |
+| `libaom/av1/encoder/encodemb.rs` | `fn new` | translated C | caller guarantees `cpi` is valid for concurrent read-only field access across tile workers and `x` is a valid thread-local `MACROBLOCK` whose per-plane `eobs`/`txb_entropy_ctx` buffers hold at least `mi_size_wide[plane_bsize] * mi_size_high[plane_bsize]` entries and whose transform/prediction buffers cover `bsize`. |
+| `libaom/av1/encoder/encodemb.rs` | `unsafe` block in `exec_op` | translated C | `cpi` and `x` are non-null and satisfy `MbEnv::new`; all plane, `bsize`/`plane_bsize`, block-span (`blk + tx_w * tx_h <= eob_lens[pl]`), coordinate, transform-width, and context-array bounds were verified above; all `cpi`/`common` reads use disjoint leaf-field raw projections. |
 | `libaom/av1/encoder/encodemb.rs` | `fn av1_set_txb_context` | translated C | caller guarantees `x` points to a valid `MACROBLOCK` with `plane[plane].txb_entropy_ctx[block]` readable, and `a` and `l` point to at least `tx_size_wide_unit[tx_size]` and `tx_size_high_unit[tx_size]` writable (possibly uninitialized) `ENTROPY_CONTEXT` entries respectively. |
 | `libaom/av1/encoder/encodemb.rs` | `fn av1_cost_skip_txb` | translated C | caller guarantees `coeff_costs` and `txb_ctx` point to valid readable structs. |
 | `libaom/av1/encoder/encodemb.rs` | `fn fill_residue_outside_frame_border` | translated C | caller guarantees `diff` covers `tx_rows x tx_cols` writable `i16` samples at `diff_stride` with `tx_rows <= 128`. Kept out-of-line so `av1_subtract_block` does not reserve a 2 KiB stack frame or stack probe on non-border blocks. |
@@ -1831,12 +1832,9 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/encodemb.rs` | `fn av1_setup_xform` | translated C | caller guarantees `cm`, `x`, and `(*x).e_mbd.mi[0]` are valid readable structs and `txfm_param` points to a writable `TxfmParam`. |
 | `libaom/av1/encoder/encodemb.rs` | `fn av1_setup_quant` | translated C | caller guarantees `qparam` points to a writable (possibly uninitialized) `QUANT_PARAM`. |
 | `libaom/av1/encoder/encodemb.rs` | `fn av1_setup_qmatrix` | translated C | caller guarantees `quant_params`, `xd`, and `qparam` point to valid structs. |
-| `libaom/av1/encoder/encodemb.rs` | `fn encode_block` | translated C | caller guarantees `arg` points to a valid `encode_b_args` for the current transform block `(blk_row, blk_col)` of size `tx_size` on `plane`. |
 | `libaom/av1/encoder/encodemb.rs` | `fn av1_foreach_transformed_block_in_plane` | translated C | caller guarantees `xd` points to a valid `MACROBLOCKD`, `visit` is `Some` and safe to invoke with `(plane, block, blk_row, blk_col, plane_bsize, tx_size, arg)` for every transform block in `plane_bsize`. |
-| `libaom/av1/encoder/encodemb.rs` | `fn encode_block_pass1` | translated C | caller guarantees `arg` points to a valid `encode_block_pass1_args` and RTCD `av1_inv_txfm_add` / `av1_highbd_inv_txfm_add` pointers are initialized. |
 | `libaom/av1/encoder/encodemb.rs` | `fn av1_encode_sby_pass1` | translated C | caller guarantees `cpi` and `x` point to valid encoder/macroblock state for pass-1 encoding of luma block `bsize`. |
 | `libaom/av1/encoder/encodemb.rs` | `fn av1_encode_sb` | translated C | caller guarantees `cpi` and `x` point to valid encoder/macroblock state for superblock encoding of `bsize` (with thread-local `x` and `(*x).e_mbd`). |
-| `libaom/av1/encoder/encodemb.rs` | `fn encode_block_intra_and_set_context` | translated C | caller guarantees `arg` points to a valid `encode_b_args` for intra block encoding and entropy-context updates on `(plane, block, blk_row, blk_col)`. |
 | `libaom/av1/encoder/encodemb.rs` | `fn av1_encode_intra_block_plane` | translated C | caller guarantees `cpi` and `x` point to valid encoder/macroblock state for intra block encoding on `plane` for `bsize`. |
 | `libaom/av1/encoder/encodemv.rs` | `fn av1_update_mv_stats` | translated C | caller guarantees `mv` and `ref_0` point to initialized `MV`s and `mvctx` points to an exclusively-accessible initialized `nmv_context`. |
 | `libaom/av1/encoder/encodemv.rs` | `fn av1_build_nmv_component_cost_table` | translated C | caller guarantees `mvcost` points to the center (`index MV_MAX`) of a writable (possibly uninitialized) `i32` buffer spanning `[-MV_MAX..=MV_MAX]` (`2 * MV_MAX + 1` entries), and `mvcomp` points to an initialized `nmv_component`. |
@@ -2017,7 +2015,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/encodetxb.rs` | `fn av1_get_eob_pos_token` | translated C | caller guarantees `extra` points to a writable (possibly uninitialized) `i32`. |
 | `libaom/av1/encoder/encodetxb.rs` | `fn av1_txb_init_levels_c` | translated C | caller guarantees `coeff` points to `width * height` readable `tran_low_t` values and `levels` points to at least `(height + TX_PAD_HOR) * (width + TX_PAD_BOTTOM) + TX_PAD_END` writable (possibly uninitialized) `u8` slots not aliasing `coeff`. |
 | `libaom/av1/encoder/encodetxb.rs` | `fn av1_get_nz_map_contexts_c` | translated C | caller guarantees `levels` points to a padded levels buffer whose first `(height + TX_PAD_HOR) * (width + TX_PAD_BOTTOM)` bytes are initialized (where `width = get_txb_wide(tx_size)` and `height = get_txb_high(tx_size)`; `TX_PAD_END` is only required as allocation headroom for SIMD kernels and need not be initialized), `scan` points to `eob` readable indices in `0..width*height`, and `coeff_contexts` points to at least `width * height` writable (possibly uninitialized) `i8` slots (16-byte aligned when dispatched through SIMD). |
-| `libaom/av1/encoder/encodetxb.rs` | `fn av1_write_coeffs_txb` | translated C | `tcoeff_ptr` covers `width * height` coefficients and `levels_ptr` has `1312 - levels_offset >= levels_len + TX_PAD_END` writable bytes. |
+| `libaom/av1/encoder/encodetxb.rs` | `fn av1_write_coeffs_txb` | translated C | caller guarantees `cm`, `x`, and `w` point to valid encoder/bitstream state for this tile thread (`(*x).e_mbd.tile_ctx` and `w` are exclusively owned by this thread), `(*x).cb_coef_buff` and `(*x).mbmi_ext_frame` cover `block` on `plane`, and RTCD pointers `av1_txb_init_levels` and `av1_get_nz_map_contexts` are initialized. |
 | `libaom/av1/encoder/encodetxb.rs` | `fn av1_write_intra_coeffs_mb` | translated C | caller guarantees `cm`, `x`, and `w` point to valid encoder/bitstream state for the current intra macroblock of size `bsize`. |
 | `libaom/av1/encoder/encodetxb.rs` | `fn av1_get_txb_entropy_context` | translated C | caller guarantees when `eob > 0`, `scan_order` and `(*scan_order).scan` cover `eob` readable indices, and `qcoeff` covers index `0` and every index in `scan[0..eob]`. |
 | `libaom/av1/encoder/encodetxb.rs` | `fn av1_update_and_record_txb_context` | translated C | caller guarantees `arg` points to a valid `tokenize_b_args` with valid `cpi` and thread-local `td`, `plane` in `0..3`, `block` valid within plane and coefficient buffers, and RTCD pointers `av1_txb_init_levels` and `av1_get_nz_map_contexts` initialized. |
@@ -2030,15 +2028,15 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/ethread.rs` | `unsafe` block in `with_cpi_td_mut` | translated C | `i` is bounds-checked; for `i > 0`, `original_td` is a disjoint heap `ThreadData`. |
 | `libaom/av1/encoder/ethread.rs` | `unsafe` block in `with_ppi_td_mut` | translated C | `i` is bounds-checked in `1..num_workers`; `tile_thr_data[i].td` is exclusively owned. |
 | `libaom/av1/encoder/ethread.rs` | `unsafe` block in `with_tile_mut` | translated C | `idx` is bounds-checked in `0..allocated_tiles`; `tile_data` is disjoint from `*cpi`. |
-| `libaom/av1/encoder/ethread.rs` | `unsafe` block in `ffi_main` | translated C | central `check_ffi_host` verified required `cpi`/`ppi`/`row_sync`/`tpl_sync` pointers above; main-thread FFI primitives run while workers are idle (or during launch/sync) and all worker, tile, sync-row, and FPMT indices are bounds-checked. |
-| `libaom/av1/encoder/ethread.rs` | `unsafe` block in `with_pack_slices` | translated C | `num_tiles` is bounds-checked; slices are disjoint on idle main thread. |
+| `libaom/av1/encoder/ethread.rs` | `unsafe` block in `with_sync_mut` | translated C | exclusive main thread; target pointer and tile index are checked below. |
+| `libaom/av1/encoder/ethread.rs` | `unsafe` block in `with_pack_slices` | translated C | `num_tiles` is bounds-checked; slices and optional scalar out-ptrs are disjoint on idle main thread. |
+| `libaom/av1/encoder/ethread.rs` | `unsafe` block in `ffi_main_raw` | translated C | central `check_ffi_host` verified required `cpi`/`ppi` pointers; main-thread FFI primitives run while workers are idle (or during launch/sync) and all worker, tile, sync-row, and FPMT indices are bounds-checked by callers. |
 | `libaom/av1/encoder/ethread.rs` | `unsafe` block in `with_scope` | translated C | `RawEthreadHost` holds valid main-thread error info for `target`. |
 | `libaom/av1/encoder/ethread.rs` | `fn new` | translated C | `arg1` must point to an initialized `EncWorkerData` exclusively owned by this worker thread for `'a`; `arg2` and `wiener` must match the hook's contract. |
 | `libaom/av1/encoder/ethread.rs` | `unsafe` block in `with_td_mut` | translated C | `(*self.thread_data).td` is exclusively owned by this worker thread; borrow drops before any C-ABI call that takes `td` as `*mut`. |
-| `libaom/av1/encoder/ethread.rs` | `unsafe` block in `worker_raw` | translated C | worker-owned `self.thread_data`/`td`; shared `cpi`/`cm`/`tile_data`/`ppi` accessed strictly via disjoint raw leaf reads/writes under owning mutexes (zero `&*cpi`, `&*cm`, `&*tile_data`, or `&*ppi` references). |
+| `libaom/av1/encoder/ethread.rs` | `unsafe` block in `worker_raw_op` | translated C | worker-owned `h.thread_data`/`td`; shared `cpi`/`cm`/`tile_data`/`ppi` accessed strictly via disjoint raw leaf reads/writes under owning mutexes (zero `&*cpi`, `&*cm`, `&*tile_data`, or `&*ppi` references). |
 | `libaom/av1/encoder/ethread.rs` | `unsafe` block in `with_worker_scope` | translated C | `self.thread_data` is exclusively owned by this worker thread for the hook call. |
-| `libaom/av1/encoder/ethread.rs` | `fn sync_read` | translated C | caller guarantees `mtx`, `cond`, and `fin` point to arrays of `rows` initialized sync objects and `r == 0 \|\| (1..=rows).contains(&r)`. |
-| `libaom/av1/encoder/ethread.rs` | `fn sync_write` | translated C | caller guarantees `mtx`, `cond`, and `fin` point to arrays of `rows` initialized sync objects and `(0..rows).contains(&r)`. |
+| `libaom/av1/encoder/ethread.rs` | `fn sync_rw` | translated C | caller guarantees the sync struct and its `rows`-sized arrays are initialized and accessed via disjoint per-row mutexes (zero whole-struct `&*s` borrow). |
 | `libaom/av1/encoder/ethread.rs` | `fn av1_row_mt_sync_read` | translated C | caller guarantees `row_mt_sync` points to an initialized `AV1EncRowMultiThreadSync` with `r <= rows`. |
 | `libaom/av1/encoder/ethread.rs` | `fn av1_row_mt_sync_write` | translated C | caller guarantees `row_mt_sync` points to an initialized `AV1EncRowMultiThreadSync` with `0 <= r < rows`. |
 | `libaom/av1/encoder/ethread.rs` | `fn av1_row_mt_sync_mem_dealloc` | translated C | caller guarantees `row_mt_sync` is null or valid with no active workers. |
@@ -2188,21 +2186,21 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/lookahead.rs` | `fn av1_lookahead_pop_sz` | translated C | caller guarantees `ctx` points to an initialized `lookahead_ctx` with `stage` in range of `ctx->read_ctxs`. |
 | `libaom/av1/encoder/mcomp.rs` | `fn for_fullpel` | translated C | caller guarantees `fp` points to a valid `FULLPEL_MOTION_SEARCH_PARAMS` for `'a`. When `(*fp).mv_cost_params.mvjcost` / `mvcost[0..2]` are non-null, `mvjcost` must cover `0..MV_JOINTS` and each `mvcost[i]` must point to the center of an initialized `2 * MV_MAX + 1` (`MV_VALS`) array valid for signed offsets `-MV_MAX..=MV_MAX`. |
 | `libaom/av1/encoder/mcomp.rs` | `fn for_subpel` | translated C | caller guarantees `xd`, `cm`, `ms_params`, and optional `last_list` (covering `last_list_len` entries when non-null) are valid for `'a`. When `(*ms_params).mv_cost_params.mvjcost` / `mvcost[0..2]` are non-null, `mvjcost` must cover `0..MV_JOINTS` and each `mvcost[i]` must point to the center of an initialized `2 * MV_MAX + 1` (`MV_VALS`) array valid for signed offsets `-MV_MAX..=MV_MAX`. |
-| `libaom/av1/encoder/mcomp.rs` | `fn run_subpel` | translated C | caller guarantees `xd`, `cm`, `ms_params`, `bestmv`, `distortion`, `sse1`, and optional `start_mv_stats`/`last_list` are valid. |
+| `libaom/av1/encoder/mcomp.rs` | `fn run_subpel` | translated C | caller guarantees `xd`, `cm`, `mp`, `bmv`, `d`, `s1`, and optional `st`/`ll` are valid. |
 | `libaom/av1/encoder/mcomp.rs` | `fn for_misc` | translated C | caller guarantees all non-null pointers in `init` are valid for `'a`. When `mv_cost_params` is provided with non-null `mvjcost` / `mvcost[0..2]`, `mvjcost` must cover `0..MV_JOINTS` and each `mvcost[i]` must point to the center of an initialized `2 * MV_MAX + 1` (`MV_VALS`) array valid for signed offsets `-MV_MAX..=MV_MAX`. |
-| `libaom/av1/encoder/mcomp.rs` | `unsafe` block in `mop` | translated C | host mode, non-null pointers, and MV/table bounds verified above. |
-| `libaom/av1/encoder/mcomp.rs` | `unsafe` block in `mop` | translated C | `self.fp` mode and `off` within `[off_min, off_max]` verified above. |
-| `libaom/av1/encoder/mcomp.rs` | `unsafe` block in `mop` | translated C | host mode, non-null `fp`/`vfp`/`src`/`ref`, and `mv` within `full_limits` verified above. |
-| `libaom/av1/encoder/mcomp.rs` | `unsafe` block in `mop` | translated C | `self.fp` mode and all active offsets verified in `[off_min, off_max]`. |
-| `libaom/av1/encoder/mcomp.rs` | `unsafe` block in `mop` | translated C | host mode and `mv` within `full_limits` verified above. |
-| `libaom/av1/encoder/mcomp.rs` | `unsafe` block in `mop` | translated C | `self.fp` mode and offset/MV bounds verified above. |
-| `libaom/av1/encoder/mcomp.rs` | `unsafe` block in `mop` | translated C | `Subpel` host mode, non-null pointers, and `subpel_limits` verified above. |
-| `libaom/av1/encoder/mcomp.rs` | `unsafe` block in `mop` | translated C | `Subpel` host mode, non-null pointers, and `subpel_limits` verified above. |
-| `libaom/av1/encoder/mcomp.rs` | `unsafe` block in `mop` | translated C | `idx < self.last_list_len` verified above for non-null `self.last_list`. |
-| `libaom/av1/encoder/mcomp.rs` | `unsafe` block in `mop` | translated C | `Hash` host mode, non-null pointers, and remaining bucket count verified above. |
-| `libaom/av1/encoder/mcomp.rs` | `unsafe` block in `mop` | translated C | `hb`/`vb`/`sh`/`sv` are checked for null, freed before return, and `src_2d`/`ref_2d` bounds were validated against `intpro_bounds` above. |
-| `libaom/av1/encoder/mcomp.rs` | `unsafe` block in `mop` | translated C | `IntPro` mode and 1-pel neighbor bounds verified above. |
-| `libaom/av1/encoder/mcomp.rs` | `unsafe` block in `mop` | translated C | `Warp` host mode, non-null pointers, `bsize`, and `pts`/`pts_r` verified above. |
+| `libaom/av1/encoder/mcomp.rs` | `unsafe` block in `raw_ds_sad_pair` | translated C | `DsSad` mode, non-null `vfp`/`src_2d`/`ref_2d` bufs, and MV range verified by caller. |
+| `libaom/av1/encoder/mcomp.rs` | `unsafe` block in `raw_mv_cost` | translated C | non-null `self.mcp` and `d` in `-MV_MAX..=MV_MAX` verified by caller; `j`/`r`/`c` null-checked before indexing. |
+| `libaom/av1/encoder/mcomp.rs` | `unsafe` block in `raw_fullpel_sad` | translated C | non-null `src_2d`/`ref_2d`/`vfp`/`fp` and checked `off` verified above. |
+| `libaom/av1/encoder/mcomp.rs` | `unsafe` block in `raw_fullpel_batch` | translated C | `Fullpel` mode, non-null bufs, and active offsets verified by caller. |
+| `libaom/av1/encoder/mcomp.rs` | `unsafe` block in `raw_fullpel_var_or_retry` | translated C | host mode, non-null `vfp`/`src_2d`/`ref_2d` bufs, and checked `off` verified by caller. |
+| `libaom/av1/encoder/mcomp.rs` | `unsafe` block in `raw_obmc_fullpel` | translated C | `Fullpel` mode, non-null `fp`/`vfp`/`ref_2d`/`wsrc`/`obmc_mask`, and checked `off` verified by caller. |
+| `libaom/av1/encoder/mcomp.rs` | `unsafe` block in `raw_subpel_err` | translated C | `Subpel` mode, non-null `vp`/`vfp`/`src_2d`/`ref_2d`/`xd`/`cm`, and checked `off` verified by caller. |
+| `libaom/av1/encoder/mcomp.rs` | `unsafe` block in `raw_obmc_subpel` | translated C | `Subpel` mode, non-null `vp`/`vfp`/`ref_2d`/`wsrc`/`obmc_mask` (and `xd`/`cm` for `kind == 0`), and checked `off` verified by caller. |
+| `libaom/av1/encoder/mcomp.rs` | `unsafe` block in `raw_check_last_mv` | translated C | `idx < self.last_list_len` verified by caller for non-null `self.last_list`. |
+| `libaom/av1/encoder/mcomp.rs` | `unsafe` block in `raw_hash_op` | translated C | `Hash` mode, non-null pointers, and remaining bucket count verified by caller. |
+| `libaom/av1/encoder/mcomp.rs` | `unsafe` block in `raw_intpro_run` | translated C | `hb`/`vb`/`sh`/`sv` came from `aom_malloc` and are freed before return or OOM abort; `src_2d`/`ref_2d` bounds were validated by caller. |
+| `libaom/av1/encoder/mcomp.rs` | `unsafe` block in `raw_intpro_sad4` | translated C | `IntPro` mode, non-null `vfp`/`src_2d`/`ref_2d` bufs, and 1-pel neighbor bounds verified by caller. |
+| `libaom/av1/encoder/mcomp.rs` | `unsafe` block in `raw_warp_op` | translated C | `Warp` mode, non-null `cm`/`xd`/`vfp`/`src_2d` bufs, and `pts`/`pts_r`/`bsize` bounds verified by caller. |
 | `libaom/av1/encoder/mcomp.rs` | `fn av1_set_ms_compound_refs` | translated C | caller guarantees `ms_buffers` is valid for writes. |
 | `libaom/av1/encoder/mcomp.rs` | `fn av1_is_fullmv_in_range` | translated C | caller guarantees `mv_limits` points to an initialized `FullMvLimits`. |
 | `libaom/av1/encoder/mcomp.rs` | `fn av1_set_subpel_mv_search_range` | translated C | caller guarantees `subpel_limits` is valid for writes and `mv_limits` and `ref_mv` are initialized. |
@@ -2225,13 +2223,13 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/mcomp.rs` | `fn av1_vector_match` | translated C | caller guarantees `ref_0`, `src`, and `sad` are valid for the search bounds and `bwl`. |
 | `libaom/av1/encoder/mcomp.rs` | `fn av1_int_pro_motion_estimation` | translated C | caller guarantees `cpi`, `x`, `ref_mv`, and `y_sad_zero` are valid for `bsize`. |
 | `libaom/av1/encoder/mcomp.rs` | `fn av1_obmc_full_pixel_search` | translated C | caller guarantees `ms_params` has valid OBMC variance/SAD pointers and buffers, and `best_mv` is writable. |
-| `libaom/av1/encoder/mcomp.rs` | `fn av1_find_best_sub_pixel_tree_pruned_more` | translated C | caller guarantees `xd`, `cm`, `ms_params`, `bestmv`, `distortion`, `sse1`, and optional stats/list are valid. |
-| `libaom/av1/encoder/mcomp.rs` | `fn av1_find_best_sub_pixel_tree_pruned` | translated C | caller guarantees `xd`, `cm`, `ms_params`, `bestmv`, `distortion`, `sse1`, and optional stats/list are valid. |
-| `libaom/av1/encoder/mcomp.rs` | `fn av1_find_best_sub_pixel_tree` | translated C | caller guarantees `xd`, `cm`, `ms_params`, `bestmv`, `distortion`, `sse1`, and optional stats/list are valid. |
-| `libaom/av1/encoder/mcomp.rs` | `fn av1_return_max_sub_pixel_mv` | translated C | caller guarantees `ms_params`, `bestmv`, `distortion`, and `sse1` are valid. |
-| `libaom/av1/encoder/mcomp.rs` | `fn av1_return_min_sub_pixel_mv` | translated C | caller guarantees `ms_params`, `bestmv`, `distortion`, and `sse1` are valid. |
-| `libaom/av1/encoder/mcomp.rs` | `fn av1_refine_warped_mv` | translated C | caller guarantees `xd`, `cm`, `ms_params`, `pts0`, and `pts_inref0` (`total_samples * 2 <= 16`) are valid. |
-| `libaom/av1/encoder/mcomp.rs` | `fn av1_find_best_obmc_sub_pixel_tree_up` | translated C | caller guarantees `xd`, `cm`, `ms_params`, `bestmv`, `distortion`, and `sse1` are valid for OBMC subpel search. |
+| `libaom/av1/encoder/mcomp.rs` | `fn av1_find_best_sub_pixel_tree_pruned_more` | translated C | caller guarantees `xd`, `cm`, `mp`, `bmv`, `d`, `s1`, and optional stats/list are valid. |
+| `libaom/av1/encoder/mcomp.rs` | `fn av1_find_best_sub_pixel_tree_pruned` | translated C | caller guarantees `xd`, `cm`, `mp`, `bmv`, `d`, `s1`, and optional stats/list are valid. |
+| `libaom/av1/encoder/mcomp.rs` | `fn av1_find_best_sub_pixel_tree` | translated C | caller guarantees `xd`, `cm`, `mp`, `bmv`, `d`, `s1`, and optional stats/list are valid. |
+| `libaom/av1/encoder/mcomp.rs` | `fn av1_return_max_sub_pixel_mv` | translated C | caller guarantees `mp`, `bmv`, `d`, and `s1` are valid. |
+| `libaom/av1/encoder/mcomp.rs` | `fn av1_return_min_sub_pixel_mv` | translated C | caller guarantees `mp`, `bmv`, `d`, and `s1` are valid. |
+| `libaom/av1/encoder/mcomp.rs` | `fn av1_refine_warped_mv` | translated C | caller guarantees `xd`, `cm`, `mp`, `pts0`, and `pts_inref0` (`total_samples * 2 <= 16`) are valid. |
+| `libaom/av1/encoder/mcomp.rs` | `fn av1_find_best_obmc_sub_pixel_tree_up` | translated C | caller guarantees `xd`, `cm`, `mp`, `bmv`, `d`, and `s1` are valid for OBMC subpel search. |
 | `libaom/av1/encoder/mcomp.rs` | `fn av1_get_mvpred_sse` | translated C | caller guarantees `mv_cost_params`, `vfp`, `src`, and `pre` are valid. |
 | `libaom/av1/encoder/mcomp.rs` | `fn av1_refresh_search_site_config` | translated C | caller guarantees `ss_cfg_buf` points to `NUM_DISTINCT_SEARCH_METHODS` writable entries. |
 | `libaom/av1/encoder/mcomp.rs` | `fn av1_set_mv_col_limits` | translated C | caller guarantees `mi_params` is initialized and `mv_limits` is valid for writes. |
@@ -2365,31 +2363,17 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/partition_strategy.rs` | `fn av1_init_simple_motion_search_mvs_for_sb` | translated C | caller guarantees `cpi`, `x`, `sms`, and optional `ti` are valid. |
 | `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `as_mut_slice` | translated C | `self.ptr` is non-null and owns `self.len` zero-initialized `T` elements. |
 | `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `drop` | translated C | `self.ptr` was allocated by `aom_calloc` and is exclusively owned here. |
+| `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `run_raw_void` | translated C | `h.cpi` and `(*h.cpi).ppi` satisfy the `RawPass2Host` invariant, and callers pre-validate indices, nullability, and capacities before calling. |
+| `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `run_raw_i32` | translated C | `h.cpi` and `(*h.cpi).ppi` satisfy the `RawPass2Host` invariant, and callers pre-validate lookahead/ctx nullability and bounds before calling. |
+| `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `run_raw_stat` | translated C | `h.cpi` and `(*h.cpi).ppi` satisfy the `RawPass2Host` invariant, and callers pre-validate stats buffer pointers and `rem` bounds. |
 | `libaom/av1/encoder/pass2_strategy.rs` | `fn new` | translated C | caller guarantees `cpi` and `(*cpi).ppi` are valid and exclusively accessible on the main thread for the lifetime `'a`. |
-| `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `stats_ptrs` | translated C | `self.cpi` and `(*self.cpi).ppi` satisfy the `RawPass2Host` invariant. |
-| `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `all_stats` | translated C | `[start, end)` is an initialized `FIRSTPASS_STATS` buffer. |
+| `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `stats_meta` | translated C | `self.cpi` and `(*self.cpi).ppi` satisfy the `RawPass2Host` invariant. |
+| `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `all_stats` | translated C | `[start, end)` is an initialized `FIRSTPASS_STATS` buffer of `len` items. |
 | `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `read_cfg` | translated C | `self.cpi` and `(*self.cpi).ppi` satisfy the `RawPass2Host` invariant. |
 | `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `read_level_ctx` | translated C | `self.cpi`, `(*self.cpi).common.seq_params`, and `(*self.cpi).ppi` are valid. |
-| `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `with_state` | translated C | `cpi.rc`, `ppi.p_rc`, and `ppi.gf_group` are disjoint initialized fields without self-pointers; `twopass` scalars use raw projections only. |
-| `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `with_state` | translated C | disjoint raw scalar writeback after `rc`/`p_rc`/`gf` borrows end. |
-| `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `stats_op` | translated C | `self.cpi` satisfies the `RawPass2Host` invariant. |
-| `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `stats_op` | translated C | `p`, `start`, and `end` belong to the same stats buffer; `new_off` is verified within `[0, len]`. |
-| `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `stats_op` | translated C | `self.cpi` satisfies the `RawPass2Host` invariant. |
-| `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `stats_op` | translated C | `cur` is within `[start, end]` of the same stats allocation. |
-| `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `stats_op` | translated C | `cur` and `end` belong to the same stats allocation with `cur < end`. |
-| `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `stats_op` | translated C | `new_off` is clamped to `[0, end - start]` before offsetting `start`. |
-| `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `stats_op` | translated C | `cur > start && cur <= end` verified above. |
-| `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `stats_op` | translated C | `self.cpi` satisfies the `RawPass2Host` invariant. |
-| `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `stats_op` | translated C | `cur` is within `[start, end]` of the same stats allocation. |
-| `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `stats_op` | translated C | `start <= cur < end` in the initialized stats buffer; LAP pointers checked below. |
-| `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `stats_op` | translated C | `self.cpi` satisfies the `RawPass2Host` invariant. |
-| `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `stats_op` | translated C | `self.cpi` and `firstpass_info` are valid; `ctx` and its fields are checked below. |
-| `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `with_stats_slice` | translated C | `p` and `start` belong to the same stats allocation. |
-| `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `with_all_stats_and_smooth_buf` | translated C | `[stats_in_start, stats_in_end)` is exclusively writable during preprocessing. |
-| `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `call_ext` | translated C | disjoint borrows of `ppi.frame_probs` and `cpi` prob arrays. |
-| `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `call_ext` | translated C | `avg` and `cur` are valid non-overlapping references. |
-| `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `call_ext` | translated C | `self.cpi` satisfies the `RawPass2Host` invariant. |
-| `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `call_ext` | translated C | `self.cpi` and `(*self.cpi).ppi` satisfy the `RawPass2Host` invariant and no `&mut` borrow into `cpi`/`ppi` is active during C-ABI calls. |
+| `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `with_state` | translated C | `cpi.rc`, `ppi.p_rc`, `ppi.gf_group`, and the 21 scalar fields are disjoint initialized fields; `twopass` / `firstpass_info` are never reborrowed as whole structs. |
+| `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `with_all_stats_and_smooth_buf` | translated C | `[first, last)` is exclusively writable during preprocessing. |
+| `libaom/av1/encoder/pass2_strategy.rs` | `unsafe` block in `call_ext` | translated C | disjoint borrows of `cpi`, `ppi.frame_probs`, and `ppi.gf_group`. |
 | `libaom/av1/encoder/pass2_strategy.rs` | `fn av1_calc_arf_boost` | translated C | `twopass`, `(*twopass).stats_buf_ctx`, `twopass_frame`, `p_rc`, and `frame_info` are valid pointers; when `project_gfu_boost != 0`, output count pointers are non-null. |
 | `libaom/av1/encoder/pass2_strategy.rs` | `fn av1_gop_bit_allocation` | translated C | `cpi`, `(*cpi).ppi`, `rc`, and `gf_group` are valid pointers. |
 | `libaom/av1/encoder/pass2_strategy.rs` | `fn av1_setup_target_rate` | translated C | `cpi` and `(*cpi).ppi` are valid pointers. |
@@ -2434,8 +2418,8 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/random.rs` | `fn lcg_next` | translated C | caller guarantees `state` points to a valid, aligned, initialized `u32` that is exclusively accessible for the duration of the call. |
 | `libaom/av1/encoder/random.rs` | `fn lcg_rand16` | translated C | caller guarantees `state` points to a valid, aligned, initialized `u32` that is exclusively accessible for the duration of the call. |
 | `libaom/av1/encoder/ratectrl.rs` | `fn new` | translated C | caller guarantees any non-null `cpi` and `frame_input` are valid for `'a`; `RcAccess::MainMut` holds only on exclusive main-thread calls, `RcAccess::FpmtMut` holds only when `cpi` is mutable on the calling FPMT/main thread. |
-| `libaom/av1/encoder/ratectrl.rs` | `unsafe` block in `with_main_mut` | translated C | `RcAccess::MainMut` holds only on main-thread shims with valid `cpi`/`ppi`, and `self.borrowed` prevents re-entrant mutable borrows or `op` calls. |
-| `libaom/av1/encoder/ratectrl.rs` | `unsafe` block in `op` | translated C | `RawRcHost` invariant + access/re-entrancy/bounds checks above guarantee valid pointers. FPMT-reachable reads copy per-frame `cpi` sub-structs by value (no `&*cpi`) and read shared `ppi` (`gf_group`, `p_rc`, `twopass`, `rtc_ref`) strictly via leaf fields. |
+| `libaom/av1/encoder/ratectrl.rs` | `unsafe` block in `run_raw_op` | translated C | `RawRcHost` invariant + caller access/re-entrancy/null/bounds checks guarantee valid pointers. FPMT-reachable reads borrow only disjoint leaf sub-structs (never `&*cpi`, `&*cm`, or `&*ppi`). |
+| `libaom/av1/encoder/ratectrl.rs` | `unsafe` block in `with_main_raw` | translated C | `RcAccess::MainMut` holds only on main-thread shims with valid `cpi`/`ppi`, `self.borrowed` prevents re-entrancy, and all slice lengths were validated above. |
 | `libaom/av1/encoder/ratectrl.rs` | `fn av1_rc_bits_per_mb` | translated C | caller guarantees `cpi` points to a valid `AV1_COMP` with valid `common.seq_params`. |
 | `libaom/av1/encoder/ratectrl.rs` | `fn av1_estimate_bits_at_q` | translated C | caller guarantees `cpi` points to a valid `AV1_COMP`. |
 | `libaom/av1/encoder/ratectrl.rs` | `fn av1_primary_rc_init` | translated C | caller guarantees `oxcf` and `p_rc` point to valid structures. |
@@ -2638,12 +2622,12 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/tokenize.rs` | `fn free_token_info` | translated C | caller guarantees `token_info` points to a valid `TokenInfo` whose `tile_tok[0][0]` and `tplist[0][0]` pointers are either null or were allocated by `aom_malloc`/`aom_calloc` and are not aliased elsewhere. |
 | `libaom/av1/encoder/tokenize.rs` | `fn is_token_info_allocated` | translated C | caller guarantees `token_info` points to a readable `TokenInfo`. |
 | `libaom/av1/encoder/tpl_model.rs` | `unsafe` block in `mv_row_col` | translated C | `int_mv` is a `#[repr(C)]` union of `as_int: u32` and `as_mv: MV { row: i16, col: i16 }`; all bit patterns are valid. |
-| `libaom/av1/encoder/tpl_model.rs` | `fn new` | translated C | caller guarantees `cpi`, `x`, and `tpl_tmp_buffers` are valid for `'a`; `x` and `tpl_tmp_buffers` are thread-local; shared `cpi`/`ppi`/`tpl_data`/`tpl_frame` are accessed only via raw leaf projections and synchronized via `tpl_mt_sync`. |
-| `libaom/av1/encoder/tpl_model.rs` | `unsafe` block in `row_ffi` | translated C | `self.cpi`, thread-local `self.x`/`self.tpl_tmp_buffers`, and bounds-checked reference/plane/store indices satisfy `RawTplRowHost` invariants. |
-| `libaom/av1/encoder/tpl_model.rs` | `fn new` | translated C | caller guarantees `cpi` (if non-null) and `ppi` (either `(*cpi).ppi` or explicit) are valid on the exclusive main thread for `'a`. |
-| `libaom/av1/encoder/tpl_model.rs` | `fn setup_buffers` | translated C | caller guarantees `ppi` and `mi_params` are valid on the main thread with an active `ppi->error.setjmp` handler. |
+| `libaom/av1/encoder/tpl_model.rs` | `unsafe` block in `row_prim` | translated C | `h.cpi`, thread-local `h.x`/`h.tpl_tmp_buffers`, and bounds-checked reference/plane/store indices satisfy `RawTplRowHost` invariants; shared `cpi`/`cm`/`gf` are read strictly via leaf projections (zero `&*cpi`/`&*cm`/`&*gf`). |
+| `libaom/av1/encoder/tpl_model.rs` | `fn new` | translated C | caller guarantees `cpi`, `x`, and `tpl_tmp_buffers` (when non-null) are valid for `'a`; `x` and `tpl_tmp_buffers` are thread-local; shared `cpi`/`ppi`/`tpl_data`/`tpl_frame` are accessed only via raw leaf projections and synchronized via `tpl_mt_sync`. |
+| `libaom/av1/encoder/tpl_model.rs` | `unsafe` block in `with_x_mut` | translated C | `self.x` and optional `self.tpl_tmp_buffers` are thread-local to this row worker. |
+| `libaom/av1/encoder/tpl_model.rs` | `unsafe` block in `setup_prim` | translated C | exclusive main thread with valid `cpi`/`ppi`; raw projections on `tpl_data.tpl_stats_buffer` preserve `tpl_frame` self-pointer provenance. |
+| `libaom/av1/encoder/tpl_model.rs` | `fn new` | translated C | caller guarantees `cpi` and `ppi` are valid on the exclusive main thread for `'a`. |
 | `libaom/av1/encoder/tpl_model.rs` | `unsafe` block in `with_cpi_gf_mut` | translated C | exclusive main thread; never borrows `tpl_data` so `tpl_frame` provenance is untouched. |
-| `libaom/av1/encoder/tpl_model.rs` | `unsafe` block in `setup_ffi` | translated C | exclusive main thread with valid `cpi`/`ppi`; raw projections on `tpl_data.tpl_stats_buffer` preserve `tpl_frame` self-pointer provenance. |
 | `libaom/av1/encoder/tpl_model.rs` | `fn tpl_dealloc_temp_buffers` | translated C | caller guarantees `tpl_tmp_buffers` is valid and its pointers were allocated by `tpl_alloc_temp_buffers` or are null. |
 | `libaom/av1/encoder/tpl_model.rs` | `fn tpl_alloc_temp_buffers` | translated C | caller guarantees `tpl_tmp_buffers` is writable. Clears pointers before allocating so `tpl_dealloc_temp_buffers` on OOM never frees stale handles. |
 | `libaom/av1/encoder/tpl_model.rs` | `fn av1_init_tpl_txfm_stats` | translated C | caller guarantees `tpl_txfm_stats` is valid for writes (it may be uninitialized). |
@@ -2693,11 +2677,10 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/tx_search.rs` | `fn av1_txfm_uvrd` | translated C | Caller guarantees `cpi` is a valid `AV1_COMP`, `x` is a valid thread-local `MACROBLOCK` with valid chroma planes `1..MAX_MB_PLANE`, and `rd_stats` is valid for writes. |
 | `libaom/av1/encoder/tx_search.rs` | `fn av1_txfm_rd_in_plane` | translated C | Caller guarantees `x` is a valid thread-local `MACROBLOCK`, `cpi` is a valid `AV1_COMP`, `rd_stats` is valid for writes, and when `plane == 0`, `x->e_mbd.mi[0]->tx_size == tx_size`. |
 | `libaom/av1/encoder/tx_search.rs` | `fn av1_txfm_search` | translated C | Caller guarantees `cpi` is a valid `AV1_COMP`, `x` is a valid thread-local `MACROBLOCK` for a block of size `bsize`, and `rd_stats`, `rd_stats_y`, and `rd_stats_uv` are valid non-aliasing writable pointers. |
-| `libaom/av1/encoder/txb_rdopt.rs` | `fn read_tx_type_cost` | translated C | caller guarantees `x`, `xd`, and `(*xd).mi[0]` are valid readable structs. |
 | `libaom/av1/encoder/txb_rdopt.rs` | `fn av1_optimize_txb` | translated C | caller guarantees `cpi`, `x`, `txb_ctx`, and `rate_cost` point to valid encoder/block state with `eob > 0`, valid `coeff`/`qcoeff`/`dqcoeff` buffers for `block` on `plane`, and initialized `av1_txb_init_levels` RTCD dispatch. |
 | `libaom/av1/encoder/txb_rdopt.rs` | `fn optimize_b_below` | translated C | caller guarantees `cpi`, `x`, `txb_ctx`, and `rate_cost` point to valid encoder/block state as required by `av1_optimize_b` and `av1_optimize_txb`. |
 | `libaom/av1/encoder/txb_rdopt.rs` | `fn optimize_txb_below` | translated C | caller guarantees `cpi`, `x`, `txb_ctx`, and `rate_cost` point to valid encoder/block state with `eob > 0`, non-aliasing `coeff`/`qcoeff`/`dqcoeff` buffers covering the active block coefficients, and initialized `av1_txb_init_levels` RTCD. |
-| `libaom/av1/encoder/txb_rdopt.rs` | `fn av1_cost_coeffs_txb` | translated C | `coeff_contexts` is 16-byte aligned with 4096 bytes of headroom as required by SSE2/NEON `av1_get_nz_map_contexts` kernels; `levels_buf` has 1312 bytes total and `av1_txb_init_levels` initialized `levels_ptr[..levels_len]`, while `av1_get_nz_map_contexts` initializes `ctx_ptr[scan[i]]` for `0..eob`. |
+| `libaom/av1/encoder/txb_rdopt.rs` | `fn av1_cost_coeffs_txb` | translated C | caller guarantees `x` and `txb_ctx` point to valid macroblock/context state, `plane` is in `0..3`, `block` is in range for `plane`, and RTCD pointers `av1_txb_init_levels` and `av1_get_nz_map_contexts` are initialized. |
 | `libaom/av1/encoder/txb_rdopt.rs` | `fn av1_cost_coeffs_txb_laplacian` | translated C | caller guarantees `x` and `txb_ctx` point to valid macroblock/context state, `plane == 0`, and when `adjust_eob != 0`, `(*x).plane[0]`'s `qcoeff`, `dqcoeff`, and `eobs` are exclusively writable for this thread. |
 | `libaom/av1/encoder/txb_rdopt_utils.rs` | `fn get_dqv` | translated C | caller guarantees `dequant` points to readable DC/AC dequant entries covering index `usize::from(coeff_idx != 0)` and, when `iqmatrix` is non-null, `iqmatrix` points to a readable `qm_val_t` at index `coeff_idx`. |
 | `libaom/av1/encoder/var_based_part.rs` | `fn av1_get_force_skip_low_temp_var_small_sb` | translated C | caller guarantees `variance_low` points to at least 25 initialized `u8` entries. |
@@ -2993,67 +2976,22 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `simd/aom_dsp/x86/blk_sse_sum_avx2.rs` | `fn aom_get_blk_sse_sum_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`data`, `x_sum`, `x2_sum`) are valid for the region and alignment accessed by `aom_get_blk_sse_sum_avx2`. |
 | `simd/aom_dsp/x86/blk_sse_sum_sse2.rs` | `fn aom_get_blk_sse_sum_sse2` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`data`, `x_sum`, `x2_sum`) are valid for the region and alignment accessed by `aom_get_blk_sse_sum_sse2`. |
 | `simd/aom_dsp/x86/convolve_avx2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
-| `simd/aom_dsp/x86/highbd_adaptive_quantize_avx2.rs` | `fn aom_highbd_quantize_b_adaptive_avx2` | SIMD kernel | caller guarantees `n_coeffs >= 16` is a multiple of 16, `coeff_ptr`, `scan`, and `iscan` each point to `n_coeffs` initialized elements (with `scan` indices in `0..n_coeffs`), `zbin_ptr`/`round_ptr`/`quant_ptr`/`quant_shift_ptr`/`dequant_ptr` each point to 8 initialized `i16` values, `qcoeff_ptr` and `dqcoeff_ptr` each point to `n_coeffs` writable (possibly uninitialized) `tran_low_t` slots not aliasing each other or inputs, and `eob_ptr` is valid for a write. The loop initializes every slot in `0..n_coeffs` before `finalize` reads `qcoeff`/`dqcoeff`. |
-| `simd/aom_dsp/x86/highbd_adaptive_quantize_avx2.rs` | `fn aom_highbd_quantize_b_32x32_adaptive_avx2` | SIMD kernel | caller guarantees `n_coeffs >= 16` is a multiple of 16, `coeff_ptr`, `scan`, and `iscan` each point to `n_coeffs` initialized elements (with `scan` indices in `0..n_coeffs`), `zbin_ptr`/`round_ptr`/`quant_ptr`/`quant_shift_ptr`/`dequant_ptr` each point to 8 initialized `i16` values, `qcoeff_ptr` and `dqcoeff_ptr` each point to `n_coeffs` writable (possibly uninitialized) `tran_low_t` slots not aliasing each other or inputs, and `eob_ptr` is valid for a write. The loop initializes every slot in `0..n_coeffs` before `finalize` reads `qcoeff`/`dqcoeff`. |
-| `simd/aom_dsp/x86/highbd_adaptive_quantize_sse2.rs` | `fn aom_highbd_quantize_b_64x64_adaptive_sse2` | SIMD kernel | caller guarantees `n_coeffs >= 8` is a multiple of 8, `coeff_ptr`, `scan`, and `iscan` each point to `n_coeffs` initialized elements (with `scan` indices in `0..n_coeffs`), `zbin_ptr`/`round_ptr`/`quant_ptr`/`quant_shift_ptr`/`dequant_ptr` each point to 8 initialized `i16` values, `qcoeff_ptr` and `dqcoeff_ptr` each point to `n_coeffs` writable (possibly uninitialized) `tran_low_t` slots not aliasing each other or inputs, and `eob_ptr` is valid for a write. The loop initializes every slot in `0..n_coeffs` before `finalize` reads `qcoeff`/`dqcoeff`. |
+| `simd/aom_dsp/x86/highbd_adaptive_quantize_avx2.rs` | `fn $name` | SIMD kernel | caller guarantees `n_coeffs >= 16` is a multiple of 16, `coeff_ptr`, `scan`, and `iscan` each point to `n_coeffs` initialized elements (with `scan` indices in `0..n_coeffs`), `zbin_ptr`/`round_ptr`/`quant_ptr`/`quant_shift_ptr`/ `dequant_ptr` each point to 8 initialized `i16` values, `qcoeff_ptr` and `dqcoeff_ptr` each point to `n_coeffs` writable (possibly uninitialized) `tran_low_t` slots not aliasing each other or inputs, and `eob_ptr` is valid for a write. The loop initializes every slot in `0..n_coeffs` before `read_q` reads it. |
+| `simd/aom_dsp/x86/highbd_adaptive_quantize_sse2.rs` | `fn aom_highbd_quantize_b_64x64_adaptive_sse2` | SIMD kernel | caller guarantees `n_coeffs >= 8` is a multiple of 8, `coeff_ptr`, `scan`, and `iscan` each point to `n_coeffs` initialized elements (with `scan` indices in `0..n_coeffs`), `zbin_ptr`/`round_ptr`/`quant_ptr`/`quant_shift_ptr`/`dequant_ptr` each point to 8 initialized `i16` values, `qcoeff_ptr` and `dqcoeff_ptr` each point to `n_coeffs` writable (possibly uninitialized) `tran_low_t` slots not aliasing each other or inputs, and `eob_ptr` is valid for a write. The loop initializes every slot in `0..n_coeffs` before `read_q` reads it. |
 | `simd/aom_dsp/x86/highbd_adaptive_quantize_sse2.rs` | `fn aom_fdct4x4_sse2` | SIMD kernel | `input` points to 4 rows of 4 `i16` values separated by `stride` elements and `output` points to 16 writable `tran_low_t` elements, matching the C ABI of `aom_fdct4x4` in `aom_dsp_rtcd_defs.pl`. |
-| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn store_rows_4` | SIMD kernel | caller guarantees `dst` has `rows.len()` writable rows of 4 `u16` at `stride`. |
-| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn store_fill_4` | SIMD kernel | caller guarantees `dst` has `height` writable rows of 4 `u16` at `stride`. |
-| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn store_rows_8n` | SIMD kernel | caller guarantees `dst` has `rows.len()` 16-byte-aligned writable rows of `8 * VECS` `u16` samples at `stride`. |
-| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn store_fill_8n` | SIMD kernel | caller guarantees `dst` has `height` 16-byte-aligned writable rows of `8 * VECS` `u16` samples at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn store_rows_sse2` | SIMD kernel | caller guarantees `dst` has `rows.len()` writable rows of `W` `u16` samples at `stride`, 16-byte aligned per row when `W >= 8`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn store_fill_sse2` | SIMD kernel | caller guarantees `dst` has `height` writable rows of `W` `u16` samples at `stride`, 16-byte aligned per row when `W >= 8`. |
 | `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn store_v_8n` | SIMD kernel | caller guarantees `dst` has `height` 16-byte-aligned writable rows of `8 * VECS` `u16` samples at `stride`. |
-| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_h_predictor_4x4_sse2` | SIMD kernel | caller guarantees `left` points to 4 initialized `u16` and `dst` has 4 writable rows of 4 `u16` at `stride`. |
-| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_h_predictor_4x8_sse2` | SIMD kernel | caller guarantees `left` points to 8 initialized `u16` and `dst` has 8 writable rows of 4 `u16` at `stride`. |
-| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_h_predictor_8x4_sse2` | SIMD kernel | caller guarantees `left` points to 4 initialized `u16` and `dst` has 4 16-byte-aligned writable rows of 8 `u16` at `stride`. |
-| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_h_predictor_8x8_sse2` | SIMD kernel | caller guarantees `left` points to 8 initialized `u16` and `dst` has 8 16-byte-aligned writable rows of 8 `u16` at `stride`. |
-| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_h_predictor_8x16_sse2` | SIMD kernel | caller guarantees `left` points to 16 initialized `u16` and `dst` has 16 16-byte-aligned writable rows of 8 `u16` at `stride`. |
-| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_h_predictor_16x8_sse2` | SIMD kernel | caller guarantees `left` points to 8 initialized `u16` and `dst` has 8 16-byte-aligned writable rows of 16 `u16` at `stride`. |
-| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_h_predictor_16x16_sse2` | SIMD kernel | caller guarantees `left` points to 16 initialized `u16` and `dst` has 16 16-byte-aligned writable rows of 16 `u16` at `stride`. |
-| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_h_predictor_16x32_sse2` | SIMD kernel | caller guarantees `left` points to 32 initialized `u16` and `dst` has 32 16-byte-aligned writable rows of 16 `u16` at `stride`. |
-| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_h_predictor_32x16_sse2` | SIMD kernel | caller guarantees `left` points to 16 initialized `u16` and `dst` has 16 16-byte-aligned writable rows of 32 `u16` at `stride`. |
-| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_h_predictor_32x32_sse2` | SIMD kernel | caller guarantees `left` points to 32 initialized `u16` and `dst` has 32 16-byte-aligned writable rows of 32 `u16` at `stride`. |
-| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_left_predictor_4x4_sse2` | SIMD kernel | caller guarantees `left` points to 4 initialized `u16` and `dst` has 4 writable rows of 4 `u16` at `stride`. |
-| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_top_predictor_4x4_sse2` | SIMD kernel | caller guarantees `above` points to 4 initialized `u16` and `dst` has 4 writable rows of 4 `u16` at `stride`. |
-| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_128_predictor_4x4_sse2` | SIMD kernel | caller guarantees `dst` has 4 writable rows of 4 `u16` at `stride`. |
-| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_left_predictor_4x8_sse2` | SIMD kernel | caller guarantees `left` points to 8 initialized `u16` and `dst` has 8 writable rows of 4 `u16` at `stride`. |
-| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_top_predictor_4x8_sse2` | SIMD kernel | caller guarantees `above` points to 4 initialized `u16` and `dst` has 8 writable rows of 4 `u16` at `stride`. |
-| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_128_predictor_4x8_sse2` | SIMD kernel | caller guarantees `dst` has 8 writable rows of 4 `u16` at `stride`. |
-| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_top_predictor_8x4_sse2` | SIMD kernel | caller guarantees `above` points to 8 initialized `u16` and `dst` has 4 16-byte-aligned writable rows of 8 `u16` at `stride`. |
-| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_top_predictor_8x8_sse2` | SIMD kernel | caller guarantees `above` points to 8 initialized `u16` and `dst` has 8 16-byte-aligned writable rows of 8 `u16` at `stride`. |
-| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_top_predictor_8x16_sse2` | SIMD kernel | caller guarantees `above` points to 8 initialized `u16` and `dst` has 16 16-byte-aligned writable rows of 8 `u16` at `stride`. |
-| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_left_predictor_8x4_sse2` | SIMD kernel | caller guarantees `left` points to 4 initialized `u16` and `dst` has 4 16-byte-aligned writable rows of 8 `u16` at `stride`. |
-| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_left_predictor_8x8_sse2` | SIMD kernel | caller guarantees `left` points to 8 initialized `u16` and `dst` has 8 16-byte-aligned writable rows of 8 `u16` at `stride`. |
-| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_left_predictor_8x16_sse2` | SIMD kernel | caller guarantees `left` points to 16 initialized `u16` and `dst` has 16 16-byte-aligned writable rows of 8 `u16` at `stride`. |
-| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_128_predictor_8x4_sse2` | SIMD kernel | caller guarantees `dst` has 4 16-byte-aligned writable rows of 8 `u16` at `stride`. |
-| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_128_predictor_8x8_sse2` | SIMD kernel | caller guarantees `dst` has 8 16-byte-aligned writable rows of 8 `u16` at `stride`. |
-| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_128_predictor_8x16_sse2` | SIMD kernel | caller guarantees `dst` has 16 16-byte-aligned writable rows of 8 `u16` at `stride`. |
-| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_left_predictor_16x8_sse2` | SIMD kernel | caller guarantees `left` points to 8 initialized `u16` and `dst` has 8 16-byte-aligned writable rows of 16 `u16` at `stride`. |
-| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_left_predictor_16x16_sse2` | SIMD kernel | caller guarantees `left` points to 16 initialized `u16` and `dst` has 16 16-byte-aligned writable rows of 16 `u16` at `stride`. |
-| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_left_predictor_16x32_sse2` | SIMD kernel | caller guarantees `left` points to 32 initialized `u16` and `dst` has 32 16-byte-aligned writable rows of 16 `u16` at `stride`. |
-| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_top_predictor_16x8_sse2` | SIMD kernel | caller guarantees `above` points to 16 initialized `u16` and `dst` has 8 16-byte-aligned writable rows of 16 `u16` at `stride`. |
-| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_top_predictor_16x16_sse2` | SIMD kernel | caller guarantees `above` points to 16 initialized `u16` and `dst` has 16 16-byte-aligned writable rows of 16 `u16` at `stride`. |
-| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_top_predictor_16x32_sse2` | SIMD kernel | caller guarantees `above` points to 16 initialized `u16` and `dst` has 32 16-byte-aligned writable rows of 16 `u16` at `stride`. |
-| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_128_predictor_16x8_sse2` | SIMD kernel | caller guarantees `dst` has 8 16-byte-aligned writable rows of 16 `u16` at `stride`. |
-| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_128_predictor_16x16_sse2` | SIMD kernel | caller guarantees `dst` has 16 16-byte-aligned writable rows of 16 `u16` at `stride`. |
-| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_128_predictor_16x32_sse2` | SIMD kernel | caller guarantees `dst` has 32 16-byte-aligned writable rows of 16 `u16` at `stride`. |
-| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_left_predictor_32x16_sse2` | SIMD kernel | caller guarantees `left` points to 16 initialized `u16` and `dst` has 16 16-byte-aligned writable rows of 32 `u16` at `stride`. |
-| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_left_predictor_32x32_sse2` | SIMD kernel | caller guarantees `left` points to 32 initialized `u16` and `dst` has 32 16-byte-aligned writable rows of 32 `u16` at `stride`. |
-| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_top_predictor_32x16_sse2` | SIMD kernel | caller guarantees `above` points to 32 initialized `u16` and `dst` has 16 16-byte-aligned writable rows of 32 `u16` at `stride`. |
-| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_128_predictor_32x16_sse2` | SIMD kernel | caller guarantees `dst` has 16 16-byte-aligned writable rows of 32 `u16` at `stride`. |
-| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_top_predictor_32x32_sse2` | SIMD kernel | caller guarantees `above` points to 32 initialized `u16` and `dst` has 32 16-byte-aligned writable rows of 32 `u16` at `stride`. |
-| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_128_predictor_32x32_sse2` | SIMD kernel | caller guarantees `dst` has 32 16-byte-aligned writable rows of 32 `u16` at `stride`. |
-| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_v_predictor_4x8_sse2` | SIMD kernel | caller guarantees `above` points to 4 initialized `u16` and `dst` has 8 writable rows of 4 `u16` at `stride`. |
-| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_v_predictor_8x4_sse2` | SIMD kernel | caller guarantees `above` points to 8 initialized `u16` and `dst` has 4 16-byte-aligned writable rows of 8 `u16` at `stride`. |
-| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_v_predictor_8x16_sse2` | SIMD kernel | caller guarantees `above` points to 8 initialized `u16` and `dst` has 16 16-byte-aligned writable rows of 8 `u16` at `stride`. |
-| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_v_predictor_16x8_sse2` | SIMD kernel | caller guarantees `above` points to 16 initialized `u16` and `dst` has 8 16-byte-aligned writable rows of 16 `u16` at `stride`. |
-| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_v_predictor_16x32_sse2` | SIMD kernel | caller guarantees `above` points to 16 initialized `u16` and `dst` has 32 16-byte-aligned writable rows of 16 `u16` at `stride`. |
-| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_v_predictor_32x16_sse2` | SIMD kernel | caller guarantees `above` points to 32 initialized `u16` and `dst` has 16 16-byte-aligned writable rows of 32 `u16` at `stride`. |
-| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_predictor_4x8_sse2` | SIMD kernel | caller guarantees `above` points to 4 initialized `u16`, `left` points to 8 initialized `u16`, and `dst` has 8 writable rows of 4 `u16` at `stride`. |
-| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_predictor_8x4_sse2` | SIMD kernel | caller guarantees `above` points to 8 initialized `u16`, `left` points to 4 initialized `u16`, and `dst` has 4 16-byte-aligned writable rows of 8 `u16` at `stride`. |
-| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_predictor_8x16_sse2` | SIMD kernel | caller guarantees `above` points to 8 initialized `u16`, `left` points to 16 initialized `u16`, and `dst` has 16 16-byte-aligned writable rows of 8 `u16` at `stride`. |
-| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_predictor_16x8_sse2` | SIMD kernel | caller guarantees `above` points to 16 initialized `u16`, `left` points to 8 initialized `u16`, and `dst` has 8 16-byte-aligned writable rows of 16 `u16` at `stride`. |
-| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_predictor_16x32_sse2` | SIMD kernel | caller guarantees `above` points to 16 initialized `u16`, `left` points to 32 initialized `u16`, and `dst` has 32 16-byte-aligned writable rows of 16 `u16` at `stride`. |
-| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_predictor_32x16_sse2` | SIMD kernel | caller guarantees `above` points to 32 initialized `u16`, `left` points to 16 initialized `u16`, and `dst` has 16 16-byte-aligned writable rows of 32 `u16` at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn $name` | SIMD kernel | caller guarantees `left` points to `$h` initialized `u16` and `dst` has `$h` writable rows of 4 `u16` at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn $name` | SIMD kernel | caller guarantees `left` points to 4 initialized `u16` and `dst` has 4 16-byte-aligned writable rows of 8 `u16` at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn $name` | SIMD kernel | caller guarantees `left` points to `$h` initialized `u16` and `dst` has `$h` 16-byte-aligned writable rows of `$w` `u16` at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn $name` | SIMD kernel | caller guarantees `left` points to `$h` initialized `u16` and `dst` has `$h` writable rows of `$w` `u16` at `stride` (16-byte aligned when `$w >= 8`). |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn $name` | SIMD kernel | caller guarantees `above` points to `$w` initialized `u16` and `dst` has `$h` writable rows of `$w` `u16` at `stride` (16-byte aligned when `$w >= 8`). |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn $name` | SIMD kernel | caller guarantees `dst` has `$h` writable rows of `$w` `u16` at `stride` (16-byte aligned when `$w >= 8`). |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn $name` | SIMD kernel | caller guarantees `above` points to 4 initialized `u16` and `dst` has `$h` writable rows of 4 `u16` at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn $name` | SIMD kernel | caller guarantees `above` points to `8 * $vecs` initialized `u16` and `dst` has `$h` 16-byte-aligned writable rows of `8 * $vecs` `u16` at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn $name` | SIMD kernel | caller guarantees `above` points to `$w` initialized `u16`, `left` points to `$h` initialized `u16`, and `dst` has `$h` writable rows of `$w` `u16` at `stride` (16-byte aligned when `$w >= 8`). |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn $name` | SIMD kernel | caller guarantees `above` points to `$w` initialized `u16`, `left` points to `$h` initialized `u16`, and `dst` has `$h` 16-byte-aligned writable rows of `$w` `u16` at `stride`. |
 | `simd/aom_dsp/x86/highbd_loopfilter_avx2.rs` | `fn aom_highbd_lpf_horizontal_14_dual_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`s`, `blimit0`, `limit0`, `thresh0`, `blimit1`, `limit1`, `thresh1`) are valid for the region and alignment accessed by `aom_highbd_lpf_horizontal_14_dual_avx2`. |
 | `simd/aom_dsp/x86/highbd_loopfilter_avx2.rs` | `fn aom_highbd_lpf_vertical_14_dual_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`s`, `blimit0`, `limit0`, `thresh0`, `blimit1`, `limit1`, `thresh1`) are valid for the region and alignment accessed by `aom_highbd_lpf_vertical_14_dual_avx2`. |
 | `simd/aom_dsp/x86/highbd_loopfilter_avx2.rs` | `fn aom_highbd_lpf_horizontal_4_dual_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`s`, `blimit0`, `limit0`, `thresh0`, `blimit1`, `limit1`, `thresh1`) are valid for the region and alignment accessed by `aom_highbd_lpf_horizontal_4_dual_avx2`. |
@@ -3067,9 +3005,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `simd/aom_dsp/x86/highbd_loopfilter_sse2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
 | `simd/aom_dsp/x86/highbd_loopfilter_sse2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
 | `simd/aom_dsp/x86/highbd_loopfilter_sse2.rs` | `fn aom_highbd_lpf_vertical_14_dual_sse2` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`s`, `blimit0`, `limit0`, `thresh0`, `blimit1`, `limit1`, `thresh1`) are valid for the region and alignment accessed by `aom_highbd_lpf_vertical_14_dual_sse2`. |
-| `simd/aom_dsp/x86/highbd_quantize_intrin_avx2.rs` | `fn aom_highbd_quantize_b_avx2` | SIMD kernel | caller guarantees `n_coeffs >= 8` is a multiple of 8, `coeff_ptr` and `iscan` each point to `n_coeffs` initialized elements, `zbin_ptr`/`round_ptr`/`quant_ptr`/ `quant_shift_ptr`/`dequant_ptr` each point to 8 initialized `i16` values, `qcoeff_ptr` and `dqcoeff_ptr` each point to `n_coeffs` writable (possibly uninitialized) `tran_low_t` slots not aliasing each other or inputs, and `eob_ptr` is valid for a write. |
-| `simd/aom_dsp/x86/highbd_quantize_intrin_avx2.rs` | `fn aom_highbd_quantize_b_32x32_avx2` | SIMD kernel | caller guarantees `n_coeffs >= 8` is a multiple of 8, `coeff_ptr` and `iscan` each point to `n_coeffs` initialized elements, `zbin_ptr`/`round_ptr`/`quant_ptr`/ `quant_shift_ptr`/`dequant_ptr` each point to 8 initialized `i16` values, `qcoeff_ptr` and `dqcoeff_ptr` each point to `n_coeffs` writable (possibly uninitialized) `tran_low_t` slots not aliasing each other or inputs, and `eob_ptr` is valid for a write. |
-| `simd/aom_dsp/x86/highbd_quantize_intrin_avx2.rs` | `fn aom_highbd_quantize_b_64x64_avx2` | SIMD kernel | caller guarantees `n_coeffs >= 8` is a multiple of 8, `coeff_ptr` and `iscan` each point to `n_coeffs` initialized elements, `zbin_ptr`/`round_ptr`/`quant_ptr`/ `quant_shift_ptr`/`dequant_ptr` each point to 8 initialized `i16` values, `qcoeff_ptr` and `dqcoeff_ptr` each point to `n_coeffs` writable (possibly uninitialized) `tran_low_t` slots not aliasing each other or inputs, and `eob_ptr` is valid for a write. |
+| `simd/aom_dsp/x86/highbd_quantize_intrin_avx2.rs` | `fn $name` | SIMD kernel | caller guarantees `n_coeffs >= 8` is a multiple of 8, `coeff_ptr` and `iscan` each point to `n_coeffs` initialized elements, `zbin_ptr`/`round_ptr`/ `quant_ptr`/`quant_shift_ptr`/`dequant_ptr` each point to 8 initialized `i16` values, `qcoeff_ptr` and `dqcoeff_ptr` each point to `n_coeffs` writable (possibly uninitialized) `tran_low_t` slots not aliasing each other or inputs, and `eob_ptr` is valid for a write. |
 | `simd/aom_dsp/x86/highbd_subtract_sse2.rs` | `fn aom_highbd_subtract_block_sse2` | SIMD kernel | caller guarantees `(rows, cols)` is a valid AV1 block size, `src8` and `pred8` are `CONVERT_TO_BYTEPTR`-encoded pointers to `rows` readable, initialized rows of `cols` `u16` samples at `src_stride`/`pred_stride`, and `diff` points to `rows` writable rows of `cols` `i16` slots at `diff_stride` not overlapping `src` or `pred`. |
 | `simd/aom_dsp/x86/highbd_variance_avx2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
 | `simd/aom_dsp/x86/highbd_variance_avx2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
@@ -3278,7 +3214,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `simd/aom_dsp/x86/transpose_sse2.rs` | `fn transpose_16bit_4x8` | SIMD kernel | caller guarantees `in_` points to 8 initialized `__m128i` values and `out` points to 4 writable `__m128i` slots (may alias `in_`). |
 | `simd/aom_dsp/x86/transpose_sse2.rs` | `fn transpose_16bit_8x4` | SIMD kernel | caller guarantees `in_` points to 4 initialized `__m128i` values and `out` points to 8 writable `__m128i` slots (may alias `in_`). |
 | `simd/aom_dsp/x86/transpose_sse2.rs` | `fn transpose_16bit_8x8` | SIMD kernel | caller guarantees `in_` points to 8 initialized `__m128i` values and `out` points to 8 writable `__m128i` slots (may alias `in_`). |
-| `simd/aom_dsp/x86/transpose_sse2.rs` | `fn transpose_16bit_16x16` | SIMD kernel | caller guarantees `left` and `right` each point to 16 initialized, writable `__m128i` values (non-overlapping). |
+| `simd/aom_dsp/x86/transpose_sse2.rs` | `fn transpose_16bit_16x16` | SIMD kernel | caller guarantees `left` and `right` each point to 16 initialized, writable, 16-byte-aligned `__m128i` values (non-overlapping). |
 | `simd/aom_dsp/x86/transpose_sse2.rs` | `fn transpose_32bit_4x4` | SIMD kernel | caller guarantees `in_` points to 4 initialized `__m128i` values and `out` points to 4 writable `__m128i` slots (may alias `in_`). |
 | `simd/aom_dsp/x86/transpose_sse2.rs` | `fn transpose_32bit_4x4x2` | SIMD kernel | caller guarantees `in_` points to 8 initialized `__m128i` values and `out` points to 8 writable `__m128i` slots (may alias `in_`). |
 | `simd/aom_dsp/x86/transpose_sse2.rs` | `fn transpose_32bit_8x4` | SIMD kernel | caller guarantees `in_` points to 8 initialized `__m128i` values and `out` points to 8 writable `__m128i` slots (may alias `in_`). |
@@ -3421,38 +3357,12 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `simd/av1/common/x86/av1_txfm_sse4.rs` | `fn av1_round_shift_rect_array_32_sse4_1` | SIMD kernel | caller guarantees `input` points to `size.max(0)` initialized `__m128i` values and `output` points to `size.max(0)` writable `__m128i` slots (may alias `input`). |
 | `simd/av1/common/x86/av1_txfm_sse4.rs` | `fn av1_round_shift_array_sse4_1` | SIMD kernel | caller guarantees `arr` is 16-byte aligned and points to `size.max(0)` initialized, writable `i32` elements (at least `(size >> 2).max(0)` `__m128i` vectors). |
 | `simd/av1/common/x86/cdef_block_avx2.rs` | `fn cdef_find_dir_avx2` | SIMD kernel | caller guarantees `img` points to 8 readable, initialized rows of 8 `u16` samples spaced by `stride`, and `var` is valid for a write. |
-| `simd/av1/common/x86/cdef_block_avx2.rs` | `fn load_4x4_v256_avx2` | SIMD kernel | caller guarantees `in_` has 4 readable, initialized rows of 4 `u16` samples at `(base_row + r) * CDEF_BSTRIDE + off` for `r in 0..4`. |
-| `simd/av1/common/x86/cdef_block_avx2.rs` | `fn load_8x2_v256_avx2` | SIMD kernel | caller guarantees `in_` has 2 readable, initialized rows of 8 `u16` samples at `(base_row + r) * CDEF_BSTRIDE + off` for `r in 0..2`. |
-| `simd/av1/common/x86/cdef_block_avx2.rs` | `fn filter_block_4x4` | SIMD kernel | caller guarantees `in_` sits inside a CDEF-padded buffer with `CDEF_BSTRIDE` row stride covering `height` rows of 4 `u16` samples plus 2-pixel border on all sides, and `dest` has `height` writable rows of 4 `u8` (when `IS_LOWBD`) or `u16` samples at `dstride`. |
-| `simd/av1/common/x86/cdef_block_avx2.rs` | `fn filter_block_8x8` | SIMD kernel | caller guarantees `in_` sits inside a 16-byte-aligned CDEF-padded buffer with `CDEF_BSTRIDE` row stride covering `height` rows of 8 `u16` samples plus 2-pixel border on all sides, and `dest` has `height` writable rows of 8 `u8` (when `IS_LOWBD`) or `u16` samples at `dstride`. |
-| `simd/av1/common/x86/cdef_block_avx2.rs` | `fn copy_block_4xh` | SIMD kernel | caller guarantees `in_` has `height` (multiple of 4) readable, initialized rows of 4 `u16` samples at `CDEF_BSTRIDE`, and `dest` has `height` writable rows of 4 `u8` (when `IS_LOWBD`) or `u16` samples at `dstride`. |
-| `simd/av1/common/x86/cdef_block_avx2.rs` | `fn copy_block_8xh` | SIMD kernel | caller guarantees `in_` is 16-byte aligned with `height` (even) readable, initialized rows of 8 `u16` samples at `CDEF_BSTRIDE`, and `dest` has `height` writable rows of 8 `u8` (when `IS_LOWBD`) or `u16` samples at `dstride`. |
-| `simd/av1/common/x86/cdef_block_avx2.rs` | `fn cdef_filter_8_0_avx2` | SIMD kernel | caller guarantees `in_` and `dest` satisfy `filter_block_8x8` / `filter_block_4x4` extents for 8-bit `dest`. |
-| `simd/av1/common/x86/cdef_block_avx2.rs` | `fn cdef_filter_8_1_avx2` | SIMD kernel | caller guarantees `in_` and `dest` satisfy `filter_block_8x8` / `filter_block_4x4` extents for 8-bit `dest`. |
-| `simd/av1/common/x86/cdef_block_avx2.rs` | `fn cdef_filter_8_2_avx2` | SIMD kernel | caller guarantees `in_` and `dest` satisfy `filter_block_8x8` / `filter_block_4x4` extents for 8-bit `dest`. |
-| `simd/av1/common/x86/cdef_block_avx2.rs` | `fn cdef_filter_8_3_avx2` | SIMD kernel | caller guarantees `in_` and `dest` satisfy `copy_block_8xh` / `copy_block_4xh` extents for 8-bit `dest`. |
-| `simd/av1/common/x86/cdef_block_avx2.rs` | `fn cdef_filter_16_0_avx2` | SIMD kernel | caller guarantees `in_` and `dest` satisfy `filter_block_8x8` / `filter_block_4x4` extents for 16-bit `dest`. |
-| `simd/av1/common/x86/cdef_block_avx2.rs` | `fn cdef_filter_16_1_avx2` | SIMD kernel | caller guarantees `in_` and `dest` satisfy `filter_block_8x8` / `filter_block_4x4` extents for 16-bit `dest`. |
-| `simd/av1/common/x86/cdef_block_avx2.rs` | `fn cdef_filter_16_2_avx2` | SIMD kernel | caller guarantees `in_` and `dest` satisfy `filter_block_8x8` / `filter_block_4x4` extents for 16-bit `dest`. |
-| `simd/av1/common/x86/cdef_block_avx2.rs` | `fn cdef_filter_16_3_avx2` | SIMD kernel | caller guarantees `in_` and `dest` satisfy `copy_block_8xh` / `copy_block_4xh` extents for 16-bit `dest`. |
+| `simd/av1/common/x86/cdef_block_avx2.rs` | `fn $name` | SIMD kernel | caller guarantees `in_` sits inside a CDEF-padded buffer with `CDEF_BSTRIDE` row stride (8-byte aligned for width 4, 16-byte aligned for width 8) covering `block_height` rows of `block_width` `u16` samples plus 2-pixel border on all sides whenever filtering, and `dest` has `block_height` writable rows of `block_width` `u8` (when `$is_lowbd`) or `u16` samples at `dstride` (4-byte/8-byte aligned for `u32_store_aligned`/`v64_store_aligned`) not overlapping `in_`. |
 | `simd/av1/common/x86/cdef_block_avx2.rs` | `fn cdef_copy_rect8_16bit_to_16bit_avx2` | SIMD kernel | caller guarantees `src` has `height` readable, initialized rows of `width` `u16` samples at `sstride`, and `dst` has `height` writable rows of `width` `u16` slots at `dstride` not overlapping `src`. |
 | `simd/av1/common/x86/cdef_block_avx2.rs` | `fn cdef_find_dir_dual_avx2` | SIMD kernel | caller guarantees `img1` and `img2` each point to 8 readable, initialized rows of 8 `u16` samples at `stride`, and `var_out_1st`, `var_out_2nd`, `out_dir_1st_8x8`, and `out_dir_2nd_8x8` are each valid for writes. |
 | `simd/av1/common/x86/cdef_block_avx2.rs` | `fn cdef_copy_rect8_8bit_to_16bit_avx2` | SIMD kernel | caller guarantees `height > 0` is even, `width > 0`, `src` has `height` readable, initialized rows of `width` `u8` samples at `sstride`, and `dst` has `height` writable rows of `width` `u16` slots at `dstride` not overlapping `src`. |
 | `simd/av1/common/x86/cdef_block_sse4.rs` | `fn cdef_find_dir_sse4_1` | SIMD kernel | caller guarantees `img` points to 8 readable, initialized rows of 8 `u16` samples spaced by `stride`, and `var` is valid for a write. |
-| `simd/av1/common/x86/cdef_block_sse4.rs` | `fn load_4x4_v256_sse4` | SIMD kernel | caller guarantees `in_` has 4 readable, initialized rows of 4 `u16` samples at `(base_row + r) * CDEF_BSTRIDE + off` for `r in 0..4`. |
-| `simd/av1/common/x86/cdef_block_sse4.rs` | `fn load_8x2_v256_sse4` | SIMD kernel | caller guarantees `in_` has 2 readable, initialized rows of 8 `u16` samples at `(base_row + r) * CDEF_BSTRIDE + off` for `r in 0..2`. |
-| `simd/av1/common/x86/cdef_block_sse4.rs` | `fn filter_block_4x4` | SIMD kernel | caller guarantees `in_` sits inside a CDEF-padded buffer with `CDEF_BSTRIDE` row stride covering `height` rows of 4 `u16` samples plus 2-pixel border on all sides, and `dest` has `height` writable rows of 4 `u8` (when `IS_LOWBD`) or `u16` samples at `dstride`. |
-| `simd/av1/common/x86/cdef_block_sse4.rs` | `fn filter_block_8x8` | SIMD kernel | caller guarantees `in_` sits inside a 16-byte-aligned CDEF-padded buffer with `CDEF_BSTRIDE` row stride covering `height` rows of 8 `u16` samples plus 2-pixel border on all sides, and `dest` has `height` writable rows of 8 `u8` (when `IS_LOWBD`) or `u16` samples at `dstride`. |
-| `simd/av1/common/x86/cdef_block_sse4.rs` | `fn copy_block_4xh` | SIMD kernel | caller guarantees `in_` has `height` (multiple of 4) readable, initialized rows of 4 `u16` samples at `CDEF_BSTRIDE`, and `dest` has `height` writable rows of 4 `u8` (when `IS_LOWBD`) or `u16` samples at `dstride`. |
-| `simd/av1/common/x86/cdef_block_sse4.rs` | `fn copy_block_8xh` | SIMD kernel | caller guarantees `in_` is 16-byte aligned with `height` (even) readable, initialized rows of 8 `u16` samples at `CDEF_BSTRIDE`, and `dest` has `height` writable rows of 8 `u8` (when `IS_LOWBD`) or `u16` samples at `dstride`. |
-| `simd/av1/common/x86/cdef_block_sse4.rs` | `fn cdef_filter_8_0_sse4_1` | SIMD kernel | caller guarantees `in_` and `dest` satisfy `filter_block_8x8` (when `block_width == 8`) or `filter_block_4x4` (when `block_width == 4`) extents for 8-bit `dest`. |
-| `simd/av1/common/x86/cdef_block_sse4.rs` | `fn cdef_filter_8_1_sse4_1` | SIMD kernel | caller guarantees `in_` and `dest` satisfy `filter_block_8x8` / `filter_block_4x4` extents for 8-bit `dest`. |
-| `simd/av1/common/x86/cdef_block_sse4.rs` | `fn cdef_filter_8_2_sse4_1` | SIMD kernel | caller guarantees `in_` and `dest` satisfy `filter_block_8x8` / `filter_block_4x4` extents for 8-bit `dest`. |
-| `simd/av1/common/x86/cdef_block_sse4.rs` | `fn cdef_filter_8_3_sse4_1` | SIMD kernel | caller guarantees `in_` and `dest` satisfy `copy_block_8xh` / `copy_block_4xh` extents for 8-bit `dest`. |
-| `simd/av1/common/x86/cdef_block_sse4.rs` | `fn cdef_filter_16_0_sse4_1` | SIMD kernel | caller guarantees `in_` and `dest` satisfy `filter_block_8x8` / `filter_block_4x4` extents for 16-bit `dest`. |
-| `simd/av1/common/x86/cdef_block_sse4.rs` | `fn cdef_filter_16_1_sse4_1` | SIMD kernel | caller guarantees `in_` and `dest` satisfy `filter_block_8x8` / `filter_block_4x4` extents for 16-bit `dest`. |
-| `simd/av1/common/x86/cdef_block_sse4.rs` | `fn cdef_filter_16_2_sse4_1` | SIMD kernel | caller guarantees `in_` and `dest` satisfy `filter_block_8x8` / `filter_block_4x4` extents for 16-bit `dest`. |
-| `simd/av1/common/x86/cdef_block_sse4.rs` | `fn cdef_filter_16_3_sse4_1` | SIMD kernel | caller guarantees `in_` and `dest` satisfy `copy_block_8xh` / `copy_block_4xh` extents for 16-bit `dest`. |
+| `simd/av1/common/x86/cdef_block_sse4.rs` | `fn $name` | SIMD kernel | caller guarantees `in_` sits inside a CDEF-padded buffer with `CDEF_BSTRIDE` row stride (8-byte aligned for width 4, 16-byte aligned for width 8) covering `block_height` rows of `block_width` `u16` samples plus 2-pixel border on all sides whenever filtering, and `dest` has `block_height` writable rows of `block_width` `u8` (when `$is_lowbd`) or `u16` samples at `dstride` (4-byte/8-byte aligned for `u32_store_aligned`/`v64_store_aligned`) not overlapping `in_`. |
 | `simd/av1/common/x86/cdef_block_sse4.rs` | `fn cdef_copy_rect8_16bit_to_16bit_sse4_1` | SIMD kernel | caller guarantees `src` has `height` readable, initialized rows of `width` `u16` samples at `sstride`, and `dst` has `height` writable rows of `width` `u16` slots at `dstride` not overlapping `src`. |
 | `simd/av1/common/x86/cdef_block_sse4.rs` | `fn cdef_find_dir_dual_sse4_1` | SIMD kernel | caller guarantees `img1` and `img2` each point to 8 readable, initialized rows of 8 `u16` samples at `stride`, and `var_out_1st`, `var_out_2nd`, `out_dir_1st_8x8`, and `out_dir_2nd_8x8` are each valid for writes. |
 | `simd/av1/common/x86/cdef_block_sse4.rs` | `fn cdef_copy_rect8_8bit_to_16bit_sse4_1` | SIMD kernel | caller guarantees `src` has `height` readable, initialized rows of `width` `u8` samples at `sstride`, and `dst` has `height` writable rows of `width` `u16` slots at `dstride` not overlapping `src`. |
@@ -3478,34 +3388,15 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `simd/av1/common/x86/cfl_ssse3.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `ssse3` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
 | `simd/av1/common/x86/cfl_ssse3.rs` | `fn cfl_predict_hbd_ssse3` | SIMD kernel | Caller guarantees x86-64 `ssse3` is available and pointer arguments (`pred_buf_q3`, `dst`) are valid for the region and alignment accessed by `cfl_predict_hbd_ssse3`. |
 | `simd/av1/common/x86/cfl_ssse3.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `ssse3` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
-| `simd/av1/common/x86/filterintra_sse4.rs` | `fn filter_4xh_sse4_1` | SIMD kernel | caller guarantees `height` is in `{4, 8, 16}`, `above` is readable and initialized for `-1..4`, `left` is readable and initialized for `0..height`, and `dst` has `height` writable rows of 4 `u8` samples at `stride`. |
-| `simd/av1/common/x86/filterintra_sse4.rs` | `fn av1_filter_intra_predictor_sse4_1` | SIMD kernel | caller guarantees `tx_size` has `bw, bh <= 32` (multiples of 4), `mode` in `0..5`, `above` is readable and initialized for `-1..bw`, `left` is readable and initialized for `0..bh`, and `dst` has `bh` writable rows of `bw` `u8` samples at `stride` not overlapping `above` or `left`. |
-| `simd/av1/common/x86/highbd_inv_txfm_avx2.rs` | `fn highbd_write_buffer_16xn_avx2` | SIMD kernel | caller guarantees `output` points to `height` readable and writable rows of 16 initialized `u16` pixels spaced by `stride` elements (which may be negative), and `in_.len() >= 2 * height`. |
-| `simd/av1/common/x86/highbd_inv_txfm_avx2.rs` | `fn highbd_write_buffer_8xn_avx2` | SIMD kernel | caller guarantees `output` points to `height` readable and writable rows of 8 initialized `u16` pixels spaced by `stride` elements (which may be negative), and `in_.len() >= height`. |
-| `simd/av1/common/x86/highbd_inv_txfm_avx2.rs` | `fn load_buffer_32bit_input_avx2` | SIMD kernel | caller guarantees `in_` points to `out.len()` readable strips of 8 initialized `i32` coefficients spaced by `stride` elements. |
-| `simd/av1/common/x86/highbd_inv_txfm_avx2.rs` | `fn highbd_inv_txfm2d_add_no_identity_with_bufs_avx2` | SIMD kernel | caller guarantees `input` points to the initialized `min(32, width) x min(32, height)` coefficient grid at stride `plan.input_stride`, `output` points to `plan.txfm_size_row` initialized readable and writable rows of `plan.txfm_size_col` `u16` pixels at `stride` elements (which may be negative) not overlapping `input`, `buf0.len() >= plan.txfm_size_col`, and `buf1.len() >= plan.buf_size_w_div8 * plan.txfm_size_row`. |
-| `simd/av1/common/x86/highbd_inv_txfm_avx2.rs` | `fn highbd_inv_txfm2d_add_no_identity_avx2` | SIMD kernel | caller guarantees `tx_size` is a valid non-4xN/Nx4 transform size, `tx_type` is a non-identity transform type, `eob >= 1`, `input` points to the initialized `min(32, width) x min(32, height)` coefficient block, and `output` points to `height` initialized readable and writable rows of `width` `u16` pixels at `stride` elements (which may be negative) not overlapping `input`. |
-| `simd/av1/common/x86/highbd_inv_txfm_avx2.rs` | `fn av1_highbd_inv_txfm2d_add_universe_avx2` | SIMD kernel | caller guarantees `tx_size` is a valid non-4xN/Nx4 transform size, `eob >= 1`, `input` points to the initialized `min(32, width) x min(32, height)` coefficient block, and `output` is a `CONVERT_TO_BYTEPTR`-encoded pointer to `height` initialized readable and writable rows of `width` `u16` pixels at `stride` elements (which may be negative) not overlapping `input`. |
+| `simd/av1/common/x86/filterintra_sse4.rs` | `fn av1_filter_intra_predictor_sse4_1` | SIMD kernel | caller guarantees `tx_size` has `bw, bh <= 32` (multiples of 4), `mode` in `0..5`, `above` is readable and initialized for `-1..bw`, `left` is readable and initialized for `0..bh`, and `dst` has `bh` writable rows of `bw` `u8` samples at `stride` not overlapping `above` or `left`. Each band `y >= 4` only reads row `y - 1` written by the prior band. |
 | `simd/av1/common/x86/highbd_inv_txfm_avx2.rs` | `fn av1_highbd_inv_txfm_add_avx2` | SIMD kernel | caller guarantees `txfm_param` points to an initialized `TxfmParam` with valid `tx_size`, `tx_type`, `tx_set_type`, `bd`, and `eob >= 1`; `input` points to the initialized `min(32, width) x min(32, height)` coefficient block; and `dest` is a `CONVERT_TO_BYTEPTR`- encoded pointer to `height` initialized readable and writable rows of `width` `u16` pixels spaced by `stride` elements (which may be negative) not overlapping `input`. |
-| `simd/av1/common/x86/highbd_inv_txfm_sse4.rs` | `fn highbd_write_buffer_4xn_sse4_1` | SIMD kernel | caller guarantees `output` points to `height` readable and writable rows of 4 initialized `u16` pixels spaced by `stride` elements (which may be negative), and `in_.len() >= height`. |
-| `simd/av1/common/x86/highbd_inv_txfm_sse4.rs` | `fn highbd_write_buffer_8xn_sse4_1` | SIMD kernel | caller guarantees `output` points to `height` readable and writable rows of 8 initialized `u16` pixels spaced by `stride` elements (which may be negative), and `in_.len() >= 2 * height`. |
-| `simd/av1/common/x86/highbd_inv_txfm_sse4.rs` | `fn load_buffer_32bit_input` | SIMD kernel | caller guarantees `in_` points to `out.len()` readable strips of 4 initialized `i32` coefficients spaced by `stride` elements. |
-| `simd/av1/common/x86/highbd_inv_txfm_sse4.rs` | `fn load_buffer_4x4` | SIMD kernel | caller guarantees `coeff` points to 16 initialized `i32` coefficients. |
-| `simd/av1/common/x86/highbd_inv_txfm_sse4.rs` | `fn load_buffer_8x8` | SIMD kernel | caller guarantees `coeff` points to 64 initialized `i32` coefficients. |
-| `simd/av1/common/x86/highbd_inv_txfm_sse4.rs` | `fn write_buffer_4x4` | SIMD kernel | caller guarantees `output` points to 4 readable and writable rows of 4 initialized `u16` pixels spaced by `stride` elements (which may be negative). |
-| `simd/av1/common/x86/highbd_inv_txfm_sse4.rs` | `fn write_buffer_8x8` | SIMD kernel | caller guarantees `output` points to 8 readable and writable rows of 8 initialized `u16` pixels spaced by `stride` elements (which may be negative). |
 | `simd/av1/common/x86/highbd_inv_txfm_sse4.rs` | `fn av1_highbd_iwht4x4_16_add_sse4_1` | SIMD kernel | caller guarantees `input` points to 16 initialized `tran_low_t` coefficients and `dest8` is a `CONVERT_TO_BYTEPTR`-encoded pointer to 4 initialized readable and writable rows of 4 `u16` pixels spaced by `stride` elements (which may be negative) not overlapping `input`. |
 | `simd/av1/common/x86/highbd_inv_txfm_sse4.rs` | `fn av1_inv_txfm2d_add_4x4_sse4_1` | SIMD kernel | caller guarantees `input` points to 16 initialized `i32` coefficients and `output` points to 4 initialized readable and writable rows of 4 `u16` pixels spaced by `stride` elements (which may be negative) not overlapping `input`. |
 | `simd/av1/common/x86/highbd_inv_txfm_sse4.rs` | `fn av1_inv_txfm2d_add_8x8_sse4_1` | SIMD kernel | caller guarantees `input` points to 64 initialized `i32` coefficients and `output` points to 8 initialized readable and writable rows of 8 `u16` pixels spaced by `stride` elements (which may be negative) not overlapping `input`. |
-| `simd/av1/common/x86/highbd_inv_txfm_sse4.rs` | `fn highbd_inv_txfm2d_universe_with_bufs_sse4` | SIMD kernel | caller guarantees `input` points to the initialized `min(32, width) x min(32, height)` coefficient grid at stride `plan.input_stride`, `output` points to `plan.txfm_size_row` initialized readable and writable rows of `plan.txfm_size_col` `u16` pixels spaced by `stride` elements (which may be negative) not overlapping `input`, `buf0.len() >= plan.txfm_size_col`, and `buf1.len() >= plan.buf_size_w_div4 * plan.txfm_size_row`. |
-| `simd/av1/common/x86/highbd_inv_txfm_sse4.rs` | `fn highbd_inv_txfm2d_add_4x8_sse41` | SIMD kernel | caller guarantees `input` points to 32 initialized `i32` coefficients (4 columns of 8 at stride 8), and `output` points to 8 initialized readable and writable rows of 4 `u16` pixels spaced by `stride` elements (which may be negative) not overlapping `input`. |
-| `simd/av1/common/x86/highbd_inv_txfm_sse4.rs` | `fn highbd_inv_txfm2d_add_8x4_sse41` | SIMD kernel | caller guarantees `input` points to 32 initialized `i32` coefficients (8 columns of 4 at stride 4), and `output` points to 4 initialized readable and writable rows of 8 `u16` pixels spaced by `stride` elements (which may be negative) not overlapping `input`. |
-| `simd/av1/common/x86/highbd_inv_txfm_sse4.rs` | `fn highbd_inv_txfm2d_add_4x16_sse4_1` | SIMD kernel | caller guarantees `input` points to 64 initialized `i32` coefficients (4 columns of 16 at stride 16), and `output` points to 16 initialized readable and writable rows of 4 `u16` pixels spaced by `stride` elements (which may be negative) not overlapping `input`. |
-| `simd/av1/common/x86/highbd_inv_txfm_sse4.rs` | `fn highbd_inv_txfm2d_add_16x4_sse4_1` | SIMD kernel | caller guarantees `input` points to 64 initialized `i32` coefficients (16 columns of 4 at stride 4), and `output` points to 4 initialized readable and writable rows of 16 `u16` pixels spaced by `stride` elements (which may be negative) not overlapping `input`. |
 | `simd/av1/common/x86/highbd_inv_txfm_sse4.rs` | `fn av1_highbd_inv_txfm2d_add_universe_sse4_1` | SIMD kernel | caller guarantees `tx_size` is a valid non-4xN/Nx4 transform size, `eob >= 1`, `input` points to the initialized `min(32, width) x min(32, height)` coefficient block, and `output` is a `CONVERT_TO_BYTEPTR`-encoded pointer to `height` initialized readable and writable rows of `width` `u16` pixels spaced by `stride` elements (which may be negative) not overlapping `input`. |
 | `simd/av1/common/x86/highbd_inv_txfm_sse4.rs` | `fn av1_highbd_inv_txfm_add_sse4_1` | SIMD kernel | caller guarantees `txfm_param` points to an initialized `TxfmParam` with valid `tx_size`, `tx_type`, `tx_set_type`, `bd`, `lossless`, and `eob >= 1`; `input` points to the initialized `min(32, width) x min(32, height)` coefficient block; and `dest` is a `CONVERT_TO_BYTEPTR`-encoded pointer to `height` initialized readable and writable rows of `width` `u16` pixels spaced by `stride` elements (which may be negative) not overlapping `input`. |
-| `simd/av1/common/x86/highbd_txfm_utility_sse4.rs` | `fn transpose_8x8` | SIMD kernel | caller guarantees `in_` points to 16 initialized `__m128i` values and `out` points to 16 writable `__m128i` slots (may alias `in_`). Diagonal 4x4 blocks are read before written; the off-diagonal pair is read from both slots before either is written. |
-| `simd/av1/common/x86/highbd_txfm_utility_sse4.rs` | `fn transpose_16x16` | SIMD kernel | caller guarantees `in_` points to 64 initialized `__m128i` values and `out` points to 64 writable `__m128i` slots (may alias `in_`). Diagonal 4x4 blocks are read before written; each symmetric off-diagonal pair is read from both slots before writing. |
+| `simd/av1/common/x86/highbd_txfm_utility_sse4.rs` | `fn transpose_8x8` | SIMD kernel | caller guarantees `in_` points to 16 initialized, 16-byte-aligned `__m128i` values and `out` points to 16 writable, 16-byte-aligned `__m128i` slots (may alias `in_`). |
+| `simd/av1/common/x86/highbd_txfm_utility_sse4.rs` | `fn transpose_16x16` | SIMD kernel | caller guarantees `in_` points to 64 initialized, 16-byte-aligned `__m128i` values and `out` points to 64 writable, 16-byte-aligned `__m128i` slots (may alias `in_`). |
 | `simd/av1/common/x86/highbd_txfm_utility_sse4.rs` | `fn transpose_8nx8n` | SIMD kernel | caller guarantees `width >= 0` and `height >= 0` are multiples of 4, `input` points to `(height / 4) * width` initialized `__m128i` values, and `output` points to `(width / 4) * height` writable `__m128i` slots not overlapping `input`. |
 | `simd/av1/common/x86/highbd_txfm_utility_sse4.rs` | `fn half_btf_sse4_1` | SIMD kernel | caller guarantees `w0`, `n0`, `w1`, `n1`, and `rounding` each point to an initialized, 16-byte-aligned `__m128i`. |
 | `simd/av1/common/x86/highbd_txfm_utility_sse4.rs` | `fn half_btf_0_sse4_1` | SIMD kernel | caller guarantees `w0`, `n0`, and `rounding` each point to an initialized, 16-byte-aligned `__m128i`. |
@@ -3611,9 +3502,6 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `simd/av1/encoder/x86/error_intrin_avx2.rs` | `fn av1_block_error_lp_avx2` | SIMD kernel | caller guarantees `block_size >= 0` is a multiple of 16 (and of 64 when > 32), and `coeff` and `dqcoeff` each point to `block_size` initialized `i16` values. |
 | `simd/av1/encoder/x86/error_intrin_avx2.rs` | `fn av1_block_error_avx2` | SIMD kernel | caller guarantees `block_size >= 0` is a multiple of 16, `coeff` and `dqcoeff` each point to `block_size` initialized `tran_low_t` values, and `ssz` is valid for a write. |
 | `simd/av1/encoder/x86/highbd_block_error_intrin_avx2.rs` | `fn av1_highbd_block_error_avx2` | SIMD kernel | caller guarantees `block_size >= 0` is a multiple of 16, `coeff` and `dqcoeff` each point to `block_size` initialized `tran_low_t` values, and `ssz` is valid for a write. |
-| `simd/av1/encoder/x86/highbd_fwd_txfm_avx2.rs` | `fn load_rows_8x8_avx2` | SIMD kernel | caller guarantees `input` is 16-byte aligned at every row `r * stride` (`0..8`) and each row has at least 8 initialized `i16` values. |
-| `simd/av1/encoder/x86/highbd_fwd_txfm_avx2.rs` | `fn load_rows_16xn_avx2` | SIMD kernel | caller guarantees `input` has `H` rows spaced by `stride`, each with at least 16 initialized `i16` values. |
-| `simd/av1/encoder/x86/highbd_fwd_txfm_avx2.rs` | `fn store_buffer_avx2` | SIMD kernel | caller guarantees `out` is 32-byte aligned at every row `i * stride` (`0..in_.len()`) and each row has at least 8 writable `i32` slots. |
 | `simd/av1/encoder/x86/highbd_fwd_txfm_avx2.rs` | `fn av1_fwd_txfm2d_8x8_avx2` | SIMD kernel | caller guarantees `input` has 8 rows of 8 initialized `i16` values (each row 16-byte aligned, spaced by `stride`), and `coeff` is 32-byte aligned with 64 writable `i32` slots. `av1_fwd_txfm_shift_ls[TX_8X8]` points to a static `[i8; 3]`. |
 | `simd/av1/encoder/x86/highbd_fwd_txfm_avx2.rs` | `fn av1_fwd_txfm2d_8x16_avx2` | SIMD kernel | caller guarantees `input` has 16 rows of 8 initialized `i16` values (each row 16-byte aligned, spaced by `stride`), and `coeff` is 32-byte aligned with 128 writable `i32` slots. `av1_fwd_txfm_shift_ls[TX_8X16]` points to a static `[i8; 3]`. |
 | `simd/av1/encoder/x86/highbd_fwd_txfm_avx2.rs` | `fn av1_fwd_txfm2d_16x8_avx2` | SIMD kernel | caller guarantees `input` has 8 rows of 16 initialized `i16` values spaced by `stride`, and `coeff` is 32-byte aligned with 128 writable `i32` slots. `av1_fwd_txfm_shift_ls[TX_16X8]` points to a static `[i8; 3]`. |
@@ -3749,35 +3637,35 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/decoder/detokenize.rs` | 1 | 0 | 203 | 20 | translated C |
 | `libaom/av1/decoder/grain_synthesis.rs` | 1 | 0 | 1,098 | 33 | translated C |
 | `libaom/av1/decoder/obu.rs` | 6 | 0 | 1,740 | 328 | translated C |
-| `libaom/av1/encoder/allintra_vis.rs` | 14 | 0 | 447 | 707 | translated C |
+| `libaom/av1/encoder/allintra_vis.rs` | 14 | 0 | 1,240 | 662 | translated C |
 | `libaom/av1/encoder/aq_complexity.rs` | 2 | 0 | 87 | 68 | translated C |
-| `libaom/av1/encoder/aq_cyclicrefresh.rs` | 13 | 0 | 399 | 463 | translated C |
+| `libaom/av1/encoder/aq_cyclicrefresh.rs` | 13 | 0 | 593 | 320 | translated C |
 | `libaom/av1/encoder/aq_variance.rs` | 6 | 0 | 149 | 87 | translated C |
 | `libaom/av1/encoder/av1_fwd_txfm1d.rs` | 12 | 0 | 1,467 | 28 | translated C |
 | `libaom/av1/encoder/av1_fwd_txfm2d.rs` | 22 | 0 | 186 | 35 | translated C |
 | `libaom/av1/encoder/av1_noise_estimate.rs` | 3 | 0 | 187 | 35 | translated C |
-| `libaom/av1/encoder/av1_quantize.rs` | 23 | 0 | 668 | 745 | translated C |
+| `libaom/av1/encoder/av1_quantize.rs` | 22 | 0 | 802 | 228 | translated C |
 | `libaom/av1/encoder/bitstream.rs` | 26 | 0 | 5,079 | 600 | translated C |
 | `libaom/av1/encoder/block.rs` | 2 | 0 | 24 | 28 | translated C |
 | `libaom/av1/encoder/cnn.rs` | 14 | 0 | 1,337 | 330 | translated C |
 | `libaom/av1/encoder/compound_type.rs` | 6 | 0 | 1,509 | 566 | translated C |
-| `libaom/av1/encoder/context_tree.rs` | 10 | 0 | 80 | 289 | translated C |
+| `libaom/av1/encoder/context_tree.rs` | 10 | 0 | 291 | 107 | translated C |
 | `libaom/av1/encoder/cost.rs` | 1 | 0 | 50 | 16 | translated C |
 | `libaom/av1/encoder/dwt.rs` | 2 | 0 | 108 | 24 | translated C |
 | `libaom/av1/encoder/encode_strategy.rs` | 11 | 0 | 1,712 | 427 | translated C |
 | `libaom/av1/encoder/encodeframe.rs` | 20 | 0 | 2,190 | 1,195 | translated C |
 | `libaom/av1/encoder/encodeframe_utils.rs` | 35 | 0 | 1,843 | 1,228 | translated C |
-| `libaom/av1/encoder/encodemb.rs` | 23 | 0 | 369 | 728 | translated C |
+| `libaom/av1/encoder/encodemb.rs` | 22 | 0 | 772 | 426 | translated C |
 | `libaom/av1/encoder/encodemv.rs` | 8 | 0 | 382 | 27 | translated C |
 | `libaom/av1/encoder/encoder.rs` | 135 | 0 | 6,448 | 2,196 | translated C |
-| `libaom/av1/encoder/encoder_alloc.rs` | 9 | 0 | 8 | 289 | translated C |
+| `libaom/av1/encoder/encoder_alloc.rs` | 9 | 0 | 158 | 124 | translated C |
 | `libaom/av1/encoder/encoder_utils.rs` | 22 | 0 | 1,325 | 508 | translated C |
-| `libaom/av1/encoder/encodetxb.rs` | 12 | 0 | 565 | 694 | translated C |
-| `libaom/av1/encoder/ethread.rs` | 58 | 0 | 3,525 | 2,589 | translated C |
+| `libaom/av1/encoder/encodetxb.rs` | 12 | 0 | 832 | 313 | translated C |
+| `libaom/av1/encoder/ethread.rs` | 58 | 0 | 4,245 | 1,589 | translated C |
 | `libaom/av1/encoder/extend.rs` | 2 | 0 | 115 | 56 | translated C |
 | `libaom/av1/encoder/firstpass.rs` | 21 | 0 | 837 | 791 | translated C |
 | `libaom/av1/encoder/global_motion.rs` | 5 | 0 | 370 | 85 | translated C |
-| `libaom/av1/encoder/global_motion_facade.rs` | 4 | 0 | 107 | 368 | translated C |
+| `libaom/av1/encoder/global_motion_facade.rs` | 4 | 0 | 303 | 235 | translated C |
 | `libaom/av1/encoder/gop_structure.rs` | 3 | 0 | 775 | 20 | translated C |
 | `libaom/av1/encoder/hash.rs` | 2 | 0 | 41 | 9 | translated C |
 | `libaom/av1/encoder/hash_motion.rs` | 13 | 0 | 257 | 116 | translated C |
@@ -3787,7 +3675,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/intra_mode_search_utils.rs` | 4 | 0 | 205 | 54 | translated C |
 | `libaom/av1/encoder/level.rs` | 6 | 0 | 854 | 92 | translated C |
 | `libaom/av1/encoder/lookahead.rs` | 8 | 0 | 157 | 94 | translated C |
-| `libaom/av1/encoder/mcomp.rs` | 51 | 0 | 2,822 | 1,283 | translated C |
+| `libaom/av1/encoder/mcomp.rs` | 51 | 0 | 3,211 | 795 | translated C |
 | `libaom/av1/encoder/ml.rs` | 4 | 0 | 135 | 48 | translated C |
 | `libaom/av1/encoder/model_rd.rs` | 6 | 0 | 159 | 97 | translated C |
 | `libaom/av1/encoder/motion_search_facade.rs` | 9 | 0 | 833 | 909 | translated C |
@@ -3797,26 +3685,26 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/palette.rs` | 14 | 0 | 1,495 | 576 | translated C |
 | `libaom/av1/encoder/partition_search.rs` | 37 | 0 | 4,610 | 858 | translated C |
 | `libaom/av1/encoder/partition_strategy.rs` | 25 | 0 | 2,185 | 294 | translated C |
-| `libaom/av1/encoder/pass2_strategy.rs` | 34 | 0 | 4,141 | 452 | translated C |
+| `libaom/av1/encoder/pass2_strategy.rs` | 20 | 0 | 4,429 | 236 | translated C |
 | `libaom/av1/encoder/pickcdef.rs` | 12 | 0 | 1,228 | 491 | translated C |
 | `libaom/av1/encoder/picklpf.rs` | 4 | 0 | 449 | 154 | translated C |
 | `libaom/av1/encoder/pickrst.rs` | 18 | 0 | 1,904 | 471 | translated C |
 | `libaom/av1/encoder/random.rs` | 2 | 0 | 5 | 2 | translated C |
-| `libaom/av1/encoder/ratectrl.rs` | 29 | 0 | 3,967 | 947 | translated C |
+| `libaom/av1/encoder/ratectrl.rs` | 29 | 0 | 4,650 | 419 | translated C |
 | `libaom/av1/encoder/rc_utils.rs` | 2 | 0 | 43 | 31 | translated C |
-| `libaom/av1/encoder/rd.rs` | 31 | 0 | 1,071 | 474 | translated C |
+| `libaom/av1/encoder/rd.rs` | 31 | 0 | 1,260 | 335 | translated C |
 | `libaom/av1/encoder/rdopt.rs` | 49 | 0 | 6,794 | 858 | translated C |
 | `libaom/av1/encoder/rdopt_utils.rs` | 14 | 0 | 439 | 109 | translated C |
 | `libaom/av1/encoder/reconinter_enc.rs` | 21 | 0 | 675 | 660 | translated C |
 | `libaom/av1/encoder/segmentation.rs` | 5 | 0 | 13 | 7 | translated C |
 | `libaom/av1/encoder/speed_features.rs` | 3 | 0 | 2,607 | 62 | translated C |
 | `libaom/av1/encoder/superres_scale.rs` | 7 | 0 | 585 | 178 | translated C |
-| `libaom/av1/encoder/svc_layercontext.rs` | 18 | 0 | 270 | 610 | translated C |
+| `libaom/av1/encoder/svc_layercontext.rs` | 18 | 0 | 621 | 334 | translated C |
 | `libaom/av1/encoder/temporal_filter.rs` | 20 | 0 | 903 | 853 | translated C |
 | `libaom/av1/encoder/tokenize.rs` | 5 | 0 | 315 | 104 | translated C |
-| `libaom/av1/encoder/tpl_model.rs` | 23 | 0 | 1,566 | 1,762 | translated C |
+| `libaom/av1/encoder/tpl_model.rs` | 23 | 0 | 2,452 | 1,182 | translated C |
 | `libaom/av1/encoder/tx_search.rs` | 33 | 0 | 3,878 | 393 | translated C |
-| `libaom/av1/encoder/txb_rdopt.rs` | 6 | 0 | 997 | 348 | translated C |
+| `libaom/av1/encoder/txb_rdopt.rs` | 5 | 0 | 1,275 | 192 | translated C |
 | `libaom/av1/encoder/txb_rdopt_utils.rs` | 1 | 0 | 9 | 3 | translated C |
 | `libaom/av1/encoder/var_based_part.rs` | 4 | 0 | 1,802 | 365 | translated C |
 | `libaom/av1/encoder/wedge_utils.rs` | 3 | 0 | 39 | 34 | translated C |
@@ -3846,13 +3734,13 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `simd/aom_dsp/x86/blk_sse_sum_avx2.rs` | 1 | 0 | 182 | 6 | SIMD kernel |
 | `simd/aom_dsp/x86/blk_sse_sum_sse2.rs` | 1 | 0 | 126 | 5 | SIMD kernel |
 | `simd/aom_dsp/x86/convolve_avx2.rs` | 1 | 0 | 24 | 3 | SIMD kernel |
-| `simd/aom_dsp/x86/highbd_adaptive_quantize_avx2.rs` | 2 | 0 | 223 | 60 | SIMD kernel |
-| `simd/aom_dsp/x86/highbd_adaptive_quantize_sse2.rs` | 2 | 0 | 243 | 37 | SIMD kernel |
-| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | 57 | 0 | 84 | 120 | SIMD kernel |
+| `simd/aom_dsp/x86/highbd_adaptive_quantize_avx2.rs` | 1 | 0 | 209 | 18 | SIMD kernel |
+| `simd/aom_dsp/x86/highbd_adaptive_quantize_sse2.rs` | 2 | 0 | 228 | 20 | SIMD kernel |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | 13 | 0 | 111 | 39 | SIMD kernel |
 | `simd/aom_dsp/x86/highbd_loopfilter_avx2.rs` | 6 | 0 | 0 | 18 | SIMD kernel |
 | `simd/aom_dsp/x86/highbd_loopfilter_sse2.rs` | 7 | 0 | 1,699 | 28 | SIMD kernel |
-| `simd/aom_dsp/x86/highbd_quantize_intrin_avx2.rs` | 3 | 0 | 109 | 36 | SIMD kernel |
-| `simd/aom_dsp/x86/highbd_subtract_sse2.rs` | 1 | 0 | 15 | 46 | SIMD kernel |
+| `simd/aom_dsp/x86/highbd_quantize_intrin_avx2.rs` | 1 | 0 | 109 | 12 | SIMD kernel |
+| `simd/aom_dsp/x86/highbd_subtract_sse2.rs` | 1 | 0 | 59 | 12 | SIMD kernel |
 | `simd/aom_dsp/x86/highbd_variance_avx2.rs` | 3 | 0 | 630 | 19 | SIMD kernel |
 | `simd/aom_dsp/x86/highbd_variance_sse2.rs` | 1 | 0 | 104 | 5 | SIMD kernel |
 | `simd/aom_dsp/x86/highbd_variance_sse4.rs` | 3 | 0 | 73 | 20 | SIMD kernel |
@@ -3872,13 +3760,13 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `simd/aom_dsp/x86/quantize_x86.rs` | 1 | 0 | 115 | 6 | SIMD kernel |
 | `simd/aom_dsp/x86/sse_avx2.rs` | 2 | 0 | 529 | 17 | SIMD kernel |
 | `simd/aom_dsp/x86/sse_sse4.rs` | 2 | 0 | 587 | 11 | SIMD kernel |
-| `simd/aom_dsp/x86/subtract_avx2.rs` | 1 | 0 | 10 | 38 | SIMD kernel |
+| `simd/aom_dsp/x86/subtract_avx2.rs` | 1 | 0 | 33 | 11 | SIMD kernel |
 | `simd/aom_dsp/x86/sum_squares_avx2.rs` | 4 | 0 | 268 | 24 | SIMD kernel |
 | `simd/aom_dsp/x86/sum_squares_sse2.rs` | 11 | 0 | 373 | 32 | SIMD kernel |
 | `simd/aom_dsp/x86/synonyms.rs` | 10 | 0 | 17 | 14 | SIMD kernel |
 | `simd/aom_dsp/x86/synonyms_avx2.rs` | 7 | 0 | 4 | 16 | SIMD kernel |
-| `simd/aom_dsp/x86/transpose_sse2.rs` | 10 | 0 | 137 | 27 | SIMD kernel |
-| `simd/aom_dsp/x86/txfm_common_avx2.rs` | 21 | 0 | 154 | 63 | SIMD kernel |
+| `simd/aom_dsp/x86/transpose_sse2.rs` | 10 | 0 | 148 | 22 | SIMD kernel |
+| `simd/aom_dsp/x86/txfm_common_avx2.rs` | 21 | 0 | 171 | 49 | SIMD kernel |
 | `simd/aom_dsp/x86/variance_avx2.rs` | 9 | 0 | 511 | 38 | SIMD kernel |
 | `simd/aom_dsp/x86/variance_sse2.rs` | 13 | 0 | 580 | 59 | SIMD kernel |
 | `simd/av1/common/arm/av1_inv_txfm_neon.rs` | 4 | 0 | 3,120 | 113 | SIMD kernel |
@@ -3895,18 +3783,18 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `simd/av1/common/x86/av1_inv_txfm_ssse3.rs` | 11 | 0 | 4,344 | 87 | SIMD kernel |
 | `simd/av1/common/x86/av1_txfm_sse2.rs` | 6 | 0 | 140 | 13 | SIMD kernel |
 | `simd/av1/common/x86/av1_txfm_sse4.rs` | 3 | 0 | 23 | 12 | SIMD kernel |
-| `simd/av1/common/x86/cdef_block_avx2.rs` | 18 | 0 | 340 | 490 | SIMD kernel |
-| `simd/av1/common/x86/cdef_block_sse4.rs` | 18 | 0 | 193 | 368 | SIMD kernel |
+| `simd/av1/common/x86/cdef_block_avx2.rs` | 5 | 0 | 721 | 52 | SIMD kernel |
+| `simd/av1/common/x86/cdef_block_sse4.rs` | 5 | 0 | 499 | 42 | SIMD kernel |
 | `simd/av1/common/x86/cfl_avx2.rs` | 9 | 0 | 428 | 23 | SIMD kernel |
 | `simd/av1/common/x86/cfl_sse2.rs` | 3 | 0 | 116 | 9 | SIMD kernel |
 | `simd/av1/common/x86/cfl_ssse3.rs` | 10 | 0 | 498 | 45 | SIMD kernel |
-| `simd/av1/common/x86/filterintra_sse4.rs` | 2 | 0 | 30 | 187 | SIMD kernel |
-| `simd/av1/common/x86/highbd_inv_txfm_avx2.rs` | 7 | 0 | 3,290 | 140 | SIMD kernel |
-| `simd/av1/common/x86/highbd_inv_txfm_sse4.rs` | 17 | 0 | 4,377 | 285 | SIMD kernel |
-| `simd/av1/common/x86/highbd_txfm_utility_sse4.rs` | 5 | 0 | 16 | 79 | SIMD kernel |
+| `simd/av1/common/x86/filterintra_sse4.rs` | 1 | 0 | 202 | 12 | SIMD kernel |
+| `simd/av1/common/x86/highbd_inv_txfm_avx2.rs` | 1 | 0 | 3,435 | 13 | SIMD kernel |
+| `simd/av1/common/x86/highbd_inv_txfm_sse4.rs` | 5 | 0 | 4,617 | 48 | SIMD kernel |
+| `simd/av1/common/x86/highbd_txfm_utility_sse4.rs` | 5 | 0 | 82 | 12 | SIMD kernel |
 | `simd/av1/common/x86/highbd_wiener_convolve_avx2.rs` | 1 | 0 | 144 | 11 | SIMD kernel |
 | `simd/av1/common/x86/highbd_wiener_convolve_ssse3.rs` | 1 | 0 | 157 | 11 | SIMD kernel |
-| `simd/av1/common/x86/intra_edge_sse4.rs` | 4 | 0 | 70 | 117 | SIMD kernel |
+| `simd/av1/common/x86/intra_edge_sse4.rs` | 4 | 0 | 185 | 32 | SIMD kernel |
 | `simd/av1/common/x86/selfguided_avx2.rs` | 2 | 0 | 485 | 41 | SIMD kernel |
 | `simd/av1/common/x86/selfguided_sse4.rs` | 2 | 0 | 465 | 39 | SIMD kernel |
 | `simd/av1/common/x86/wiener_convolve_avx2.rs` | 1 | 0 | 311 | 11 | SIMD kernel |
@@ -3937,7 +3825,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `simd/av1/encoder/x86/encodetxb_sse4.rs` | 1 | 0 | 74 | 4 | SIMD kernel |
 | `simd/av1/encoder/x86/error_intrin_avx2.rs` | 2 | 0 | 113 | 22 | SIMD kernel |
 | `simd/av1/encoder/x86/highbd_block_error_intrin_avx2.rs` | 1 | 0 | 41 | 12 | SIMD kernel |
-| `simd/av1/encoder/x86/highbd_fwd_txfm_avx2.rs` | 9 | 0 | 2,094 | 79 | SIMD kernel |
+| `simd/av1/encoder/x86/highbd_fwd_txfm_avx2.rs` | 6 | 0 | 2,155 | 42 | SIMD kernel |
 | `simd/av1/encoder/x86/highbd_fwd_txfm_sse4.rs` | 33 | 0 | 1,850 | 126 | SIMD kernel |
 | `simd/av1/encoder/x86/ml_avx2.rs` | 1 | 0 | 408 | 29 | SIMD kernel |
 | `simd/av1/encoder/x86/ml_sse3.rs` | 5 | 0 | 335 | 24 | SIMD kernel |

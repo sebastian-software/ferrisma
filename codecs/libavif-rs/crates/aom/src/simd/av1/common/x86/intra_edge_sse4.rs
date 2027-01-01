@@ -83,11 +83,17 @@ fn filter_edge_5tap_u8_step(
     _mm_blendv_epi8(out0, d, mask)
 }
 
+#[inline]
 #[target_feature(enable = "sse4.1")]
-pub unsafe extern "C-unwind" fn av1_filter_intra_edge_sse4_1(p: *mut u8, sz: i32, strength: i32) {
-    // SAFETY: caller guarantees `sz >= 1`, `strength` in `0..=3`, and `p` sits in an intra-edge
-    // buffer with initialized readable/writable padding from `p[-1]` through `p[sz + 16]` (and
-    // 16 readable bytes beyond the final 8-byte step of the filter window).
+fn filter_intra_edge_core_sse4_1(
+    sz: i32,
+    strength: i32,
+    mut read_u8: impl FnMut(isize) -> u8,
+    mut write_u8: impl FnMut(isize, u8),
+    mut load16: impl FnMut(isize) -> __m128i,
+    mut store16: impl FnMut(isize, __m128i),
+    mut store8: impl FnMut(isize, __m128i),
+) {
     if strength == 0 {
         return;
     }
@@ -106,29 +112,29 @@ pub unsafe extern "C-unwind" fn av1_filter_intra_edge_sse4_1(p: *mut u8, sz: i32
         [ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 ],
     ];
 
-    *p.offset(-1) = *p;
-    let last = _mm_set1_epi8(*p.offset((sz - 1) as isize) as i8);
-    _mm_storeu_si128(p.offset(sz as isize) as *mut __m128i, last);
+    write_u8(-1, read_u8(0));
+    let last = _mm_set1_epi8(read_u8((sz - 1) as isize) as i8);
+    store16(sz as isize, last);
 
-    let mut in_: *mut u8 = if strength == 3 { p.offset(-1) } else { p };
-    let mut out: *mut u8 = p.add(1);
+    let mut in_off: isize = if strength == 3 { -1 } else { 0 };
+    let mut out_off: isize = 1;
     let mut len = sz - 1;
 
     let coef0 = set_i8x16(&KERN[(strength - 1) as usize]);
     let iden = set_i8x16(&V_CONST[3]);
-    let mut in0 = _mm_lddqu_si128(in_ as *const __m128i);
+    let mut in0 = load16(in_off);
     if strength < 3 {
         let shuf0 = set_i8x16(&V_CONST[0]);
         let shuf1 = set_i8x16(&V_CONST[1]);
         while len > 0 {
             let n_out = len.min(8);
-            let out0 = _mm_lddqu_si128(out as *const __m128i);
+            let out0 = load16(out_off);
             let res = filter_edge_3tap_u8_step(in0, out0, n_out, coef0, shuf0, shuf1, iden);
-            _mm_storel_epi64(out as *mut __m128i, res);
-            let in1 = _mm_lddqu_si128(in_.add(16) as *const __m128i);
+            store8(out_off, res);
+            let in1 = load16(in_off + 16);
             in0 = _mm_alignr_epi8::<8>(in1, in0);
-            in_ = in_.add(8);
-            out = out.add(8);
+            in_off += 8;
+            out_off += 8;
             len -= n_out;
         }
     } else {
@@ -139,18 +145,34 @@ pub unsafe extern "C-unwind" fn av1_filter_intra_edge_sse4_1(p: *mut u8, sz: i32
         let shuf_d = _mm_add_epi8(shuf_c, two);
         while len > 0 {
             let n_out = len.min(8);
-            let out0 = _mm_lddqu_si128(out as *const __m128i);
+            let out0 = load16(out_off);
             let res = filter_edge_5tap_u8_step(
                 in0, out0, n_out, coef0, shuf_a, shuf_b, shuf_c, shuf_d, iden,
             );
-            _mm_storel_epi64(out as *mut __m128i, res);
-            let in1 = _mm_lddqu_si128(in_.add(16) as *const __m128i);
+            store8(out_off, res);
+            let in1 = load16(in_off + 16);
             in0 = _mm_alignr_epi8::<8>(in1, in0);
-            in_ = in_.add(8);
-            out = out.add(8);
+            in_off += 8;
+            out_off += 8;
             len -= n_out;
         }
     }
+}
+
+#[target_feature(enable = "sse4.1")]
+pub unsafe extern "C-unwind" fn av1_filter_intra_edge_sse4_1(p: *mut u8, sz: i32, strength: i32) {
+    // SAFETY: caller guarantees `sz >= 1`, `strength` in `0..=3`, and `p` sits in an intra-edge
+    // buffer with initialized readable/writable padding from `p[-1]` through `p[sz + 16]` (and
+    // 16 readable bytes beyond the final 8-byte step of the filter window).
+    filter_intra_edge_core_sse4_1(
+        sz,
+        strength,
+        |off| *p.offset(off),
+        |off, v| *p.offset(off) = v,
+        |off| _mm_lddqu_si128(p.offset(off) as *const __m128i),
+        |off, v| _mm_storeu_si128(p.offset(off) as *mut __m128i, v),
+        |off, v| _mm_storel_epi64(p.offset(off) as *mut __m128i, v),
+    );
 }
 
 #[inline]
@@ -178,11 +200,15 @@ fn upsample_edge_u8_step(
     )
 }
 
+#[inline]
 #[target_feature(enable = "sse4.1")]
-pub unsafe extern "C-unwind" fn av1_upsample_intra_edge_sse4_1(p: *mut u8, sz: i32) {
-    // SAFETY: caller guarantees `1 <= sz <= 24` and `p` sits in an intra-edge buffer with
-    // initialized readable/writable padding from `p[-2]` through `p[62]` (32 input bytes read
-    // starting at `p[-2]`, up to 64 output bytes written starting at `p[-2]`).
+fn upsample_intra_edge_core_sse4_1(
+    sz: i32,
+    mut read_u8: impl FnMut(isize) -> u8,
+    mut write_u8: impl FnMut(isize, u8),
+    mut load16: impl FnMut(isize) -> __m128i,
+    mut store16: impl FnMut(isize, __m128i),
+) {
     debug_assert!(sz <= 24);
     #[rustfmt::skip]
     static KERNEL: [i8; 16] = [ -1, 9, 9, -1, -1, 9, 9, -1, -1, 9, 9, -1, -1, 9, 9, -1 ];
@@ -192,28 +218,41 @@ pub unsafe extern "C-unwind" fn av1_upsample_intra_edge_sse4_1(p: *mut u8, sz: i
         [ 4, 5, 6, 7, 5, 6, 7, 8, 6, 7, 8, 9, 7, 8, 9, 10 ],
     ];
 
-    *p.offset(-2) = *p.offset(-1);
-    *p.offset(sz as isize) = *p.offset((sz - 1) as isize);
+    write_u8(-2, read_u8(-1));
+    write_u8(sz as isize, read_u8((sz - 1) as isize));
 
-    let in_: *mut u8 = p.offset(-2);
-    let mut out: *mut u8 = p.offset(-2);
+    let mut out_off: isize = -2;
     let mut n = sz + 1;
 
-    let mut in0 = _mm_lddqu_si128(in_ as *const __m128i);
-    let mut in16 = _mm_lddqu_si128(in_.add(16) as *const __m128i);
+    let mut in0 = load16(-2);
+    let mut in16 = load16(14);
     let coef0 = set_i8x16(&KERNEL);
     let shuf0 = set_i8x16(&V_CONST[0]);
     let shuf1 = set_i8x16(&V_CONST[1]);
 
     while n > 0 {
         let (out0, out1) = upsample_edge_u8_step(in0, in16, coef0, shuf0, shuf1);
-        _mm_storeu_si128(out as *mut __m128i, out0);
-        _mm_storeu_si128(out.add(16) as *mut __m128i, out1);
+        store16(out_off, out0);
+        store16(out_off + 16, out1);
         in0 = in16;
         in16 = _mm_setzero_si128();
-        out = out.add(32);
+        out_off += 32;
         n -= 16;
     }
+}
+
+#[target_feature(enable = "sse4.1")]
+pub unsafe extern "C-unwind" fn av1_upsample_intra_edge_sse4_1(p: *mut u8, sz: i32) {
+    // SAFETY: caller guarantees `1 <= sz <= 24` and `p` sits in an intra-edge buffer with
+    // initialized readable/writable padding from `p[-2]` through `p[62]` (32 input bytes read
+    // starting at `p[-2]`, up to 64 output bytes written starting at `p[-2]`).
+    upsample_intra_edge_core_sse4_1(
+        sz,
+        |off| *p.offset(off),
+        |off, v| *p.offset(off) = v,
+        |off| _mm_lddqu_si128(p.offset(off) as *const __m128i),
+        |off, v| _mm_storeu_si128(p.offset(off) as *mut __m128i, v),
+    );
 }
 
 #[inline]
@@ -259,15 +298,16 @@ fn highbd_filter_edge_5tap_step(
     _mm_blendv_epi8(out0, d, mask)
 }
 
+#[inline]
 #[target_feature(enable = "sse4.1")]
-pub unsafe extern "C-unwind" fn av1_highbd_filter_intra_edge_sse4_1(
-    p: *mut u16,
+fn highbd_filter_intra_edge_core_sse4_1(
     sz: i32,
     strength: i32,
+    mut read_u16: impl FnMut(isize) -> u16,
+    mut write_u16: impl FnMut(isize, u16),
+    mut load16: impl FnMut(isize) -> __m128i,
+    mut store16: impl FnMut(isize, __m128i),
 ) {
-    // SAFETY: caller guarantees `sz >= 1`, `strength` in `0..=3`, and `p` sits in an intra-edge
-    // `u16` buffer with initialized readable/writable padding from `p[-1]` through `p[sz + 8]`
-    // (and 8 readable `u16` elements beyond the final 8-sample step).
     if strength == 0 {
         return;
     }
@@ -280,33 +320,52 @@ pub unsafe extern "C-unwind" fn av1_highbd_filter_intra_edge_sse4_1(
     ];
     static V_CONST: [i16; 8] = [0, 1, 2, 3, 4, 5, 6, 7];
 
-    *p.offset(-1) = *p;
-    let last = _mm_set1_epi16(*p.offset((sz - 1) as isize) as i16);
-    _mm_storeu_si128(p.offset(sz as isize) as *mut __m128i, last);
+    write_u16(-1, read_u16(0));
+    let last = _mm_set1_epi16(read_u16((sz - 1) as isize) as i16);
+    store16(sz as isize, last);
 
-    let mut in_: *mut u16 = if strength == 3 { p.offset(-1) } else { p };
-    let mut out: *mut u16 = p.add(1);
+    let mut in_off: isize = if strength == 3 { -1 } else { 0 };
+    let mut out_off: isize = 1;
     let mut len = sz - 1;
 
     let coef0 = set_i16x8(&KERN[(strength - 1) as usize]);
     let iden = set_i16x8(&V_CONST);
-    let mut in0 = _mm_lddqu_si128(in_ as *const __m128i);
-    let mut in8 = _mm_lddqu_si128(in_.add(8) as *const __m128i);
+    let mut in0 = load16(in_off);
+    let mut in8 = load16(in_off + 8);
     while len > 0 {
         let n_out = len.min(8);
-        let out0 = _mm_lddqu_si128(out as *const __m128i);
+        let out0 = load16(out_off);
         let res = if strength < 3 {
             highbd_filter_edge_3tap_step(in0, in8, out0, n_out, coef0, iden)
         } else {
             highbd_filter_edge_5tap_step(in0, in8, out0, n_out, coef0, iden)
         };
-        _mm_storeu_si128(out as *mut __m128i, res);
-        in_ = in_.add(8);
+        store16(out_off, res);
+        in_off += 8;
         in0 = in8;
-        in8 = _mm_lddqu_si128(in_.add(8) as *const __m128i);
-        out = out.add(8);
+        in8 = load16(in_off + 8);
+        out_off += 8;
         len -= n_out;
     }
+}
+
+#[target_feature(enable = "sse4.1")]
+pub unsafe extern "C-unwind" fn av1_highbd_filter_intra_edge_sse4_1(
+    p: *mut u16,
+    sz: i32,
+    strength: i32,
+) {
+    // SAFETY: caller guarantees `sz >= 1`, `strength` in `0..=3`, and `p` sits in an intra-edge
+    // `u16` buffer with initialized readable/writable padding from `p[-1]` through `p[sz + 8]`
+    // (and 8 readable `u16` elements beyond the final 8-sample step).
+    highbd_filter_intra_edge_core_sse4_1(
+        sz,
+        strength,
+        |off| *p.offset(off),
+        |off, v| *p.offset(off) = v,
+        |off| _mm_lddqu_si128(p.offset(off) as *const __m128i),
+        |off, v| _mm_storeu_si128(p.offset(off) as *mut __m128i, v),
+    );
 }
 
 #[inline]
@@ -335,6 +394,45 @@ fn highbd_upsample_edge_step(
     (_mm_unpacklo_epi16(in1, d), _mm_unpackhi_epi16(in1, d))
 }
 
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn highbd_upsample_intra_edge_core_sse4_1(
+    sz: i32,
+    bd: i32,
+    mut read_u16: impl FnMut(isize) -> u16,
+    mut write_u16: impl FnMut(isize, u16),
+    mut load16: impl FnMut(isize) -> __m128i,
+    mut store16: impl FnMut(isize, __m128i),
+) {
+    debug_assert!(sz <= 24);
+    static KERNEL: [i16; 8] = [-1, 9, -1, 9, -1, 9, -1, 9];
+
+    write_u16(-2, read_u16(-1));
+    write_u16(sz as isize, read_u16((sz - 1) as isize));
+
+    let mut out_off: isize = -2;
+    let mut n = sz + 1;
+
+    let mut in0 = load16(-2);
+    let mut in8 = load16(6);
+    let mut in16 = load16(14);
+    let mut in24 = load16(22);
+    let coef0 = set_i16x8(&KERNEL);
+    let max0 = _mm_set1_epi16(((1 << bd) - 1) as i16);
+
+    while n > 0 {
+        let (out0, out1) = highbd_upsample_edge_step(in0, in8, coef0, max0);
+        store16(out_off, out0);
+        store16(out_off + 8, out1);
+        in0 = in8;
+        in8 = in16;
+        in16 = in24;
+        in24 = _mm_setzero_si128();
+        out_off += 16;
+        n -= 8;
+    }
+}
+
 #[target_feature(enable = "sse4.1")]
 pub unsafe extern "C-unwind" fn av1_highbd_upsample_intra_edge_sse4_1(
     p: *mut u16,
@@ -344,32 +442,12 @@ pub unsafe extern "C-unwind" fn av1_highbd_upsample_intra_edge_sse4_1(
     // SAFETY: caller guarantees `1 <= sz <= 24` and `p` sits in an intra-edge `u16` buffer with
     // initialized readable/writable padding from `p[-2]` through `p[62]` (32 `u16` inputs read
     // starting at `p[-2]`, up to 64 `u16` outputs written starting at `p[-2]`).
-    debug_assert!(sz <= 24);
-    static KERNEL: [i16; 8] = [-1, 9, -1, 9, -1, 9, -1, 9];
-
-    *p.offset(-2) = *p.offset(-1);
-    *p.offset(sz as isize) = *p.offset((sz - 1) as isize);
-
-    let in_: *mut u16 = p.offset(-2);
-    let mut out: *mut u16 = in_;
-    let mut n = sz + 1;
-
-    let mut in0 = _mm_lddqu_si128(in_ as *const __m128i);
-    let mut in8 = _mm_lddqu_si128(in_.add(8) as *const __m128i);
-    let mut in16 = _mm_lddqu_si128(in_.add(16) as *const __m128i);
-    let mut in24 = _mm_lddqu_si128(in_.add(24) as *const __m128i);
-    let coef0 = set_i16x8(&KERNEL);
-    let max0 = _mm_set1_epi16(((1 << bd) - 1) as i16);
-
-    while n > 0 {
-        let (out0, out1) = highbd_upsample_edge_step(in0, in8, coef0, max0);
-        _mm_storeu_si128(out as *mut __m128i, out0);
-        _mm_storeu_si128(out.add(8) as *mut __m128i, out1);
-        in0 = in8;
-        in8 = in16;
-        in16 = in24;
-        in24 = _mm_setzero_si128();
-        out = out.add(16);
-        n -= 8;
-    }
+    highbd_upsample_intra_edge_core_sse4_1(
+        sz,
+        bd,
+        |off| *p.offset(off),
+        |off, v| *p.offset(off) = v,
+        |off| _mm_lddqu_si128(p.offset(off) as *const __m128i),
+        |off, v| _mm_storeu_si128(p.offset(off) as *mut __m128i, v),
+    );
 }

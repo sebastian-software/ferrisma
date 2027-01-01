@@ -387,35 +387,8 @@ fn finalize_filter_avx2<const APPLY_PRI: bool, const APPLY_SEC: bool>(
 
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn load_4x4_v256_avx2(in_: *const u16, base_row: i32, off: i32) -> v256 {
-    // SAFETY: caller guarantees `in_` has 4 readable, initialized rows of 4 `u16` samples at
-    // `(base_row + r) * CDEF_BSTRIDE + off` for `r in 0..4`.
-    v256_from_v64(
-        v64_load_unaligned(in_.offset(((base_row + 0) * CDEF_BSTRIDE + off) as isize).cast()),
-        v64_load_unaligned(in_.offset(((base_row + 1) * CDEF_BSTRIDE + off) as isize).cast()),
-        v64_load_unaligned(in_.offset(((base_row + 2) * CDEF_BSTRIDE + off) as isize).cast()),
-        v64_load_unaligned(in_.offset(((base_row + 3) * CDEF_BSTRIDE + off) as isize).cast()),
-    )
-}
-
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn load_8x2_v256_avx2(in_: *const u16, base_row: i32, off: i32) -> v256 {
-    // SAFETY: caller guarantees `in_` has 2 readable, initialized rows of 8 `u16` samples at
-    // `(base_row + r) * CDEF_BSTRIDE + off` for `r in 0..2`.
-    v256_from_v128(
-        v128_load_unaligned(in_.offset(((base_row + 0) * CDEF_BSTRIDE + off) as isize).cast()),
-        v128_load_unaligned(in_.offset(((base_row + 1) * CDEF_BSTRIDE + off) as isize).cast()),
-    )
-}
-
-#[inline]
-#[target_feature(enable = "avx2")]
 #[allow(clippy::too_many_arguments)]
-unsafe fn filter_block_4x4<const IS_LOWBD: bool, const APPLY_PRI: bool, const APPLY_SEC: bool>(
-    dest: *mut c_void,
-    dstride: i32,
-    in_: *const u16,
+fn filter_block_4x4_core_avx2<const IS_LOWBD: bool, const APPLY_PRI: bool, const APPLY_SEC: bool>(
     pri_strength: i32,
     sec_strength: i32,
     dir: i32,
@@ -423,13 +396,11 @@ unsafe fn filter_block_4x4<const IS_LOWBD: bool, const APPLY_PRI: bool, const AP
     mut sec_damping: i32,
     coeff_shift: i32,
     height: i32,
+    mut load_aligned_v64: impl FnMut(i32) -> v64,
+    mut load_unaligned_v64: impl FnMut(i32, i32) -> v64,
+    mut store_u32: impl FnMut(i32, u32),
+    mut store_v64: impl FnMut(i32, v64),
 ) {
-    // SAFETY: caller guarantees `in_` sits inside a CDEF-padded buffer with `CDEF_BSTRIDE` row
-    // stride covering `height` rows of 4 `u16` samples plus 2-pixel border on all sides, and
-    // `dest` has `height` writable rows of 4 `u8` (when `IS_LOWBD`) or `u16` samples at
-    // `dstride`.
-    let dst8 = dest as *mut u8;
-    let dst16 = dest as *mut u16;
     let po1 = cdef_dir(dir, 0);
     let po2 = cdef_dir(dir, 1);
     let s1o1 = cdef_dir(dir + 2, 0);
@@ -445,24 +416,36 @@ unsafe fn filter_block_4x4<const IS_LOWBD: bool, const APPLY_PRI: bool, const AP
     if APPLY_SEC && sec_strength != 0 {
         sec_damping = AOMMAX(0, sec_damping - get_msb(sec_strength as u32));
     }
+    let mut load_tap = |base_row: i32, off: i32| -> v256 {
+        v256_from_v64(
+            load_unaligned_v64(base_row + 0, off),
+            load_unaligned_v64(base_row + 1, off),
+            load_unaligned_v64(base_row + 2, off),
+            load_unaligned_v64(base_row + 3, off),
+        )
+    };
     let mut i: i32 = 0;
     while i < height {
         let row = v256_from_v64(
-            v64_load_aligned(in_.offset(((i + 0) * CDEF_BSTRIDE) as isize).cast()),
-            v64_load_aligned(in_.offset(((i + 1) * CDEF_BSTRIDE) as isize).cast()),
-            v64_load_aligned(in_.offset(((i + 2) * CDEF_BSTRIDE) as isize).cast()),
-            v64_load_aligned(in_.offset(((i + 3) * CDEF_BSTRIDE) as isize).cast()),
+            load_aligned_v64(i + 0),
+            load_aligned_v64(i + 1),
+            load_aligned_v64(i + 2),
+            load_aligned_v64(i + 3),
         );
         let mut sum = v256_zero();
         let mut min = row;
         let mut max = row;
         if APPLY_PRI {
+            let t0 = load_tap(i, po1);
+            let t1 = load_tap(i, -po1);
+            let t2 = load_tap(i, po2);
+            let t3 = load_tap(i, -po2);
             accum_pri_4taps_avx2::<IS_LOWBD, APPLY_SEC>(
                 row,
-                load_4x4_v256_avx2(in_, i, po1),
-                load_4x4_v256_avx2(in_, i, -po1),
-                load_4x4_v256_avx2(in_, i, po2),
-                load_4x4_v256_avx2(in_, i, -po2),
+                t0,
+                t1,
+                t2,
+                t3,
                 pri_strength as u32,
                 pri_damping as u32,
                 pri_weights,
@@ -473,12 +456,16 @@ unsafe fn filter_block_4x4<const IS_LOWBD: bool, const APPLY_PRI: bool, const AP
             );
         }
         if APPLY_SEC {
+            let t0 = load_tap(i, s1o1);
+            let t1 = load_tap(i, -s1o1);
+            let t2 = load_tap(i, s2o1);
+            let t3 = load_tap(i, -s2o1);
             accum_sec_4taps_avx2::<IS_LOWBD, APPLY_PRI>(
                 row,
-                load_4x4_v256_avx2(in_, i, s1o1),
-                load_4x4_v256_avx2(in_, i, -s1o1),
-                load_4x4_v256_avx2(in_, i, s2o1),
-                load_4x4_v256_avx2(in_, i, -s2o1),
+                t0,
+                t1,
+                t2,
+                t3,
                 sec_strength as u32,
                 sec_damping as u32,
                 sec_weights[0],
@@ -487,12 +474,16 @@ unsafe fn filter_block_4x4<const IS_LOWBD: bool, const APPLY_PRI: bool, const AP
                 &mut min,
                 &mut max,
             );
+            let t4 = load_tap(i, s1o2);
+            let t5 = load_tap(i, -s1o2);
+            let t6 = load_tap(i, s2o2);
+            let t7 = load_tap(i, -s2o2);
             accum_sec_4taps_avx2::<IS_LOWBD, APPLY_PRI>(
                 row,
-                load_4x4_v256_avx2(in_, i, s1o2),
-                load_4x4_v256_avx2(in_, i, -s1o2),
-                load_4x4_v256_avx2(in_, i, s2o2),
-                load_4x4_v256_avx2(in_, i, -s2o2),
+                t4,
+                t5,
+                t6,
+                t7,
                 sec_strength as u32,
                 sec_damping as u32,
                 sec_weights[1],
@@ -505,39 +496,15 @@ unsafe fn filter_block_4x4<const IS_LOWBD: bool, const APPLY_PRI: bool, const AP
         let res = finalize_filter_avx2::<APPLY_PRI, APPLY_SEC>(row, sum, min, max);
         if IS_LOWBD {
             let res_128 = v256_low_v128(v256_pack_s16_u8(res, res));
-            u32_store_aligned(
-                dst8.offset(((i + 0) * dstride) as isize).cast(),
-                v64_high_u32(v128_high_v64(res_128)),
-            );
-            u32_store_aligned(
-                dst8.offset(((i + 1) * dstride) as isize).cast(),
-                v64_low_u32(v128_high_v64(res_128)),
-            );
-            u32_store_aligned(
-                dst8.offset(((i + 2) * dstride) as isize).cast(),
-                v64_high_u32(v128_low_v64(res_128)),
-            );
-            u32_store_aligned(
-                dst8.offset(((i + 3) * dstride) as isize).cast(),
-                v64_low_u32(v128_low_v64(res_128)),
-            );
+            store_u32(i + 0, v64_high_u32(v128_high_v64(res_128)));
+            store_u32(i + 1, v64_low_u32(v128_high_v64(res_128)));
+            store_u32(i + 2, v64_high_u32(v128_low_v64(res_128)));
+            store_u32(i + 3, v64_low_u32(v128_low_v64(res_128)));
         } else {
-            v64_store_aligned(
-                dst16.offset(((i + 0) * dstride) as isize).cast(),
-                v128_high_v64(v256_high_v128(res)),
-            );
-            v64_store_aligned(
-                dst16.offset(((i + 1) * dstride) as isize).cast(),
-                v128_low_v64(v256_high_v128(res)),
-            );
-            v64_store_aligned(
-                dst16.offset(((i + 2) * dstride) as isize).cast(),
-                v128_high_v64(v256_low_v128(res)),
-            );
-            v64_store_aligned(
-                dst16.offset(((i + 3) * dstride) as isize).cast(),
-                v128_low_v64(v256_low_v128(res)),
-            );
+            store_v64(i + 0, v128_high_v64(v256_high_v128(res)));
+            store_v64(i + 1, v128_low_v64(v256_high_v128(res)));
+            store_v64(i + 2, v128_high_v64(v256_low_v128(res)));
+            store_v64(i + 3, v128_low_v64(v256_low_v128(res)));
         }
         i += 4;
     }
@@ -546,10 +513,7 @@ unsafe fn filter_block_4x4<const IS_LOWBD: bool, const APPLY_PRI: bool, const AP
 #[inline]
 #[target_feature(enable = "avx2")]
 #[allow(clippy::too_many_arguments)]
-unsafe fn filter_block_8x8<const IS_LOWBD: bool, const APPLY_PRI: bool, const APPLY_SEC: bool>(
-    dest: *mut c_void,
-    dstride: i32,
-    in_: *const u16,
+fn filter_block_8x8_core_avx2<const IS_LOWBD: bool, const APPLY_PRI: bool, const APPLY_SEC: bool>(
     pri_strength: i32,
     sec_strength: i32,
     dir: i32,
@@ -557,13 +521,11 @@ unsafe fn filter_block_8x8<const IS_LOWBD: bool, const APPLY_PRI: bool, const AP
     mut sec_damping: i32,
     coeff_shift: i32,
     height: i32,
+    mut load_aligned_v128: impl FnMut(i32) -> v128,
+    mut load_unaligned_v128: impl FnMut(i32, i32) -> v128,
+    mut store_v64: impl FnMut(i32, v64),
+    mut store_v128: impl FnMut(i32, v128),
 ) {
-    // SAFETY: caller guarantees `in_` sits inside a 16-byte-aligned CDEF-padded buffer with
-    // `CDEF_BSTRIDE` row stride covering `height` rows of 8 `u16` samples plus 2-pixel border on
-    // all sides, and `dest` has `height` writable rows of 8 `u8` (when `IS_LOWBD`) or `u16`
-    // samples at `dstride`.
-    let dst8 = dest as *mut u8;
-    let dst16 = dest as *mut u16;
     let po1 = cdef_dir(dir, 0);
     let po2 = cdef_dir(dir, 1);
     let s1o1 = cdef_dir(dir + 2, 0);
@@ -579,22 +541,29 @@ unsafe fn filter_block_8x8<const IS_LOWBD: bool, const APPLY_PRI: bool, const AP
     if APPLY_SEC && sec_strength != 0 {
         sec_damping = AOMMAX(0, sec_damping - get_msb(sec_strength as u32));
     }
+    let mut load_tap = |base_row: i32, off: i32| -> v256 {
+        v256_from_v128(
+            load_unaligned_v128(base_row + 0, off),
+            load_unaligned_v128(base_row + 1, off),
+        )
+    };
     let mut i: i32 = 0;
     while i < height {
-        let row = v256_from_v128(
-            v128_load_aligned(in_.offset((i * CDEF_BSTRIDE) as isize).cast()),
-            v128_load_aligned(in_.offset(((i + 1) * CDEF_BSTRIDE) as isize).cast()),
-        );
+        let row = v256_from_v128(load_aligned_v128(i), load_aligned_v128(i + 1));
         let mut sum = v256_zero();
         let mut min = row;
         let mut max = row;
         if APPLY_PRI {
+            let t0 = load_tap(i, po1);
+            let t1 = load_tap(i, -po1);
+            let t2 = load_tap(i, po2);
+            let t3 = load_tap(i, -po2);
             accum_pri_4taps_avx2::<IS_LOWBD, APPLY_SEC>(
                 row,
-                load_8x2_v256_avx2(in_, i, po1),
-                load_8x2_v256_avx2(in_, i, -po1),
-                load_8x2_v256_avx2(in_, i, po2),
-                load_8x2_v256_avx2(in_, i, -po2),
+                t0,
+                t1,
+                t2,
+                t3,
                 pri_strength as u32,
                 pri_damping as u32,
                 pri_weights,
@@ -605,12 +574,16 @@ unsafe fn filter_block_8x8<const IS_LOWBD: bool, const APPLY_PRI: bool, const AP
             );
         }
         if APPLY_SEC {
+            let t0 = load_tap(i, s1o1);
+            let t1 = load_tap(i, -s1o1);
+            let t2 = load_tap(i, s2o1);
+            let t3 = load_tap(i, -s2o1);
             accum_sec_4taps_avx2::<IS_LOWBD, APPLY_PRI>(
                 row,
-                load_8x2_v256_avx2(in_, i, s1o1),
-                load_8x2_v256_avx2(in_, i, -s1o1),
-                load_8x2_v256_avx2(in_, i, s2o1),
-                load_8x2_v256_avx2(in_, i, -s2o1),
+                t0,
+                t1,
+                t2,
+                t3,
                 sec_strength as u32,
                 sec_damping as u32,
                 sec_weights[0],
@@ -619,12 +592,16 @@ unsafe fn filter_block_8x8<const IS_LOWBD: bool, const APPLY_PRI: bool, const AP
                 &mut min,
                 &mut max,
             );
+            let t4 = load_tap(i, s1o2);
+            let t5 = load_tap(i, -s1o2);
+            let t6 = load_tap(i, s2o2);
+            let t7 = load_tap(i, -s2o2);
             accum_sec_4taps_avx2::<IS_LOWBD, APPLY_PRI>(
                 row,
-                load_8x2_v256_avx2(in_, i, s1o2),
-                load_8x2_v256_avx2(in_, i, -s1o2),
-                load_8x2_v256_avx2(in_, i, s2o2),
-                load_8x2_v256_avx2(in_, i, -s2o2),
+                t4,
+                t5,
+                t6,
+                t7,
                 sec_strength as u32,
                 sec_damping as u32,
                 sec_weights[1],
@@ -637,23 +614,11 @@ unsafe fn filter_block_8x8<const IS_LOWBD: bool, const APPLY_PRI: bool, const AP
         let res = finalize_filter_avx2::<APPLY_PRI, APPLY_SEC>(row, sum, min, max);
         if IS_LOWBD {
             let res_128 = v256_low_v128(v256_pack_s16_u8(res, res));
-            v64_store_aligned(
-                dst8.offset((i * dstride) as isize).cast(),
-                v128_high_v64(res_128),
-            );
-            v64_store_aligned(
-                dst8.offset(((i + 1) * dstride) as isize).cast(),
-                v128_low_v64(res_128),
-            );
+            store_v64(i, v128_high_v64(res_128));
+            store_v64(i + 1, v128_low_v64(res_128));
         } else {
-            v128_store_unaligned(
-                dst16.offset((i * dstride) as isize).cast(),
-                v256_high_v128(res),
-            );
-            v128_store_unaligned(
-                dst16.offset(((i + 1) * dstride) as isize).cast(),
-                v256_low_v128(res),
-            );
+            store_v128(i, v256_high_v128(res));
+            store_v128(i + 1, v256_low_v128(res));
         }
         i += 2;
     }
@@ -661,62 +626,27 @@ unsafe fn filter_block_8x8<const IS_LOWBD: bool, const APPLY_PRI: bool, const AP
 
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn copy_block_4xh<const IS_LOWBD: bool>(
-    dest: *mut c_void,
-    dstride: i32,
-    in_: *const u16,
+fn copy_block_4xh_core_avx2<const IS_LOWBD: bool>(
     height: i32,
+    mut load_aligned_v64: impl FnMut(i32) -> v64,
+    mut store_u32: impl FnMut(i32, u32),
+    mut store_v64: impl FnMut(i32, v64),
 ) {
-    // SAFETY: caller guarantees `in_` has `height` (multiple of 4) readable, initialized rows of
-    // 4 `u16` samples at `CDEF_BSTRIDE`, and `dest` has `height` writable rows of 4 `u8` (when
-    // `IS_LOWBD`) or `u16` samples at `dstride`.
-    let dst8 = dest as *mut u8;
-    let dst16 = dest as *mut u16;
     let mut i: i32 = 0;
     while i < height {
-        let row0 = v128_from_v64(
-            v64_load_aligned(in_.offset(((i + 0) * CDEF_BSTRIDE) as isize).cast()),
-            v64_load_aligned(in_.offset(((i + 1) * CDEF_BSTRIDE) as isize).cast()),
-        );
-        let row1 = v128_from_v64(
-            v64_load_aligned(in_.offset(((i + 2) * CDEF_BSTRIDE) as isize).cast()),
-            v64_load_aligned(in_.offset(((i + 3) * CDEF_BSTRIDE) as isize).cast()),
-        );
+        let row0 = v128_from_v64(load_aligned_v64(i + 0), load_aligned_v64(i + 1));
+        let row1 = v128_from_v64(load_aligned_v64(i + 2), load_aligned_v64(i + 3));
         if IS_LOWBD {
             let res_128 = v128_pack_s16_u8(row1, row0);
-            u32_store_aligned(
-                dst8.offset(((i + 0) * dstride) as isize).cast(),
-                v64_high_u32(v128_low_v64(res_128)),
-            );
-            u32_store_aligned(
-                dst8.offset(((i + 1) * dstride) as isize).cast(),
-                v64_low_u32(v128_low_v64(res_128)),
-            );
-            u32_store_aligned(
-                dst8.offset(((i + 2) * dstride) as isize).cast(),
-                v64_high_u32(v128_high_v64(res_128)),
-            );
-            u32_store_aligned(
-                dst8.offset(((i + 3) * dstride) as isize).cast(),
-                v64_low_u32(v128_high_v64(res_128)),
-            );
+            store_u32(i + 0, v64_high_u32(v128_low_v64(res_128)));
+            store_u32(i + 1, v64_low_u32(v128_low_v64(res_128)));
+            store_u32(i + 2, v64_high_u32(v128_high_v64(res_128)));
+            store_u32(i + 3, v64_low_u32(v128_high_v64(res_128)));
         } else {
-            v64_store_aligned(
-                dst16.offset(((i + 0) * dstride) as isize).cast(),
-                v128_high_v64(row0),
-            );
-            v64_store_aligned(
-                dst16.offset(((i + 1) * dstride) as isize).cast(),
-                v128_low_v64(row0),
-            );
-            v64_store_aligned(
-                dst16.offset(((i + 2) * dstride) as isize).cast(),
-                v128_high_v64(row1),
-            );
-            v64_store_aligned(
-                dst16.offset(((i + 3) * dstride) as isize).cast(),
-                v128_low_v64(row1),
-            );
+            store_v64(i + 0, v128_high_v64(row0));
+            store_v64(i + 1, v128_low_v64(row0));
+            store_v64(i + 2, v128_high_v64(row1));
+            store_v64(i + 3, v128_low_v64(row1));
         }
         i += 4;
     }
@@ -724,45 +654,32 @@ unsafe fn copy_block_4xh<const IS_LOWBD: bool>(
 
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn copy_block_8xh<const IS_LOWBD: bool>(
-    dest: *mut c_void,
-    dstride: i32,
-    in_: *const u16,
+fn copy_block_8xh_core_avx2<const IS_LOWBD: bool>(
     height: i32,
+    mut load_aligned_v128: impl FnMut(i32) -> v128,
+    mut store_v64: impl FnMut(i32, v64),
+    mut store_v128: impl FnMut(i32, v128),
 ) {
-    // SAFETY: caller guarantees `in_` is 16-byte aligned with `height` (even) readable,
-    // initialized rows of 8 `u16` samples at `CDEF_BSTRIDE`, and `dest` has `height` writable
-    // rows of 8 `u8` (when `IS_LOWBD`) or `u16` samples at `dstride`.
-    let dst8 = dest as *mut u8;
-    let dst16 = dest as *mut u16;
     let mut i: i32 = 0;
     while i < height {
-        let row0 = v128_load_aligned(in_.offset((i * CDEF_BSTRIDE) as isize).cast());
-        let row1 = v128_load_aligned(in_.offset(((i + 1) * CDEF_BSTRIDE) as isize).cast());
+        let row0 = load_aligned_v128(i);
+        let row1 = load_aligned_v128(i + 1);
         if IS_LOWBD {
             let res_128 = v128_pack_s16_u8(row1, row0);
-            v64_store_aligned(
-                dst8.offset((i * dstride) as isize).cast(),
-                v128_low_v64(res_128),
-            );
-            v64_store_aligned(
-                dst8.offset(((i + 1) * dstride) as isize).cast(),
-                v128_high_v64(res_128),
-            );
+            store_v64(i, v128_low_v64(res_128));
+            store_v64(i + 1, v128_high_v64(res_128));
         } else {
-            v128_store_unaligned(dst16.offset((i * dstride) as isize).cast(), row0);
-            v128_store_unaligned(dst16.offset(((i + 1) * dstride) as isize).cast(), row1);
+            store_v128(i, row0);
+            store_v128(i + 1, row1);
         }
         i += 2;
     }
 }
 
+#[inline]
 #[target_feature(enable = "avx2")]
 #[allow(clippy::too_many_arguments)]
-pub unsafe extern "C-unwind" fn cdef_filter_8_0_avx2(
-    dest: *mut c_void,
-    dstride: i32,
-    in_: *const u16,
+fn cdef_filter_dispatch_avx2<const IS_LOWBD: bool, const APPLY_PRI: bool, const APPLY_SEC: bool>(
     pri_strength: i32,
     sec_strength: i32,
     dir: i32,
@@ -771,181 +688,140 @@ pub unsafe extern "C-unwind" fn cdef_filter_8_0_avx2(
     coeff_shift: i32,
     block_width: i32,
     block_height: i32,
+    load_aligned_v64: impl FnMut(i32) -> v64,
+    load_unaligned_v64: impl FnMut(i32, i32) -> v64,
+    load_aligned_v128: impl FnMut(i32) -> v128,
+    load_unaligned_v128: impl FnMut(i32, i32) -> v128,
+    store_u32: impl FnMut(i32, u32),
+    store_v64_dst8: impl FnMut(i32, v64),
+    store_v64_dst16: impl FnMut(i32, v64),
+    store_v128_dst16: impl FnMut(i32, v128),
 ) {
-    // SAFETY: caller guarantees `in_` and `dest` satisfy `filter_block_8x8` / `filter_block_4x4`
-    // extents for 8-bit `dest`.
     if block_width == 8 {
-        filter_block_8x8::<true, true, true>(dest, dstride, in_, pri_strength, sec_strength, dir, pri_damping, sec_damping, coeff_shift, block_height);
+        if APPLY_PRI || APPLY_SEC {
+            filter_block_8x8_core_avx2::<IS_LOWBD, APPLY_PRI, APPLY_SEC>(
+                pri_strength,
+                sec_strength,
+                dir,
+                pri_damping,
+                sec_damping,
+                coeff_shift,
+                block_height,
+                load_aligned_v128,
+                load_unaligned_v128,
+                store_v64_dst8,
+                store_v128_dst16,
+            );
+        } else {
+            copy_block_8xh_core_avx2::<IS_LOWBD>(
+                block_height,
+                load_aligned_v128,
+                store_v64_dst8,
+                store_v128_dst16,
+            );
+        }
+    } else if APPLY_PRI || APPLY_SEC {
+        filter_block_4x4_core_avx2::<IS_LOWBD, APPLY_PRI, APPLY_SEC>(
+            pri_strength,
+            sec_strength,
+            dir,
+            pri_damping,
+            sec_damping,
+            coeff_shift,
+            block_height,
+            load_aligned_v64,
+            load_unaligned_v64,
+            store_u32,
+            store_v64_dst16,
+        );
     } else {
-        filter_block_4x4::<true, true, true>(dest, dstride, in_, pri_strength, sec_strength, dir, pri_damping, sec_damping, coeff_shift, block_height);
+        copy_block_4xh_core_avx2::<IS_LOWBD>(
+            block_height,
+            load_aligned_v64,
+            store_u32,
+            store_v64_dst16,
+        );
     }
 }
 
-#[target_feature(enable = "avx2")]
-#[allow(clippy::too_many_arguments)]
-pub unsafe extern "C-unwind" fn cdef_filter_8_1_avx2(
-    dest: *mut c_void,
-    dstride: i32,
-    in_: *const u16,
-    pri_strength: i32,
-    sec_strength: i32,
-    dir: i32,
-    pri_damping: i32,
-    sec_damping: i32,
-    coeff_shift: i32,
-    block_width: i32,
-    block_height: i32,
-) {
-    // SAFETY: caller guarantees `in_` and `dest` satisfy `filter_block_8x8` / `filter_block_4x4`
-    // extents for 8-bit `dest`.
-    if block_width == 8 {
-        filter_block_8x8::<true, true, false>(dest, dstride, in_, pri_strength, sec_strength, dir, pri_damping, sec_damping, coeff_shift, block_height);
-    } else {
-        filter_block_4x4::<true, true, false>(dest, dstride, in_, pri_strength, sec_strength, dir, pri_damping, sec_damping, coeff_shift, block_height);
-    }
+macro_rules! cdef_filter_entry_avx2 {
+    ($name:ident, $is_lowbd:literal, $apply_pri:literal, $apply_sec:literal) => {
+        #[target_feature(enable = "avx2")]
+        #[allow(clippy::too_many_arguments)]
+        pub unsafe extern "C-unwind" fn $name(
+            dest: *mut c_void,
+            dstride: i32,
+            in_: *const u16,
+            pri_strength: i32,
+            sec_strength: i32,
+            dir: i32,
+            pri_damping: i32,
+            sec_damping: i32,
+            coeff_shift: i32,
+            block_width: i32,
+            block_height: i32,
+        ) {
+            // SAFETY: caller guarantees `in_` sits inside a CDEF-padded buffer with
+            // `CDEF_BSTRIDE` row stride (8-byte aligned for width 4, 16-byte aligned for
+            // width 8) covering `block_height` rows of `block_width` `u16` samples plus
+            // 2-pixel border on all sides whenever filtering, and `dest` has `block_height`
+            // writable rows of `block_width` `u8` (when `$is_lowbd`) or `u16` samples at
+            // `dstride` (4-byte/8-byte aligned for `u32_store_aligned`/`v64_store_aligned`)
+            // not overlapping `in_`.
+            let (dst8, dst16) = (dest as *mut u8, dest as *mut u16);
+            cdef_filter_dispatch_avx2::<$is_lowbd, $apply_pri, $apply_sec>(
+                pri_strength,
+                sec_strength,
+                dir,
+                pri_damping,
+                sec_damping,
+                coeff_shift,
+                block_width,
+                block_height,
+                |r| v64_load_aligned(in_.offset((r * CDEF_BSTRIDE) as isize).cast()),
+                |r, off| v64_load_unaligned(in_.offset((r * CDEF_BSTRIDE + off) as isize).cast()),
+                |r| v128_load_aligned(in_.offset((r * CDEF_BSTRIDE) as isize).cast()),
+                |r, off| v128_load_unaligned(in_.offset((r * CDEF_BSTRIDE + off) as isize).cast()),
+                |r, v| u32_store_aligned(dst8.offset((r * dstride) as isize).cast(), v),
+                |r, v| v64_store_aligned(dst8.offset((r * dstride) as isize).cast(), v),
+                |r, v| v64_store_aligned(dst16.offset((r * dstride) as isize).cast(), v),
+                |r, v| v128_store_unaligned(dst16.offset((r * dstride) as isize).cast(), v),
+            );
+        }
+    };
 }
 
-#[target_feature(enable = "avx2")]
-#[allow(clippy::too_many_arguments)]
-pub unsafe extern "C-unwind" fn cdef_filter_8_2_avx2(
-    dest: *mut c_void,
-    dstride: i32,
-    in_: *const u16,
-    pri_strength: i32,
-    sec_strength: i32,
-    dir: i32,
-    pri_damping: i32,
-    sec_damping: i32,
-    coeff_shift: i32,
-    block_width: i32,
-    block_height: i32,
-) {
-    // SAFETY: caller guarantees `in_` and `dest` satisfy `filter_block_8x8` / `filter_block_4x4`
-    // extents for 8-bit `dest`.
-    if block_width == 8 {
-        filter_block_8x8::<true, false, true>(dest, dstride, in_, pri_strength, sec_strength, dir, pri_damping, sec_damping, coeff_shift, block_height);
-    } else {
-        filter_block_4x4::<true, false, true>(dest, dstride, in_, pri_strength, sec_strength, dir, pri_damping, sec_damping, coeff_shift, block_height);
-    }
-}
+cdef_filter_entry_avx2!(cdef_filter_8_0_avx2, true, true, true);
+cdef_filter_entry_avx2!(cdef_filter_8_1_avx2, true, true, false);
+cdef_filter_entry_avx2!(cdef_filter_8_2_avx2, true, false, true);
+cdef_filter_entry_avx2!(cdef_filter_8_3_avx2, true, false, false);
+cdef_filter_entry_avx2!(cdef_filter_16_0_avx2, false, true, true);
+cdef_filter_entry_avx2!(cdef_filter_16_1_avx2, false, true, false);
+cdef_filter_entry_avx2!(cdef_filter_16_2_avx2, false, false, true);
+cdef_filter_entry_avx2!(cdef_filter_16_3_avx2, false, false, false);
 
+#[inline]
 #[target_feature(enable = "avx2")]
-#[allow(clippy::too_many_arguments)]
-pub unsafe extern "C-unwind" fn cdef_filter_8_3_avx2(
-    dest: *mut c_void,
-    dstride: i32,
-    in_: *const u16,
-    _pri_strength: i32,
-    _sec_strength: i32,
-    _dir: i32,
-    _pri_damping: i32,
-    _sec_damping: i32,
-    _coeff_shift: i32,
-    block_width: i32,
-    block_height: i32,
+fn cdef_copy_rect8_16bit_to_16bit_core_avx2(
+    width: i32,
+    height: i32,
+    mut load128: impl FnMut(i32, i32) -> v128,
+    mut store128: impl FnMut(i32, i32, v128),
+    mut copy1: impl FnMut(i32, i32),
 ) {
-    // SAFETY: caller guarantees `in_` and `dest` satisfy `copy_block_8xh` / `copy_block_4xh`
-    // extents for 8-bit `dest`.
-    if block_width == 8 {
-        copy_block_8xh::<true>(dest, dstride, in_, block_height);
-    } else {
-        copy_block_4xh::<true>(dest, dstride, in_, block_height);
-    }
-}
-
-#[target_feature(enable = "avx2")]
-#[allow(clippy::too_many_arguments)]
-pub unsafe extern "C-unwind" fn cdef_filter_16_0_avx2(
-    dest: *mut c_void,
-    dstride: i32,
-    in_: *const u16,
-    pri_strength: i32,
-    sec_strength: i32,
-    dir: i32,
-    pri_damping: i32,
-    sec_damping: i32,
-    coeff_shift: i32,
-    block_width: i32,
-    block_height: i32,
-) {
-    // SAFETY: caller guarantees `in_` and `dest` satisfy `filter_block_8x8` / `filter_block_4x4`
-    // extents for 16-bit `dest`.
-    if block_width == 8 {
-        filter_block_8x8::<false, true, true>(dest, dstride, in_, pri_strength, sec_strength, dir, pri_damping, sec_damping, coeff_shift, block_height);
-    } else {
-        filter_block_4x4::<false, true, true>(dest, dstride, in_, pri_strength, sec_strength, dir, pri_damping, sec_damping, coeff_shift, block_height);
-    }
-}
-
-#[target_feature(enable = "avx2")]
-#[allow(clippy::too_many_arguments)]
-pub unsafe extern "C-unwind" fn cdef_filter_16_1_avx2(
-    dest: *mut c_void,
-    dstride: i32,
-    in_: *const u16,
-    pri_strength: i32,
-    sec_strength: i32,
-    dir: i32,
-    pri_damping: i32,
-    sec_damping: i32,
-    coeff_shift: i32,
-    block_width: i32,
-    block_height: i32,
-) {
-    // SAFETY: caller guarantees `in_` and `dest` satisfy `filter_block_8x8` / `filter_block_4x4`
-    // extents for 16-bit `dest`.
-    if block_width == 8 {
-        filter_block_8x8::<false, true, false>(dest, dstride, in_, pri_strength, sec_strength, dir, pri_damping, sec_damping, coeff_shift, block_height);
-    } else {
-        filter_block_4x4::<false, true, false>(dest, dstride, in_, pri_strength, sec_strength, dir, pri_damping, sec_damping, coeff_shift, block_height);
-    }
-}
-
-#[target_feature(enable = "avx2")]
-#[allow(clippy::too_many_arguments)]
-pub unsafe extern "C-unwind" fn cdef_filter_16_2_avx2(
-    dest: *mut c_void,
-    dstride: i32,
-    in_: *const u16,
-    pri_strength: i32,
-    sec_strength: i32,
-    dir: i32,
-    pri_damping: i32,
-    sec_damping: i32,
-    coeff_shift: i32,
-    block_width: i32,
-    block_height: i32,
-) {
-    // SAFETY: caller guarantees `in_` and `dest` satisfy `filter_block_8x8` / `filter_block_4x4`
-    // extents for 16-bit `dest`.
-    if block_width == 8 {
-        filter_block_8x8::<false, false, true>(dest, dstride, in_, pri_strength, sec_strength, dir, pri_damping, sec_damping, coeff_shift, block_height);
-    } else {
-        filter_block_4x4::<false, false, true>(dest, dstride, in_, pri_strength, sec_strength, dir, pri_damping, sec_damping, coeff_shift, block_height);
-    }
-}
-
-#[target_feature(enable = "avx2")]
-#[allow(clippy::too_many_arguments)]
-pub unsafe extern "C-unwind" fn cdef_filter_16_3_avx2(
-    dest: *mut c_void,
-    dstride: i32,
-    in_: *const u16,
-    _pri_strength: i32,
-    _sec_strength: i32,
-    _dir: i32,
-    _pri_damping: i32,
-    _sec_damping: i32,
-    _coeff_shift: i32,
-    block_width: i32,
-    block_height: i32,
-) {
-    // SAFETY: caller guarantees `in_` and `dest` satisfy `copy_block_8xh` / `copy_block_4xh`
-    // extents for 16-bit `dest`.
-    if block_width == 8 {
-        copy_block_8xh::<false>(dest, dstride, in_, block_height);
-    } else {
-        copy_block_4xh::<false>(dest, dstride, in_, block_height);
+    let mut i: i32 = 0;
+    while i < height {
+        let mut j: i32 = 0;
+        while j < (width & !0x7) {
+            let row = load128(i, j);
+            store128(i, j, row);
+            j += 8;
+        }
+        while j < width {
+            copy1(i, j);
+            j += 1;
+        }
+        i += 1;
     }
 }
 
@@ -962,20 +838,13 @@ pub unsafe extern "C-unwind" fn cdef_copy_rect8_16bit_to_16bit_avx2(
     // SAFETY: caller guarantees `src` has `height` readable, initialized rows of `width` `u16`
     // samples at `sstride`, and `dst` has `height` writable rows of `width` `u16` slots at
     // `dstride` not overlapping `src`.
-    let mut i: i32 = 0;
-    while i < height {
-        let mut j: i32 = 0;
-        while j < (width & !0x7) {
-            let row = v128_load_unaligned(src.offset((i * sstride + j) as isize).cast());
-            v128_store_unaligned(dst.offset((i * dstride + j) as isize).cast(), row);
-            j += 8;
-        }
-        while j < width {
-            *dst.offset((i * dstride + j) as isize) = *src.offset((i * sstride + j) as isize);
-            j += 1;
-        }
-        i += 1;
-    }
+    cdef_copy_rect8_16bit_to_16bit_core_avx2(
+        width,
+        height,
+        |i, j| v128_load_unaligned(src.offset((i * sstride + j) as isize).cast()),
+        |i, j, v| v128_store_unaligned(dst.offset((i * dstride + j) as isize).cast(), v),
+        |i, j| *dst.offset((i * dstride + j) as isize) = *src.offset((i * sstride + j) as isize),
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1180,6 +1049,19 @@ fn cdef_find_dir_dual_lines_avx2(
     (best_dir, var_out)
 }
 
+#[inline]
+#[target_feature(enable = "avx2")]
+fn cdef_find_dir_dual_core_avx2(
+    coeff_shift: i32,
+    mut load_pair: impl FnMut(usize) -> (__m128i, __m128i),
+) -> ([i32; 2], [i32; 2]) {
+    let lines = core::array::from_fn(|i| {
+        let (src_1, src_2) = load_pair(i);
+        _mm256_insertf128_si256::<1>(_mm256_castsi128_si256(src_1), src_2)
+    });
+    cdef_find_dir_dual_lines_avx2(lines, coeff_shift)
+}
+
 #[target_feature(enable = "avx2")]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C-unwind" fn cdef_find_dir_dual_avx2(
@@ -1195,31 +1077,31 @@ pub unsafe extern "C-unwind" fn cdef_find_dir_dual_avx2(
     // SAFETY: caller guarantees `img1` and `img2` each point to 8 readable, initialized rows of
     // 8 `u16` samples at `stride`, and `var_out_1st`, `var_out_2nd`, `out_dir_1st_8x8`, and
     // `out_dir_2nd_8x8` are each valid for writes.
-    let lines = core::array::from_fn(|i| {
+    let (best_dir, var_out) = cdef_find_dir_dual_core_avx2(coeff_shift, |i| {
         let off = i as isize * stride as isize;
-        let src_1 = _mm_loadu_si128(img1.offset(off) as *const __m128i);
-        let src_2 = _mm_loadu_si128(img2.offset(off) as *const __m128i);
-        _mm256_insertf128_si256::<1>(_mm256_castsi128_si256(src_1), src_2)
+        (
+            _mm_loadu_si128(img1.offset(off) as *const __m128i),
+            _mm_loadu_si128(img2.offset(off) as *const __m128i),
+        )
     });
-    let (best_dir, var_out) = cdef_find_dir_dual_lines_avx2(lines, coeff_shift);
-    *var_out_1st = var_out[0];
-    *var_out_2nd = var_out[1];
-    *out_dir_1st_8x8 = best_dir[0];
-    *out_dir_2nd_8x8 = best_dir[1];
+    (*var_out_1st, *var_out_2nd) = (var_out[0], var_out[1]);
+    (*out_dir_1st_8x8, *out_dir_2nd_8x8) = (best_dir[0], best_dir[1]);
 }
 
+#[inline]
 #[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn cdef_copy_rect8_8bit_to_16bit_avx2(
-    dst: *mut u16,
-    dstride: i32,
-    src: *const u8,
-    sstride: i32,
+#[allow(clippy::too_many_arguments)]
+fn cdef_copy_rect8_8bit_to_16bit_core_avx2(
     width: i32,
     height: i32,
+    mut load16: impl FnMut(i32, i32) -> __m128i,
+    mut store16_as_u16: impl FnMut(i32, i32, __m256i),
+    mut load8: impl FnMut(i32, i32) -> __m128i,
+    mut store8_as_u16: impl FnMut(i32, i32, __m128i),
+    mut load4: impl FnMut(i32, i32) -> i32,
+    mut store4_as_u16: impl FnMut(i32, i32, __m128i),
+    mut copy1: impl FnMut(i32, i32),
 ) {
-    // SAFETY: caller guarantees `height > 0` is even, `width > 0`, `src` has `height` readable,
-    // initialized rows of `width` `u8` samples at `sstride`, and `dst` has `height` writable
-    // rows of `width` `u16` slots at `dstride` not overlapping `src`.
     let mut j: i32 = 0;
     let mut remaining_width = width;
     debug_assert!(height % 2 == 0);
@@ -1232,34 +1114,14 @@ pub unsafe extern "C-unwind" fn cdef_copy_rect8_8bit_to_16bit_avx2(
         loop {
             j = 0;
             loop {
-                let row00 = _mm_loadu_si128(
-                    src.offset(((i + 0) * sstride + (j + 0)) as isize) as *const __m128i,
-                );
-                let row01 = _mm_loadu_si128(
-                    src.offset(((i + 0) * sstride + (j + 16)) as isize) as *const __m128i,
-                );
-                let row10 = _mm_loadu_si128(
-                    src.offset(((i + 1) * sstride + (j + 0)) as isize) as *const __m128i,
-                );
-                let row11 = _mm_loadu_si128(
-                    src.offset(((i + 1) * sstride + (j + 16)) as isize) as *const __m128i,
-                );
-                _mm256_storeu_si256(
-                    dst.offset(((i + 0) * dstride + (j + 0)) as isize) as *mut __m256i,
-                    _mm256_cvtepu8_epi16(row00),
-                );
-                _mm256_storeu_si256(
-                    dst.offset(((i + 0) * dstride + (j + 16)) as isize) as *mut __m256i,
-                    _mm256_cvtepu8_epi16(row01),
-                );
-                _mm256_storeu_si256(
-                    dst.offset(((i + 1) * dstride + (j + 0)) as isize) as *mut __m256i,
-                    _mm256_cvtepu8_epi16(row10),
-                );
-                _mm256_storeu_si256(
-                    dst.offset(((i + 1) * dstride + (j + 16)) as isize) as *mut __m256i,
-                    _mm256_cvtepu8_epi16(row11),
-                );
+                let row00 = load16(i + 0, j + 0);
+                let row01 = load16(i + 0, j + 16);
+                let row10 = load16(i + 1, j + 0);
+                let row11 = load16(i + 1, j + 16);
+                store16_as_u16(i + 0, j + 0, _mm256_cvtepu8_epi16(row00));
+                store16_as_u16(i + 0, j + 16, _mm256_cvtepu8_epi16(row01));
+                store16_as_u16(i + 1, j + 0, _mm256_cvtepu8_epi16(row10));
+                store16_as_u16(i + 1, j + 16, _mm256_cvtepu8_epi16(row11));
                 j += 32;
                 if j > width - 32 {
                     break;
@@ -1277,18 +1139,10 @@ pub unsafe extern "C-unwind" fn cdef_copy_rect8_8bit_to_16bit_avx2(
     if remaining_width > 15 {
         let mut i: i32 = 0;
         loop {
-            let row0 =
-                _mm_loadu_si128(src.offset(((i + 0) * sstride + j) as isize) as *const __m128i);
-            let row1 =
-                _mm_loadu_si128(src.offset(((i + 1) * sstride + j) as isize) as *const __m128i);
-            _mm256_storeu_si256(
-                dst.offset(((i + 0) * dstride + j) as isize) as *mut __m256i,
-                _mm256_cvtepu8_epi16(row0),
-            );
-            _mm256_storeu_si256(
-                dst.offset(((i + 1) * dstride + j) as isize) as *mut __m256i,
-                _mm256_cvtepu8_epi16(row1),
-            );
+            let row0 = load16(i + 0, j);
+            let row1 = load16(i + 1, j);
+            store16_as_u16(i + 0, j, _mm256_cvtepu8_epi16(row0));
+            store16_as_u16(i + 1, j, _mm256_cvtepu8_epi16(row1));
             i += 2;
             if i >= height {
                 break;
@@ -1302,18 +1156,10 @@ pub unsafe extern "C-unwind" fn cdef_copy_rect8_8bit_to_16bit_avx2(
     if remaining_width > 7 {
         let mut i: i32 = 0;
         loop {
-            let row0 =
-                _mm_loadl_epi64(src.offset(((i + 0) * sstride + j) as isize) as *const __m128i);
-            let row1 =
-                _mm_loadl_epi64(src.offset(((i + 1) * sstride + j) as isize) as *const __m128i);
-            _mm_storeu_si128(
-                dst.offset(((i + 0) * dstride + j) as isize) as *mut __m128i,
-                _mm_unpacklo_epi8(row0, _mm_setzero_si128()),
-            );
-            _mm_storeu_si128(
-                dst.offset(((i + 1) * dstride + j) as isize) as *mut __m128i,
-                _mm_unpacklo_epi8(row1, _mm_setzero_si128()),
-            );
+            let row0 = load8(i + 0, j);
+            let row1 = load8(i + 1, j);
+            store8_as_u16(i + 0, j, _mm_unpacklo_epi8(row0, _mm_setzero_si128()));
+            store8_as_u16(i + 1, j, _mm_unpacklo_epi8(row1, _mm_setzero_si128()));
             i += 2;
             if i >= height {
                 break;
@@ -1327,20 +1173,10 @@ pub unsafe extern "C-unwind" fn cdef_copy_rect8_8bit_to_16bit_avx2(
     if remaining_width > 3 {
         let mut i: i32 = 0;
         loop {
-            let row0 = _mm_cvtsi32_si128(
-                (src.offset(((i + 0) * sstride + j) as isize) as *const i32).read_unaligned(),
-            );
-            let row1 = _mm_cvtsi32_si128(
-                (src.offset(((i + 1) * sstride + j) as isize) as *const i32).read_unaligned(),
-            );
-            _mm_storel_epi64(
-                dst.offset(((i + 0) * dstride + j) as isize) as *mut __m128i,
-                _mm_unpacklo_epi8(row0, _mm_setzero_si128()),
-            );
-            _mm_storel_epi64(
-                dst.offset(((i + 1) * dstride + j) as isize) as *mut __m128i,
-                _mm_unpacklo_epi8(row1, _mm_setzero_si128()),
-            );
+            let row0 = _mm_cvtsi32_si128(load4(i + 0, j));
+            let row1 = _mm_cvtsi32_si128(load4(i + 1, j));
+            store4_as_u16(i + 0, j, _mm_unpacklo_epi8(row0, _mm_setzero_si128()));
+            store4_as_u16(i + 1, j, _mm_unpacklo_epi8(row1, _mm_setzero_si128()));
             i += 2;
             if i >= height {
                 break;
@@ -1354,9 +1190,33 @@ pub unsafe extern "C-unwind" fn cdef_copy_rect8_8bit_to_16bit_avx2(
     if remaining_width != 0 {
         for i in 0..height {
             for k in j..width {
-                *dst.offset((i * dstride + k) as isize) =
-                    *src.offset((i * sstride + k) as isize) as u16;
+                copy1(i, k);
             }
         }
     }
+}
+
+#[target_feature(enable = "avx2")]
+pub unsafe extern "C-unwind" fn cdef_copy_rect8_8bit_to_16bit_avx2(
+    dst: *mut u16,
+    dstride: i32,
+    src: *const u8,
+    sstride: i32,
+    width: i32,
+    height: i32,
+) {
+    // SAFETY: caller guarantees `height > 0` is even, `width > 0`, `src` has `height` readable,
+    // initialized rows of `width` `u8` samples at `sstride`, and `dst` has `height` writable
+    // rows of `width` `u16` slots at `dstride` not overlapping `src`.
+    cdef_copy_rect8_8bit_to_16bit_core_avx2(
+        width,
+        height,
+        |i, j| _mm_loadu_si128(src.offset((i * sstride + j) as isize) as *const __m128i),
+        |i, j, v| _mm256_storeu_si256(dst.offset((i * dstride + j) as isize) as *mut __m256i, v),
+        |i, j| _mm_loadl_epi64(src.offset((i * sstride + j) as isize) as *const __m128i),
+        |i, j, v| _mm_storeu_si128(dst.offset((i * dstride + j) as isize) as *mut __m128i, v),
+        |i, j| (src.offset((i * sstride + j) as isize) as *const i32).read_unaligned(),
+        |i, j, v| _mm_storel_epi64(dst.offset((i * dstride + j) as isize) as *mut __m128i, v),
+        |i, k| *dst.offset((i * dstride + k) as isize) = *src.offset((i * sstride + k) as isize) as u16,
+    );
 }
