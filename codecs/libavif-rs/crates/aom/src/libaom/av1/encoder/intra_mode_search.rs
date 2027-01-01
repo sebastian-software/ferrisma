@@ -4300,6 +4300,66 @@ mod tests {
         }
     }
 
+    /// The original writes each luma mode before it decides to skip it, so that
+    /// the last one stays behind even if the search runs none of them.
+    #[test]
+    fn sby_search_leaves_the_last_mode_behind() {
+        let params = |intra_y_mode_mask| core_impl::SbyParams {
+            skip_cfg: core_impl::IntraYModeSkipConfig {
+                enable_diagonal_intra: true,
+                enable_directional_intra: true,
+                enable_smooth_intra: true,
+                enable_paeth_intra: true,
+                enable_angle_delta: true,
+                disable_smooth_intra: 0,
+                prune_filter_intra_level: 0,
+                intra_y_mode_mask,
+                use_angle_delta_for_bsize: true,
+                cached_mode: None,
+            },
+            bmode_costs: [0; 13],
+            hog_lvl: 0,
+            multi_winner: 0,
+            use_rd_breakout_intra_tx: false,
+            n_blk: 1,
+            is_allintra: false,
+            reorder_delta: 0,
+            max_model_cnt: 4,
+            adapt_neighbors: 0,
+            left_mode: None,
+            above_mode: None,
+            qindex: 0,
+            try_palette: false,
+            allow_filter_intra: false,
+            prune_fi_lvl: 0,
+            cache_allows_fi: false,
+            cached_fi: None,
+        };
+        let last = (D67_PRED as PREDICTION_MODE, 3);
+        for (mask, want_runs) in [(0, 0), (1 << DC_PRED as i32, 1)] {
+            let (mut set, mut runs) = (None, 0);
+            let rd = core_impl::rd_pick_intra_sby_mode_core(&params(mask), i64::MAX, |op| {
+                match op {
+                    core_impl::SbyOp::SetModeAngle(mode, angle) => set = Some((mode, angle)),
+                    core_impl::SbyOp::ModelRd => {
+                        runs += 1;
+                        return core_impl::SbyRes::I64(1);
+                    }
+                    core_impl::SbyOp::EvalYMode(..) => {
+                        let fi = FILTER_INTRA_MODE_INFO {
+                            filter_intra_mode: 0,
+                            use_filter_intra: 0,
+                        };
+                        return core_impl::SbyRes::Eval(false, 0, 0, 0, 0, 0, 0, fi);
+                    }
+                    _ => panic!("the search must end without a mode"),
+                }
+                core_impl::SbyRes::Unit
+            });
+            assert_eq!((set, runs, rd), (Some(last), want_runs, i64::MAX));
+        }
+    }
+
     /// An operation on 1000 bytes of a 4-byte map must panic, in release builds
     /// too, before it touches memory.
     #[test]

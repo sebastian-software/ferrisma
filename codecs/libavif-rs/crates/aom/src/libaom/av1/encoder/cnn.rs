@@ -186,10 +186,15 @@ mod safe {
             .any(|l| l.output_num != -1)
     }
 
+    /// Calls `on_output` with the index, width, height and channels of each
+    /// output. `av1_find_cnn_output_size` of the original ignores that a
+    /// `BRANCH_COMBINED` copy gives the other branches the size of its layer;
+    /// `combined` states whether to follow these copies, as the prediction does.
     pub(super) fn find_cnn_output_size(
         in_width: i32,
         in_height: i32,
         cnn_config: &CNN_CONFIG,
+        combined: bool,
         mut on_output: impl FnMut(usize, i32, i32, i32),
     ) {
         let mut channels_per_branch = [0i32; 4];
@@ -229,7 +234,8 @@ mod safe {
             );
             i_width[branch as usize] = o_width;
             i_height[branch as usize] = o_height;
-            if layer_config.branch_copy_type as i32 == BRANCH_OUTPUT as i32 {
+            let copy = layer_config.branch_copy_type as i32;
+            if copy == BRANCH_OUTPUT as i32 || combined && copy == BRANCH_COMBINED as i32 {
                 for b in 0..CNN_MAX_BRANCHES {
                     if branch_config.input_to_branches & (1 << b) != 0 && b != branch {
                         i_width[b as usize] = o_width;
@@ -2100,7 +2106,7 @@ mod env {
         );
         let mut dims = [(0, 0); 4];
         if n > 0 {
-            safe::find_cnn_output_size(width, height, cfg, |i, w, h, _| {
+            safe::find_cnn_output_size(width, height, cfg, true, |i, w, h, _| {
                 if let Some(d) = dims.get_mut(i) {
                     *d = (w, h);
                 }
@@ -2453,7 +2459,8 @@ mod env {
         ///    ignores `start_idx` and the channel step there, so that such a
         ///    layer must run with `start_idx == 0` and `channel_step == 1`, on
         ///    one worker. The C and AVX2 kernels, and the NEON kernel for every
-        ///    other layer, take any number of workers.
+        ///    other layer, take any number of workers. With debug assertions,
+        ///    the NEON kernel panics on more than one, as the original does.
         /// 4. In its 2x2 code the NEON kernel reads all input planes as one
         ///    block through the first pointer of the table: they must be
         ///    contiguous, in one allocation, with a stride of `in_width`.
@@ -2461,6 +2468,8 @@ mod env {
         ///    row if `in_width % 12 == 1`, and 1 if it is 2 (from a width of 13
         ///    on). `safe::TENSOR_TAIL` floats behind each input plane must be
         ///    readable.
+        /// 6. The AVX2 kernel computes the offsets in a plane as `i32`: no plane
+        ///    may have more than `i32::MAX` floats.
         ///
         /// For `KernelOp::Tensor` this function provides 2, 4 and 5 itself, and
         /// `CnnEnv::new` the idle workers. Independent of safety, the NEON kernel
@@ -2894,7 +2903,7 @@ pub unsafe extern "C-unwind" fn av1_find_cnn_output_size(
     oh: *mut i32,
     oc: *mut i32,
 ) {
-    safe::find_cnn_output_size(iw, ih, &*cfg, |i, w, h, c| {
+    safe::find_cnn_output_size(iw, ih, &*cfg, false, |i, w, h, c| {
         (ow.add(i).write(w), oh.add(i).write(h), oc.add(i).write(c));
     });
 }
@@ -3616,7 +3625,8 @@ mod tests {
                         "{w}x{h} {i}: {a} {b}"
                     );
                 }
-                if !(neon && own_neon_code) {
+                // With debug assertions, the NEON kernel takes one worker only.
+                if !(neon && (own_neon_code || cfg!(debug_assertions))) {
                     let counts: &[usize] = if cfg!(miri) { &[2] } else { &[2, 3, 33] };
                     for &workers in counts {
                         assert_eq!(predict(l, (w, h), workers), single, "{w}x{h}");
@@ -3643,6 +3653,97 @@ mod tests {
                 }
             }
         });
+    }
+
+    /// A `BRANCH_COMBINED` copy gives the other branch the size of its layer.
+    /// The original predicts such a network, although its
+    /// `av1_find_cnn_output_size` does not know the size of the output.
+    #[test]
+    fn cnn_combined_branch_copy_sets_the_size_of_the_other_branch() {
+        let (weights, bias) = ([2.0f32], [0.5f32]);
+        let mut cfg = network(layer(1, false, &weights, &bias));
+        cfg.num_layers = 2;
+        cfg.layer_config[1] = cfg.layer_config[0];
+        cfg.layer_config[0].output_num = -1;
+        cfg.layer_config[0].branch_copy_type = BRANCH_COMBINED as u8;
+        cfg.layer_config[0].branch_config.input_to_branches = 2;
+        cfg.layer_config[1].branch = 1;
+        let (input, mut out) = ([1.0f32, 2.0, 3.0, 4.0], [0.0f32; 4]);
+        let (mut inputs, mut planes) = ([input.as_ptr()], [out.as_mut_ptr()]);
+        let (channels, strides) = ([1], [2]);
+        let mut multi = CNN_MULTI_OUT {
+            num_outputs: 1,
+            output_channels: channels.as_ptr(),
+            output_strides: strides.as_ptr(),
+            output_buffer: planes.as_mut_ptr(),
+        };
+        let td = CNN_THREAD_DATA {
+            num_workers: 1,
+            workers: core::ptr::null_mut(),
+        };
+        let (mut w, mut h, mut c) = (-1, -1, -1);
+        // SAFETY: the planes are 2x2, and the one output has one channel.
+        unsafe {
+            assert!(av1_cnn_predict_c(
+                inputs.as_mut_ptr(),
+                2,
+                2,
+                2,
+                &raw const *cfg,
+                &raw const td,
+                &raw mut multi,
+            ));
+            av1_find_cnn_output_size(2, 2, &raw const *cfg, &raw mut w, &raw mut h, &raw mut c);
+        }
+        assert_eq!(out, [5.5, 9.5, 13.5, 17.5]);
+        assert_eq!((w, h, c), (0, 0, 1));
+    }
+
+    /// The AVX2 kernel reads the floats behind the last plane.
+    #[test]
+    #[should_panic(expected = "cnn tensor too small")]
+    fn cnn_kernel_rejects_a_tensor_without_its_tail() {
+        let (weights, bias) = ([1.0f32; 4], [0.0f32]);
+        let mut l = layer(2, true, &weights, &bias);
+        (l.maxpool, l.pad) = (0, PADDING_VALID as u8);
+        let cfg = network(l);
+        let (input, mut out) = ([0.0f32; 16], [0.0f32; 4]);
+        let (mut inputs, mut planes) = ([input.as_ptr()], [out.as_mut_ptr()]);
+        let (channels, strides) = ([1], [2]);
+        let mut multi = CNN_MULTI_OUT {
+            num_outputs: 1,
+            output_channels: channels.as_ptr(),
+            output_strides: strides.as_ptr(),
+            output_buffer: planes.as_mut_ptr(),
+        };
+        let td = CNN_THREAD_DATA {
+            num_workers: 1,
+            workers: core::ptr::null_mut(),
+        };
+        let args = env::PredictArgs {
+            in_width: 4,
+            in_height: 4,
+            in_stride: 4,
+            cnn_config: &raw const *cfg,
+            thread_data: &raw const td,
+            output: &raw mut multi,
+        };
+        let mut tensor_out = [0.0f32; 4];
+        // SAFETY: every pointer covers its 4x4 or 2x2 plane. The tensor must be
+        // refused before the kernel runs.
+        unsafe {
+            let e = env::CnnEnv::new(env::RawCnn::Predict(inputs.as_mut_ptr(), args));
+            e.exec_kernel(env::KernelOp::Tensor(
+                0,
+                safe::ExtConv {
+                    input: &input,
+                    in_width: 4,
+                    in_height: 4,
+                    output: &mut tensor_out,
+                    mt: false,
+                },
+            ));
+        }
     }
 
     #[test]
