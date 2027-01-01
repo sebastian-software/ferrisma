@@ -90,7 +90,7 @@ pub struct AllocCbParam {
 
 #[forbid(unsafe_code)]
 mod core {
-    use super::env::{DxEnv, DxOp, DxOut};
+    use super::env::{DxEnv, DxOp, DxOut, DxState};
     use super::{aom_codec_alg_priv, FORCE_HIGHBITDEPTH_DECODING};
     use crate::aom::aom_integer::aom_uleb_decode;
     use crate::av1::decoder::obu::core::{
@@ -99,6 +99,97 @@ mod core {
     use crate::av1::decoder::types::AV1Decoder;
     use crate::platform::c_assert;
     use crate::types::*;
+
+    /// Copies the scalar state that the flow functions decide on.
+    pub(super) fn dx_state(
+        c: &aom_codec_alg_priv,
+        pbi: Option<&AV1Decoder>,
+        pool_alive: bool,
+    ) -> DxState {
+        DxState {
+            img_self_allocd: c.img.self_allocd,
+            has_worker: !c.frame_worker.is_null(),
+            has_pbi: pbi.is_some(),
+            has_pool: pool_alive && !c.buffer_pool.is_null(),
+            pbi_pool_matches: pbi
+                .is_some_and(|p| !c.buffer_pool.is_null() && p.common.buffer_pool == c.buffer_pool),
+            has_ext_fb: c.get_ext_fb_cb.is_some() && c.release_ext_fb_cb.is_some(),
+            num_grain_bufs: c.num_grain_image_frame_buffers,
+            max_grain_bufs: c.grain_image_frame_buffers.len(),
+            si_h: c.si.h,
+            is_annexb: c.is_annexb != 0,
+            need_resync: c.need_resync,
+            pbi_need_resync: pbi.map_or(0, |p| p.need_resync),
+            ext_tile_debug: pbi.is_some_and(|p| p.ext_tile_debug != 0),
+            large_scale: pbi.is_some_and(|p| p.common.tiles.large_scale != 0),
+            single_tile: pbi.is_some_and(|p| p.common.tiles.single_tile_decoding != 0),
+            dec_tile_row: pbi.map_or(0, |p| p.dec_tile_row),
+            dec_tile_col: pbi.map_or(0, |p| p.dec_tile_col),
+            tiles_rows: pbi.map_or(0, |p| p.common.tiles.rows),
+            tiles_cols: pbi.map_or(0, |p| p.common.tiles.cols),
+            mi_rows: pbi.map_or(0, |p| p.common.mi_params.mi_rows),
+            mi_cols: pbi.map_or(0, |p| p.common.mi_params.mi_cols),
+            img_h: c.img.h,
+            img_d_w: c.img.d_w,
+            img_d_h: c.img.d_h,
+            img_fmt: c.img.fmt,
+            img_x_chroma_shift: c.img.x_chroma_shift,
+            img_y_chroma_shift: c.img.y_chroma_shift,
+            img_stride: c.img.stride,
+            img_planes_non_null: [
+                !c.img.planes[0].is_null(),
+                !c.img.planes[1].is_null(),
+                !c.img.planes[2].is_null(),
+            ],
+        }
+    }
+
+    /// Copies the settings of the context into a new decoder.
+    pub(super) fn sync_init_params(p: &mut AV1Decoder, c: &aom_codec_alg_priv) {
+        p.allow_lowbitdepth = c.cfg.allow_lowbitdepth as i32;
+        p.max_threads = c.cfg.threads as i32;
+        p.inv_tile_order = c.invert_tile_order;
+        p.common.tiles.large_scale = c.tile_mode;
+        p.is_annexb = c.is_annexb as i32;
+        p.dec_tile_row = c.decode_tile_row;
+        p.dec_tile_col = c.decode_tile_col;
+        p.operating_point = c.operating_point;
+        p.output_all_layers = c.output_all_layers;
+        p.frame_size_limit = c.frame_size_limit;
+        p.ext_tile_debug = c.ext_tile_debug;
+        p.row_mt = c.row_mt;
+        p.is_fwd_kf_present = 0;
+        p.is_arf_frame_present = 0;
+        p.common.cur_frame = ::core::ptr::null_mut();
+        p.common.features.byte_alignment = c.byte_alignment;
+        p.skip_loop_filter = c.skip_loop_filter;
+        p.skip_film_grain = c.skip_film_grain;
+    }
+
+    /// Copies the settings that may change between two packets.
+    pub(super) fn sync_decode_params(p: &mut AV1Decoder, c: &aom_codec_alg_priv) {
+        p.common.tiles.large_scale = c.tile_mode;
+        p.dec_tile_row = c.decode_tile_row;
+        p.dec_tile_col = c.decode_tile_col;
+        p.ext_tile_debug = c.ext_tile_debug;
+        p.row_mt = c.row_mt;
+        p.ext_refs = c.ext_refs;
+        p.is_annexb = c.is_annexb as i32;
+    }
+
+    /// Reads the stream info of a packet that must hold a key or intra-only frame.
+    pub(super) fn peek_frame_si(
+        si: &mut aom_codec_stream_info_t,
+        is_annexb: u32,
+        frame_bytes: &[u8],
+    ) -> aom_codec_err_t {
+        si.is_annexb = is_annexb;
+        match peek_stream_info(frame_bytes, si) {
+            Ok(intra_only) if si.is_kf == 0 && intra_only == 0 => AOM_CODEC_ERROR,
+            Ok(_) => AOM_CODEC_OK,
+            Err(e) => e,
+        }
+    }
 
     pub(super) fn empty_dec_yv12() -> YV12_BUFFER_CONFIG {
         yv12_buffer_config {
@@ -1283,76 +1374,11 @@ mod env {
 
         pub(super) fn read_state(&self) -> DxState {
             assert!(!self.ctx.is_null());
-            // SAFETY: `self.ctx` is live for `'a`; optional `pbi` is checked
-            // via `pbi_of_ctx`, only scalar fields are copied, and no raw
-            // pointer or `error.detail` borrow leaves this method.
-            unsafe {
-                let c = &*self.ctx;
-                let pbi = pbi_of_ctx(self.ctx);
-                let (
-                    pbi_need_resync,
-                    ext_tile_debug,
-                    large_scale,
-                    single_tile,
-                    dec_tile_row,
-                    dec_tile_col,
-                    tiles_rows,
-                    tiles_cols,
-                    mi_rows,
-                    mi_cols,
-                ) = match pbi {
-                    Some(p) => (
-                        (*p).need_resync,
-                        (*p).ext_tile_debug != 0,
-                        (*p).common.tiles.large_scale != 0,
-                        (*p).common.tiles.single_tile_decoding != 0,
-                        (*p).dec_tile_row,
-                        (*p).dec_tile_col,
-                        (*p).common.tiles.rows,
-                        (*p).common.tiles.cols,
-                        (*p).common.mi_params.mi_rows,
-                        (*p).common.mi_params.mi_cols,
-                    ),
-                    None => (0, false, false, false, 0, 0, 0, 0, 0, 0),
-                };
-                DxState {
-                    img_self_allocd: c.img.self_allocd,
-                    has_worker: !c.frame_worker.is_null(),
-                    has_pbi: pbi.is_some(),
-                    has_pool: self.pool_alive && !c.buffer_pool.is_null(),
-                    pbi_pool_matches: pbi.is_some_and(|p| {
-                        !c.buffer_pool.is_null() && (*p).common.buffer_pool == c.buffer_pool
-                    }),
-                    has_ext_fb: c.get_ext_fb_cb.is_some() && c.release_ext_fb_cb.is_some(),
-                    num_grain_bufs: c.num_grain_image_frame_buffers,
-                    max_grain_bufs: c.grain_image_frame_buffers.len(),
-                    si_h: c.si.h,
-                    is_annexb: c.is_annexb != 0,
-                    need_resync: c.need_resync,
-                    pbi_need_resync,
-                    ext_tile_debug,
-                    large_scale,
-                    single_tile,
-                    dec_tile_row,
-                    dec_tile_col,
-                    tiles_rows,
-                    tiles_cols,
-                    mi_rows,
-                    mi_cols,
-                    img_h: c.img.h,
-                    img_d_w: c.img.d_w,
-                    img_d_h: c.img.d_h,
-                    img_fmt: c.img.fmt,
-                    img_x_chroma_shift: c.img.x_chroma_shift,
-                    img_y_chroma_shift: c.img.y_chroma_shift,
-                    img_stride: c.img.stride,
-                    img_planes_non_null: [
-                        !c.img.planes[0].is_null(),
-                        !c.img.planes[1].is_null(),
-                        !c.img.planes[2].is_null(),
-                    ],
-                }
-            }
+            // SAFETY: `self.ctx` is live for `'a`, and `pbi_of_ctx` returns a live
+            // decoder or `None`. No worker runs between two requests, so nothing
+            // writes either struct while the scalar fields are copied.
+            let (c, pbi) = unsafe { (&*self.ctx, pbi_of_ctx(self.ctx).map(|p| &*p)) };
+            super::core::dx_state(c, pbi, self.pool_alive)
         }
 
         pub(super) fn init_pool(&mut self, n: u8) -> i32 {
@@ -1625,35 +1651,12 @@ mod env {
                     }
                     O::SyncInitParamsToPbi => {
                         let p = pbi_of_ctx(c).expect("pbi");
-                        (*p).allow_lowbitdepth = (*c).cfg.allow_lowbitdepth as i32;
-                        (*p).max_threads = (*c).cfg.threads as i32;
-                        (*p).inv_tile_order = (*c).invert_tile_order;
-                        (*p).common.tiles.large_scale = (*c).tile_mode;
-                        (*p).is_annexb = (*c).is_annexb as i32;
-                        (*p).dec_tile_row = (*c).decode_tile_row;
-                        (*p).dec_tile_col = (*c).decode_tile_col;
-                        (*p).operating_point = (*c).operating_point;
-                        (*p).output_all_layers = (*c).output_all_layers;
-                        (*p).frame_size_limit = (*c).frame_size_limit;
-                        (*p).ext_tile_debug = (*c).ext_tile_debug;
-                        (*p).row_mt = (*c).row_mt;
-                        (*p).is_fwd_kf_present = 0;
-                        (*p).is_arf_frame_present = 0;
-                        (*p).common.cur_frame = ptr::null_mut();
-                        (*p).common.features.byte_alignment = (*c).byte_alignment;
-                        (*p).skip_loop_filter = (*c).skip_loop_filter;
-                        (*p).skip_film_grain = (*c).skip_film_grain;
+                        super::core::sync_init_params(&mut *p, &*c);
                         R::Unit
                     }
                     O::SyncDecodeParamsToPbi => {
                         let p = pbi_of_ctx(c).expect("pbi");
-                        (*p).common.tiles.large_scale = (*c).tile_mode;
-                        (*p).dec_tile_row = (*c).decode_tile_row;
-                        (*p).dec_tile_col = (*c).decode_tile_col;
-                        (*p).ext_tile_debug = (*c).ext_tile_debug;
-                        (*p).row_mt = (*c).row_mt;
-                        (*p).ext_refs = (*c).ext_refs;
-                        (*p).is_annexb = (*c).is_annexb as i32;
+                        super::core::sync_decode_params(&mut *p, &*c);
                         R::Unit
                     }
                     O::SetNumGrainBufs(n) => {
@@ -1674,14 +1677,12 @@ mod env {
                         R::Unit
                     }
                     O::PeekSi(frame_bytes) => {
-                        let si = &mut (*c).si;
-                        si.is_annexb = (*c).is_annexb;
-                        let err = match super::core::peek_stream_info(frame_bytes, si) {
-                            Ok(intra_only) if si.is_kf == 0 && intra_only == 0 => AOM_CODEC_ERROR,
-                            Ok(_) => AOM_CODEC_OK,
-                            Err(e) => e,
-                        };
-                        R::Err(err)
+                        let annexb = (*c).is_annexb;
+                        R::Err(super::core::peek_frame_si(
+                            &mut (*c).si,
+                            annexb,
+                            frame_bytes,
+                        ))
                     }
                     O::DestroyWorker => {
                         let w = (*c).frame_worker;

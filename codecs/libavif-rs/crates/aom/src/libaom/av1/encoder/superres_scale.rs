@@ -35,7 +35,7 @@ pub const SUPERRES_ENERGY_BY_AC_THRESH: f64 = 0.2_f64;
 mod core {
     use ::core::sync::atomic::{AtomicU32, Ordering};
 
-    use super::env::{SourceLuma, SuperresEnv, SuperresOp, SuperresOut};
+    use super::env::{SourceLuma, SuperresEnv, SuperresOp, SuperresOut, SuperresState};
     use super::{
         SUPERRES_ENERGY_BY_AC_THRESH, SUPERRES_ENERGY_BY_Q2_THRESH_ARFFRAME,
         SUPERRES_ENERGY_BY_Q2_THRESH_KEYFRAME, SUPERRES_ENERGY_BY_Q2_THRESH_KEYFRAME_SOLO,
@@ -110,6 +110,49 @@ mod core {
             stride: usize,
             addr: usize,
         },
+    }
+
+    /// Copies the scalar state that the size and denominator choices depend on.
+    pub(super) fn superres_state(
+        c: &AV1_COMP,
+        ppi: Option<&AV1_PRIMARY>,
+        seq: Option<&SequenceHeader>,
+    ) -> SuperresState {
+        SuperresState {
+            gf_update_type: ppi.map(|p| {
+                usize::try_from(c.gf_frame_index)
+                    .ok()
+                    .filter(|&i| i < p.gf_group.update_type.len())
+                    .map_or(0 as FRAME_UPDATE_TYPE, |i| p.gf_group.update_type[i])
+            }),
+            use_svc: ppi.map(|p| p.use_svc != 0),
+            seq_enable_superres: seq.map(|s| s.enable_superres),
+            seq_reduced_still: seq.map(|s| s.reduced_still_picture_hdr != 0),
+            frames_to_key: c.rc.frames_to_key,
+            superres_cfg_mode: c.oxcf.superres_cfg.superres_mode,
+            sr_search_type: c.sf.hl_sf.superres_auto_search_type,
+            cpi_superres_mode: c.superres_mode,
+            frm_w: c.oxcf.frm_dim_cfg.width,
+            frm_h: c.oxcf.frm_dim_cfg.height,
+            common_w: c.common.width,
+            common_h: c.common.height,
+            pending_w: c.resize_pending_params.width,
+            pending_h: c.resize_pending_params.height,
+            rc_mode: c.oxcf.rc_cfg.mode,
+            frame_type: c.common.current_frame.frame_type,
+            kf_denom: c.oxcf.superres_cfg.superres_kf_scale_denominator,
+            denom: c.oxcf.superres_cfg.superres_scale_denominator,
+            allow_sc: c.common.features.allow_screen_content_tools,
+            kf_qthresh: c.oxcf.superres_cfg.superres_kf_qthresh,
+            qthresh_cfg: c.oxcf.superres_cfg.superres_qthresh,
+            resize_mode: c.oxcf.resize_cfg.resize_mode,
+            resize_kf_denom: c.oxcf.resize_cfg.resize_kf_scale_denominator,
+            resize_denom_cfg: c.oxcf.resize_cfg.resize_scale_denominator,
+            enable_superres: c.oxcf.superres_cfg.enable_superres,
+            all_lossless: c.common.features.all_lossless,
+            upscaled_w: c.common.superres_upscaled_width,
+            upscaled_h: c.common.superres_upscaled_height,
+        }
     }
 
     pub(super) fn resolve_luma_plan(
@@ -862,49 +905,13 @@ mod env {
 
         #[inline]
         pub(super) fn read_state(&self) -> SuperresState {
-            // SAFETY: `self.cpi` is live for `'a`; `ppi` and `seq_params` are
-            // checked for null before reading scalar fields, and no raw pointer
-            // leaves this method.
-            unsafe {
+            // SAFETY: `self.cpi` is live for `'a`, and `ppi` and `seq_params` are
+            // null or live. Nothing writes them while the scalar fields are copied.
+            let (c, ppi, seq) = unsafe {
                 let c = &*self.cpi;
-                let ppi = c.ppi.as_ref();
-                let seq = c.common.seq_params.as_ref();
-                SuperresState {
-                    gf_update_type: ppi.map(|p| {
-                        usize::try_from(c.gf_frame_index)
-                            .ok()
-                            .filter(|&i| i < p.gf_group.update_type.len())
-                            .map_or(0 as FRAME_UPDATE_TYPE, |i| p.gf_group.update_type[i])
-                    }),
-                    use_svc: ppi.map(|p| p.use_svc != 0),
-                    seq_enable_superres: seq.map(|s| s.enable_superres),
-                    seq_reduced_still: seq.map(|s| s.reduced_still_picture_hdr != 0),
-                    frames_to_key: c.rc.frames_to_key,
-                    superres_cfg_mode: c.oxcf.superres_cfg.superres_mode,
-                    sr_search_type: c.sf.hl_sf.superres_auto_search_type,
-                    cpi_superres_mode: c.superres_mode,
-                    frm_w: c.oxcf.frm_dim_cfg.width,
-                    frm_h: c.oxcf.frm_dim_cfg.height,
-                    common_w: c.common.width,
-                    common_h: c.common.height,
-                    pending_w: c.resize_pending_params.width,
-                    pending_h: c.resize_pending_params.height,
-                    rc_mode: c.oxcf.rc_cfg.mode,
-                    frame_type: c.common.current_frame.frame_type,
-                    kf_denom: c.oxcf.superres_cfg.superres_kf_scale_denominator,
-                    denom: c.oxcf.superres_cfg.superres_scale_denominator,
-                    allow_sc: c.common.features.allow_screen_content_tools,
-                    kf_qthresh: c.oxcf.superres_cfg.superres_kf_qthresh,
-                    qthresh_cfg: c.oxcf.superres_cfg.superres_qthresh,
-                    resize_mode: c.oxcf.resize_cfg.resize_mode,
-                    resize_kf_denom: c.oxcf.resize_cfg.resize_kf_scale_denominator,
-                    resize_denom_cfg: c.oxcf.resize_cfg.resize_scale_denominator,
-                    enable_superres: c.oxcf.superres_cfg.enable_superres,
-                    all_lossless: c.common.features.all_lossless,
-                    upscaled_w: c.common.superres_upscaled_width,
-                    upscaled_h: c.common.superres_upscaled_height,
-                }
-            }
+                (c, c.ppi.as_ref(), c.common.seq_params.as_ref())
+            };
+            super::core::superres_state(c, ppi, seq)
         }
 
         pub(super) fn with_source_luma(
