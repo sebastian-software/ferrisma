@@ -546,11 +546,9 @@ unsafe extern "C-unwind" fn end(w: *mut AVxWorker) {
             sync_op(CondSignal(c));
         }
         sync_op(MutexUnlock(m));
-        plan_worker_teardown_ops((*imp).thread, c, m)
-            .into_iter()
-            .for_each(|o| {
-                let _ = sync_op(o);
-            });
+        for o in plan_worker_teardown_ops((*imp).thread, c, m) {
+            sync_op(o);
+        }
         aom_free(imp.cast());
     }
     assert_worker_ended(&*w);

@@ -289,26 +289,25 @@ pub unsafe extern "C-unwind" fn av1_decode_palette_tokens(
     plane: i32,
     r: *mut aom_reader,
 ) {
-    let p = core::validate_palette_plane(plane);
-    let mbmi = *(*xd).mi;
-    let mut d = [0; 4];
-    av1_get_block_dimensions(
-        (*mbmi).bsize,
-        plane,
-        xd,
-        &raw mut d[0],
-        &raw mut d[1],
-        &raw mut d[2],
-        &raw mut d[3],
-    );
-    let map_ptr = (*xd).plane[p]
+    let (p, mbmi, mut d) = (core::validate_palette_plane(plane), *(*xd).mi, [0; 4]);
+    let [w, h, rs, cs] = [&raw mut d[0], &raw mut d[1], &raw mut d[2], &raw mut d[3]];
+    av1_get_block_dimensions((*mbmi).bsize, plane, xd, w, h, rs, cs);
+    let mp = (*xd).plane[p]
         .color_index_map
-        .offset((*xd).color_index_map_offset[p] as i32 as isize);
-    let out = ::core::slice::from_raw_parts_mut(map_ptr.cast(), (d[0] * d[1]) as usize);
-    let allow_upd = (*r).allow_update_cdf != 0;
+        .offset((*xd).color_index_map_offset[p] as isize);
+    let out = ::core::slice::from_raw_parts_mut(mp.cast(), (d[0] * d[1]) as usize);
     let (ec, buf) = reader_parts(r);
     let n = (*mbmi).palette_mode_info.palette_size[p] as i32;
-    core::decode_palette_entry(p, d, n, out, &mut *(*xd).tile_ctx, ec, buf, allow_upd);
+    core::decode_palette_entry(
+        p,
+        d,
+        n,
+        out,
+        &mut *(*xd).tile_ctx,
+        ec,
+        buf,
+        (*r).allow_update_cdf != 0,
+    );
 }
 
 #[cfg(test)]
