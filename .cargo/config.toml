@@ -1,2 +1,6 @@
 [alias]
 xtask = "run --package ferrisma-xtask --"
+
+# Unoptimized libaom tests need more than the 2 MiB that test threads get by default.
+[env]
+RUST_MIN_STACK = "8388608"
