@@ -24,10 +24,10 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 
 | Measure | Value |
 | --- | ---: |
-| Safe share of function-body lines | 87.75 % |
-| Function-body lines | 283,580 |
-| Safe function-body lines | 248,865 |
-| `unsafe` function-body lines | 34,715 |
+| Safe share of function-body lines | 87.82 % |
+| Function-body lines | 283,564 |
+| Safe function-body lines | 249,051 |
+| `unsafe` function-body lines | 34,513 |
 | `unsafe` regions | 3,237 |
 | Regions without a `SAFETY:` comment | 0 |
 | Modules | 324 |
@@ -2373,7 +2373,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/pickrst.rs` | `fn av1_compute_stats_c` | translated C | `dgd` must cover `[vs - hw..ve + hw) x [hs - hw..he + hw)` at `ds`; `src` must cover `[vs..ve) x [hs..he)` at `ss`; `m` must point to `win^2` writable `i64`s and `h` to `win^4` writable `i64`s (`win <= 7`). |
 | `libaom/av1/encoder/pickrst.rs` | `fn av1_compute_stats_highbd_c` | translated C | `dgd8` and `src8` must be `CONVERT_TO_SHORTPTR`-encoded `u16` buffers covering `[vs - hw..ve + hw) x [hs - hw..he + hw)` and `[vs..ve) x [hs..he)`; `m` must point to `win^2` writable `i64`s and `h` to `win^4` writable `i64`s. |
 | `libaom/av1/encoder/pickrst.rs` | `fn new` | translated C | caller guarantees `src` and `cpi` point to valid, exclusively accessible compressor/frame state with initialized `common.seq_params`, `common.cur_frame`, `common.rst_info[0..num_planes].boundaries`, `common.error` (active `setjmp`), `td.mb.e_mbd.tile_ctx`, and `common.rst_tmpbuf` (2 * `RESTORATION_UNITPELS_MAX` `i32`s). |
-| `libaom/av1/encoder/pickrst.rs` | `unsafe` block in `read_frame_meta` | translated C | `self.cpi` and `self.cm` are exclusively accessible on the main thread. |
+| `libaom/av1/encoder/pickrst.rs` | `unsafe` block in `read_frame_meta` | translated C | per `new`, `self.cpi`, `self.cm` and `seq_params` are valid and exclusively accessible on the main thread; the references end with this call. |
 | `libaom/av1/encoder/pickrst.rs` | `unsafe` block in `prepare_frame` | translated C | `cm`, `cpi`, and `err` (active `setjmp`) are exclusively accessible on the main thread. |
 | `libaom/av1/encoder/pickrst.rs` | `unsafe` block in `setup_plane_unit_size` | translated C | `self.cm` is valid and `plane` is bounds-checked above. |
 | `libaom/av1/encoder/pickrst.rs` | `unsafe` block in `plane_crops` | translated C | `self.src` and `(*self.cm).cur_frame` are valid initialized frame buffers. |
@@ -3323,7 +3323,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_dsp/grain_table.rs` | 5 | 0 | 542 | 76 | translated C |
 | `libaom/aom_dsp/intrapred.rs` | 383 | 0 | 151 | 397 | translated C |
 | `libaom/aom_dsp/loopfilter.rs` | 42 | 0 | 238 | 54 | translated C |
-| `libaom/aom_dsp/noise_model.rs` | 29 | 0 | 1,605 | 635 | translated C |
+| `libaom/aom_dsp/noise_model.rs` | 29 | 0 | 1,629 | 581 | translated C |
 | `libaom/aom_dsp/noise_util.rs` | 8 | 0 | 126 | 38 | translated C |
 | `libaom/aom_dsp/prob.rs` | 1 | 0 | 20 | 3 | translated C |
 | `libaom/aom_dsp/psnr.rs` | 15 | 0 | 323 | 37 | translated C |
@@ -3424,15 +3424,15 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/model_rd.rs` | 6 | 0 | 159 | 97 | translated C |
 | `libaom/av1/encoder/motion_search_facade.rs` | 9 | 0 | 1,456 | 347 | translated C |
 | `libaom/av1/encoder/mv_prec.rs` | 6 | 0 | 433 | 109 | translated C |
-| `libaom/av1/encoder/nonrd_opt.rs` | 10 | 0 | 741 | 524 | translated C |
+| `libaom/av1/encoder/nonrd_opt.rs` | 10 | 0 | 803 | 499 | translated C |
 | `libaom/av1/encoder/nonrd_pickmode.rs` | 15 | 0 | 5,505 | 150 | translated C |
-| `libaom/av1/encoder/palette.rs` | 14 | 0 | 1,495 | 573 | translated C |
+| `libaom/av1/encoder/palette.rs` | 14 | 0 | 1,505 | 565 | translated C |
 | `libaom/av1/encoder/partition_search.rs` | 36 | 0 | 5,719 | 490 | translated C |
 | `libaom/av1/encoder/partition_strategy.rs` | 23 | 0 | 2,524 | 145 | translated C |
 | `libaom/av1/encoder/pass2_strategy.rs` | 20 | 0 | 4,429 | 236 | translated C |
-| `libaom/av1/encoder/pickcdef.rs` | 12 | 0 | 1,228 | 496 | translated C |
+| `libaom/av1/encoder/pickcdef.rs` | 12 | 0 | 1,336 | 402 | translated C |
 | `libaom/av1/encoder/picklpf.rs` | 4 | 0 | 449 | 154 | translated C |
-| `libaom/av1/encoder/pickrst.rs` | 18 | 0 | 1,904 | 471 | translated C |
+| `libaom/av1/encoder/pickrst.rs` | 18 | 0 | 1,886 | 450 | translated C |
 | `libaom/av1/encoder/random.rs` | 2 | 0 | 5 | 2 | translated C |
 | `libaom/av1/encoder/ratectrl.rs` | 29 | 0 | 4,650 | 420 | translated C |
 | `libaom/av1/encoder/rc_utils.rs` | 2 | 0 | 43 | 31 | translated C |
