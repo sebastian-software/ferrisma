@@ -2181,7 +2181,12 @@ pub(crate) mod core_impl {
 
         for mode_idx in (INTRA_MODE_START as i32)..mode_end {
             let (mode, angle_delta) = y_mode_and_delta_angle(mode_idx, p.reorder_delta);
-            host(SbyOp::SetModeAngle(mode, angle_delta));
+            // The original writes the mode before the checks below. Nothing
+            // reads it before the next one, except after the last iteration.
+            let last = mode_idx == mode_end - 1;
+            if last {
+                host(SbyOp::SetModeAngle(mode, angle_delta));
+            }
             let luma_delta_angle = i32::from(angle_delta);
             if should_skip_intra_y_mode(&p.skip_cfg, mode, luma_delta_angle, &dir_skip_mask) {
                 continue;
@@ -2194,6 +2199,9 @@ pub(crate) mod core_impl {
                 p.reorder_delta,
             ) {
                 continue;
+            }
+            if !last {
+                host(SbyOp::SetModeAngle(mode, angle_delta));
             }
             let SbyRes::I64(this_model_rd) = host(SbyOp::ModelRd) else {
                 unreachable!();
@@ -2360,6 +2368,7 @@ mod env {
     use core::ptr::{copy_nonoverlapping as cpy, null as np, null_mut as nm};
     use core::slice::{from_raw_parts as rp, from_raw_parts_mut as rpm};
 
+    use super::search::IntraEnv;
     use super::*;
     use crate::aom_dsp::avg::aom_satd_c as satd_c;
     use crate::aom_ports::mem::CONVERT_TO_SHORTPTR as sp16;
@@ -2463,14 +2472,19 @@ mod env {
         &mut RD_STATS,
     );
 
+    /// The accesses that are far more frequent than all operations. Their
+    /// executor is small enough to be inlined at each of them.
+    pub(super) enum Hot<'a> {
+        /// `Op::Rd` without what must be computed first. The last argument tells
+        /// whether the frame is stored with 16 bits.
+        Blk(&'a mut dyn FnMut(&AV1EncoderConfig, &SequenceHeader, &MACROBLOCK, i32)),
+        Mbmi(&'a mut dyn FnMut(&mut MB_MODE_INFO)),
+    }
+
     pub(super) enum Op<'a> {
         /// With the modes of the neighbors, and with the chroma facts (CfL
         /// allowed and required, transform size), if asked for.
         Rd(bool, bool, RdCb<'a>),
-        /// `Rd` without what must be computed first, for the hot paths. The last
-        /// argument tells whether the frame is stored with 16 bits.
-        Blk(&'a mut dyn FnMut(&AV1EncoderConfig, &SequenceHeader, &MACROBLOCK, i32)),
-        Mbmi(&'a mut dyn FnMut(&mut MB_MODE_INFO)),
         St(&'a mut dyn FnMut(&mut IntraModeSearchState)),
         Rds(&'a mut dyn FnMut(&mut RD_STATS)),
         Hy(usize, HyCb<'a>),
@@ -2480,7 +2494,6 @@ mod env {
         HogC(isize, usize, usize, usize, &'a mut [f32; 32]),
         HogS(usize, usize, bool, &'a mut dyn FnMut(Result<&[u8], &[u16]>)),
         Nn(&'a [f32; 32], &'a mut [f32; 8]),
-        ModelRd(i32, BLOCK_SIZE, TX_SIZE, i32),
         StoreY(BLOCK_SIZE),
         CflCache(bool),
         CflRd(i32, BLOCK_SIZE, TX_SIZE, &'a mut RD_STATS),
@@ -2548,13 +2561,16 @@ mod env {
         PairUsize(usize, usize),
     }
 
-    // SAFETY: caller guarantees that
+    // SAFETY: caller runs only the entry point that `p` was built for on the result,
+    // and guarantees that
     // - `p` holds the pointers of the entry point in progress, valid for that
     //   entry point, and null where it has none;
-    // - the operation uses none of the pointers that entry point lacks: `St`,
+    // - each operation uses none of the pointers that entry point lacks: `St`,
     //   `Hy`, `Iuv` and `PalUvRun` need `st`, `Rds`, `Hy` and `Iuv` the stats,
-    //   `Out4` and `OutHy` their outputs, `PalY` the context, and `PalY` without
-    //   `out` also what `Out4` needs;
+    //   `Hy` also `bmrd` and, for a count above 0, that many entries behind
+    //   `top`, `Out4` and `OutHy` their outputs, `PalY` and `CopyMap` from or to
+    //   `CtxTxType` the context `ctx`, and `PalY` without `out` also what `Out4`
+    //   needs;
     // - block, plane and transform sizes, positions, offsets, winner indices and
     //   map lengths are those of the block in progress, whose mode info holds
     //   valid modes and sizes, and the operations come in the order of the
@@ -2562,28 +2578,115 @@ mod env {
     // - a callback issues no operation, except that `VarC` may issue `Var4` and
     //   `Hy` any that uses neither `st` nor the stats.
     //
-    // The lengths of the external maps of `CopyMap` are checked here instead.
+    // The lengths of the external maps of `CopyMap` are checked there instead.
     //
     // All shared `cpi`/`cm` accesses use disjoint field-level raw projections.
-    //
-    // The two accesses that are more frequent than all others are inlined here;
-    // `exec_call` does the rest.
     #[inline(always)]
-    pub(super) unsafe fn exec_intra(p: &Ptrs, op: Op<'_>) -> Res {
-        use Op as O;
-        let (c, x) = (p.cpi, p.x);
-        match op {
-            O::Blk(f) => {
-                let (hb, sp) = (is_hbd(&raw const (*x).e_mbd), (*c).common.seq_params);
-                f(&(*c).oxcf, &*sp, &*x, hb);
-            }
-            O::Mbmi(f) => f(&mut **(*x).e_mbd.mi),
-            op => return exec_call(p, op),
-        }
-        Res::Unit
+    pub(super) unsafe fn intra_env(
+        p: &Ptrs,
+    ) -> IntraEnv<
+        impl Fn(Hot<'_>) + use<'_>,
+        impl Fn(i32, BLOCK_SIZE, TX_SIZE, i32) -> i64 + use<'_>,
+        impl Fn(Op<'_>) -> Res + use<'_>,
+    > {
+        IntraEnv::new(
+            |h| {
+                let (c, x) = (p.cpi, p.x);
+                match h {
+                    Hot::Blk(f) => {
+                        let (hb, sp) = (is_hbd(&raw const (*x).e_mbd), (*c).common.seq_params);
+                        f(&(*c).oxcf, &*sp, &*x, hb);
+                    }
+                    Hot::Mbmi(f) => f(&mut **(*x).e_mbd.mi),
+                }
+            },
+            |pl, bs, tx, uh| model_rd(p, pl, bs, tx, uh),
+            |o| exec_op(p, o),
+        )
     }
 
-    // SAFETY: as for `exec_intra`, which handles `Blk` and `Mbmi`.
+    // SAFETY: as for `intra_env`. Runs the operations that are a single call, with
+    // little to save and restore, and passes the others on.
+    #[inline(never)]
+    pub(super) unsafe fn exec_op(p: &Ptrs, op: Op<'_>) -> Res {
+        use Op as O;
+        use Res as R;
+        let (c, x, mut out) = (p.cpi, p.x, R::Unit);
+        match op {
+            O::Out4(r, rt, d, sk) => (*p.r, *p.rt, *p.d, *p.sk) = (r, rt, d, sk),
+            O::FiOk(bs) => out = R::Bool(fi_ok(&raw const (*c).common, bs) != 0),
+            O::CflCache(on) => {
+                let cf = &raw mut (*x).e_mbd.cfl;
+                if on {
+                    (*cf).use_dc_pred_cache = true;
+                } else {
+                    clr_cfl(cf);
+                }
+            }
+            O::CflCost(f) => f(&(*x).mode_costs.cfl_cost),
+            O::UvRd(bs, br, st) => out = R::Bool(txfm_uv(c, x, st, bs, br) != 0),
+            O::UvCost(bs, mr) => out = R::I32(uv_icost(c, x, *(*x).e_mbd.mi, bs, mr)),
+            O::PpVar(bs, pl) => {
+                let (xd, sb) = (&raw mut (*x).e_mbd, &raw const (*x).plane[pl as usize].src);
+                out = R::I32(pp_var(c, xd, sb, bs, pl) as i32);
+            }
+            O::PickY(bs, br, st) => pick_yrd(c, x, st, bs, br),
+            O::YCost(bs, mc) => out = R::I32(y_icost(c, x, *(*x).e_mbd.mi, bs, mc, 0)),
+            O::TxCost(bs, tx) => out = R::I32(tx_cost(x, bs, tx)),
+            O::SetMep(m) => set_mep(c, x, m as _),
+            O::WinStore(bs, rd, mw) => {
+                let (m, f) = (*(*x).e_mbd.mi, store_win);
+                f(c, x, m, nm(), nm(), nm(), 0 as _, nm(), bs, rd, mw, 1);
+            }
+            op => return exec_call(p, op),
+        }
+        out
+    }
+
+    // SAFETY: as for `intra_env`. The model RD cost of a plane, the most frequent
+    // operation after the `Hot` ones, with plain arguments.
+    #[inline(never)]
+    unsafe fn model_rd(p: &Ptrs, pl: i32, bs: BLOCK_SIZE, tx: TX_SIZE, uh: i32) -> i64 {
+        let (c, x) = (p.cpi, p.x);
+        let (m, xd, pi) = (&raw const (*c).common, &raw mut (*x).e_mbd, pl as usize);
+        let (xp, pd) = (&raw mut (*x).plane[pi], &raw const (*xd).plane[pi]);
+        core_impl::assert_intra_model_not_inter(is_inter(*(*xd).mi) == 0);
+        let (sd, cf, bi, bp) = ((*xp).src_diff, (*xp).coeff, bd_info(xd), (*c).do_border_pad);
+        let (ss, ds, dw) = (
+            (*xp).src.stride,
+            (*pd).dst.stride,
+            block_size_wide[bs as usize],
+        );
+        let (tw, th) = (tx_size_wide[tx as usize], tx_size_high[tx as usize]);
+        let (w, h) = (max_bw(xd, bs, pl), max_bh(xd, bs, pl));
+        core_impl::intra_model_rd_loop(tx, w, h, |r, k| {
+            let (so, dst) = core_impl::model_rd_plane_offsets(r, k, ss, ds);
+            let (sb, db) = ((*xp).src.buf.offset(so), (*pd).dst.buf.offset(dst));
+            let (s1, s2, l) = (ss as isize, ds as isize, isize::from(dw));
+            pred_in(m, xd, pl, k, r, tx);
+            sub_blk(
+                x,
+                th,
+                tw,
+                sd,
+                l,
+                sb,
+                s1,
+                db,
+                s2,
+                pl,
+                bs,
+                k,
+                r,
+                DCT_DCT as _,
+                bp,
+            );
+            qtxfm(uh, tx, bi, sd, i32::from(dw), cf);
+            i64::from(satd_c(cf, tx_size_2d[tx as usize]))
+        })
+    }
+
+    // SAFETY: as for `intra_env`. Runs the operations that `exec_op` passes on.
     #[inline(never)]
     unsafe fn exec_call(p: &Ptrs, op: Op<'_>) -> Res {
         use Op as O;
@@ -2645,9 +2748,7 @@ mod env {
                 &*p.rds_y,
                 &mut *p.rds_uv,
             ),
-            O::Out4(r, rt, d, sk) => (*p.r, *p.rt, *p.d, *p.sk) = (r, rt, d, sk),
             O::OutHy(mc, rdy) => (*p.mcy, *p.rdy) = (mc, rdy),
-            O::FiOk(bs) => out = R::Bool(fi_ok(&raw const (*c).common, bs) != 0),
             O::HogC(go, sw, ru, cu, h) => {
                 let g = (*x).pixel_gradient_info.offset(go);
                 core_impl::generate_hog_using_gradient_cache(ru, cu, h, |r| {
@@ -2666,45 +2767,6 @@ mod env {
                 let (f, cfg) = (nn_pred.unwrap(), &AV1_INTRA_HOG_MODEL_NNCONFIG);
                 f(h.as_ptr(), cfg, 1, sc.as_mut_ptr());
             }
-            O::ModelRd(pl, bs, tx, uh) => {
-                let (m, xd, pi) = (&raw const (*c).common, &raw mut (*x).e_mbd, pl as usize);
-                let (xp, pd) = (&raw mut (*x).plane[pi], &raw const (*xd).plane[pi]);
-                core_impl::assert_intra_model_not_inter(is_inter(*(*xd).mi) == 0);
-                let (sd, cf, bi, bp) =
-                    ((*xp).src_diff, (*xp).coeff, bd_info(xd), (*c).do_border_pad);
-                let (ss, ds, dw) = (
-                    (*xp).src.stride,
-                    (*pd).dst.stride,
-                    block_size_wide[bs as usize],
-                );
-                let (tw, th) = (tx_size_wide[tx as usize], tx_size_high[tx as usize]);
-                let (w, h) = (max_bw(xd, bs, pl), max_bh(xd, bs, pl));
-                out = R::I64(core_impl::intra_model_rd_loop(tx, w, h, |r, k| {
-                    let (so, dst) = core_impl::model_rd_plane_offsets(r, k, ss, ds);
-                    let (sb, db) = ((*xp).src.buf.offset(so), (*pd).dst.buf.offset(dst));
-                    let (s1, s2, l) = (ss as isize, ds as isize, isize::from(dw));
-                    pred_in(m, xd, pl, k, r, tx);
-                    sub_blk(
-                        x,
-                        th,
-                        tw,
-                        sd,
-                        l,
-                        sb,
-                        s1,
-                        db,
-                        s2,
-                        pl,
-                        bs,
-                        k,
-                        r,
-                        DCT_DCT as _,
-                        bp,
-                    );
-                    qtxfm(uh, tx, bi, sd, i32::from(dw), cf);
-                    i64::from(satd_c(cf, tx_size_2d[tx as usize]))
-                }));
-            }
             O::StoreY(bs) => {
                 let xd = &raw mut (*x).e_mbd;
                 let opt = (*c).optimize_seg_arr[(**(*xd).mi).segment_id() as usize];
@@ -2712,26 +2774,11 @@ mod env {
                 enc_in(c, x, bs, AOM_PLANE_Y, DRY_RUN_NORMAL as _, opt);
                 (*xd).cfl.store_y = 0;
             }
-            O::CflCache(on) => {
-                let cf = &raw mut (*x).e_mbd.cfl;
-                if on {
-                    (*cf).use_dc_pred_cache = true;
-                } else {
-                    clr_cfl(cf);
-                }
-            }
             O::CflRd(pl, bs, tx, st) => {
                 init_rd(st);
                 txfm_pl(x, c, st, i64::MAX, 0, pl, bs, tx, FTXS_NONE as _);
                 rd_upd((*x).rdmult, st);
                 out = R::I64(st.rdcost);
-            }
-            O::CflCost(f) => f(&(*x).mode_costs.cfl_cost),
-            O::UvRd(bs, br, st) => out = R::Bool(txfm_uv(c, x, st, bs, br) != 0),
-            O::UvCost(bs, mr) => out = R::I32(uv_icost(c, x, *(*x).e_mbd.mi, bs, mr)),
-            O::PpVar(bs, pl) => {
-                let (xd, sb) = (&raw mut (*x).e_mbd, &raw const (*x).plane[pl as usize].src);
-                out = R::I32(pp_var(c, xd, sb, bs, pl) as i32);
             }
             O::PalUv(dc, bm, br, r, rt, d, sk) => {
                 let m = (&raw mut (*(*x).palette_buffer).best_palette_color_map).cast();
@@ -2765,9 +2812,6 @@ mod env {
                 let (d, sk) = (&raw mut (*s).dist_uvs, &raw mut (*s).skip_uvs);
                 f(c, x, r, rt, d, sk, bs, u);
             }
-            O::PickY(bs, br, st) => pick_yrd(c, x, st, bs, br),
-            O::YCost(bs, mc) => out = R::I32(y_icost(c, x, *(*x).e_mbd.mi, bs, mc, 0)),
-            O::TxCost(bs, tx) => out = R::I32(tx_cost(x, bs, tx)),
             O::Var4(sr, i, j, hb) => {
                 let (vf, f) = (
                     (*(*c).ppi).fn_ptr[BLOCK_4X4 as usize].vf,
@@ -2781,14 +2825,9 @@ mod env {
                 out = R::I32(f(vf, b.offset(i as isize * s as isize + j as isize), s, hb));
             }
             O::VarC(off, f) => f(&mut *(*x).src_var_info_of_4x4_sub_blocks.add(off)),
-            O::SetMep(m) => set_mep(c, x, m as _),
             O::WinInit(bs, n) => {
                 zero_win(bs, n as _, (*x).winner_mode_stats);
                 (*x).winner_mode_count = 0;
-            }
-            O::WinStore(bs, rd, mw) => {
-                let (m, f) = (*(*x).e_mbd.mi, store_win);
-                f(c, x, m, nm(), nm(), nm(), 0 as _, nm(), bs, rd, mw, 1);
             }
             O::WinDim(bs) => {
                 let (mut w, mut h, xd) = (0, 0, &raw const (*x).e_mbd);
@@ -2828,7 +2867,7 @@ mod env {
                 };
                 cpy(s, d, n);
             }
-            _ => unreachable!("`exec_intra` handles it"),
+            _ => unreachable!("`exec_op` handles it"),
         }
         out
     }
@@ -2882,23 +2921,32 @@ mod env {
 }
 
 /// The intra searches in safe code. Everything they do to the encoder is an
-/// `Op` that they hand to the executor their caller supplies.
+/// operation that they hand to an executor their caller supplies.
 #[forbid(unsafe_code)]
 mod search {
     use core::mem::MaybeUninit;
 
-    use super::env::{MapDst, MapSrc, Op, PalY, Res};
+    use super::env::{Hot, MapDst, MapSrc, Op, PalY, Res};
     use super::*;
 
-    /// Orchestrates one entry point through `ex`, which runs its operations.
-    pub(super) struct IntraEnv<F> {
+    /// Orchestrates one entry point through executors that run its operations:
+    /// `hot` the frequent accesses, `model` the model RD cost of a plane (plane,
+    /// its block size, transform size, Hadamard), and `ex` everything else.
+    pub(super) struct IntraEnv<H, M, F> {
+        hot: H,
+        model: M,
         ex: F,
     }
 
-    impl<F: Fn(Op<'_>) -> Res> IntraEnv<F> {
+    impl<H, M, F> IntraEnv<H, M, F>
+    where
+        H: Fn(Hot<'_>),
+        M: Fn(i32, BLOCK_SIZE, TX_SIZE, i32) -> i64,
+        F: Fn(Op<'_>) -> Res,
+    {
         #[inline(always)]
-        pub(super) fn new(ex: F) -> Self {
-            Self { ex }
+        pub(super) fn new(hot: H, model: M, ex: F) -> Self {
+            Self { hot, model, ex }
         }
 
         #[inline(always)]
@@ -2909,7 +2957,7 @@ mod search {
         #[inline(always)]
         fn read_mbmi(&self) -> MB_MODE_INFO {
             let mut out = None;
-            self.exec(Op::Mbmi(&mut |m| out = Some(*m)));
+            (self.hot)(Hot::Mbmi(&mut |m| out = Some(*m)));
             out.unwrap()
         }
 
@@ -2927,7 +2975,7 @@ mod search {
                 mut st_i,
                 mut hbd,
             ) = (BLOCK_64X64, 0, 0, 0, 0, false, 0, 0, 0, false);
-            self.exec(Op::Blk(&mut |_, sp, x, hb| {
+            (self.hot)(Hot::Blk(&mut |_, sp, x, hb| {
                 sb_sz = sp.sb_size;
                 let (xd, pd) = (&x.e_mbd, &x.e_mbd.plane[pl]);
                 (cached, ssx, ssy, bot, right, mr, mc, hbd, st_i) = (
@@ -2965,13 +3013,6 @@ mod search {
             core_impl::apply_hog_scores_to_skip_mask(&scores, th, mask);
         }
 
-        fn model_rd(&self, pl: i32, pbs: BLOCK_SIZE, tx: TX_SIZE, uh: i32) -> i64 {
-            let Res::I64(rd) = self.exec(Op::ModelRd(pl, pbs, tx, uh)) else {
-                unreachable!()
-            };
-            rd
-        }
-
         pub(super) fn run_sbuv(&self, bsize: BLOCK_SIZE, max_tx: TX_SIZE) -> i64 {
             let (mut ok_inter, mut is_cr, mut store_y, mut utx, mut params_opt) =
                 (false, false, false, TX_4X4 as TX_SIZE, None);
@@ -2998,7 +3039,7 @@ mod search {
             core_impl::assert_not_inter_block(ok_inter, 871, c"av1_rd_pick_intra_sbuv_mode");
             let mut cur = best_mbmi;
             (cur.uv_mode, cur.palette_mode_info.palette_size[1]) = (UV_DC_PRED as _, 0);
-            self.exec(Op::Mbmi(&mut |m| *m = cur));
+            (self.hot)(Hot::Mbmi(&mut |m| *m = cur));
             if !is_cr {
                 self.exec(Op::Out4(0, 0, 0, 1));
                 return i64::MAX;
@@ -3012,7 +3053,7 @@ mod search {
                     use core_impl::{SbuvOp, SbuvRes};
                     match op {
                         SbuvOp::SetUvMode(m, a) => {
-                            self.exec(Op::Mbmi(&mut |mb| {
+                            (self.hot)(Hot::Mbmi(&mut |mb| {
                                 (mb.uv_mode, mb.angle_delta[PLANE_TYPE_UV as usize]) = (m, a)
                             }));
                             SbuvRes::Unit
@@ -3023,18 +3064,18 @@ mod search {
                         }
                         SbuvOp::EvalCfl(pl, ci, fast, stats) => {
                             let (mut ssx, mut ssy) = (0, 0);
-                            self.exec(Op::Blk(&mut |_, _, x, _| {
+                            (self.hot)(Hot::Blk(&mut |_, _, x, _| {
                                 let pd = &x.e_mbd.plane[pl as usize];
                                 (ssx, ssy) = (pd.subsampling_x, pd.subsampling_y);
                             }));
                             let (mut bs, mut prev) = (BLOCK_4X4, (0i8, 0u8));
-                            self.exec(Op::Mbmi(&mut |mb| {
+                            (self.hot)(Hot::Mbmi(&mut |mb| {
                                 bs = mb.bsize;
                                 prev = core_impl::set_cfl_alpha_for_plane(mb, pl, ci);
                             }));
                             let pbs = get_plane_block_size(bs, ssx, ssy);
                             let cost = if fast {
-                                self.model_rd(pl, pbs, utx, 0)
+                                (self.model)(pl, pbs, utx, 0)
                             } else {
                                 let Res::I64(c) =
                                     self.exec(Op::CflRd(pl, pbs, utx, stats.unwrap()))
@@ -3043,7 +3084,7 @@ mod search {
                                 };
                                 c
                             };
-                            self.exec(Op::Mbmi(&mut |mb| {
+                            (self.hot)(Hot::Mbmi(&mut |mb| {
                                 (mb.cfl_alpha_signs, mb.cfl_alpha_idx) = prev
                             }));
                             SbuvRes::I64(cost)
@@ -3053,7 +3094,7 @@ mod search {
                             SbuvRes::Unit
                         }
                         SbuvOp::SetCflAlpha(idx, signs) => {
-                            self.exec(Op::Mbmi(&mut |mb| {
+                            (self.hot)(Hot::Mbmi(&mut |mb| {
                                 (mb.cfl_alpha_idx, mb.cfl_alpha_signs) = (idx, signs)
                             }));
                             SbuvRes::Unit
@@ -3097,13 +3138,13 @@ mod search {
                     }
                 });
             self.exec(Op::Out4(rv, rtv, dv, skv));
-            self.exec(Op::Mbmi(&mut |m| *m = best_mbmi));
+            (self.hot)(Hot::Mbmi(&mut |m| *m = best_mbmi));
             best_rd
         }
 
         fn pal_sby_common(&self, bsize: BLOCK_SIZE, best_rd: i64) -> Option<RD_STATS> {
             let mut bmp = self.read_mbmi();
-            self.exec(Op::Mbmi(&mut core_impl::init_palette_mbmi));
+            (self.hot)(Hot::Mbmi(&mut core_impl::init_palette_mbmi));
             let (mut dc, mut nb) = (0, 0usize);
             self.exec(Op::Rd(false, false, &mut |_, _, _, _, x, _, s, _| {
                 dc = x.mode_costs.mbmode_cost[size_group_lookup[bsize as usize] as usize]
@@ -3125,7 +3166,7 @@ mod search {
                 beat_best_rd: None,
             }));
             let mut psize = 0usize;
-            self.exec(Op::Mbmi(&mut |m| {
+            (self.hot)(Hot::Mbmi(&mut |m| {
                 psize = usize::from(m.palette_mode_info.palette_size[0])
             }));
             if rdy.rate == i32::MAX || psize == 0 {
@@ -3164,7 +3205,7 @@ mod search {
                 let mut st_snap = None;
                 self.exec(Op::St(&mut |s| st_snap = Some(*s)));
                 let snap = st_snap.unwrap();
-                self.exec(Op::Mbmi(&mut |mb| {
+                (self.hot)(Hot::Mbmi(&mut |mb| {
                     core_impl::apply_palette_uv_state(&snap, mb)
                 }));
             }
@@ -3262,7 +3303,7 @@ mod search {
                                 self.prune_hog(bsize, th, mask, false);
                                 HandleYRes::Unit
                             }
-                            HandleYOp::ModelRd => HandleYRes::I64(self.model_rd(0, bsize, tx_m, 1)),
+                            HandleYOp::ModelRd => HandleYRes::I64((self.model)(0, bsize, tx_m, 1)),
                             HandleYOp::PickTxYrd(s) => {
                                 self.exec(Op::PickY(bsize, best_rd, s));
                                 HandleYRes::Unit
@@ -3274,7 +3315,7 @@ mod search {
                                 HandleYRes::I32(v)
                             }
                             HandleYOp::SetFilterIntra(u, fm) => {
-                                self.exec(Op::Mbmi(&mut |m| {
+                                (self.hot)(Hot::Mbmi(&mut |m| {
                                     m.filter_intra_mode_info.use_filter_intra = u;
                                     if u != 0 {
                                         m.filter_intra_mode_info.filter_intra_mode = fm;
@@ -3293,7 +3334,7 @@ mod search {
                             }
                             HandleYOp::GetTxSize => HandleYRes::Tx(self.read_mbmi().tx_size),
                             HandleYOp::SetTxSize(t) => {
-                                self.exec(Op::Mbmi(&mut |m| m.tx_size = t));
+                                (self.hot)(Hot::Mbmi(&mut |m| m.tx_size = t));
                                 HandleYRes::Unit
                             }
                         }
@@ -3332,7 +3373,7 @@ mod search {
         fn var_factor(&self, bsize: BLOCK_SIZE) -> f64 {
             let (mut speed, mut sb_sz, mut mr, mut mc, mut m_r, mut m_b, mut hbd) =
                 (0, BLOCK_64X64, 0, 0, 0, 0, 0);
-            self.exec(Op::Blk(&mut |ox, sp, x, hb| {
+            (self.hot)(Hot::Blk(&mut |ox, sp, x, hb| {
                 let xd = &x.e_mbd;
                 (speed, sb_sz, mr, mc, m_r, m_b, hbd) = (
                     ox.speed,
@@ -3374,13 +3415,29 @@ mod search {
             let mut st = rd_core::init_rd_stats();
             self.exec(Op::PickY(bsize, br, &mut st));
             let ok = st.rate != i32::MAX;
-            let mb = self.read_mbmi();
-            let (mut ll, mut rdm) = (false, 0);
-            self.exec(Op::Blk(&mut |_, _, x, _| {
-                (rdm, ll) = (x.rdmult, x.e_mbd.lossless[mb.segment_id() as usize] != 0);
+            let (mut seg, mut mb_bs, mut txs, mut fii) = (
+                0usize,
+                BLOCK_4X4,
+                TX_4X4 as TX_SIZE,
+                FILTER_INTRA_MODE_INFO {
+                    filter_intra_mode: 0,
+                    use_filter_intra: 0,
+                },
+            );
+            (self.hot)(Hot::Mbmi(&mut |m| {
+                (seg, mb_bs, txs, fii) = (
+                    m.segment_id() as usize,
+                    m.bsize,
+                    m.tx_size,
+                    m.filter_intra_mode_info,
+                );
             }));
-            let txc = if ok && sub_txc && !ll && block_signals_txsize(mb.bsize) != 0 {
-                let Res::I32(v) = self.exec(Op::TxCost(bsize, mb.tx_size)) else {
+            let (mut ll, mut rdm) = (false, 0);
+            (self.hot)(Hot::Blk(&mut |_, _, x, _| {
+                (rdm, ll) = (x.rdmult, x.e_mbd.lossless[seg] != 0);
+            }));
+            let txc = if ok && sub_txc && !ll && block_signals_txsize(mb_bs) != 0 {
+                let Res::I32(v) = self.exec(Op::TxCost(bsize, txs)) else {
                     unreachable!()
                 };
                 v
@@ -3400,18 +3457,18 @@ mod search {
                 txc,
                 sub_txc,
                 ll,
-                mb.bsize,
+                mb_bs,
                 mic,
                 rdm,
                 apply_vf,
                 || self.var_factor(bsize),
-                mb.tx_size,
-                mb.filter_intra_mode_info,
+                txs,
+                fii,
             )
         }
 
         pub(super) fn run_sby(&self, bsize: BLOCK_SIZE, best_rd: i64) -> i64 {
-            self.exec(Op::Mbmi(&mut |m| {
+            (self.hot)(Hot::Mbmi(&mut |m| {
                 (
                     m.angle_delta[PLANE_TYPE_Y as usize],
                     m.filter_intra_mode_info.use_filter_intra,
@@ -3480,12 +3537,12 @@ mod search {
                         SbyRes::Unit
                     }
                     SbyOp::SetModeAngle(m, a) => {
-                        self.exec(Op::Mbmi(&mut |mb| {
+                        (self.hot)(Hot::Mbmi(&mut |mb| {
                             (mb.mode, mb.angle_delta[PLANE_TYPE_Y as usize]) = (m, a)
                         }));
                         SbyRes::Unit
                     }
-                    SbyOp::ModelRd => SbyRes::I64(self.model_rd(0, bsize, tx_m, 1)),
+                    SbyOp::ModelRd => SbyRes::I64((self.model)(0, bsize, tx_m, 1)),
                     SbyOp::EvalYMode(br, mc, vf) => self.eval_yrd(bsize, br, mc, true, vf),
                     SbyOp::StoreWinner(rd) => {
                         self.exec(Op::WinStore(bsize, rd, mw as i32));
@@ -3510,7 +3567,7 @@ mod search {
                         SbyRes::Unit
                     }
                     SbyOp::BeginFilterIntra => {
-                        self.exec(Op::Mbmi(&mut |mb| {
+                        (self.hot)(Hot::Mbmi(&mut |mb| {
                             (
                                 mb.filter_intra_mode_info.use_filter_intra,
                                 mb.mode,
@@ -3520,7 +3577,7 @@ mod search {
                         SbyRes::Unit
                     }
                     SbyOp::SetFilterIntraMode(m) => {
-                        self.exec(Op::Mbmi(&mut |mb| {
+                        (self.hot)(Hot::Mbmi(&mut |mb| {
                             mb.filter_intra_mode_info.filter_intra_mode = m
                         }));
                         SbyRes::Unit
@@ -3534,7 +3591,7 @@ mod search {
                         SbyRes::Unit
                     }
                     SbyOp::ApplyFilterIntra(txs, fii, map) => {
-                        self.exec(Op::Mbmi(&mut |mb| {
+                        (self.hot)(Hot::Mbmi(&mut |mb| {
                             (mb.mode, mb.tx_size, mb.filter_intra_mode_info) =
                                 (DC_PRED as _, txs, fii)
                         }));
@@ -3585,14 +3642,14 @@ mod search {
                         };
                         if ok {
                             self.exec(Op::SetMep(WINNER_MODE_EVAL));
-                            self.exec(Op::Mbmi(&mut |m| *m = best_mbmi));
+                            (self.hot)(Hot::Mbmi(&mut |m| *m = best_mbmi));
                             SbyRes::OptMode(Some(best_mbmi.mode))
                         } else {
                             SbyRes::OptMode(None)
                         }
                     }
                     SbyOp::Finish => {
-                        self.exec(Op::Mbmi(&mut |m| *m = best_mbmi));
+                        (self.hot)(Hot::Mbmi(&mut |m| *m = best_mbmi));
                         self.exec(Op::CopyMap(MapSrc::CtxTxType, MapDst::TxType, nb));
                         SbyRes::Unit
                     }
@@ -3751,7 +3808,8 @@ pub unsafe extern "C-unwind" fn av1_rd_pick_intra_sbuv_mode(
         "null sbuv arg",
         &[c.cast(), x.cast(), r.cast(), rt.cast(), d.cast(), sk.cast()],
     );
-    search::IntraEnv::new(|o| env::exec_intra(&p, o)).run_sbuv(bs, tx)
+    let env = env::intra_env(&p);
+    env.run_sbuv(bs, tx)
 }
 
 // SAFETY: caller guarantees `intra_search_state`, `cpi`, `x`, `ctx`, and
@@ -3784,7 +3842,8 @@ pub unsafe extern "C-unwind" fn av1_search_palette_mode(
         "null pal arg",
         &[s.cast(), c.cast(), x.cast(), k.cast(), k.cast(), rd.cast()],
     );
-    search::IntraEnv::new(|o| env::exec_intra(&p, o)).run_pal(bs, fc, br)
+    let env = env::intra_env(&p);
+    env.run_pal(bs, fc, br)
 }
 
 // SAFETY: caller guarantees `cpi`, `x`, `ctx`, and `this_rd_cost` are valid
@@ -3813,7 +3872,7 @@ pub unsafe extern "C-unwind" fn av1_search_palette_mode_luma(
         "null pal_luma arg",
         &[c.cast(), x.cast(), k.cast(), k.cast(), rd.cast()],
     );
-    search::IntraEnv::new(|o| env::exec_intra(&p, o)).run_pal_luma(bs, fc, br);
+    env::intra_env(&p).run_pal_luma(bs, fc, br);
 }
 
 // SAFETY: caller guarantees `intra_search_state`, `cpi`, `x`, `ctx`,
@@ -3864,7 +3923,8 @@ pub unsafe extern "C-unwind" fn av1_handle_intra_y_mode(
             tp.cast(),
         ],
     );
-    search::IntraEnv::new(|o| env::exec_intra(&p, o)).run_handle_y(bs, fc, br)
+    let env = env::intra_env(&p);
+    env.run_handle_y(bs, fc, br)
 }
 
 // SAFETY: caller guarantees `intra_search_state`, `cpi`, `x`, `rd_stats`,
@@ -3904,7 +3964,8 @@ pub unsafe extern "C-unwind" fn av1_search_intra_uv_modes_in_interframe(
             ruv.cast(),
         ],
     );
-    search::IntraEnv::new(|o| env::exec_intra(&p, o)).run_inter_uv(bs, br)
+    let env = env::intra_env(&p);
+    env.run_inter_uv(bs, br)
 }
 
 // SAFETY: caller guarantees `cpi`, `x`, `rate`, `rate_tokenonly`, `distortion`,
@@ -3950,7 +4011,8 @@ pub unsafe extern "C-unwind" fn av1_rd_pick_intra_sby_mode(
             k.cast(),
         ],
     );
-    search::IntraEnv::new(|o| env::exec_intra(&p, o)).run_sby(bs, br)
+    let env = env::intra_env(&p);
+    env.run_sby(bs, br)
 }
 
 #[cfg(test)]
@@ -4246,7 +4308,7 @@ mod tests {
         let map = [MaybeUninit::new(1u8); 4];
         let op = env::Op::CopyMap(env::MapSrc::Ext(&map), env::MapDst::TxType, 1000);
         // SAFETY: the length must be refused before a pointer is read.
-        unsafe { env::exec_intra(&env::Ptrs::NONE, op) };
+        unsafe { env::exec_op(&env::Ptrs::NONE, op) };
     }
 
     #[test]

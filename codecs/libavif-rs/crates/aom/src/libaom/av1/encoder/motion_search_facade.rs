@@ -2281,7 +2281,11 @@ unsafe extern "C-unwind" fn compare_weight(
 
 // SAFETY: `st` points to a valid `MsRawCtx` whose `cpi`/`x`/`mode_info`/`args`/
 // `second_pred`/`mask` pointers satisfy the calling motion-search entry point's
-// preconditions. Uses raw projections on `st`, `cpi`, and `cm` so `live_ref_mv`
+// preconditions, and `op` is one that this entry point issues, with the arguments
+// of the block in progress and in the order of the original function: the searches
+// rely on the sites, the parameters and the scaled references that earlier
+// operations stored in `st`, and `x` on what those left there. A callback issues no
+// operation. Uses raw projections on `st`, `cpi`, and `cm` so `live_ref_mv`
 // and `cost_list` keep valid provenance across subpel calls and shared `cpi`/`cm`
 // are never whole-struct borrowed.
 #[inline(always)]

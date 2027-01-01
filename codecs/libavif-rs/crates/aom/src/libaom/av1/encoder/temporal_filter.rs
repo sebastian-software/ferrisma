@@ -2257,6 +2257,12 @@ static TF_ZERO: Aligned32<[u16; 16384]> = Aligned32([0; 16384]);
 
 // SAFETY: `exec_tf` is only called from `pub unsafe extern "C-unwind" fn` entry points
 // and internal tests that establish the exact pointer preconditions of the selected `TfOp`.
+// Its caller guarantees that `s` holds the pointers the operation uses, that the
+// operations come in the order of the original function (`RowInit` before every other
+// one of a row, `BeginMs` before the searches it prepares, `TfSetup` before the rest
+// of a frame), since later ones use what earlier ones stored in `s`, that indices,
+// offsets and lengths are those of the frame and block in progress, and that a
+// callback issues no operation.
 // All `(*cpi)` / `(*cm)` accesses project disjoint fields only (never whole-struct
 // `&*cpi` or `&*cm`), and concurrent worker paths slice strictly disjoint `mb_row`
 // stripes of `output_frame` as `MaybeUninit`.

@@ -102,7 +102,7 @@ impl SyncNnConfig {
 }
 
 #[repr(transparent)]
-struct SyncCnnConfig(CNN_CONFIG);
+pub(crate) struct SyncCnnConfig(CNN_CONFIG);
 
 // SAFETY: `SyncCnnConfig` wraps a read-only `CNN_CONFIG` whose layer
 // `weights`, `bias`, and batch-norm pointers reference immutable `'static`
@@ -111,7 +111,7 @@ unsafe impl Sync for SyncCnnConfig {}
 
 impl SyncCnnConfig {
     #[inline]
-    const fn as_ptr(&self) -> *const CNN_CONFIG {
+    pub(crate) const fn as_ptr(&self) -> *const CNN_CONFIG {
         &self.0 as *const CNN_CONFIG
     }
 }
@@ -4556,7 +4556,7 @@ static av1_intra_mode_cnn_partition_cnn_layer_4_bias: [f32; 20] = [
     -0.0263379f32,
     -0.171702f32,
 ];
-static av1_intra_mode_cnn_partition_cnn_config: SyncCnnConfig = SyncCnnConfig({
+pub(crate) static av1_intra_mode_cnn_partition_cnn_config: SyncCnnConfig = SyncCnnConfig({
     let init = CNN_CONFIG {
         num_layers: NUM_CNN_LAYERS,
         is_residue: 0,
@@ -44827,7 +44827,7 @@ mod strategy_ctx {
                 output_buffer: out_ptrs.as_mut_ptr(),
             };
             let (tdp, outp, errp) = (&raw const td, &raw mut out, ERR_ALLOC_CNN.as_ptr());
-            // SAFETY: `self.x` has a valid 65x65 Y plane window with 1-pixel above/left border, `out` points into `cnn_buf`, and `error_info->setjmp != 0`.
+            // SAFETY: `self.x` has a valid 65x65 Y plane window with 1-pixel above/left border, `out` points into `cnn_buf`, and `error_info->setjmp != 0`. One worker is allowed with every CNN kernel.
             unsafe {
                 let (xd, s) = (&raw const (*self.x).e_mbd, (*self.x).plane[0].src);
                 let (ei, st, bd, off) = (

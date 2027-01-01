@@ -2118,9 +2118,10 @@ mod info {
         // SAFETY: caller guarantees that the info in `raw` is null or valid for
         // writes and not accessed elsewhere, that it was set up by
         // `av1_firstpass_info_init` unless the variant is `Init`, that the
-        // external entries are null or as many initialized ones as stated (which
-        // then stay valid as long as the info), and that the entry to push is
-        // null or initialized.
+        // external entries are null or as many initialized and writable ones as
+        // stated (which then stay valid as long as the info, and are not accessed
+        // elsewhere during a call, since a push writes to them), and that the
+        // entry to push is null or initialized.
         #[inline(always)]
         pub(super) unsafe fn new(raw: RawInfo) -> Self {
             let (f, live) = match raw {
@@ -2943,8 +2944,8 @@ pub unsafe extern "C-unwind" fn av1_first_pass(cpi: *mut AV1_COMP, ts_duration: 
 }
 
 // SAFETY: caller guarantees `firstpass_info` is valid for writes and, when
-// `ext_stats_buf` is non-null, it points to `ext_stats_buf_size` initialized
-// `FIRSTPASS_STATS`. Uses raw field projections exclusively so the internal
+// `ext_stats_buf` is non-null, it points to `ext_stats_buf_size` initialized and
+// writable `FIRSTPASS_STATS` that outlive the info, as a push writes to them. Uses raw field projections exclusively so the internal
 // `stats_buf -> static_stats_buf` self-pointer retains valid provenance.
 pub unsafe extern "C-unwind" fn av1_firstpass_info_init(
     fi: *mut FIRSTPASS_INFO,

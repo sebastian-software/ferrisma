@@ -1265,6 +1265,12 @@ mod safe {
         }
     }
 
+    /// Floats behind the last plane of a tensor. The AVX2 kernel for 5x5 filters
+    /// loads up to this many past a row, and ignores them.
+    pub(super) const TENSOR_TAIL: usize = 2;
+
+    /// `channels` contiguous planes, followed by `TENSOR_TAIL` floats. A width
+    /// or height below one stands for empty planes, as in the original.
     pub(super) struct SafeTensor {
         pub(super) data: Vec<f32>,
         pub(super) channels: i32,
@@ -1282,6 +1288,18 @@ mod safe {
             }
         }
 
+        /// Width and height of a plane in floats.
+        #[inline]
+        fn dims(&self) -> (usize, usize) {
+            (self.width.max(0) as usize, self.height.max(0) as usize)
+        }
+
+        #[inline]
+        fn plane_len(&self) -> usize {
+            let (w, h) = self.dims();
+            w * h
+        }
+
         #[inline]
         fn equal_dims(&self, other: &Self) -> bool {
             self.width == other.width && self.height == other.height
@@ -1293,7 +1311,8 @@ mod safe {
         }
 
         fn realloc(&mut self, channels: i32, width: i32, height: i32) -> bool {
-            let need = (channels as usize) * (width as usize) * (height as usize);
+            let need = (channels as usize) * (width.max(0) as usize) * (height.max(0) as usize)
+                + TENSOR_TAIL;
             if self.data.capacity() < need
                 && self.data.try_reserve_exact(need - self.data.len()).is_err()
             {
@@ -1317,7 +1336,7 @@ mod safe {
             if !self.realloc(copy_channels, width, height) {
                 return false;
             }
-            let (w, h) = (width as usize, height as usize);
+            let (w, h) = self.dims();
             let plane_len = w * h;
             for c in 0..(copy_channels as usize) {
                 let dst_plane = &mut self.data[c * plane_len..(c + 1) * plane_len];
@@ -1334,7 +1353,7 @@ mod safe {
         }
 
         fn copy_from_tensor(&mut self, src: &Self, copy_channels: i32, dst_offset: i32) {
-            let plane_len = (self.width as usize) * (self.height as usize);
+            let plane_len = self.plane_len();
             let ch = copy_channels as usize;
             let off = dst_offset as usize;
             self.data[off * plane_len..(off + ch) * plane_len]
@@ -1344,8 +1363,7 @@ mod safe {
         fn concat_from(&mut self, src: &Self) -> bool {
             let dst_ch = self.channels;
             let new_ch = dst_ch + src.channels;
-            let plane_len = (self.width as usize) * (self.height as usize);
-            let need = (new_ch as usize) * plane_len;
+            let need = (new_ch as usize) * self.plane_len() + TENSOR_TAIL;
             if self.data.capacity() < need
                 && self.data.try_reserve_exact(need - self.data.len()).is_err()
             {
@@ -1393,7 +1411,7 @@ mod safe {
         }
 
         fn batchnorm_inplace(&mut self, gamma: &[f32], beta: &[f32], mean: &[f32], std: &[f32]) {
-            let plane_len = (self.width as usize) * (self.height as usize);
+            let plane_len = self.plane_len();
             for ch in 0..(self.channels as usize) {
                 let slice = &mut self.data[ch * plane_len..(ch + 1) * plane_len];
                 cnn_batchnorm_row(slice, gamma[ch], beta[ch], mean[ch], std[ch]);
@@ -1402,6 +1420,7 @@ mod safe {
     }
 
     /// Contiguous planes of a layer that a kernel or the workers convolve.
+    /// `TENSOR_TAIL` floats follow the planes of `input`.
     pub(super) struct ExtConv<'a> {
         pub(super) input: &'a [f32],
         pub(super) in_width: i32,
@@ -1569,12 +1588,16 @@ mod safe {
                 c"av1_cnn_predict_c"
             );
 
-            let in_plane_len = (t1[b_idx].width as usize) * (t1[b_idx].height as usize);
+            let in_plane_len = t1[b_idx].plane_len();
             let in_ch = t1[b_idx].channels as usize;
-            let out_plane_len = (o_width as usize) * (o_height as usize);
+            let out_plane_len = t2[b_idx].plane_len();
             let lw = get_layer(layer);
 
             let mut call_ext = |mt: bool| {
+                // An input smaller than its filter has no output to write.
+                if out_plane_len == 0 || lc.out_channels == 0 {
+                    return;
+                }
                 let (input, output) = (&t1[b_idx], &mut t2[b_idx]);
                 run_external_conv(
                     layer,
@@ -1596,11 +1619,11 @@ mod safe {
                     let spec = LayerConvSpec {
                         in_width: t1[b_idx].width,
                         in_height: t1[b_idx].height,
-                        in_stride: t1[b_idx].width as usize,
+                        in_stride: t1[b_idx].dims().0,
                         cfg: lc,
                         weights: lw.weights,
                         bias: lw.bias,
-                        out_stride: o_width,
+                        out_stride: o_width.max(0),
                     };
                     let out_data = &mut t2[b_idx].data;
                     deconvolve_dispatch(&spec, &in_refs[..in_ch], o_width, o_height, |ch, f| {
@@ -1622,11 +1645,11 @@ mod safe {
                         let spec = LayerConvSpec {
                             in_width: t1[b_idx].width,
                             in_height: t1[b_idx].height,
-                            in_stride: t1[b_idx].width as usize,
+                            in_stride: t1[b_idx].dims().0,
                             cfg: lc,
                             weights: lw.weights,
                             bias: lw.bias,
-                            out_stride: o_width,
+                            out_stride: o_width.max(0),
                         };
                         let out_data = &mut t2[b_idx].data;
                         convolve_sliced_dispatch(
@@ -1701,10 +1724,10 @@ mod safe {
 
             if output_num != -1 {
                 let t = &t2[b_idx];
-                let (w, h) = (t.width as usize, t.height as usize);
+                let (w, h) = t.dims();
                 let pl = w * h;
                 for c in 0..(t.channels as usize) {
-                    for r in 0..h {
+                    for r in 0..if w == 0 { 0 } else { h } {
                         write_output(
                             output_num as usize,
                             c,
@@ -1724,6 +1747,8 @@ mod safe {
         true
     }
 
+    /// One operation per worker. The step is the number of workers that run, so
+    /// that they cover every channel and column together.
     pub(super) fn build_convolve_ops(
         template: &CONVOLVE_OPS,
         num_workers: i32,
@@ -1731,7 +1756,7 @@ mod safe {
         let active = num_workers.clamp(0, 32) as usize;
         let ops = core::array::from_fn(|th| CONVOLVE_OPS {
             start_idx: th as i32,
-            th_step: num_workers,
+            th_step: active as i32,
             ..*template
         });
         (ops, active)
@@ -1923,7 +1948,7 @@ mod env {
         Planes,
         /// Every `step`-th column of possibly uninitialized planes.
         Columns,
-        /// Only the RTCD kernel, on the owned channels.
+        /// Only `CnnEnv::exec_kernel`, on the owned channels.
         Kernel,
         /// Rows that are only written.
         Copy,
@@ -2084,6 +2109,14 @@ mod env {
         dims
     }
 
+    /// Convolutions of `CnnEnv::exec_kernel`.
+    pub(super) enum KernelOp<'b> {
+        /// The single layer, by the RTCD kernel.
+        Layer,
+        /// Layer `l` of the network, by the RTCD kernel or by the workers.
+        Tensor(usize, safe::ExtConv<'b>),
+    }
+
     /// Operations of `CnnEnv::exec`. None carries a raw pointer: planes, rows
     /// and arrays are named by index and checked against `CnnEnv::new`.
     enum LowOp<'b> {
@@ -2097,8 +2130,6 @@ mod env {
         Plane(usize, &'b mut dyn FnMut(&mut [MaybeUninit<f32>])),
         Columns(usize, usize, usize, &'b mut dyn FnMut(usize) -> f32),
         CopyRow(usize, usize, usize, &'b [f32]),
-        Rtcd,
-        Tensor(usize, safe::ExtConv<'b>),
     }
 
     pub(super) struct CnnEnv<'a> {
@@ -2122,7 +2153,7 @@ mod env {
         // hold the stated channels, each plane covers the stated geometry, the
         // parameter arrays have the lengths the layer configuration gives,
         // inputs are initialized and not written, outputs overlap neither
-        // inputs nor each other and are written by nobody else (for
+        // inputs nor parameter arrays nor each other and are written by nobody else (for
         // `LayerValid` and `LayerConvolve`: outside the channels or columns
         // `start_idx + k * th_step`, which are this worker's), and `workers`
         // holds `num_workers` idle workers when there is more than one.
@@ -2260,7 +2291,7 @@ mod env {
             let cfg = self.cfg();
             let lc = &cfg.layer_config[..cfg.num_layers as usize][l];
             check(
-                (0..=256).contains(&lc.in_channels) && (0..=256).contains(&lc.out_channels),
+                (1..=256).contains(&lc.in_channels) && (1..=256).contains(&lc.out_channels),
                 "cnn invalid layer dims",
             );
             check(
@@ -2278,11 +2309,14 @@ mod env {
             check(il > 0 && ol > 0, "cnn empty tensor");
             let (ic, oc) = (lc.in_channels as usize, lc.out_channels as usize);
             check(
-                t.input.len() / il >= ic && t.output.len() / ol >= oc,
+                t.input.len().saturating_sub(safe::TENSOR_TAIL) / il >= ic
+                    && t.output.len() / ol >= oc,
                 "cnn tensor too small",
             );
-            for (d, s) in ip.iter_mut().zip(t.input.chunks_exact(il).take(ic)) {
-                *d = s.as_ptr();
+            // Each pointer may read all of `input`: the NEON kernel reads the
+            // planes through the first one, and the AVX2 kernel reads the tail.
+            for (c, d) in ip.iter_mut().take(ic).enumerate() {
+                *d = t.input.as_ptr().wrapping_add(c * il);
             }
             for (d, s) in op.iter_mut().zip(t.output.chunks_exact_mut(ol).take(oc)) {
                 *d = s.as_mut_ptr();
@@ -2308,34 +2342,20 @@ mod env {
             use LowOp as O;
             check(!self.busy.replace(true), "cnn env re-entered");
             let (mut out, o0): (&'a [f32], _) = (&[], &self.out[0]);
-            // SAFETY: `CnnEnv::new` vouches for the tables, arrays, workers and
-            // geometry kept in `self`. Each arm checks the operation against
-            // them, in every build, before it forms a pointer: the variant, the
-            // index, the range, null, and, for shared outputs, that the plane or
-            // column is this worker's. `busy` keeps a callback from obtaining a
-            // second view of an output.
+            // SAFETY: `CnnEnv::new` vouches for the tables, arrays and geometry
+            // kept in `self`. Each arm checks the operation against them, in
+            // every build, before it forms a pointer: the variant, the index,
+            // the range, null, and, for shared outputs, that the plane or column
+            // is this worker's. `busy` keeps a callback from obtaining a second
+            // view of an output. Kernels and workers need more than that and
+            // are left to `exec_kernel`.
             unsafe {
-                // Both run after the checks of their arm.
+                // Runs after the checks of its arm.
                 let plane = |o: &Out, c: usize| {
                     check(!o.tab.is_null(), "cnn null output plane table");
                     let p = *o.tab.add(c);
                     check(!p.is_null(), "cnn null output plane");
                     p
-                };
-                let kernel = |o: &CONVOLVE_OPS, cstep, channel_step| {
-                    let rv = av1_cnn_convolve_no_maxpool_padding_valid.unwrap();
-                    rv(
-                        o.input,
-                        o.in_width,
-                        o.in_height,
-                        o.in_stride,
-                        o.layer_config,
-                        o.output,
-                        o.out_stride,
-                        o.start_idx,
-                        cstep,
-                        channel_step,
-                    );
                 };
                 match op {
                     O::Input(c) => {
@@ -2409,62 +2429,112 @@ mod env {
                         let p = plane(o, c).add(off);
                         ptr::copy_nonoverlapping(row.as_ptr(), p, row.len());
                     }
-                    O::Rtcd => {
-                        check(o0.how == Use::Kernel, "cnn output op mismatch");
-                        let (
-                            RawCnn::LayerConvolve(o),
-                            Some(safe::ConvolveMode::NoMaxpoolValidRtcd {
-                                cstep,
-                                channel_step,
-                            }),
-                        ) = (&self.raw, self.mode)
-                        else {
-                            fail("cnn env variant mismatch");
-                        };
-                        kernel(o, cstep, channel_step);
-                    }
-                    O::Tensor(l, t) => {
-                        let (mt, (ws, nw)) = (t.mt, self.workers);
-                        let (mut ip, mut op) = ([ptr::null(); 256], [ptr::null_mut(); 256]);
-                        let o = self.tensor_planes(l, t, &mut ip, &mut op);
-                        if mt {
-                            safe::assert_workers_non_null(!ws.is_null());
-                            check(!ws.is_null() && nw > 1, "cnn null workers");
-                            let (mut ops, active) = safe::build_convolve_ops(&o, nw);
-                            // One pointer for all workers: taking it again would
-                            // invalidate the one a running worker holds.
-                            let (wi, ops) = (&*aom_get_worker_interface(), ops.as_mut_ptr());
-                            // `ops` and the tables outlive every worker, also
-                            // when the part of this thread unwinds.
-                            let run = catch_unwind(AssertUnwindSafe(|| {
-                                for th in 0..active {
-                                    let w = ws.add(th);
-                                    (wi.reset).unwrap()(w);
-                                    (*w).hook = Some(convolve_layer);
-                                    (*w).data1 = ops.add(th).cast();
-                                    (*w).data2 = ptr::null_mut();
-                                    if th as i32 == nw - 1 {
-                                        (wi.execute).unwrap()(w);
-                                    } else {
-                                        (wi.launch).unwrap()(w);
-                                    }
-                                }
-                            }));
-                            for th in 0..active {
-                                (wi.sync).unwrap()(ws.add(th));
-                            }
-                            if let Err(e) = run {
-                                resume_unwind(e);
-                            }
-                        } else {
-                            let lc = &*o.layer_config;
-                            kernel(&o, lc.in_channels * lc.out_channels, 1);
-                        }
-                    }
                 }
             }
             self.busy.set(false);
             out
+        }
+
+        /// Convolves with the RTCD kernel, or on the workers.
+        ///
+        /// # Safety
+        ///
+        /// `CnnEnv::new` vouches for the lengths behind every non-null pointer,
+        /// and this function checks the variant, the padding and the lengths of
+        /// a tensor. The kernels need more, which the caller guarantees:
+        ///
+        /// 1. Nothing the kernel reads is null: the plane tables and every plane
+        ///    in them, `weights` and `bias`. The input is at least as large as
+        ///    the filter, and the layer has an input channel.
+        /// 2. The output rows follow each other without a gap (`out_stride` is
+        ///    the output width). The AVX2 kernel stores two rows of 4 at once.
+        /// 3. The NEON kernel has its own code for 5x5 filters with skip 4, and
+        ///    for 2x2 filters with skip 2 on inputs 8 or at least 16 wide. It
+        ///    ignores `start_idx` and the channel step there, so that such a
+        ///    layer must run with `start_idx == 0` and `channel_step == 1`, on
+        ///    one worker. The C and AVX2 kernels, and the NEON kernel for every
+        ///    other layer, take any number of workers.
+        /// 4. In its 2x2 code the NEON kernel reads all input planes as one
+        ///    block through the first pointer of the table: they must be
+        ///    contiguous, in one allocation, with a stride of `in_width`.
+        /// 5. The AVX2 kernel for 5x5 filters with skip 4 loads 2 floats past a
+        ///    row if `in_width % 12 == 1`, and 1 if it is 2 (from a width of 13
+        ///    on). `safe::TENSOR_TAIL` floats behind each input plane must be
+        ///    readable.
+        ///
+        /// For `KernelOp::Tensor` this function provides 2, 4 and 5 itself, and
+        /// `CnnEnv::new` the idle workers. Independent of safety, the NEON kernel
+        /// uses its own copy of the weights of
+        /// `av1_intra_mode_cnn_partition_cnn_config` and one input channel for
+        /// 5x5 filters.
+        pub(super) unsafe fn exec_kernel(&self, op: KernelOp<'_>) {
+            check(!self.busy.get(), "cnn env re-entered");
+            let kernel = |o: &CONVOLVE_OPS, cstep, channel_step| {
+                av1_cnn_convolve_no_maxpool_padding_valid.unwrap()(
+                    o.input,
+                    o.in_width,
+                    o.in_height,
+                    o.in_stride,
+                    o.layer_config,
+                    o.output,
+                    o.out_stride,
+                    o.start_idx,
+                    cstep,
+                    channel_step,
+                );
+            };
+            let (l, t) = match op {
+                KernelOp::Layer => {
+                    check(self.out[0].how == Use::Kernel, "cnn output op mismatch");
+                    let (
+                        RawCnn::LayerConvolve(o),
+                        Some(safe::ConvolveMode::NoMaxpoolValidRtcd {
+                            cstep,
+                            channel_step,
+                        }),
+                    ) = (&self.raw, self.mode)
+                    else {
+                        fail("cnn env variant mismatch");
+                    };
+                    return kernel(o, cstep, channel_step);
+                }
+                KernelOp::Tensor(l, t) => (l, t),
+            };
+            let (mt, (ws, nw)) = (t.mt, self.workers);
+            let (mut ip, mut op) = ([ptr::null(); 256], [ptr::null_mut(); 256]);
+            let o = self.tensor_planes(l, t, &mut ip, &mut op);
+            if !mt {
+                let lc = &*o.layer_config;
+                return kernel(&o, lc.in_channels * lc.out_channels, 1);
+            }
+            safe::assert_workers_non_null(!ws.is_null());
+            check(!ws.is_null() && nw > 1, "cnn null workers");
+            let (mut ops, active) = safe::build_convolve_ops(&o, nw);
+            // One pointer for all workers: taking it again would invalidate the
+            // one a running worker holds.
+            let (wi, ops) = (&*aom_get_worker_interface(), ops.as_mut_ptr());
+            // `ops` and the tables outlive every worker, also when the part of
+            // this thread unwinds.
+            let run = catch_unwind(AssertUnwindSafe(|| {
+                for th in 0..active {
+                    let w = ws.add(th);
+                    (wi.reset).unwrap()(w);
+                    (*w).hook = Some(convolve_layer);
+                    (*w).data1 = ops.add(th).cast();
+                    (*w).data2 = ptr::null_mut();
+                    if th as i32 == nw - 1 {
+                        (wi.execute).unwrap()(w);
+                    } else {
+                        (wi.launch).unwrap()(w);
+                    }
+                }
+            }));
+            for th in 0..active {
+                (wi.sync).unwrap()(ws.add(th));
+            }
+            if let Err(e) = run {
+                resume_unwind(e);
+            }
         }
 
         #[inline(always)]
@@ -2556,13 +2626,13 @@ mod env {
             });
         }
 
-        pub(super) fn run_convolve(&self) {
+        /// Leaves a layer that only a kernel convolves to `kernel`.
+        pub(super) fn run_convolve(&self, kernel: impl FnOnce(KernelOp<'_>)) {
             let (RawCnn::LayerConvolve(o), Some(mode)) = (self.raw, self.mode) else {
                 fail("cnn env variant mismatch");
             };
             if self.out[0].how == Use::Kernel {
-                self.exec(LowOp::Rtcd);
-                return;
+                return kernel(KernelOp::Layer);
             }
             self.with_layer(&o, |spec, inp| {
                 safe::convolve_sliced_dispatch(
@@ -2596,7 +2666,12 @@ mod env {
         }
 
         #[inline(always)]
-        fn predict_planes(&self, planes: &[&[f32]], w: i32, h: i32, stride: i32) -> bool {
+        fn predict_planes(
+            &self,
+            planes: &[&[f32]],
+            (w, h, stride): (i32, i32, i32),
+            mut kernel: impl FnMut(KernelOp<'_>),
+        ) -> bool {
             let cfg = self.cfg();
             safe::cnn_predict_core(
                 cfg,
@@ -2624,16 +2699,16 @@ mod env {
                         }),
                     }
                 },
-                |l, t| {
-                    self.exec(LowOp::Tensor(l, t));
-                },
+                |l, t| kernel(KernelOp::Tensor(l, t)),
                 |i, c, y, row| {
                     self.exec(LowOp::CopyRow(i, c, y, row));
                 },
             )
         }
 
-        pub(super) fn run_predict(&self) -> bool {
+        /// Runs the network and hands the layers for a kernel or the workers,
+        /// whose parameter arrays it has read, to `kernel`.
+        pub(super) fn run_predict(&self, kernel: impl FnMut(KernelOp<'_>)) -> bool {
             let RawCnn::Predict(_, a) = self.raw else {
                 fail("cnn env variant mismatch");
             };
@@ -2642,10 +2717,12 @@ mod env {
             for (c, slot) in planes.iter_mut().take(in_ch).enumerate() {
                 *slot = self.exec(LowOp::Input(c));
             }
-            self.predict_planes(&planes[..in_ch], a.in_width, a.in_height, a.in_stride)
+            let dims = (a.in_width, a.in_height, a.in_stride);
+            self.predict_planes(&planes[..in_ch], dims, kernel)
         }
 
-        pub(super) fn run_predict_img(&self) -> bool {
+        /// As `run_predict`, on an image.
+        pub(super) fn run_predict_img(&self, kernel: impl FnMut(KernelOp<'_>)) -> bool {
             let cfg = self.cfg();
             match self.raw {
                 RawCnn::PredictImgU8(_, a) => safe::predict_img_multi_out_core(
@@ -2656,7 +2733,7 @@ mod env {
                     |c, y, x, n, f| {
                         self.exec(LowOp::SrcU8(c, y, x, n, f));
                     },
-                    |planes, w, h| self.predict_planes(planes, w, h, w),
+                    |planes, w, h| self.predict_planes(planes, (w, h, w), kernel),
                 ),
                 RawCnn::PredictImgU16(_, a, bd) => safe::predict_img_multi_out_core(
                     cfg,
@@ -2666,7 +2743,7 @@ mod env {
                     |c, y, x, n, f| {
                         self.exec(LowOp::SrcU16(c, y, x, n, f));
                     },
-                    |planes, w, h| self.predict_planes(planes, w, h, w),
+                    |planes, w, h| self.predict_planes(planes, (w, h, w), kernel),
                 ),
                 _ => fail("cnn env variant mismatch"),
             }
@@ -2786,7 +2863,8 @@ mod env {
         #[should_panic(expected = "cnn output op mismatch")]
         fn kernel_for_a_layer_without_one() {
             with_worker(PADDING_SAME_ZERO, 3, |e| {
-                e.exec(LowOp::Rtcd);
+                // SAFETY: the operation must be refused before the kernel runs.
+                unsafe { e.exec_kernel(KernelOp::Layer) };
             });
         }
     }
@@ -2877,14 +2955,19 @@ pub unsafe extern "C-unwind" fn av1_cnn_convolve_no_maxpool_padding_valid_c(
     env::CnnEnv::new(env::RawCnn::LayerValid(ops, cs)).run_layer_valid();
 }
 
-// SAFETY: worker callback invoked by `CnnEnv::exec` with `arg1` pointing
+// SAFETY: worker callback invoked by `CnnEnv::exec_kernel` with `arg1` pointing
 // to a valid `CONVOLVE_OPS` entry whose slice of `output` does not overlap any
 // sibling worker.
 unsafe extern "C-unwind" fn convolve_layer(
     arg1: *mut core::ffi::c_void,
     _arg2: *mut core::ffi::c_void,
 ) -> i32 {
-    env::CnnEnv::new(env::RawCnn::LayerConvolve(*arg1.cast::<CONVOLVE_OPS>())).run_convolve();
+    let e = env::CnnEnv::new(env::RawCnn::LayerConvolve(*arg1.cast::<CONVOLVE_OPS>()));
+    // SAFETY: `CnnEnv::exec_kernel` built the operation in its `Tensor` arm, with
+    // contiguous planes in front of a readable tail, without row gaps, and only
+    // for an output that is not empty. Its caller vouches for the parameter
+    // arrays and for a layer whose kernel honors `start_idx` and the step.
+    e.run_convolve(|op| unsafe { e.exec_kernel(op) });
     1
 }
 
@@ -2933,6 +3016,14 @@ pub unsafe extern "C-unwind" fn av1_cnn_deconvolve_c(
 
 // SAFETY: caller guarantees `input`, `cnn_config`, `thread_data`, and
 // `output_struct` are valid and cover the configured layer dimensions.
+//
+// `thread_data` holds `num_workers` idle workers if there is more than one. With
+// the C and AVX2 kernels any number is allowed, of which at most 32 run. With the
+// NEON kernel `num_workers` must be 0 or 1 if the network has a layer with valid
+// padding and without max pooling that is 5x5 with skip 4, or 2x2 with skip 2 on an
+// input 8 or at least 16 wide: that kernel ignores the channel step, as the
+// original does, and would write the channels of other workers. Every other
+// network may use any number with it.
 pub unsafe extern "C-unwind" fn av1_cnn_predict_c(
     i: *mut *const f32,
     w: i32,
@@ -2950,12 +3041,17 @@ pub unsafe extern "C-unwind" fn av1_cnn_predict_c(
         thread_data: td,
         output: out,
     };
-    env::CnnEnv::new(env::RawCnn::Predict(i, a)).run_predict()
+    let e = env::CnnEnv::new(env::RawCnn::Predict(i, a));
+    // SAFETY: the network driver passes contiguous planes of its own tensors, and
+    // no empty one. It has read the parameter arrays of the layer, which refuses a
+    // null one. This function's caller vouches for the number of workers.
+    e.run_predict(|op| unsafe { e.exec_kernel(op) })
 }
 
 // SAFETY: caller guarantees `dgd`, `cnn_config`, `thread_data`, and `output`
 // point to valid 8-bit image planes covering `height x width` (plus extension
-// borders when `strict_bounds == 0`) at `stride`.
+// borders when `strict_bounds == 0`) at `stride`. The rule for the number of
+// workers is that of `av1_cnn_predict_c`.
 pub unsafe extern "C-unwind" fn av1_cnn_predict_img_multi_out(
     dgd: *mut *mut u8,
     w: i32,
@@ -2973,12 +3069,15 @@ pub unsafe extern "C-unwind" fn av1_cnn_predict_img_multi_out(
         thread_data: td,
         output: out,
     };
-    env::CnnEnv::new(env::RawCnn::PredictImgU8(dgd, a)).run_predict_img()
+    let e = env::CnnEnv::new(env::RawCnn::PredictImgU8(dgd, a));
+    // SAFETY: as in `av1_cnn_predict_c`.
+    e.run_predict_img(|op| unsafe { e.exec_kernel(op) })
 }
 
 // SAFETY: caller guarantees `dgd`, `cnn_config`, `thread_data`, and `output`
 // point to valid HBD image planes covering `height x width` (plus extension
-// borders when `strict_bounds == 0`) at `stride`.
+// borders when `strict_bounds == 0`) at `stride`. The rule for the number of
+// workers is that of `av1_cnn_predict_c`.
 pub unsafe extern "C-unwind" fn av1_cnn_predict_img_multi_out_highbd(
     dgd: *mut *mut u16,
     w: i32,
@@ -2997,7 +3096,9 @@ pub unsafe extern "C-unwind" fn av1_cnn_predict_img_multi_out_highbd(
         thread_data: td,
         output: out,
     };
-    env::CnnEnv::new(env::RawCnn::PredictImgU16(dgd, a, bd)).run_predict_img()
+    let e = env::CnnEnv::new(env::RawCnn::PredictImgU16(dgd, a, bd));
+    // SAFETY: as in `av1_cnn_predict_c`.
+    e.run_predict_img(|op| unsafe { e.exec_kernel(op) })
 }
 
 #[cfg(test)]
@@ -3228,7 +3329,7 @@ mod tests {
                 33,
             ))
         };
-        let _ = e.run_predict_img();
+        let _ = e.run_predict_img(|_| {});
     }
 
     /// A layer of `out_channels` 3x3 (or 1x1) filters over one channel.
@@ -3320,18 +3421,51 @@ mod tests {
         };
     }
 
-    /// Predicts a 5x4 image with three output channels on `num_workers` workers.
-    fn predict(l: CNN_LAYER_CONFIG, num_workers: usize) -> Vec<f32> {
+    /// Runs `f` with worker threads that Miri knows.
+    fn with_workers(f: impl FnOnce()) {
+        #[cfg(miri)]
+        // SAFETY: both interfaces are complete, and Miri runs one test at a time.
+        let default = unsafe {
+            use crate::aom_util::aom_thread as t;
+            let default = *t::aom_get_worker_interface();
+            t::aom_set_worker_interface(&raw const std_workers::INTERFACE);
+            default
+        };
+        f();
+        #[cfg(miri)]
+        // SAFETY: as above, and no worker is left.
+        unsafe {
+            crate::aom_util::aom_thread::aom_set_worker_interface(&raw const default);
+        }
+    }
+
+    /// The input planes of `predict`, one after the other.
+    fn test_input(channels: i32, w: i32, h: i32) -> Vec<f32> {
+        (0..channels * w * h)
+            .map(|v| (v * 7 % 31) as f32 * 0.125 - 1.5)
+            .collect()
+    }
+
+    /// Predicts a `w` x `h` image on `num_workers` workers, with the layer as
+    /// output 3. The NEON kernel has other weights for the outputs below.
+    fn predict(mut l: CNN_LAYER_CONFIG, (w, h): (i32, i32), num_workers: usize) -> Vec<f32> {
+        l.output_num = 3;
         let cfg = network(l);
-        let (w, h) = safe::find_cnn_layer_output_size(5, 4, &l);
-        let input: Vec<f32> = (0..20).map(|v| v as f32 * 0.5 - 3.0).collect();
-        let (n, mut inputs) = ((w * h) as usize, [input.as_ptr()]);
-        let mut out = vec![0.0f32; n * 3];
+        let (ow, oh) = safe::find_cnn_layer_output_size(w, h, &l);
+        let input = test_input(l.in_channels, w, h);
+        let mut inputs: Vec<*const f32> = input
+            .chunks_exact((w * h) as usize)
+            .map(<[f32]>::as_ptr)
+            .collect();
+        let n = (ow.max(0) * oh.max(0)) as usize;
+        let mut out = vec![f32::NAN; n * l.out_channels as usize];
         let base = out.as_mut_ptr();
-        let mut planes = [0, 1, 2].map(|c| base.wrapping_add(c * n));
-        let (channels, strides) = ([3], [w]);
+        let mut planes: Vec<*mut f32> = (0..l.out_channels as usize)
+            .map(|c| base.wrapping_add(c * n))
+            .collect();
+        let (channels, strides) = ([0, 0, 0, l.out_channels], [0, 0, 0, ow.max(0)]);
         let mut multi = CNN_MULTI_OUT {
-            num_outputs: 1,
+            num_outputs: 4,
             output_channels: channels.as_ptr(),
             output_strides: strides.as_ptr(),
             output_buffer: planes.as_mut_ptr(),
@@ -3346,15 +3480,17 @@ mod tests {
             workers: ws,
         };
         // SAFETY: the worker interface is initialized, every array covers the
-        // configured geometry, and each worker is initialized and ended once.
+        // configured geometry, each worker is initialized and ended once, and
+        // the tests keep to one worker for the layers the NEON kernel has its
+        // own code for.
         unsafe {
             let wi = &*crate::aom_util::aom_thread::aom_get_worker_interface();
             (0..num_workers).for_each(|i| (wi.init).unwrap()(ws.add(i)));
             assert!(av1_cnn_predict_c(
                 inputs.as_mut_ptr(),
-                5,
-                4,
-                5,
+                w,
+                h,
+                w,
                 &raw const *cfg,
                 &raw const td,
                 &raw mut multi,
@@ -3369,31 +3505,131 @@ mod tests {
     /// again while a worker holds the previous one.
     #[test]
     fn cnn_workers_match_the_single_threaded_layer() {
-        #[cfg(miri)]
-        // SAFETY: both interfaces are complete, and Miri runs one test at a time.
-        let default = unsafe {
-            use crate::aom_util::aom_thread as t;
-            let default = *t::aom_get_worker_interface();
-            t::aom_set_worker_interface(&raw const std_workers::INTERFACE);
-            default
-        };
         let bias = [0.5f32, 1.5, -2.0];
         let w1 = [1.0f32, -2.0, 0.25];
         let w3: Vec<f32> = (0..27).map(|v| (v % 7) as f32 - 2.5).collect();
-        for l in [
-            layer(1, false, &w1, &bias),
-            layer(3, false, &w3, &bias),
-            layer(3, true, &w3, &bias),
-        ] {
-            let single = predict(l, 1);
-            assert_eq!(predict(l, 2), single);
-            assert_eq!(predict(l, 3), single);
-        }
-        #[cfg(miri)]
-        // SAFETY: as above, and no worker is left.
-        unsafe {
-            crate::aom_util::aom_thread::aom_set_worker_interface(&raw const default);
-        }
+        with_workers(|| {
+            for l in [
+                layer(1, false, &w1, &bias),
+                layer(3, false, &w3, &bias),
+                layer(3, true, &w3, &bias),
+            ] {
+                let single = predict(l, (5, 4), 1);
+                assert!(single.iter().all(|v| v.is_finite()));
+                assert_eq!(predict(l, (5, 4), 2), single);
+                assert_eq!(predict(l, (5, 4), 3), single);
+            }
+        });
+    }
+
+    /// At most 32 workers run. They cover every channel and column between them.
+    #[test]
+    fn cnn_more_workers_than_run_leave_no_gap() {
+        let bias: Vec<f32> = (0..70).map(|v| v as f32 * 0.25).collect();
+        let w1: Vec<f32> = (0..70).map(|v| (v % 5) as f32 - 1.5).collect();
+        let w3: Vec<f32> = (0..630).map(|v| (v % 7) as f32 - 2.5).collect();
+        with_workers(|| {
+            for (l, size) in [
+                (layer(3, true, &w3, &bias), (5, 4)),
+                (layer(3, false, &w3, &bias), (5, 4)),
+                (layer(1, false, &w1, &bias), (70, 2)),
+            ] {
+                let single = predict(l, size, 1);
+                assert!(single.iter().all(|v| v.is_finite()));
+                assert_eq!(predict(l, size, 33), single);
+            }
+        });
+    }
+
+    /// The two layer shapes that the kernels have their own code for, with the
+    /// weights of the partition network, which the NEON kernel has built in.
+    #[test]
+    fn cnn_kernel_shapes_match_the_c_kernel_on_allowed_workers() {
+        // SAFETY: the configuration is an immutable static.
+        let cfg = unsafe {
+            &*crate::av1::encoder::partition_strategy::av1_intra_mode_cnn_partition_cnn_config
+                .as_ptr()
+        };
+        let neon = cfg!(all(target_arch = "aarch64", not(miri)));
+        let (five, two) = (cfg.layer_config[0], cfg.layer_config[1]);
+        assert_eq!((five.filter_width, five.skip_width), (5, 4));
+        assert_eq!((two.filter_width, two.skip_width), (2, 2));
+        with_workers(|| {
+            // Shape, and whether the NEON kernel runs its own code on it.
+            for (l, (w, h), own_neon_code) in [
+                (five, (17, 9), true),
+                (five, (65, 65), true),
+                (two, (16, 16), true),
+                (two, (8, 8), true),
+                (two, (12, 6), false),
+                (two, (4, 4), false),
+                // The AVX2 kernel loads 2 and 1 floats past these rows, and the
+                // NEON kernel takes no such width.
+                (five, (13, 5), true),
+                (five, (14, 5), true),
+            ] {
+                if (neon && matches!(w, 13 | 14)) || (cfg!(miri) && w == 65) {
+                    continue;
+                }
+                let (ow, oh) = safe::find_cnn_layer_output_size(w, h, &l);
+                let n = (ow * oh) as usize;
+                let input = test_input(l.in_channels, w, h);
+                let mut ip: Vec<*const f32> = input
+                    .chunks_exact((w * h) as usize)
+                    .map(<[f32]>::as_ptr)
+                    .collect();
+                let mut want = vec![f32::NAN; n * l.out_channels as usize];
+                let mut op: Vec<*mut f32> =
+                    want.chunks_exact_mut(n).map(<[f32]>::as_mut_ptr).collect();
+                // SAFETY: the planes have the size of the layer.
+                unsafe {
+                    av1_cnn_convolve_no_maxpool_padding_valid_c(
+                        ip.as_mut_ptr(),
+                        w,
+                        h,
+                        w,
+                        &raw const l,
+                        op.as_mut_ptr(),
+                        ow,
+                        0,
+                        l.in_channels * l.out_channels,
+                        1,
+                    );
+                    av1_cnn_activate_c(op.as_mut_ptr(), l.out_channels, ow, oh, ow, l.activation);
+                }
+                let single = predict(l, (w, h), 1);
+                for (i, (a, b)) in single.iter().zip(&want).enumerate() {
+                    assert!(
+                        (a - b).abs() <= 1e-4 * b.abs().max(1.0),
+                        "{w}x{h} {i}: {a} {b}"
+                    );
+                }
+                if !(neon && own_neon_code) {
+                    for workers in [2, 3, 33] {
+                        assert_eq!(predict(l, (w, h), workers), single, "{w}x{h}");
+                    }
+                }
+            }
+        });
+    }
+
+    /// As in the original, a valid-padding layer on an input smaller than its
+    /// filter writes nothing.
+    #[test]
+    fn cnn_input_smaller_than_the_filter_writes_nothing() {
+        let (weights, bias) = ([1.0f32; 75], [0.5f32; 3]);
+        let mut l = layer(5, false, &weights, &bias);
+        l.pad = PADDING_VALID as u8;
+        with_workers(|| {
+            for skip in [1, 4] {
+                (l.skip_width, l.skip_height) = (skip, skip);
+                for size in [(4, 4), (1, 9), (9, 1), (1, 1)] {
+                    for workers in [1, 2] {
+                        assert!(predict(l, size, workers).is_empty());
+                    }
+                }
+            }
+        });
     }
 
     #[test]
