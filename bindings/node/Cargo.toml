@@ -40,5 +40,11 @@ ferrisma = { path = "../..", default-features = false }
 napi = { version = "3.17.0", default-features = false, features = ["napi8", "async"] }
 napi-derive = "3.8.0"
 
+# A test binary runs without Node.js, which would otherwise supply the N-API
+# symbols at load time, so tests look them up at run time. Cargo does not pass
+# this feature on to the addon build (resolver 3, the edition 2024 default).
+[dev-dependencies]
+napi = { version = "3.17.0", default-features = false, features = ["dyn-symbols"] }
+
 [build-dependencies]
 napi-build = "2.7.0"

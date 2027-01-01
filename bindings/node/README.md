@@ -202,4 +202,12 @@ variants, and an explicit default reuses the ordinary WebP entry.
 From `bindings/node`, run `npm install`, `npm run test:responsive-types` and
 `npm run test:responsive`. Export `FERRISMA_BIN` to include real orientation,
 encoding and cache tests. Without it, POSIX runs the protocol and Vite checks
-using a test executable.
+using a test executable. Use `npm install`, not `npm ci`: the lockfile pins the
+development tools, but `npm ci` refuses it while the `@ferrisma/*` platform
+packages are not on npm.
+
+The binding's Rust unit tests need no Node.js:
+
+```sh
+cargo test --manifest-path bindings/node/Cargo.toml --locked --no-default-features --features no-avif
+```
