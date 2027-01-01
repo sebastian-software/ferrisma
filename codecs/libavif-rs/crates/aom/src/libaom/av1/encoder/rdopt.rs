@@ -11709,7 +11709,7 @@ mod raw_rdopt {
     }
 
     impl RawRdoptOps {
-        #[inline]
+        #[inline(always)]
         #[allow(clippy::too_many_arguments, clippy::type_complexity)]
         fn raw_aux_op(
             &self,

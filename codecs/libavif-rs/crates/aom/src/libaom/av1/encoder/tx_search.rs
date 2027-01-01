@@ -13810,7 +13810,7 @@ mod raw_tx {
     }
 
     impl RawTxSearchOps {
-        #[inline]
+        #[inline(always)]
         fn raw_tx_exec(
             &mut self,
             mut op_opt: Option<core::TxFfi<'_>>,
@@ -13854,32 +13854,23 @@ mod raw_tx {
                         return R::Unit;
                     }
                     F::SetupQmatrix(p, tx, tt, qp, chk) => {
-                        let qm = self.rd_cpi(fld!(AV1_COMP, common.quant_params));
-                        let mi = self.with_mi(|m| *m);
-                        let (ok, qm_p, iqm_p) = self.with_x(|x| {
-                            let ok = chk.is_none_or(|seg| use_qmatrix(&qm, &x.e_mbd, seg));
-                            let (a, b) = if ok {
-                                (
-                                    get_qmatrix(
-                                        &qm,
-                                        &x.e_mbd.plane[p as usize],
-                                        mi.segment_id() as usize,
-                                        tx,
-                                        tt,
-                                    ),
-                                    get_iqmatrix(
-                                        &qm,
-                                        &x.e_mbd.plane[p as usize],
-                                        mi.segment_id() as usize,
-                                        tx,
-                                        tt,
-                                    ),
-                                )
-                            } else {
-                                (qp.qmatrix, qp.iqmatrix)
-                            };
-                            (ok, a, b)
-                        });
+                        assert!(!self.cpi.is_null() && (0..MAX_MB_PLANE as i32).contains(&p));
+                        let seg_id = self.with_mi(|m| m.segment_id()) as usize;
+                        let qm = self.cpi.at(fld!(AV1_COMP, common.quant_params));
+                        let xd = self.xd_ptr();
+                        // SAFETY: the frame's quantizer tables are valid and not written while tiles
+                        // are encoded; `xd` belongs to this tile thread and is only read here.
+                        let (qm, xd) = unsafe { (&*qm, &*xd) };
+                        let (ok, qm_p, iqm_p) = if chk.is_none_or(|seg| use_qmatrix(qm, xd, seg)) {
+                            let pd = &xd.plane[p as usize];
+                            (
+                                true,
+                                get_qmatrix(qm, pd, seg_id, tx, tt),
+                                get_iqmatrix(qm, pd, seg_id, tx, tt),
+                            )
+                        } else {
+                            (false, qp.qmatrix, qp.iqmatrix)
+                        };
                         if ok {
                             (qp.qmatrix, qp.iqmatrix) = (qm_p, iqm_p);
                             (self.last_qm, self.last_qm_tx) = ((qm_p, iqm_p), tx);
@@ -13930,10 +13921,8 @@ mod raw_tx {
                             .with_x(|x| (x.e_mbd.lossless[mi.segment_id() as usize], x.e_mbd.bd));
                         let red =
                             self.rd_cpi(fld!(AV1_COMP, common.features.reduced_tx_set_used)) as i32;
-                        let hbd = match self.tx_ffi(F::Query(Q::IsHbd)) {
-                            R::I32(v) => v,
-                            _ => unreachable!(),
-                        };
+                        // Calling `tx_ffi` here would make it recursive, and no recursive function is inlined.
+                        let hbd = i32::from(self.is_hbd());
                         (tp.tx_type, tp.tx_size, tp.lossless, tp.bd, tp.is_hbd) =
                             (tt, tx, ll, bd, hbd);
                         tp.tx_set_type =
@@ -13959,11 +13948,7 @@ mod raw_tx {
             let (sump, xsp, x2sp) = (&raw mut sum, &raw mut xs, &raw mut x2s);
             let (mut out_i32, mut out_u64, mut out_probs) = (0i32, 0u64, None);
             let (mut map_buf, mut f_tx, mut f_itx, mut f_n4) =
-                ([0u8; 1024], 0 as TX_SIZE, [0 as TX_SIZE; 16], 0usize);
-            let (f_ss, f_bs) = (
-                aom_sum_sse_2d_i16.expect("non-null"),
-                aom_get_blk_sse_sum.expect("non-null"),
-            );
+                (None::<[u8; 1024]>, 0 as TX_SIZE, [0 as TX_SIZE; 16], 0usize);
             let (mut p_sd, mut p_co, mut p_pd) = (
                 ::core::ptr::null::<i16>(),
                 ::core::ptr::null::<tran_low_t>(),
@@ -14229,7 +14214,8 @@ mod raw_tx {
                         assert!(!p_rec.is_null());
                         f_n4 = *n4 as usize;
                         (f_tx, f_itx) = self.with_mi(|m| (m.tx_size, m.inter_tx_size));
-                        self.with_tx_type_map(f_n4, |src, _| map_buf[..f_n4].copy_from_slice(src));
+                        let buf = map_buf.insert([0; 1024]);
+                        self.with_tx_type_map(f_n4, |src, _| buf[..f_n4].copy_from_slice(src));
                         (u_h, p_rd, tx_k) = (*h, *rds as *const _ as *mut _, 21);
                         0
                     }
@@ -14468,7 +14454,9 @@ mod raw_tx {
                 }
                 0
             };
-            let mbp = map_buf.as_mut_ptr();
+            let mbp = map_buf
+                .as_mut()
+                .map_or(::core::ptr::null_mut(), |b| b.as_mut_ptr());
             let (f_ft, f_ge, f_st, f_xq, f_xd, f_xf, f_qn, f_ob, f_o0) = (
                 av1_fwd_txfm,
                 av1_get_entropy_contexts,
@@ -14491,13 +14479,7 @@ mod raw_tx {
                 txfm_partition_context,
                 aom_satd_c,
             );
-            let (f_hv, f_pr, f_fe, f_hb, f_lb) = (
-                av1_get_horver_correlation_full.expect("non-null"),
-                av1_nn_predict.expect("non-null"),
-                av1_foreach_transformed_block_in_plane,
-                av1_highbd_block_error.expect("non-null"),
-                av1_block_error.expect("non-null"),
-            );
+            let f_fe = av1_foreach_transformed_block_in_plane;
             let (f_hc, f_lc, f_it, f_pd, f_mp, f_crc) = (
                 aom_highbd_convolve_copy_c,
                 aom_convolve_copy_c,
@@ -14564,8 +14546,8 @@ mod raw_tx {
                     13 => f_sp(x, u0, a0, b_pad),
                     14 => f_pi(cm, xd, a0, a1, a2, u0),
                     15 => f_cf(xd, a0, a1, u0, u1),
-                    16 => out_u64 = f_ss(p_sd, a0, a1, a2, sump),
-                    17 => f_bs(p_sd, a0, a1, a2, xsp, x2sp),
+                    16 => out_u64 = aom_sum_sse_2d_i16.expect("non-null")(p_sd, a0, a1, a2, sump),
+                    17 => aom_get_blk_sse_sum.expect("non-null")(p_sd, a0, a1, a2, xsp, x2sp),
                     19 => out_i32 = (*p_co).wrapping_abs(),
                     20 => {
                         (f_tx, f_itx, *p_rd) = ((*mf).tx_size, (*mf).inter_tx_size, (*mf).rd_stats);
@@ -14583,11 +14565,16 @@ mod raw_tx {
                     25 => out_i32 = f_gt(xd, p_opt_u as PLANE_TYPE, a0, a1, u0, a2) as i32,
                     26 => out_i32 = f_tp(p_atx, p_ltx, u0, u1),
                     27 => out_i32 = f_sat(p_co, a0),
-                    28 => f_hv(p_sd, a0, a1, a2, ex_ho, ex_vo),
-                    29 => f_pr(ex_hf, ex_nh, 1, ex_hs),
+                    28 => av1_get_horver_correlation_full.expect("non-null")(
+                        p_sd, a0, a1, a2, ex_ho, ex_vo,
+                    ),
+                    29 => av1_nn_predict.expect("non-null")(ex_hf, ex_nh, 1, ex_hs),
                     30 => f_fe(xd, u0, a0, Some(block_rd_txfm), ex_args),
-                    31 => *edp = f_hb(p_co, ex_dq, el, ex_out_s, a0),
-                    32 => *edp = f_lb(p_co, ex_dq, el, ex_out_s),
+                    31 => {
+                        *edp =
+                            av1_highbd_block_error.expect("non-null")(p_co, ex_dq, el, ex_out_s, a0)
+                    }
+                    32 => *edp = av1_block_error.expect("non-null")(p_co, ex_dq, el, ex_out_s),
                     33 => {
                         _ = ex_hbd.then(|| f_hc(d16, ed, ep, mt, a1, a2));
                         _ = (!ex_hbd).then(|| f_lc(ex_dst, ed, p8, mt, a1, a2));
@@ -14609,7 +14596,8 @@ mod raw_tx {
             }
             if tag == 5 {
                 self.with_mi(|m| (m.tx_size, m.inter_tx_size) = (f_tx, f_itx));
-                self.with_tx_type_map(f_n4, |dst, _| dst.copy_from_slice(&map_buf[..f_n4]));
+                let buf = map_buf.as_ref().expect("transform type copy");
+                self.with_tx_type_map(f_n4, |dst, _| dst.copy_from_slice(&buf[..f_n4]));
             }
             match tag {
                 1 => R::SseSum(out_u64, sum),

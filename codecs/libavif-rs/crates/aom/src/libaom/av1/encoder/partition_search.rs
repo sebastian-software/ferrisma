@@ -6553,7 +6553,7 @@ mod search_env {
             }
         }
 
-        #[inline]
+        #[inline(always)]
         #[allow(clippy::too_many_arguments)]
         fn raw_misc_ext(
             &mut self,

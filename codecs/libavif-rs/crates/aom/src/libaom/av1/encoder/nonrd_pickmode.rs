@@ -6789,7 +6789,7 @@ mod raw_nonrd {
     }
 
     impl RawNonrdOps<'_> {
-        #[inline]
+        #[inline(always)]
         #[allow(clippy::type_complexity)]
         fn raw_motion_pred(
             &mut self,
@@ -7479,11 +7479,7 @@ mod raw_nonrd {
                 &raw mut dis,
             );
             let (z, zn, z32) = (ptr::null_mut(), ptr::null(), ptr::null::<i32>());
-            let (f16, f8, f_hbd) = (
-                aom_get_var_sse_sum_16x16_dual.expect("non-null"),
-                aom_get_var_sse_sum_8x8_quad.expect("non-null"),
-                is_cur_buf_hbd,
-            );
+            let f_hbd = is_cur_buf_hbd;
             let (mr, mc0, wgt) = (i32::from(mv0.row), i32::from(mv0.col), MV_COST_WEIGHT);
             let (d_j, d_v) = (
                 dvc.at(fld!(IntraBCMVCosts, joint_mv)).elem(0),
@@ -7556,8 +7552,12 @@ mod raw_nonrd {
                     }
                     17 => f_bipy(xd, ip_p, sp_p),
                     18 => f_bip(cm, xd, a0, a1, zn, b0, a2, a3),
-                    19 => f16(b_s, s_s, b_d, s_d, a_u, b_u, c_u, d_u),
-                    20 => f8(b_s, s_s, b_d, s_d, a_u, e_u, b_u, c_u, d_u),
+                    19 => aom_get_var_sse_sum_16x16_dual.expect("non-null")(
+                        b_s, s_s, b_d, s_d, a_u, b_u, c_u, d_u,
+                    ),
+                    20 => aom_get_var_sse_sum_8x8_quad.expect("non-null")(
+                        b_s, s_s, b_d, s_d, a_u, e_u, b_u, c_u, d_u,
+                    ),
                     21 => u32_o = (*(*c).ppi).fn_ptr[fn_bs].vf.unwrap()(b_s, s_s, b_d, s_d, ssep),
                     22 => i32_o = (*(*c).ppi).fn_ptr[fn_bs].sdf.unwrap()(b_s, s_s, b_d, s_d) as i32,
                     23 => f_mrcf(c, x, b0, AOM_PLANE_Y, sse64, a0, rcp, dcp),

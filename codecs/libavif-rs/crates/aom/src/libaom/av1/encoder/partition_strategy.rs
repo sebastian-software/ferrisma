@@ -44951,7 +44951,7 @@ mod strategy_ctx {
             self.raw_op(RawOp::AuxOff(offsets, part_blk, pc_tree))
         }
 
-        #[inline]
+        #[inline(always)]
         fn raw_op(
             &mut self,
             op: RawOp<'_>,
