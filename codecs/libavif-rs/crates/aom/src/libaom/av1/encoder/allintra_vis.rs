@@ -1387,6 +1387,7 @@ mod env {
 
     use crate::aom::aom_codec::aom_internal_error as int_err;
     use crate::aom_scale::generic::yv12config::aom_realloc_frame_buffer as realloc_fb;
+    use crate::aom_scale::generic::yv12config::plane_extent;
     use crate::av1::common::idct::av1_inverse_transform_block as inv_txfm;
     use crate::av1::common::reconintra::av1_predict_intra_block as pred_intra;
     use crate::av1::encoder::aq_variance::av1_get_variance_boost_block_variance as vb_var;
@@ -2229,51 +2230,6 @@ mod env {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    #[inline]
-    pub(super) fn compute_src_bounds(
-        y_width: i32,
-        y_height: i32,
-        y_stride: i32,
-        border: i32,
-        flags: i32,
-        buffer_alloc: usize,
-        buffer_alloc_sz: usize,
-        y_buffer: usize,
-    ) -> (i64, i64) {
-        let b = i64::from(border.max(0));
-        let base_x = i64::from(y_width.max(0)).saturating_add(b);
-        let base_y = i64::from(y_height.max(0)).saturating_add(b);
-        if buffer_alloc != 0 && y_buffer != 0 && buffer_alloc_sz > 0 && y_stride > 0 {
-            let sample_bytes = if (flags & YV12_FLAG_HIGHBITDEPTH) != 0 {
-                2usize
-            } else {
-                1usize
-            };
-            let y_addr = if sample_bytes == 2 {
-                y_buffer.wrapping_shl(1)
-            } else {
-                y_buffer
-            };
-            if y_addr >= buffer_alloc && y_addr - buffer_alloc <= buffer_alloc_sz {
-                let avail_samples = (buffer_alloc_sz - (y_addr - buffer_alloc)) / sample_bytes;
-                let stride = y_stride as usize;
-                let border_u = border.max(0) as usize;
-                if stride > border_u {
-                    let alloc_x = (stride - border_u) as i64;
-                    let alloc_y = if avail_samples >= stride - border_u {
-                        (avail_samples.saturating_add(border_u) / stride) as i64
-                    } else {
-                        0
-                    };
-                    return (alloc_x, alloc_y);
-                }
-                return (0, 0);
-            }
-        }
-        (base_x, base_y)
-    }
-
     fn build_caps(
         fi_mi: (i32, i32),
         fi_mb: (i32, i32),
@@ -2318,18 +2274,8 @@ mod env {
                 let s_max = if src.is_null() {
                     (0, 0)
                 } else {
-                    compute_src_bounds(
-                        (&raw const (*src).c2rust_unnamed.c2rust_unnamed.y_width).read(),
-                        (&raw const (*src).c2rust_unnamed_0.c2rust_unnamed.y_height).read(),
-                        (&raw const (*src).c2rust_unnamed_3.c2rust_unnamed.y_stride).read(),
-                        (&raw const (*src).border).read(),
-                        (&raw const (*src).flags).read(),
-                        (&raw const (*src).buffer_alloc).read().addr(),
-                        (&raw const (*src).buffer_alloc_sz).read(),
-                        (&raw const (*src).c2rust_unnamed_4.c2rust_unnamed.y_buffer)
-                            .read()
-                            .addr(),
-                    )
+                    let [columns, rows] = plane_extent!(src, 0);
+                    (columns.into(), rows.into())
                 };
                 let pp = (&raw const (*c).ppi).read();
                 let sr = if pp.is_null() {
@@ -3097,41 +3043,6 @@ mod tests {
             .expect("decoded frame");
         assert_eq!(pic.width(), width as u32);
         assert_eq!(pic.height(), height as u32);
-    }
-
-    #[test]
-    fn allintra_env_compute_src_bounds_shrink_miri() {
-        // Original 256x256 YV12 allocation (border=32, stride=320, 4:2:0) shrunk
-        // to y_width=64, y_height=64 in lookahead: `compute_src_bounds` reflects
-        // the real backing allocation rather than the shrunk crop dimensions.
-        let stride = 320i32;
-        let border = 32i32;
-        let y_plane_sz = (256usize + 2 * border as usize) * stride as usize;
-        let total_sz = y_plane_sz + y_plane_sz / 2;
-        let base_addr = 0x10_0000usize;
-        let y_buf_addr = base_addr + (border as usize) * (stride as usize) + (border as usize);
-        let (max_x, max_y) = super::env::compute_src_bounds(
-            64, 64, stride, border, 0, base_addr, total_sz, y_buf_addr,
-        );
-        assert_eq!(max_x, i64::from(stride - border));
-        assert!(max_y >= 256 + i64::from(border));
-
-        // High-bitdepth (`YV12_FLAG_HIGHBITDEPTH`, 2 bytes/sample, halved y_buffer addr).
-        let hbd_total_sz = total_sz * 2;
-        let hbd_y_buf_addr =
-            (base_addr >> 1) + (border as usize) * (stride as usize) + (border as usize);
-        let (hbd_x, hbd_y) = super::env::compute_src_bounds(
-            64,
-            64,
-            stride,
-            border,
-            YV12_FLAG_HIGHBITDEPTH,
-            base_addr,
-            hbd_total_sz,
-            hbd_y_buf_addr,
-        );
-        assert_eq!(hbd_x, max_x);
-        assert_eq!(hbd_y, max_y);
     }
 
     #[test]

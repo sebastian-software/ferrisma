@@ -334,7 +334,11 @@ mod core {
         for pair in inliers.chunks_exact(2) {
             let seg_x = (pair[0] >> block_log) as usize;
             let seg_y = (pair[1] >> block_log) as usize;
-            map[seg_y * width + seg_x] = map[seg_y * width + seg_x].wrapping_add(1);
+            // After a change to a smaller size, the corners of the source can still have the old
+            // one. The original also counts those behind the map, but it never reads them back.
+            if let Some(count) = map.get_mut(seg_y * width + seg_x) {
+                *count = count.wrapping_add(1);
+            }
         }
 
         let mut seg_count = 0i32;
@@ -774,7 +778,7 @@ pub unsafe extern "C-unwind" fn av1_refine_integerized_param(
 // SAFETY: caller guarantees `width >= 0`, `height >= 0`, `segment_map` points
 // to `width * height` writable (possibly uninitialized) `u8` entries, and when
 // `num_inliers > 0`, `inliers` points to `2 * num_inliers` initialized `i32`
-// coordinates within the `[0, width << 5) x [0, height << 5)` frame bounds.
+// coordinates. They need not be inside the map.
 pub unsafe extern "C-unwind" fn av1_compute_feature_segmentation_map(
     segment_map: *mut u8,
     width: i32,
@@ -837,6 +841,26 @@ mod tests {
         for cell in &map {
             assert_eq!(unsafe { cell.assume_init() }, 1);
         }
+    }
+
+    #[test]
+    fn feature_segmentation_map_ignores_inliers_behind_it() {
+        let (width, height) = (8, 8);
+        // Three inliers in each of the segments 9 to 63, which are enough to keep the map.
+        let three_in = |segment: i32| {
+            let (x, y) = (segment % width * 32 + 31, segment / width * 32);
+            [x, y, x, y, x, y]
+        };
+        let mut inliers = (9..64).flat_map(three_in).collect::<Vec<i32>>();
+        // Right of the first row means the start of the second one, as in the original.
+        inliers.extend([width * 32, 0].repeat(3));
+        // Below the last row, and right of it.
+        inliers.extend([0, height * 32].repeat(3));
+        inliers.extend([width * 32, height * 32 - 1].repeat(3));
+        let mut map = [u8::MAX; 64];
+        core::compute_feature_segmentation_map(&mut map, 8, 8, &inliers);
+        assert!(map[..8].iter().all(|&keep| keep == 0));
+        assert!(map[8..].iter().all(|&keep| keep == 1));
     }
 
     #[test]

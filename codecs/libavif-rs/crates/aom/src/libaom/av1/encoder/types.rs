@@ -2358,6 +2358,9 @@ pub struct AV1_COMP {
     pub deltaq_used: i32,
     pub ref_frame_dist_info: RefFrameDistanceInfo,
     pub ssim_rdmult_scaling_factors: *mut f64,
+    /// Entries allocated behind `ssim_rdmult_scaling_factors`. Not in the original, which
+    /// writes past the buffer after the frame has grown.
+    pub ssim_rdmult_alloc_len: usize,
     pub svc: SVC,
     pub compressor_stage: COMPRESSOR_STAGE,
     pub last_frame_type: FRAME_TYPE,

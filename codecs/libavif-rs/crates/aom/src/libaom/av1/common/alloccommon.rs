@@ -83,6 +83,13 @@ pub(crate) fn compute_cdef_buffer_sizes(
     }
 }
 
+/// Extra bytes behind the stripe boundaries of each plane.
+///
+/// After a change to a wider but lower frame, the encoder can keep the boundary buffers and the
+/// stride of the old size. The last row then ends up to a few bytes behind the buffer. In the
+/// original these bytes are in the padding of `aom_memalign`, which has at most 31 bytes there.
+const STRIPE_BOUNDARY_PADDING: i32 = 32;
+
 #[inline]
 pub(crate) fn restoration_stripe_boundary_layout(
     mi_rows: i32,
@@ -701,15 +708,18 @@ mod env {
                         {
                             free_p((&raw mut b.stripe_boundary_above).cast());
                             free_p((&raw mut b.stripe_boundary_below).cast());
-                            b.stripe_boundary_above =
-                                alloc_or_oom(cm.error, AllocKind::A(32, sz as usize), OOM_ABOVE)
-                                    .cast();
-                            b.stripe_boundary_below =
-                                alloc_or_oom(cm.error, AllocKind::A(32, sz as usize), OOM_BELOW)
-                                    .cast();
-                            b.stripe_boundary_size = sz;
+                            // Zeroed as a safeguard: the filter should only read saved rows.
+                            let alloc = |oom| {
+                                let p = alloc_or_oom(cm.error, AllocKind::A(32, sz as usize), oom);
+                                if !p.is_null() {
+                                    p.write_bytes(0, sz as usize);
+                                }
+                                p.cast()
+                            };
+                            b.stripe_boundary_above = alloc(OOM_ABOVE);
+                            b.stripe_boundary_below = alloc(OOM_BELOW);
                         }
-                        b.stripe_boundary_stride = st;
+                        (b.stripe_boundary_size, b.stripe_boundary_stride) = (sz, st);
                     }
                     RstOp::FreePlane(p) => {
                         av1_free_restoration_struct(&raw mut cm.rst_info[p]);
@@ -855,6 +865,7 @@ mod core_impl {
     use super::env::{AboveCtxEnv, AboveOp, CdefEnv, CdefOp, CdefSlot, RstEnv, RstOp};
     use super::{
         align_above_context_mi_cols, compute_cdef_buffer_sizes, restoration_stripe_boundary_layout,
+        STRIPE_BOUNDARY_PADDING,
     };
 
     fn free_cdef_bufs(env: &mut CdefEnv<'_>, worker: Option<usize>, src: bool, cols: [bool; 3]) {
@@ -976,7 +987,11 @@ mod core_impl {
                 st.subsampling_x,
                 p as i32,
             );
-            env.exec(RstOp::ReallocPlane(p, stride, buf_size));
+            env.exec(RstOp::ReallocPlane(
+                p,
+                stride,
+                buf_size + STRIPE_BOUNDARY_PADDING,
+            ));
         }
     }
 

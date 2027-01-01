@@ -9473,6 +9473,7 @@ mod tests {
         x.e_mbd.above_partition_context = above_part.as_mut_ptr();
         x.e_mbd.above_txfm_context = above_txfm.as_mut_ptr();
         x.e_mbd.left_txfm_context = left_txfm.as_mut_ptr();
+        x.e_mbd.tile.mi_col_end = 32;
 
         // SAFETY: all-zero `RD_SEARCH_MACROBLOCK_CONTEXT` is valid and matches
         // the B2 pattern required by `av1_save_context` / `av1_restore_context`

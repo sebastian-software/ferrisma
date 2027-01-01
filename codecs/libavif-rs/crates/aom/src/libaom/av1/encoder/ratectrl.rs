@@ -17,10 +17,11 @@ use core::ptr;
 use crate::aom::aom_codec::aom_internal_error;
 use crate::aom_dsp::avg::{aom_avg_4x4_c, aom_int_pro_col_c, aom_int_pro_row_c};
 use crate::aom_mem::aom_mem::{aom_calloc, aom_free, aom_malloc};
+use crate::aom_scale::generic::yv12config::plane_extent;
 use crate::av1::common::av1_common_int::{frame_is_intra_only, frame_is_sframe};
 use crate::av1::common::common_data::{mi_size_high_log2, mi_size_wide_log2};
 use crate::av1::common::quant_common::av1_ac_quant_QTX;
-use crate::av1::common::resize::av1_superres_scaled;
+use crate::av1::common::resize::{av1_superres_scaled, superres_scaled};
 use crate::av1::encoder::aq_cyclicrefresh::{
     av1_cyclic_refresh_estimate_bits_at_q, av1_cyclic_refresh_rc_bits_per_mb,
 };
@@ -5685,7 +5686,7 @@ mod raw_host {
             sc_sse.1,
         );
         let intra = matches!(u32::from(cur_f.frame_type), KEY_FRAME | INTRA_ONLY_FRAME);
-        let scaled = cw[6] != SCALE_NUMERATOR || cw[2] != cw[4] || cw[3] != cw[5];
+        let scaled = superres_scaled(cw[0], cw[2]) || cw[2] != cw[4] || cw[3] != cw[5];
         Box::new(core_impl::FpmtRcSnap {
             bpm,
             cm_width: cw[0],
@@ -5778,12 +5779,13 @@ mod raw_host {
             widths: [i32; 2],
             heights: [i32; 2],
             border: i32,
+            [w_lim, h_lim]: [i32; 2],
         ) -> Self {
             Self {
                 buf,
                 stride,
-                w_lim: widths[0] + border,
-                h_lim: heights[0] + border,
+                w_lim,
+                h_lim,
                 border,
                 widths,
                 heights,
@@ -5995,6 +5997,7 @@ mod raw_host {
                     (*y).c2rust_unnamed.widths,
                     (*y).c2rust_unnamed_0.heights,
                     (*y).border,
+                    plane_extent!(y, 0),
                 )
             };
             match op {

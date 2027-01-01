@@ -2881,6 +2881,7 @@ mod core_impl {
         let ref_mv = super::mv_bits(ref_mv_union).1;
         let mut cost_list = [0i32; 5];
 
+        // Only the asserts look at the scaled reference. It can be missing, as in C.
         if let MotionFfiRes::ScaledRef(Some(dims)) =
             ops.motion_ffi(MotionFfi::CheckScaledRef(ref_0))
         {
@@ -2891,9 +2892,8 @@ mod core_impl {
                 216,
                 c"combined_motion_search"
             );
-            let (y_crop_w, y_crop_h) = dims.unwrap();
             c_assert!(
-                y_crop_w == fi.width && y_crop_h == fi.height,
+                dims == Some((fi.width, fi.height)),
                 c"scaled_ref->y_crop_width == cm->width && scaled_ref->y_crop_height == cm->height",
                 c"upstream/aom/av1/encoder/nonrd_pickmode.c",
                 218,

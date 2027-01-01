@@ -100,7 +100,7 @@ impl SyncNnConfig {
 }
 
 #[repr(transparent)]
-struct SyncCnnConfig(CNN_CONFIG);
+pub(crate) struct SyncCnnConfig(CNN_CONFIG);
 
 // SAFETY: `SyncCnnConfig` wraps a read-only `CNN_CONFIG` whose layer
 // `weights`, `bias`, and batch-norm pointers reference immutable `'static`
@@ -109,7 +109,7 @@ unsafe impl Sync for SyncCnnConfig {}
 
 impl SyncCnnConfig {
     #[inline]
-    const fn as_ptr(&self) -> *const CNN_CONFIG {
+    pub(crate) const fn as_ptr(&self) -> *const CNN_CONFIG {
         &self.0 as *const CNN_CONFIG
     }
 }
@@ -4554,7 +4554,7 @@ static av1_intra_mode_cnn_partition_cnn_layer_4_bias: [f32; 20] = [
     -0.0263379f32,
     -0.171702f32,
 ];
-static av1_intra_mode_cnn_partition_cnn_config: SyncCnnConfig = SyncCnnConfig({
+pub(crate) static av1_intra_mode_cnn_partition_cnn_config: SyncCnnConfig = SyncCnnConfig({
     let init = CNN_CONFIG {
         num_layers: NUM_CNN_LAYERS,
         is_residue: 0,
@@ -45216,7 +45216,8 @@ mod strategy_ctx {
 
             let (mcp, rsp, wtp, gmp, cxp) = (mc_p, rs_p, wt_p, gm_p, cx_p);
             // SAFETY: `cpi` and `x` are valid per `new`, `check_op` accepted every other argument, and
-            // the remaining pointers come from references.
+            // the remaining pointers come from references. `cnn_td` has one worker, which every CNN
+            // kernel allows.
             unsafe {
                 match tag {
                     0 | 5 => {
