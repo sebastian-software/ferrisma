@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.6.0](https://github.com/sebastian-software/ferrisma/compare/ferrisma-v0.5.0...ferrisma-v0.6.0) (2027-01-01)
+
+
+### ⚠ BREAKING CHANGES
+
+* **node:** transcodeBatch and runRecipeBatch resolve even if inputs fail. Check `failed` or `item.error` before you use an item.
+* **dav1d:** drop multi-frame decoding and keep intra-frame threading ([#777](https://github.com/sebastian-software/ferrisma/issues/777))
+* **avif:** ferrisma-libaom's C ABI exports (ferrisma_* symbols), public aom::raw module, and Cargo features c-abi, port-test-bridges, and port-macro-tests are removed in favor of the safe Rust API.
+
+### Bug Fixes
+
+* **aom:** dispatch aom_fdct4x4 SIMD kernels for highbd lossless parity ([#767](https://github.com/sebastian-software/ferrisma/issues/767)) ([23955a8](https://github.com/sebastian-software/ferrisma/commit/23955a826415b47d0650392e32dab2f441b09f18))
+* **aom:** do not treat a frame of the minimum width as scaled by superres ([#865](https://github.com/sebastian-software/ferrisma/issues/865)) ([9c5ec99](https://github.com/sebastian-software/ferrisma/commit/9c5ec9934baa160aeda614a3e300b70fc5e4195e))
+* **aom:** don't leak or crash after an out-of-memory error ([#873](https://github.com/sebastian-software/ferrisma/issues/873)) ([629792a](https://github.com/sebastian-software/ferrisma/commit/629792ad5ebe471b23c065c702a4108a430055b9)), closes [#863](https://github.com/sebastian-software/ferrisma/issues/863) [#864](https://github.com/sebastian-software/ferrisma/issues/864)
+* **aom:** encode again after a size change or with unused tile groups ([#861](https://github.com/sebastian-software/ferrisma/issues/861)) ([32300a4](https://github.com/sebastian-software/ferrisma/commit/32300a417d5f49c60c17daf61d200cbbb0657b56))
+* **aom:** give encoder threads at least 1 MiB of stack ([#862](https://github.com/sebastian-software/ferrisma/issues/862)) ([b47b085](https://github.com/sebastian-software/ferrisma/commit/b47b0853decd137409fe733e6905aef5d45efb4c)), closes [#743](https://github.com/sebastian-software/ferrisma/issues/743)
+* **aom:** recover exposed provenance for HBD planes in yuvconfig2image ([#825](https://github.com/sebastian-software/ferrisma/issues/825)) ([ebce898](https://github.com/sebastian-software/ferrisma/commit/ebce898017449c8eebfe2f3526cc052bc118f08a)), closes [#743](https://github.com/sebastian-software/ferrisma/issues/743)
+* **aom:** validate input changes with encoder lookahead ([#887](https://github.com/sebastian-software/ferrisma/issues/887)) ([4439532](https://github.com/sebastian-software/ferrisma/commit/44395321a71c12bd8b82de77b7b4066b0d724b7c))
+* **metadata:** report XMP text outside properties as discarded ([#877](https://github.com/sebastian-software/ferrisma/issues/877)) ([07f32a5](https://github.com/sebastian-software/ferrisma/commit/07f32a5795233a3c50187a71390a5702213b1b5d))
+* **node:** accept recipes with a single output format ([#874](https://github.com/sebastian-software/ferrisma/issues/874)) ([e5d1d9f](https://github.com/sebastian-software/ferrisma/commit/e5d1d9f6276bfdbe99692fc12eb6210bda4a98a6))
+* **node:** return failed batch inputs per item ([#871](https://github.com/sebastian-software/ferrisma/issues/871)) ([2ff76ad](https://github.com/sebastian-software/ferrisma/commit/2ff76adbd7a49ed028894f2417a586602e210d75)), closes [#859](https://github.com/sebastian-software/ferrisma/issues/859)
+* **png,metadata:** fuzz PNG input and the sanitizers, and fix two bugs ([#876](https://github.com/sebastian-software/ferrisma/issues/876)) ([e0238dd](https://github.com/sebastian-software/ferrisma/commit/e0238ddaf869c8a07fe7f75b5a2508c4b54f17ea))
+
+
+### Code Refactoring
+
+* **avif:** give libaom a Rust interface and remove its C interface ([#774](https://github.com/sebastian-software/ferrisma/issues/774)) ([887fa3f](https://github.com/sebastian-software/ferrisma/commit/887fa3f6406feed4ddb5e7414534a44db6545542))
+* **dav1d:** drop multi-frame decoding and keep intra-frame threading ([#777](https://github.com/sebastian-software/ferrisma/issues/777)) ([bc34aa7](https://github.com/sebastian-software/ferrisma/commit/bc34aa7b7fa41573fd7955f0d42b3ae0718b1c4d))
+
 ## [0.5.0](https://github.com/sebastian-software/ferrisma/compare/ferrisma-v0.4.0...ferrisma-v0.5.0) (2026-12-29)
 
 
