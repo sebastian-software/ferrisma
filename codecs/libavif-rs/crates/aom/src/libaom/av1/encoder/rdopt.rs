@@ -10054,14 +10054,23 @@ mod raw_rdopt {
                 && (i32::from(a.col) - i32::from(b.col)).abs() <= MV_MAX
         }
 
-        /// Whether `lim` keeps the current block inside its tile.
+        /// Whether the full-pixel position of `mv` lies inside `lim`.
         #[inline(always)]
-        fn holds_limits(&self, lim: &FullMvLimits) -> bool {
+        fn within(mv: &MV, lim: &FullMvLimits) -> bool {
+            let fmv = get_fullmv_from_mv(mv);
+            (lim.col_min..=lim.col_max).contains(&i32::from(fmv.col))
+                && (lim.row_min..=lim.row_max).contains(&i32::from(fmv.row))
+        }
+
+        /// Whether `lim` keeps the current block inside its tile. A block that reaches past the end
+        /// of the tile may stay in its own place: the search range ends at zero then.
+        #[inline(always)]
+        pub(super) fn holds_limits(&self, lim: &FullMvLimits) -> bool {
             let (tile, (r, c), (w, h)) = (self.with_x_ref(|x| x.e_mbd.tile), self.pos, self.dims());
             lim.col_min >= (tile.mi_col_start - c) * MI_SIZE
-                && lim.col_max <= (tile.mi_col_end - c) * MI_SIZE - w
+                && lim.col_max <= ((tile.mi_col_end - c) * MI_SIZE - w).max(0)
                 && lim.row_min >= (tile.mi_row_start - r) * MI_SIZE
-                && lim.row_max <= (tile.mi_row_end - r) * MI_SIZE - h
+                && lim.row_max <= ((tile.mi_row_end - r) * MI_SIZE - h).max(0)
         }
 
         /// Whether query `q` stays inside the current block and its references.
@@ -10273,11 +10282,12 @@ mod raw_rdopt {
                 O::FullPixelSearch(_, p, step, ..) => {
                     params(p) && (0..MAX_MVSEARCH_STEPS).contains(step)
                 }
-                O::ValidateAndDvCost(dv, rmv, _, r, c, bs, log2) => {
+                O::ValidateAndDvCost(dv, rmv, lim, r, c, bs, log2) => {
+                    // A vector outside the limits is refused before its cost is looked up.
                     self.is_current(*bs, *r, *c)
                         && matches!(log2, 4 | 5)
                         && costs()
-                        && Self::near(dv, rmv)
+                        && (!Self::within(dv, lim) || Self::near(dv, rmv))
                 }
             }
         }
@@ -10407,11 +10417,8 @@ mod raw_rdopt {
             let is_io = ftype as u32 == KEY_FRAME || ftype as u32 == INTRA_ONLY_FRAME;
             let allow_sc = self.rd_cpi(fld!(AV1_COMP, common.features.allow_screen_content_tools));
             let allow_ibc_f = self.rd_cpi(fld!(AV1_COMP, common.features.allow_intrabc));
-            let is_kf_gf_arf = is_io
-                || matches!(
-                    ut as u32,
-                    KF_UPDATE | GF_UPDATE | ARF_UPDATE | INTNL_ARF_UPDATE
-                );
+            // The same condition as `frame_is_kf_gf_arf`.
+            let is_kf_gf_arf = is_io || matches!(ut as u32, GF_UPDATE | ARF_UPDATE);
             let ref_dist = self.rd_cpi(fld!(AV1_COMP, ref_frame_dist_info));
             let gm = self.rd_cpi(fld!(AV1_COMP, common.global_motion));
             let global_motion_wmtype = ::core::array::from_fn(|i| gm[i].wmtype);
@@ -12264,7 +12271,7 @@ mod raw_rdopt {
                     28 => val = i64::from(f_sp(st, cpi, x, bs0, u32_0, ctx, p_r0, b0)),
                     29 => f_rc(cpi, x),
                     30 => tpl_res = TR::Mbmi(**mi_p.offset(nb_off)),
-                    _ if f_tr(tpl_td, tpl_idx) != 0 => {
+                    31 if f_tr(tpl_td, tpl_idx) != 0 => {
                         let tf = &*(*tpl_td).tpl_frame.offset(tpl_ti);
                         let (sh, n) = (
                             (*tpl_td).tpl_stats_block_mis_log2,
@@ -12499,12 +12506,7 @@ mod raw_rdopt {
                 }
             }
             if let Some(O::ValidateAndDvCost(dv, _, lim, ..)) = &ibc_opt {
-                let fmv = get_fullmv_from_mv(dv);
-                if !(i32::from(fmv.col) >= lim.col_min
-                    && i32::from(fmv.col) <= lim.col_max
-                    && i32::from(fmv.row) >= lim.row_min
-                    && i32::from(fmv.row) <= lim.row_max)
-                {
+                if !Self::within(dv, lim) {
                     return (R::ValidDvCost(None), DR::Unit, WR::Unit);
                 }
             }
@@ -14345,5 +14347,58 @@ mod tests {
             mi.ref_frame[0] = 100;
             core::RdoptOps::write_mbmi(ops, &mi);
         });
+    }
+
+    #[test]
+    fn search_range_may_keep_a_block_past_the_tile_end_in_place() {
+        with_ops_8x8(|ops| {
+            let lim = |row_max| FullMvLimits {
+                col_min: 0,
+                col_max: 0,
+                row_min: 0,
+                row_max,
+            };
+            // The zeroed tile ends at row 0, so the 8x8 block reaches past it.
+            assert!(ops.holds_limits(&lim(0)));
+            assert!(!ops.holds_limits(&lim(1)));
+        });
+    }
+
+    #[test]
+    fn frame_config_counts_only_golden_and_altref_updates() {
+        // SAFETY: zeroed C POD structs on the heap.
+        let (mut cpi, mut ppi, mut seq, mut x, mut ctx, mut mi) = unsafe {
+            (
+                box_zeroed::<AV1_COMP>(),
+                box_zeroed::<AV1_PRIMARY>(),
+                box_zeroed::<SequenceHeader>(),
+                box_zeroed::<MACROBLOCK>(),
+                box_zeroed::<PICK_MODE_CONTEXT>(),
+                box_zeroed::<MB_MODE_INFO>(),
+            )
+        };
+        let mut grid = [mi.as_mut() as *mut MB_MODE_INFO];
+        cpi.common.seq_params = seq.as_mut();
+        cpi.common.current_frame.frame_type = INTER_FRAME as FRAME_TYPE;
+        x.e_mbd.mi = grid.as_mut_ptr();
+        for update in 0..FRAME_UPDATE_TYPES {
+            ppi.gf_group.update_type[0] = update as FRAME_UPDATE_TYPE;
+            cpi.ppi = ppi.as_mut();
+            // SAFETY: all structs outlive the adapter and are used through it only.
+            let cfg = unsafe {
+                let (cpi, none) = (cpi.as_ref(), ptr::null_mut());
+                let ops = RawRdoptOps::new(
+                    cpi,
+                    none,
+                    ptr::null_mut(),
+                    x.as_mut(),
+                    ctx.as_mut(),
+                    BLOCK_8X8,
+                );
+                core::RdoptOps::frame_config(&ops, BLOCK_8X8)
+            };
+            let expected = matches!(update as u32, GF_UPDATE | ARF_UPDATE);
+            assert_eq!(cfg.frame_is_kf_gf_arf, expected, "update type {update}");
+        }
     }
 }

@@ -2209,16 +2209,12 @@ mod core {
     pub(super) fn init_ref_map_pair(
         is_kf_update: bool,
         ref_entries: [Option<(usize, i32, u32, u32)>; 8],
-        out: &mut [MaybeUninit<RefFrameMapPair>; 8],
-    ) {
+    ) -> [RefFrameMapPair; 8] {
         if is_kf_update {
-            for slot in out.iter_mut() {
-                slot.write(RefFrameMapPair {
-                    pyr_level: -1,
-                    disp_order: -1,
-                });
-            }
-            return;
+            return [RefFrameMapPair {
+                pyr_level: -1,
+                disp_order: -1,
+            }; 8];
         }
         let mut pairs = [RefFrameMapPair {
             pyr_level: 0,
@@ -2249,9 +2245,7 @@ mod core {
                 }
             }
         }
-        for (dst, src) in out.iter_mut().zip(pairs.iter()) {
-            dst.write(*src);
-        }
+        pairs
     }
 
     // ---- Target level, rate-control recode, scaling, compression ratio ----
@@ -8234,9 +8228,10 @@ pub(crate) mod field {
 
     macro_rules! fld {
         ($S:ty, $($p:tt)+) => {{
+            // The caller may already be inside an unsafe block.
+            #[allow(unused_unsafe)]
             // SAFETY: the offset and the closure name the same field path of `$S`, so the
             // closure's return type is the type of the field at that offset.
-            #[allow(unused_unsafe)] // the caller may already be inside an unsafe block
             let field = unsafe {
                 $crate::av1::encoder::encoder::field::Field::new(
                     ::core::mem::offset_of!($S, $($p)+),
@@ -8484,13 +8479,55 @@ mod env_boundary {
         RefFrame(MV_REFERENCE_FRAME),
     }
 
-    /// How `EncEnv::yv_copy` copies one frame buffer into another.
-    #[derive(Copy, Clone)]
-    enum YvCopy {
-        /// The first planes at their aligned size, with border extension.
-        Frame(i32),
-        /// All three planes at their cropped size, without borders.
-        CroppedPlanes,
+    /// What [`EncEnv::yv_pair`] does with two frame buffers.
+    enum YvPair<'a> {
+        /// Copies the first planes at their aligned size, with border extension.
+        Copy(i32),
+        /// Copies all three planes at their cropped size, without borders.
+        CopyCropped,
+        /// Compares the cropped planes, with the two bit depths for high bit depth.
+        Psnr(Option<(u32, u32)>, &'a mut PSNR_STATS),
+    }
+
+    /// A libaom function that [`EncEnv::cpi_call`] runs on the encoder, with its arguments.
+    enum CpiCall<'a> {
+        /// Entry of the table of functions that take the encoder only.
+        Void(usize),
+        /// Entry of the table of functions that also take a speed or quantizer index.
+        Arg(usize, i32),
+        DropFrame,
+        /// Entry of the table of queries.
+        Query(usize),
+        /// Entry of the table of functions that take the common part of the encoder.
+        Common(usize),
+        FrameSizeBounds,
+        SizeDependentVars,
+        Overshoot(i32),
+        DropCbr(&'a mut usize),
+        SuperresRdmult,
+        Pack(&'a mut [MaybeUninit<u8>], &'a mut usize, &'a mut i32),
+        AddPacket(&'a aom_codec_cx_pkt),
+        NoiseLevel(&'a YV12_BUFFER_CONFIG, i32, &'a mut f64),
+        Encode(&'a mut AV1_COMP_DATA),
+    }
+
+    /// A reference buffer that the encoder points to.
+    #[derive(Clone, Copy)]
+    enum RefSlot {
+        Current,
+        Previous,
+        LastShown,
+        Map(usize),
+    }
+
+    /// What the encoder adapter reads from a reference buffer.
+    struct RefInfo {
+        addr: usize,
+        /// Number of segmentation map entries (0 without a map).
+        seg_map_len: i64,
+        /// Reference count, display order hint and pyramid level.
+        meta: (i32, u32, u32),
+        buf: YV12_BUFFER_CONFIG,
     }
 
     /// Heap buffers of `AV1_COMP` that `EncEnv::free_buf` can release.
@@ -8951,11 +8988,10 @@ mod env_boundary {
                     *p.ts_end_last_show_frame,
                 )
             });
-            let mut fp = [MaybeUninit::uninit(); 8];
-            let (cfn, sfc, fsk, ftk, ftf, si) = self.with_fpmt_cpi(None, |fc_env| {
+            let (mut fp, (cfn, sfc, fsk, ftk, ftf, si)) = self.with_fpmt_cpi(None, |fc_env| {
                 fc_env.dec_and_clear_cur_frame();
-                fc_env.init_ref_map_pair_safe(&mut fp);
-                fc_env.with_cpi(|p| {
+                let fp = fc_env.init_ref_map_pair_safe();
+                let info = fc_env.with_cpi(|p| {
                     *p.do_frame_data_update = false;
                     if arf_off == 0 {
                         (p.time_stamps.prev_ts_start, p.time_stamps.prev_ts_end) = (ts_s, ts_e);
@@ -8968,10 +9004,9 @@ mod env_boundary {
                         p.rc.frames_to_fwd_kf,
                         p.twopass_frame.stats_in,
                     )
-                })
+                });
+                (fp, info)
             });
-            // SAFETY: `init_ref_map_pair_safe` initializes all 8 slots of `fp`.
-            let mut fp = unsafe { fp.map(|x| x.assume_init()) };
             let rri = self.with_fpmt_cpi(None, |e| {
                 e.fpmt_setup_refs(
                     &mut fp,
@@ -10028,7 +10063,18 @@ mod env_boundary {
 
         #[inline]
         fn cpi_void(&mut self, idx: usize) {
-            const FNS: [unsafe extern "C-unwind" fn(*mut AV1_COMP); 40] = [
+            self.cpi_call(CpiCall::Void(idx));
+        }
+
+        #[inline]
+        fn cpi_arg(&mut self, idx: usize, v: i32) {
+            self.cpi_call(CpiCall::Arg(idx, v));
+        }
+
+        /// Runs one libaom function on the encoder and returns its integer results.
+        #[inline]
+        fn cpi_call(&mut self, op: CpiCall<'_>) -> [i32; 3] {
+            const VOID: [unsafe extern "C-unwind" fn(*mut AV1_COMP); 40] = [
                 av1_cdef_search,
                 av1_superres_post_encode,
                 av1_init_level_info,
@@ -10070,14 +10116,7 @@ mod env_boundary {
                 av1_free_txb_buf,
                 av1_free_svc_cyclic_refresh,
             ];
-            let f = FNS[idx];
-            // SAFETY: `self.cpi` is a valid, exclusively-accessible `AV1_COMP` per `EncEnv::new`.
-            unsafe { f(self.cpi) };
-        }
-
-        #[inline]
-        fn cpi_arg(&mut self, idx: usize, v: i32) {
-            const FNS: [unsafe extern "C-unwind" fn(*mut AV1_COMP, i32); 6] = [
+            const ARG: [unsafe extern "C-unwind" fn(*mut AV1_COMP, i32); 6] = [
                 av1_set_speed_features_framesize_independent,
                 av1_set_speed_features_framesize_dependent,
                 av1_set_speed_features_qindex_dependent,
@@ -10085,35 +10124,12 @@ mod env_boundary {
                 av1_determine_sc_tools_with_encoding,
                 av1_collect_mv_stats,
             ];
-            let f = FNS[idx];
-            // SAFETY: `self.cpi` is a valid, exclusively-accessible `AV1_COMP` per `EncEnv::new`;
-            // the callees accept any speed or qindex value.
-            unsafe { f(self.cpi, v) };
-        }
-
-        #[inline]
-        fn cpi_i32(&mut self, idx: usize) -> i32 {
-            const FNS: [unsafe extern "C-unwind" fn(*mut AV1_COMP) -> i32; 1] = [av1_rc_drop_frame];
-            let f = FNS[idx];
-            // SAFETY: `self.cpi` is a valid, exclusively-accessible `AV1_COMP` per `EncEnv::new`.
-            unsafe { f(self.cpi) }
-        }
-
-        #[inline]
-        fn cpi_const_i32(&self, idx: usize) -> i32 {
-            const FNS: [unsafe extern "C-unwind" fn(*const AV1_COMP) -> i32; 3] = [
+            const QUERY: [unsafe extern "C-unwind" fn(*const AV1_COMP) -> i32; 3] = [
                 av1_superres_in_recode_allowed,
                 av1_frame_allows_smart_mv,
                 is_stat_generation_stage,
             ];
-            let f = FNS[idx];
-            // SAFETY: `self.cpi` is a valid initialized `AV1_COMP` per `EncEnv::new`.
-            unsafe { f(self.cpi) }
-        }
-
-        #[inline]
-        fn cm_void(&mut self, idx: usize) {
-            const FNS: [unsafe extern "C-unwind" fn(*mut AV1_COMMON); 7] = [
+            const COMMON: [unsafe extern "C-unwind" fn(*mut AV1_COMMON); 7] = [
                 av1_reset_segment_features,
                 av1_free_context_buffers,
                 av1_loop_filter_init,
@@ -10122,9 +10138,103 @@ mod env_boundary {
                 av1_free_restoration_buffers,
                 av1_remove_common,
             ];
-            let (f, cm) = (FNS[idx], self.cpi.at(fld!(AV1_COMP, common)));
-            // SAFETY: `cm` is the `common` field of the valid, exclusively-accessible `self.cpi`.
-            unsafe { f(cm) };
+            let (cpi, mut a, mut b, mut c) = (self.cpi, 0, 0, 0);
+            let cm: *mut AV1_COMMON = cpi.at(fld!(AV1_COMP, common));
+            let err = self.rd(fld!(AV1_COMP, common.error));
+            let rd_args = matches!(op, CpiCall::SuperresRdmult).then(|| {
+                let types = self.rd(fld!(AV1_PRIMARY, gf_group.update_type));
+                (
+                    self.rd(fld!(AV1_PRIMARY, seq_params.bit_depth)),
+                    types[self.rd(fld!(AV1_COMP, gf_frame_index)) as usize],
+                    self.rd(fld!(AV1_COMP, common.quant_params.base_qindex)),
+                    self.rd(fld!(AV1_COMP, oxcf.tune_cfg.tuning)),
+                    self.rd(fld!(AV1_COMP, oxcf.mode)),
+                )
+            });
+            let packets = matches!(op, CpiCall::AddPacket(_))
+                .then(|| self.rd(fld!(AV1_PRIMARY, output_pkt_list)));
+            // SAFETY: `cpi` is a valid, exclusively accessible encoder per `EncEnv::new`, and so
+            // are its `common`, `error` and packet list. The functions in the tables need nothing
+            // else and accept any speed or quantizer index. All other pointers come from live
+            // locals or references, and the frames and output buffer described by them are live.
+            unsafe {
+                match op {
+                    CpiCall::Void(i) => VOID[i](cpi),
+                    CpiCall::Arg(i, v) => ARG[i](cpi, v),
+                    CpiCall::DropFrame => a = av1_rc_drop_frame(cpi),
+                    CpiCall::Query(i) => a = QUERY[i](cpi),
+                    CpiCall::Common(i) => COMMON[i](cm),
+                    CpiCall::FrameSizeBounds => {
+                        let target = self.rd(fld!(AV1_COMP, rc.this_frame_target));
+                        av1_rc_compute_frame_size_bounds(cpi, target, &raw mut a, &raw mut b);
+                    }
+                    CpiCall::SizeDependentVars => {
+                        av1_set_size_dependent_vars(cpi, &raw mut a, &raw mut b, &raw mut c);
+                    }
+                    CpiCall::Overshoot(q) => {
+                        b = q;
+                        a = av1_encodedframe_overshoot_cbr(cpi, &raw mut b);
+                    }
+                    CpiCall::DropCbr(size) => a = av1_postencode_drop_cbr(cpi, size),
+                    CpiCall::SuperresRdmult => {
+                        let (bd, ty, q, tuning, mode) = rd_args.expect("read above");
+                        a = av1_compute_rd_mult_based_on_qindex(bd, ty, q, tuning, mode);
+                    }
+                    CpiCall::Pack(d, size, id) => {
+                        a = av1_pack_bitstream(cpi, d.as_mut_ptr().cast(), d.len(), size, id);
+                    }
+                    CpiCall::AddPacket(p) => {
+                        aom_codec_pkt_list_add(packets.expect("read above"), p);
+                    }
+                    CpiCall::NoiseLevel(sd, bd, level) => {
+                        av1_estimate_noise_level(sd, level, AOM_PLANE_Y, AOM_PLANE_Y, bd, 16);
+                    }
+                    CpiCall::Encode(cd) => {
+                        if assign_cur_frame_new_fb(cm).is_null() {
+                            aom_internal_error(err, AOM_CODEC_ERROR, ERR_CUR_FB.as_ptr().cast());
+                        }
+                        a = av1_encode_strategy(
+                            cpi,
+                            &raw mut cd.frame_size,
+                            cd.cx_data.cast(),
+                            cd.cx_data_sz,
+                            &raw mut cd.lib_flags,
+                            &raw mut cd.ts_frame_start,
+                            &raw mut cd.ts_frame_end,
+                            cd.timestamp_ratio,
+                            &raw mut cd.pop_lookahead,
+                            cd.flush,
+                        );
+                    }
+                }
+            }
+            [a, b, c]
+        }
+
+        /// Reads a reference buffer that the encoder points to.
+        #[inline]
+        fn ref_info(&self, slot: RefSlot) -> Option<RefInfo> {
+            let b: *mut RefCntBuffer = match slot {
+                RefSlot::Current => self.rd(fld!(AV1_COMP, common.cur_frame)),
+                RefSlot::Previous => self.rd(fld!(AV1_COMP, common.prev_frame)),
+                RefSlot::LastShown => self.rd(fld!(AV1_COMP, last_show_frame_buf)),
+                RefSlot::Map(i) => self.rd(fld!(AV1_COMP, common.ref_frame_map))[i],
+            };
+            if b.is_null() {
+                return None;
+            }
+            // SAFETY: a non-null pointer in one of these slots refers to a live buffer of the pool.
+            Some(unsafe {
+                let has_map = !(*b).seg_map.is_null();
+                RefInfo {
+                    addr: b as usize,
+                    seg_map_len: i64::from(has_map)
+                        * i64::from((*b).mi_rows)
+                        * i64::from((*b).mi_cols),
+                    meta: ((*b).ref_count, (*b).display_order_hint, (*b).pyramid_level),
+                    buf: (*b).buf,
+                }
+            })
         }
 
         /// The smallest size that the users of an allocation slot rely on.
@@ -10341,34 +10451,39 @@ mod env_boundary {
             }
         }
 
-        /// Copies one frame buffer of this encoder into another one of the same geometry.
+        /// Copies one frame buffer of this encoder into another one of the same geometry, or
+        /// compares the two.
         #[inline]
-        fn yv_copy(&mut self, src: YvSlot, dst: YvSlot, how: YvCopy) {
-            let s = self.yv_meta(src).expect("yv_copy: no source");
-            let d = self.yv_meta(dst).expect("yv_copy: no destination");
+        fn yv_pair(&mut self, src: YvSlot, dst: YvSlot, how: YvPair<'_>) {
+            let s = self.yv_meta(src).expect("yv_pair: no source");
+            let d = self.yv_meta(dst).expect("yv_pair: no destination");
             let dp = self.yv_slot_ptr(dst);
             assert!(!dp.is_null() && !::core::ptr::eq(s.cfg, dp) && s.y_ptr != d.y_ptr);
-            assert_eq!((s.sx, s.sy), (d.sx, d.sy), "yv_copy: subsampling");
+            assert_eq!((s.sx, s.sy), (d.sx, d.sy), "yv_pair: subsampling");
             assert_eq!(
                 (s.flags ^ d.flags) & YV12_FLAG_HIGHBITDEPTH,
                 0,
-                "yv_copy: depth"
+                "yv_pair: depth"
             );
-            let same_size = match how {
-                YvCopy::Frame(np) => (1..=3).contains(&np) && (s.w, s.h) == (d.w, d.h),
-                YvCopy::CroppedPlanes => (s.cw, s.ch) == (d.cw, d.ch),
+            let same_size = match &how {
+                YvPair::Copy(np) => (1..=3).contains(np) && (s.w, s.h) == (d.w, d.h),
+                _ => (s.cw, s.ch) == (d.cw, d.ch),
             };
-            assert!(same_size, "yv_copy: plane geometry");
+            assert!(same_size, "yv_pair: plane geometry");
             // SAFETY: `s.cfg` and `dp` are two distinct live frame buffers of this encoder whose
             // geometry and sample depth were just compared.
             unsafe {
                 match how {
-                    YvCopy::Frame(np) => aom_yv12_copy_frame_c(s.cfg, dp, np),
-                    YvCopy::CroppedPlanes => {
+                    YvPair::Copy(np) => aom_yv12_copy_frame_c(s.cfg, dp, np),
+                    YvPair::CopyCropped => {
                         aom_yv12_copy_y_c(s.cfg, dp, 1);
                         aom_yv12_copy_u_c(s.cfg, dp, 1);
                         aom_yv12_copy_v_c(s.cfg, dp, 1);
                     }
+                    YvPair::Psnr(Some((bd, in_bd)), ps) => {
+                        aom_calc_highbd_psnr(s.cfg, dp, ps, bd, in_bd);
+                    }
+                    YvPair::Psnr(None, ps) => aom_calc_psnr(s.cfg, dp, ps),
                 }
             }
         }
@@ -10384,43 +10499,20 @@ mod env_boundary {
                 sse_hbd: [0; 4],
                 samples_hbd: [0; 4],
             };
-            let s = self.yv_meta(YvSlot::Source).expect("calc_psnr: no source");
-            let d = self
-                .yv_meta(YvSlot::CurFrameBuf)
-                .expect("calc_psnr: no frame");
-            assert_eq!((s.cw, s.ch), (d.cw, d.ch), "calc_psnr: geometry");
-            assert_eq!(
-                (s.flags ^ d.flags) & YV12_FLAG_HIGHBITDEPTH,
-                0,
-                "calc_psnr: depth"
-            );
-            // SAFETY: both frames are live per `EncEnv::new` and agree in size and sample depth;
-            // `ps` is a live local.
-            unsafe {
-                match depth {
-                    Some((bd, in_bd)) => {
-                        aom_calc_highbd_psnr(s.cfg, d.cfg, &raw mut ps, bd, in_bd);
-                    }
-                    None => aom_calc_psnr(s.cfg, d.cfg, &raw mut ps),
-                }
-            }
+            let how = YvPair::Psnr(depth, &mut ps);
+            self.yv_pair(YvSlot::Source, YvSlot::CurFrameBuf, how);
             ps
         }
 
         #[inline]
         fn add_pkt(&mut self, pkt: &aom_codec_cx_pkt) {
-            let list = self.rd(fld!(AV1_PRIMARY, output_pkt_list));
-            // SAFETY: `list` is the packet list lent to the primary encoder for its lifetime.
-            unsafe { aom_codec_pkt_list_add(list, pkt) };
+            self.cpi_call(CpiCall::AddPacket(pkt));
         }
 
         #[inline]
         fn y_noise_level(&mut self, sd: &YV12_BUFFER_CONFIG, bd: i32) -> f64 {
             let mut level = 0.0_f64;
-            // SAFETY: `sd` is a live frame, only plane Y is read, and `level` is a live local.
-            unsafe {
-                av1_estimate_noise_level(sd, &raw mut level, AOM_PLANE_Y, AOM_PLANE_Y, bd, 16);
-            }
+            self.cpi_call(CpiCall::NoiseLevel(sd, bd, &mut level));
             level
         }
 
@@ -10667,14 +10759,14 @@ mod env_boundary {
                     0
                 }
                 CfgCall::ResetSegHpAndFramerate => {
-                    self.cm_void(0);
+                    self.cpi_call(CpiCall::Common(0));
                     self.enc_op(0, 1, 0, 1);
                     let fr = self.rd(fld!(AV1_COMP, framerate));
                     self.new_framerate(fr);
                     0
                 }
                 CfgCall::FreeBeforeResizeRealloc => {
-                    self.cm_void(1);
+                    self.cpi_call(CpiCall::Common(1));
                     self.raw_cfg(9, 0, 0, None, c"");
                     self.wr(fld!(AV1_COMP, td.firstpass_ctx), ::core::ptr::null_mut());
                     0
@@ -10799,7 +10891,7 @@ mod env_boundary {
                     self.with_cpi(|p| {
                         crate::av1::common::quant_common::qm_init(p.quant_params, np)
                     });
-                    self.cm_void(2);
+                    self.cpi_call(CpiCall::Common(2));
                     0
                 }
                 CfgCall::SetupInitialWidth => {
@@ -11071,7 +11163,12 @@ mod env_boundary {
                     .yv_meta(YvSlot::Source)
                     .is_some_and(|m| m.y_non_null && m.w > 1),
                 41 => src,
-                42 => cf && self.seg_map_len(cur) >= a && a >= 0 && self.seg_map_len(prev) >= a,
+                42 => {
+                    a >= 0
+                        && [RefSlot::Current, RefSlot::Previous]
+                            .into_iter()
+                            .all(|s| a <= self.ref_info(s).map_or(0, |r| r.seg_map_len))
+                }
                 43 => {
                     fc && !self.rd(fld!(AV1_COMP, tile_data)).is_null()
                         && below(a, i64::from(self.rd(fld!(AV1_COMP, allocated_tiles))))
@@ -11088,22 +11185,6 @@ mod env_boundary {
                 _ => true,
             };
             assert!(ok, "raw_enc: arguments of op {k} are out of range");
-        }
-
-        /// The number of entries of the segmentation map of a reference buffer (0 for null).
-        #[inline]
-        fn seg_map_len(&self, buf: *mut RefCntBuffer) -> i64 {
-            if buf.is_null() {
-                return 0;
-            }
-            // SAFETY: only called with `common.cur_frame` and `common.prev_frame`, which refer to
-            // live buffers of the pool when non-null.
-            let (r, c, map) = unsafe { ((*buf).mi_rows, (*buf).mi_cols, (*buf).seg_map) };
-            if map.is_null() {
-                0
-            } else {
-                i64::from(r) * i64::from(c)
-            }
         }
 
         #[inline]
@@ -11661,7 +11742,7 @@ mod env_boundary {
                     } else if ir && self.primary_ref_buf_safe().is_null() {
                         let bq = self.rd(fld!(AV1_COMP, common.quant_params.base_qindex));
                         self.enc_op(20, i64::from(bq), 0, 0);
-                        self.cm_void(3);
+                        self.cpi_call(CpiCall::Common(3));
                     }
                     0
                 }
@@ -11731,7 +11812,7 @@ mod env_boundary {
                         {
                             self.raw_cfg(22, AOM_CODEC_MEM_ERROR as i64, 0, None, ERR_ORIG);
                         } else {
-                            self.yv_copy(YvSlot::Source, YvSlot::OrigSource, YvCopy::CroppedPlanes);
+                            self.yv_pair(YvSlot::Source, YvSlot::OrigSource, YvPair::CopyCropped);
                         }
                     }
                     0
@@ -11790,10 +11871,10 @@ mod env_boundary {
                             && ss.ch == sl.ch
                             && (w != u.cw || h != u.ch)
                         {
-                            self.yv_copy(
+                            self.yv_pair(
                                 YvSlot::ScaledSource,
                                 YvSlot::ScaledLastSource,
-                                YvCopy::CroppedPlanes,
+                                YvPair::CopyCropped,
                             );
                             self.wr(fld!(AV1_COMP, scaled_last_source_available), 1);
                         }
@@ -11808,7 +11889,7 @@ mod env_boundary {
                     );
                     0
                 }
-                EncCall::SuperresInRecodeAllowed => self.cpi_const_i32(0),
+                EncCall::SuperresInRecodeAllowed => self.cpi_call(CpiCall::Query(0))[0],
                 EncCall::DetermineScTools(q) => {
                     self.cpi_arg(4, q);
                     0
@@ -11821,7 +11902,7 @@ mod env_boundary {
                     if dm
                         && self.rd(fld!(AV1_COMP, sf.hl_sf.high_precision_mv_usage)) as i32
                             == LAST_MV_DATA as i32
-                        && self.cpi_const_i32(1) != 0
+                        && self.cpi_call(CpiCall::Query(1))[0] != 0
                     {
                         self.cpi_arg(5, q);
                     }
@@ -11834,7 +11915,7 @@ mod env_boundary {
                 }
                 EncCall::CopySeqToCurBuf => self.enc_op(33, 0, 0, 0),
                 EncCall::SetPostprocDefaults => {
-                    self.cm_void(4);
+                    self.cpi_call(CpiCall::Common(4));
                     0
                 }
                 EncCall::SetFilmGrainRand => {
@@ -11986,7 +12067,7 @@ mod env_boundary {
                         i32::from(force_int),
                     );
                     if io || is_sf {
-                        self.cm_void(0);
+                        self.cpi_call(CpiCall::Common(0));
                         if self.rd(fld!(AV1_COMP, common.seg.enabled)) != 0 {
                             self.wr(fld!(AV1_COMP, common.seg.update_map), 1);
                             self.wr(fld!(AV1_COMP, common.seg.update_data), 1);
@@ -11997,7 +12078,7 @@ mod env_boundary {
                     if cbr {
                         let sl_zero = self.rd(fld!(AV1_COMP, svc.spatial_layer_id)) > 0
                             && self.rd(fld!(AV1_COMP, oxcf.rc_cfg.target_bandwidth)) == 0;
-                        if sl_zero || self.cpi_i32(0) != 0 {
+                        if sl_zero || self.cpi_call(CpiCall::DropFrame)[0] != 0 {
                             self.wr(fld!(AV1_COMP, is_dropped_frame), true);
                         }
                         if self.rd(fld!(AV1_COMP, is_dropped_frame)) {
@@ -12126,7 +12207,7 @@ mod env_boundary {
                         let dm = self.yv_meta(dst_slot).unwrap();
                         if let Some(sm) = self.yv_meta(src_slot) {
                             if sm.w == dm.w && sm.h == dm.h {
-                                self.yv_copy(src_slot, dst_slot, YvCopy::Frame(cnp));
+                                self.yv_pair(src_slot, dst_slot, YvPair::Copy(cnp));
                                 continue;
                             }
                         }
@@ -12581,11 +12662,8 @@ mod env_boundary {
 
         #[inline]
         pub(super) fn compute_frame_size_bounds(&mut self) -> (i32, i32) {
-            let (mut u, mut o) = (0_i32, 0_i32);
-            let tgt = self.rd(fld!(AV1_COMP, rc.this_frame_target));
-            // SAFETY: `self.cpi` is valid per `EncEnv::new`; `u` and `o` are live locals.
-            unsafe { av1_rc_compute_frame_size_bounds(self.cpi, tgt, &raw mut u, &raw mut o) };
-            (u, o)
+            let [under, over, _] = self.cpi_call(CpiCall::FrameSizeBounds);
+            (under, over)
         }
 
         #[inline]
@@ -12596,12 +12674,8 @@ mod env_boundary {
 
         #[inline]
         pub(super) fn set_size_dependent_vars(&mut self) -> (i32, i32, i32) {
-            let (mut q, mut b, mut t) = (0_i32, 0_i32, 0_i32);
-            // SAFETY: `self.cpi` is valid per `EncEnv::new`; `q`, `b`, and `t` are live locals.
-            unsafe {
-                av1_set_size_dependent_vars(self.cpi, &raw mut q, &raw mut b, &raw mut t);
-            }
-            (q, b, t)
+            let [q, bottom, top] = self.cpi_call(CpiCall::SizeDependentVars);
+            (q, bottom, top)
         }
 
         #[inline]
@@ -12802,9 +12876,8 @@ mod env_boundary {
         }
 
         #[inline]
-        pub(super) fn check_overshoot_cbr(&mut self, mut q: i32) -> Option<i32> {
-            // SAFETY: `self.cpi` is valid per `EncEnv::new`; `q` is a live local.
-            let hit = unsafe { av1_encodedframe_overshoot_cbr(self.cpi, &raw mut q) };
+        pub(super) fn check_overshoot_cbr(&mut self, q: i32) -> Option<i32> {
+            let [hit, q, _] = self.cpi_call(CpiCall::Overshoot(q));
             (hit != 0).then_some(q)
         }
 
@@ -12815,74 +12888,27 @@ mod env_boundary {
             size: &mut usize,
             tid: &mut i32,
         ) -> i32 {
-            let (p, n, sp, tp) = (
-                dest.as_mut_ptr().cast::<u8>(),
-                dest.len(),
-                size as *mut usize,
-                tid as *mut i32,
-            );
-            // SAFETY: `self.cpi` and `dest` (writable for `n` bytes) are valid.
-            unsafe { av1_pack_bitstream(self.cpi, p, n, sp, tp) }
+            self.cpi_call(CpiCall::Pack(dest, size, tid))[0]
         }
 
         #[inline]
         pub(super) fn postencode_drop_cbr(&mut self, size: &mut usize) -> bool {
-            // SAFETY: `self.cpi` is valid per `EncEnv::new`; `size` is exclusively borrowed.
-            unsafe { av1_postencode_drop_cbr(self.cpi, size) != 0 }
+            self.cpi_call(CpiCall::DropCbr(size))[0] != 0
         }
 
         #[inline]
         pub(super) fn superres_rdmult(&mut self) -> i64 {
-            let (bd, ut, q, tun, md) = self.with_cpi_ppi(|p| {
-                let pp = p.ppi.as_ref().unwrap();
-                (
-                    pp.seq_params.bit_depth,
-                    pp.gf_group.update_type[*p.gf_frame_index as usize],
-                    p.quant_params.base_qindex,
-                    p.oxcf.tune_cfg.tuning,
-                    p.oxcf.mode,
-                )
-            });
-            // SAFETY: pure read-only RD multiplier lookup.
-            unsafe { av1_compute_rd_mult_based_on_qindex(bd, ut, q, tun, md) as i64 }
+            i64::from(self.cpi_call(CpiCall::SuperresRdmult)[0])
         }
 
         #[inline]
         pub(super) fn run_encode_strategy(&mut self, cd: &mut AV1_COMP_DATA) -> i32 {
             let use_svc = self.with_cpi_ppi(|p| *p.ppi.as_ref().unwrap().use_svc != 0);
-            let (fs, lf, ts, te, pl) = (
-                &raw mut cd.frame_size,
-                &raw mut cd.lib_flags,
-                &raw mut cd.ts_frame_start,
-                &raw mut cd.ts_frame_end,
-                &raw mut cd.pop_lookahead,
-            );
-            let (cx, sz, tr, fl, cpi) = (
-                cd.cx_data as *mut u8,
-                cd.cx_data_sz,
-                cd.timestamp_ratio,
-                cd.flush,
-                self.cpi,
-            );
-            let (cm, err, ep) = (
-                pm::<AV1_COMP, AV1_COMMON>(cpi, fld!(AV1_COMP, common)),
-                self.rd(fld!(AV1_COMP, common.error)),
-                ERR_CUR_FB.as_ptr().cast(),
-            );
             if use_svc {
                 self.cpi_void(36);
             }
             self.enc_op(0, 1, 0, 1);
-            let (f2, f3, f4) = (
-                assign_cur_frame_new_fb,
-                aom_internal_error,
-                av1_encode_strategy,
-            );
-            // SAFETY: `cpi` and `cd` (`cx_data` writable for `sz`) are valid.
-            unsafe {
-                _ = f2(cm).is_null().then(|| f3(err, AOM_CODEC_ERROR, ep));
-                f4(cpi, fs, cx, sz, lf, ts, te, tr, pl, fl)
-            }
+            self.cpi_call(CpiCall::Encode(cd))[0]
         }
 
         #[inline]
@@ -12901,36 +12927,35 @@ mod env_boundary {
             }
         }
 
+        /// The map with one byte per 4x4 block: the segment map or the active map.
         #[inline]
-        pub(super) fn with_active_map_buf<R>(&mut self, f: impl FnOnce(&mut [u8]) -> R) -> R {
-            let (mr, mc) = self.with_cpi(|p| (p.mi_params.mi_rows, p.mi_params.mi_cols));
-            let len = usize::try_from(mr)
+        fn mi_map(&mut self, segments: bool) -> &mut [u8] {
+            let rows = self.rd(fld!(AV1_COMP, common.mi_params.mi_rows));
+            let cols = self.rd(fld!(AV1_COMP, common.mi_params.mi_cols));
+            let len = usize::try_from(rows)
                 .expect("negative mi_rows")
-                .checked_mul(usize::try_from(mc).expect("negative mi_cols"))
+                .checked_mul(usize::try_from(cols).expect("negative mi_cols"))
                 .expect("MI dimension overflow");
-            let ptr = self.with_cpi(|p| p.active_map.map);
-            assert!(!ptr.is_null(), "active_map.map is null");
-            // SAFETY: `self.cpi` is exclusively owned and `active_map.map` covers `len` bytes.
-            f(unsafe { ::core::slice::from_raw_parts_mut(ptr, len) })
+            let map = if segments {
+                self.rd(fld!(AV1_COMP, enc_seg.map))
+            } else {
+                self.rd(fld!(AV1_COMP, active_map.map))
+            };
+            assert!(!map.is_null(), "map is null");
+            // SAFETY: both maps are allocated zeroed for the frame size in `mi_params` and belong
+            // to `self.cpi`, which stays borrowed with the result.
+            unsafe { ::core::slice::from_raw_parts_mut(map, len) }
         }
 
         #[inline]
-        pub(super) fn with_seg_map_buf<R>(&self, f: impl FnOnce(Option<&[u8]>) -> R) -> R {
-            let opt = if self.rd(fld!(AV1_COMP, active_map.enabled)) != 0 {
-                let mr = self.rd(fld!(AV1_COMP, common.mi_params.mi_rows));
-                let mc = self.rd(fld!(AV1_COMP, common.mi_params.mi_cols));
-                let len = usize::try_from(mr)
-                    .expect("negative mi_rows")
-                    .checked_mul(usize::try_from(mc).expect("negative mi_cols"))
-                    .expect("MI dimension overflow");
-                let ptr = self.rd(fld!(AV1_COMP, enc_seg.map));
-                assert!(!ptr.is_null(), "enc_seg.map is null");
-                // SAFETY: `enc_seg.map` is non-null and initialized for `len` bytes when `active_map.enabled != 0`.
-                Some(unsafe { ::core::slice::from_raw_parts(ptr, len) })
-            } else {
-                None
-            };
-            f(opt)
+        pub(super) fn with_active_map_buf<R>(&mut self, f: impl FnOnce(&mut [u8]) -> R) -> R {
+            f(self.mi_map(false))
+        }
+
+        #[inline]
+        pub(super) fn with_seg_map_buf<R>(&mut self, f: impl FnOnce(Option<&[u8]>) -> R) -> R {
+            let enabled = self.rd(fld!(AV1_COMP, active_map.enabled)) != 0;
+            f(enabled.then(|| &*self.mi_map(true)))
         }
 
         pub(super) fn set_mv_search_params(&mut self) {
@@ -12968,30 +12993,20 @@ mod env_boundary {
             })
         }
 
-        pub(super) fn init_ref_map_pair_safe(
-            &mut self,
-            out: &mut [MaybeUninit<RefFrameMapPair>; 8],
-        ) {
-            let (is_kf, rfm) = self.with_cpi_ppi(|p| {
-                (
-                    p.ppi.as_ref().unwrap().gf_group.update_type[*p.gf_frame_index as usize] as i32
-                        == KF_UPDATE as i32,
-                    *p.ref_frame_map,
-                )
+        pub(super) fn init_ref_map_pair_safe(&mut self) -> [RefFrameMapPair; 8] {
+            let is_kf = self.with_cpi_ppi(|p| {
+                p.ppi.as_ref().unwrap().gf_group.update_type[*p.gf_frame_index as usize] as i32
+                    == KF_UPDATE as i32
             });
-            let mut entries: [Option<(usize, i32, u32, u32)>; 8] = [None; 8];
-            if !is_kf {
-                for (i, slot) in entries.iter_mut().enumerate() {
-                    let b = rfm[i];
-                    if !b.is_null() {
-                        let p = b as usize;
-                        // SAFETY: non-null `ref_frame_map[i]` points to an initialized `RefCntBuffer`.
-                        let v = unsafe { ref_buf_meta(&*b) };
-                        *slot = Some((p, v.0, v.1, v.2));
-                    }
-                }
-            }
-            core::init_ref_map_pair(is_kf, entries, out);
+            let entries = ::core::array::from_fn(|i| {
+                let r = if is_kf {
+                    None
+                } else {
+                    self.ref_info(RefSlot::Map(i))
+                };
+                r.map(|r| (r.addr, r.meta.0, r.meta.1, r.meta.2))
+            });
+            core::init_ref_map_pair(is_kf, entries)
         }
 
         pub(super) fn get_preview_frame(&mut self, dest: &mut YV12_BUFFER_CONFIG) -> i32 {
@@ -13112,12 +13127,11 @@ mod env_boundary {
         }
 
         pub(super) fn get_last_show(&mut self, frame: &mut YV12_BUFFER_CONFIG) -> i32 {
-            let p = self.rd(fld!(AV1_COMP, last_show_frame_buf));
-            if p.is_null() || self.rd(fld!(AV1_COMP, oxcf.algo_cfg.skip_postproc_filtering)) {
-                return -1;
+            let skip = self.rd(fld!(AV1_COMP, oxcf.algo_cfg.skip_postproc_filtering));
+            match self.ref_info(RefSlot::LastShown) {
+                Some(r) if !skip => *frame = r.buf,
+                _ => return -1,
             }
-            // SAFETY: a non-null `last_show_frame_buf` refers to a live buffer of the pool.
-            *frame = unsafe { p.at(fld!(RefCntBuffer, buf)).read() };
             0
         }
 
@@ -13737,7 +13751,8 @@ pub(crate) unsafe extern "C-unwind" fn init_ref_map_pair(
     cpi: *mut AV1_COMP,
     out: *mut RefFrameMapPair,
 ) {
-    EncEnv::new(cpi).init_ref_map_pair_safe(&mut *(out as *mut [MaybeUninit<RefFrameMapPair>; 8]));
+    out.cast::<[RefFrameMapPair; 8]>()
+        .write(EncEnv::new(cpi).init_ref_map_pair_safe());
 }
 
 // SAFETY: `cpi` must be a valid, non-null pointer to an initialized `AV1_COMP` with valid `ppi`.
