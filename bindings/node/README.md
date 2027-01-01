@@ -28,6 +28,42 @@ node bindings/node/scripts/sync-npm-packages.cjs --check
 node --test bindings/node/test/smoke.test.cjs
 ```
 
+## Batches and failed inputs
+
+`transcodeBatch` and `runRecipeBatch` return one entry per input, in input
+order. One bad file does not stop the others, and the promise still resolves.
+An entry is either the output or `{ error }`, and `failed` counts the errors.
+Check one of the two before you use the outputs.
+
+```js
+import { readFile, writeFile } from "node:fs/promises";
+import { transcodeBatch } from "ferrisma";
+
+const files = ["a.jpg", "b.jpg", "c.jpg"];
+const inputs = await Promise.all(files.map((file) => readFile(file)));
+const { items, failed } = await transcodeBatch(inputs, { width: 800, format: "webp" });
+
+for (const [index, item] of items.entries()) {
+  if (item.error) {
+    console.error(`${files[index]}: ${item.error.kind}: ${item.error.message}`);
+  } else {
+    await writeFile(`${files[index]}.webp`, item.data);
+  }
+}
+if (failed > 0) process.exitCode = 1;
+```
+
+- `error.code` and `error.message` are those of the error that `transcode` or
+  `runRecipe` rejects with for the same input.
+- `error.kind` is the engine's error kind, for example `malformed-input`,
+  `unsupported-input` or `unsupported-color`. `index.d.ts` lists them all. The
+  names are those on the `failure:` line of the `ferrisma` command.
+
+The promise rejects if the call itself is wrong: an unknown `format`, `fit`,
+`inputFormat` or `profilePolicy`, a `sharpen` value or thread count out of
+range, or a recipe without variants. Values that only the engine checks, such
+as a width of 0, come back as `invalid-options` in every item.
+
 ## Benchmark Against Sharp (Node-to-Node)
 
 ```sh

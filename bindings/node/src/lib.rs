@@ -1,33 +1,82 @@
 #![deny(clippy::all)]
 
 use std::num::NonZeroUsize;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use ferrisma::pipeline::{
     AvifOptions, BatchItem, BitDepth, ChromaSubsampling, Engine, ImageFormat, InputProfilePolicy,
-    InspectionLimits, JpegXlLossy, JpegXlOptions, OutputFormat, OutputGeometry, OutputSettings,
-    ResizeFilter, ResizeFit, ResizeOptions, SharpenOptions, Threads, TransformOptions, WebpLossy,
-    WebpOptions, inspect as ferrisma_inspect, transcode as ferrisma_transcode,
+    InspectionLimits, JpegXlLossy, JpegXlOptions, Output, OutputFormat, OutputGeometry,
+    OutputSettings, ProcessingError, ProcessingErrorKind, ResizeFilter, ResizeFit, ResizeOptions,
+    SharpenOptions, Threads, TransformOptions, WebpLossy, WebpOptions, inspect as ferrisma_inspect,
+    transcode as ferrisma_transcode,
 };
 use ferrisma::recipe::{Crop, Focus, Quality, Recipe, RecipeBatchItem, Source};
-use napi::bindgen_prelude::{AsyncTask, Buffer, Error, Result, Status, Task};
+use napi::bindgen_prelude::{AsyncTask, Buffer, Either, Error, Result, Status, Task};
 use napi_derive::napi;
 
-/// Magic-byte format detection for JPEG, WebP, AVIF, and JPEG XL buffers.
-fn detect_format(bytes: &[u8], explicit: Option<&str>) -> Result<ImageFormat> {
-    if let Some(name) = explicit {
-        return match name.to_ascii_lowercase().as_str() {
-            "jpeg" | "jpg" => Ok(ImageFormat::Jpeg),
-            "webp" => Ok(ImageFormat::WebP),
-            "avif" => Ok(ImageFormat::Avif),
-            "jxl" | "jpeg-xl" | "jpegxl" => Ok(ImageFormat::JpegXl),
-            other => Err(Error::new(
-                Status::InvalidArg,
-                format!("unsupported input format '{other}'"),
-            )),
-        };
+/// The name of an error kind in JavaScript, the same as on the `failure:` line
+/// of the `ferrisma` command.
+fn kind_name(kind: ProcessingErrorKind) -> &'static str {
+    match kind {
+        ProcessingErrorKind::InvalidOptions => "invalid-options",
+        ProcessingErrorKind::InputLimitExceeded => "input-limit-exceeded",
+        ProcessingErrorKind::FeatureDisabled => "feature-disabled",
+        ProcessingErrorKind::MalformedInput => "malformed-input",
+        ProcessingErrorKind::UnsupportedInput => "unsupported-input",
+        ProcessingErrorKind::UnsupportedColor => "unsupported-color",
+        ProcessingErrorKind::ResourceExhausted => "resource-exhausted",
+        ProcessingErrorKind::OutputLimitExceeded => "output-limit-exceeded",
+        ProcessingErrorKind::Cancelled => "cancelled",
+        ProcessingErrorKind::EncodeFailed => "encode-failed",
+        ProcessingErrorKind::Io => "io",
+        ProcessingErrorKind::Internal => "internal",
+        // The engine may add kinds; do not report one under another's name.
+        _ => "unknown",
     }
+}
+
+/// Why one input failed. A single call rejects with it, and a batch returns it
+/// in the place of the input, so both give the same code and message.
+#[derive(Debug)]
+struct InputFailure {
+    code: Status,
+    kind: &'static str,
+    message: String,
+}
+
+impl From<ProcessingError> for InputFailure {
+    fn from(error: ProcessingError) -> Self {
+        Self {
+            code: Status::GenericFailure,
+            kind: kind_name(error.kind()),
+            message: error.to_string(),
+        }
+    }
+}
+
+impl From<InputFailure> for Error {
+    fn from(failure: InputFailure) -> Self {
+        Self::new(failure.code, failure.message)
+    }
+}
+
+fn parse_input_format(name: &str) -> Result<ImageFormat> {
+    match name.to_ascii_lowercase().as_str() {
+        "jpeg" | "jpg" => Ok(ImageFormat::Jpeg),
+        "webp" => Ok(ImageFormat::WebP),
+        "avif" => Ok(ImageFormat::Avif),
+        "jxl" | "jpeg-xl" | "jpegxl" => Ok(ImageFormat::JpegXl),
+        other => Err(Error::new(
+            Status::InvalidArg,
+            format!("unsupported input format '{other}'"),
+        )),
+    }
+}
+
+/// Magic-byte format detection for JPEG, WebP, AVIF, and JPEG XL buffers.
+fn detect_format(bytes: &[u8]) -> std::result::Result<ImageFormat, InputFailure> {
     if bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
         return Ok(ImageFormat::Jpeg);
     }
@@ -46,10 +95,88 @@ fn detect_format(bytes: &[u8], explicit: Option<&str>) -> Result<ImageFormat> {
     {
         return Ok(ImageFormat::JpegXl);
     }
-    Err(Error::new(
-        Status::InvalidArg,
-        "could not detect image format from buffer header (pass explicit format)",
-    ))
+    Err(InputFailure {
+        code: Status::InvalidArg,
+        // Not "malformed": the bytes may be a valid file of another format.
+        kind: kind_name(ProcessingErrorKind::UnsupportedInput),
+        message: "could not detect image format from buffer header (pass explicit format)"
+            .to_owned(),
+    })
+}
+
+/// The options that say how to read an input. They hold for every input of a
+/// call, so a wrong name rejects the call before any input is read.
+#[derive(Clone, Copy)]
+struct InputOptions {
+    /// `None` detects the format of each input.
+    format: Option<ImageFormat>,
+    /// `None` is "auto": the policy depends on the color profile of each input.
+    policy: Option<InputProfilePolicy>,
+}
+
+impl InputOptions {
+    fn parse(format: Option<&str>, policy: Option<&str>) -> Result<Self> {
+        let policy = match policy.unwrap_or("auto") {
+            "auto" => None,
+            "strict" => Some(InputProfilePolicy::Strict),
+            "assume-srgb" => Some(InputProfilePolicy::AssumeSrgbIfMissing),
+            "rendered-icc" => Some(InputProfilePolicy::UseRenderedIcc),
+            other => {
+                return Err(Error::new(
+                    Status::InvalidArg,
+                    format!(
+                        "invalid profilePolicy '{other}' (expected auto, strict, assume-srgb, rendered-icc)"
+                    ),
+                ));
+            }
+        };
+        Ok(Self {
+            format: format.map(parse_input_format).transpose()?,
+            policy,
+        })
+    }
+
+    /// Resolve the format and the profile policy of one input.
+    fn resolve(
+        self,
+        bytes: &[u8],
+    ) -> std::result::Result<(ImageFormat, InputProfilePolicy), InputFailure> {
+        let format = match self.format {
+            Some(format) => format,
+            None => detect_format(bytes)?,
+        };
+        let policy = match self.policy {
+            Some(policy) => policy,
+            None if matches!(format, ImageFormat::Jpeg | ImageFormat::WebP) => {
+                let meta = ferrisma_inspect(bytes, format, &InspectionLimits::default())?;
+                if meta.rendered_icc.is_some() {
+                    InputProfilePolicy::UseRenderedIcc
+                } else {
+                    InputProfilePolicy::AssumeSrgbIfMissing
+                }
+            }
+            None => InputProfilePolicy::UseRenderedIcc,
+        };
+        Ok((format, policy))
+    }
+}
+
+/// One entry per input, in input order: the engine ran only the inputs that
+/// were prepared, so its results go back between the ones that were not.
+fn merge_results<P, O, T>(
+    prepared: Vec<std::result::Result<P, InputFailure>>,
+    results: Vec<std::result::Result<O, ProcessingError>>,
+    convert: impl Fn(O) -> T,
+) -> Vec<std::result::Result<T, InputFailure>> {
+    let mut results = results.into_iter();
+    prepared
+        .into_iter()
+        .map(|input| {
+            input?;
+            let result = results.next().expect("one result per prepared input");
+            Ok(convert(result?))
+        })
+        .collect()
 }
 
 fn format_name(fmt: OutputFormat) -> String {
@@ -69,37 +196,6 @@ fn parse_output_format(name: &str) -> Result<OutputFormat> {
         other => Err(Error::new(
             Status::InvalidArg,
             format!("unsupported output format '{other}' (expected webp, avif, or jxl)"),
-        )),
-    }
-}
-
-fn resolve_profile_policy(
-    bytes: &[u8],
-    format: ImageFormat,
-    requested: Option<&str>,
-) -> Result<InputProfilePolicy> {
-    match requested.unwrap_or("auto") {
-        "strict" => Ok(InputProfilePolicy::Strict),
-        "assume-srgb" => Ok(InputProfilePolicy::AssumeSrgbIfMissing),
-        "rendered-icc" => Ok(InputProfilePolicy::UseRenderedIcc),
-        "auto" => {
-            if matches!(format, ImageFormat::Jpeg | ImageFormat::WebP) {
-                let meta = ferrisma_inspect(bytes, format, &InspectionLimits::default())
-                    .map_err(|e| Error::new(Status::GenericFailure, e.to_string()))?;
-                if meta.rendered_icc.is_some() {
-                    Ok(InputProfilePolicy::UseRenderedIcc)
-                } else {
-                    Ok(InputProfilePolicy::AssumeSrgbIfMissing)
-                }
-            } else {
-                Ok(InputProfilePolicy::UseRenderedIcc)
-            }
-        }
-        other => Err(Error::new(
-            Status::InvalidArg,
-            format!(
-                "invalid profilePolicy '{other}' (expected auto, strict, assume-srgb, rendered-icc)"
-            ),
         )),
     }
 }
@@ -160,7 +256,10 @@ pub struct JsImageMetadata {
 
 #[napi]
 pub fn inspect(input: Buffer, format: Option<String>) -> Result<JsImageMetadata> {
-    let fmt = detect_format(input.as_ref(), format.as_deref())?;
+    let fmt = match format {
+        Some(name) => parse_input_format(&name)?,
+        None => detect_format(input.as_ref())?,
+    };
     let meta = ferrisma_inspect(input.as_ref(), fmt, &InspectionLimits::default())
         .map_err(|e| Error::new(Status::GenericFailure, e.to_string()))?;
     Ok(JsImageMetadata {
@@ -268,18 +367,6 @@ fn build_sharpen_options(opts: Option<JsSharpenOptions>) -> Result<Option<Sharpe
     Ok(Some(sharpen))
 }
 
-fn validate_profile_policy_name(requested: Option<&str>) -> Result<()> {
-    match requested.unwrap_or("auto") {
-        "auto" | "strict" | "assume-srgb" | "rendered-icc" => Ok(()),
-        other => Err(Error::new(
-            Status::InvalidArg,
-            format!(
-                "invalid profilePolicy '{other}' (expected auto, strict, assume-srgb, rendered-icc)"
-            ),
-        )),
-    }
-}
-
 #[napi(object)]
 #[derive(Clone)]
 pub struct JsTransformOptions {
@@ -308,41 +395,53 @@ pub struct JsTransformOptions {
     pub threads: Option<u32>,
 }
 
+fn narrow_u8(name: &str, value: u32) -> Result<u8> {
+    u8::try_from(value).map_err(|_| Error::new(Status::InvalidArg, format!("{name} out of range")))
+}
+
+fn build_webp_options(quality: Option<f64>, method: Option<u32>) -> Result<WebpOptions> {
+    Ok(WebpOptions::Lossy(
+        WebpLossy::default()
+            .with_quality(quality.unwrap_or(80.0) as f32)
+            .with_method(narrow_u8("webpMethod", method.unwrap_or(4))?),
+    ))
+}
+
+fn build_avif_options(
+    quality: Option<u32>,
+    speed: Option<u32>,
+    chroma: Option<&str>,
+    depth: Option<u32>,
+) -> Result<AvifOptions> {
+    let chroma = match chroma.unwrap_or("420") {
+        "420" => ChromaSubsampling::Yuv420,
+        "444" => ChromaSubsampling::Yuv444,
+        other => {
+            return Err(Error::new(
+                Status::InvalidArg,
+                format!("invalid avifChroma '{other}' (expected 420 or 444)"),
+            ));
+        }
+    };
+    Ok(AvifOptions::default()
+        .with_quality(narrow_u8("avifQuality", quality.unwrap_or(60))?)
+        .with_speed(narrow_u8("avifSpeed", speed.unwrap_or(6))?)
+        .with_chroma(chroma)
+        .with_depth(BitDepth::Exact(narrow_u8("avifDepth", depth.unwrap_or(8))?)))
+}
+
 fn build_output_settings(opts: &JsTransformOptions) -> Result<OutputSettings> {
     match parse_output_format(&opts.format)? {
-        OutputFormat::WebP => {
-            let q = opts.webp_quality.unwrap_or(80.0) as f32;
-            let method = u8::try_from(opts.webp_method.unwrap_or(4))
-                .map_err(|_| Error::new(Status::InvalidArg, "webpMethod out of range"))?;
-            Ok(OutputSettings::WebP(WebpOptions::Lossy(
-                WebpLossy::default().with_quality(q).with_method(method),
-            )))
-        }
-        OutputFormat::Avif => {
-            let q = u8::try_from(opts.avif_quality.unwrap_or(60))
-                .map_err(|_| Error::new(Status::InvalidArg, "avifQuality out of range"))?;
-            let speed = u8::try_from(opts.avif_speed.unwrap_or(6))
-                .map_err(|_| Error::new(Status::InvalidArg, "avifSpeed out of range"))?;
-            let chroma = match opts.avif_chroma.as_deref().unwrap_or("420") {
-                "420" => ChromaSubsampling::Yuv420,
-                "444" => ChromaSubsampling::Yuv444,
-                other => {
-                    return Err(Error::new(
-                        Status::InvalidArg,
-                        format!("invalid avifChroma '{other}' (expected 420 or 444)"),
-                    ));
-                }
-            };
-            let depth = u8::try_from(opts.avif_depth.unwrap_or(8))
-                .map_err(|_| Error::new(Status::InvalidArg, "avifDepth out of range"))?;
-            Ok(OutputSettings::Avif(
-                AvifOptions::default()
-                    .with_quality(q)
-                    .with_speed(speed)
-                    .with_chroma(chroma)
-                    .with_depth(BitDepth::Exact(depth)),
-            ))
-        }
+        OutputFormat::WebP => Ok(OutputSettings::WebP(build_webp_options(
+            opts.webp_quality,
+            opts.webp_method,
+        )?)),
+        OutputFormat::Avif => Ok(OutputSettings::Avif(build_avif_options(
+            opts.avif_quality,
+            opts.avif_speed,
+            opts.avif_chroma.as_deref(),
+            opts.avif_depth,
+        )?)),
         OutputFormat::JpegXl => {
             let d = opts.jxl_distance.unwrap_or(1.0) as f32;
             Ok(OutputSettings::JpegXl(JpegXlOptions::Lossy(
@@ -401,6 +500,19 @@ pub struct JsTranscodeOutput {
     pub peak_managed_bytes: f64,
 }
 
+impl From<TranscodeRawResult> for JsTranscodeOutput {
+    fn from(raw: TranscodeRawResult) -> Self {
+        Self {
+            data: Buffer::from(raw.bytes),
+            format: raw.format,
+            width: raw.width,
+            height: raw.height,
+            duration_ms: raw.duration_ms,
+            peak_managed_bytes: raw.peak_managed_bytes as f64,
+        }
+    }
+}
+
 pub struct TranscodeTask {
     input: Vec<u8>,
     options: JsTransformOptions,
@@ -415,38 +527,37 @@ pub struct TranscodeRawResult {
     peak_managed_bytes: usize,
 }
 
-impl Task for TranscodeTask {
-    type Output = TranscodeRawResult;
-    type JsValue = JsTranscodeOutput;
-
-    fn compute(&mut self) -> Result<Self::Output> {
-        validate_profile_policy_name(self.options.profile_policy.as_deref())?;
-        let base_tx = build_transform_options(&self.options, InputProfilePolicy::Strict)?;
-        let fmt = detect_format(&self.input, self.options.input_format.as_deref())?;
-        let policy =
-            resolve_profile_policy(&self.input, fmt, self.options.profile_policy.as_deref())?;
-        let tx = base_tx.with_profile_policy(policy);
-        let out = ferrisma_transcode(&self.input, fmt, &tx)
-            .map_err(|e| Error::new(Status::GenericFailure, e.to_string()))?;
-        Ok(TranscodeRawResult {
+impl From<Output> for TranscodeRawResult {
+    fn from(out: Output) -> Self {
+        Self {
             bytes: out.bytes,
             format: format_name(out.format),
             width: out.width,
             height: out.height,
             duration_ms: out.report.timings.total.as_secs_f64() * 1e3,
             peak_managed_bytes: out.report.peak_managed_bytes,
-        })
+        }
+    }
+}
+
+impl Task for TranscodeTask {
+    type Output = TranscodeRawResult;
+    type JsValue = JsTranscodeOutput;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        let input_options = InputOptions::parse(
+            self.options.input_format.as_deref(),
+            self.options.profile_policy.as_deref(),
+        )?;
+        let base_tx = build_transform_options(&self.options, InputProfilePolicy::Strict)?;
+        let (fmt, policy) = input_options.resolve(&self.input)?;
+        let tx = base_tx.with_profile_policy(policy);
+        let out = ferrisma_transcode(&self.input, fmt, &tx).map_err(InputFailure::from)?;
+        Ok(out.into())
     }
 
     fn resolve(&mut self, _env: napi::Env, output: Self::Output) -> Result<Self::JsValue> {
-        Ok(JsTranscodeOutput {
-            data: Buffer::from(output.bytes),
-            format: output.format,
-            width: output.width,
-            height: output.height,
-            duration_ms: output.duration_ms,
-            peak_managed_bytes: output.peak_managed_bytes as f64,
-        })
+        Ok(output.into())
     }
 }
 
@@ -458,9 +569,55 @@ pub fn transcode(input: Buffer, options: JsTransformOptions) -> AsyncTask<Transc
     })
 }
 
+/// Why one input of a batch failed.
+#[napi(object)]
+pub struct JsBatchItemError {
+    /// The `code` of the error a single call rejects with.
+    pub code: String,
+    /// The engine's error kind, as the `ferrisma` command names it.
+    pub kind: String,
+    pub message: String,
+}
+
+/// Takes the place of the output of an input that failed. It has none of the
+/// output's fields, so it cannot pass for one.
+#[napi(object)]
+pub struct JsFailedBatchItem {
+    pub error: JsBatchItemError,
+}
+
+impl From<InputFailure> for JsFailedBatchItem {
+    fn from(failure: InputFailure) -> Self {
+        Self {
+            error: JsBatchItemError {
+                code: failure.code.as_ref().to_owned(),
+                kind: failure.kind.to_owned(),
+                message: failure.message,
+            },
+        }
+    }
+}
+
+type RawBatchItems<T> = Vec<std::result::Result<T, InputFailure>>;
+
+/// The `items` of a batch and the number of failures among them.
+fn js_batch_items<T, J: From<T>>(
+    items: RawBatchItems<T>,
+) -> (Vec<Either<J, JsFailedBatchItem>>, u32) {
+    let failed = items.iter().filter(|item| item.is_err()).count() as u32;
+    let items = items
+        .into_iter()
+        .map(|item| match item {
+            Ok(output) => Either::A(output.into()),
+            Err(failure) => Either::B(failure.into()),
+        })
+        .collect();
+    (items, failed)
+}
+
 #[napi(object)]
 pub struct JsBatchResult {
-    pub items: Vec<JsTranscodeOutput>,
+    pub items: Vec<Either<JsTranscodeOutput, JsFailedBatchItem>>,
     pub wall_ms: f64,
     pub failed: u32,
     pub peak_managed_bytes: f64,
@@ -474,9 +631,8 @@ pub struct BatchTask {
 }
 
 pub struct BatchRawResult {
-    items: Vec<TranscodeRawResult>,
+    items: RawBatchItems<TranscodeRawResult>,
     wall_ms: f64,
-    failed: u32,
     peak_managed_bytes: usize,
     threads: u32,
 }
@@ -486,7 +642,10 @@ impl Task for BatchTask {
     type JsValue = JsBatchResult;
 
     fn compute(&mut self) -> Result<Self::Output> {
-        validate_profile_policy_name(self.options.profile_policy.as_deref())?;
+        let input_options = InputOptions::parse(
+            self.options.input_format.as_deref(),
+            self.options.profile_policy.as_deref(),
+        )?;
         let mut batch_opts = self.options.clone();
         batch_opts.threads = None; // Engine::transcode_batch schedules 1 thread per image across workers.
         let base_tx = build_transform_options(&batch_opts, InputProfilePolicy::Strict)?;
@@ -494,74 +653,40 @@ impl Task for BatchTask {
             .map_err(|e| Error::new(Status::GenericFailure, e.to_string()))?;
         let started = Instant::now();
 
-        let mut prepared = Vec::with_capacity(self.inputs.len());
-        for bytes in &self.inputs {
-            let fmt = detect_format(bytes, self.options.input_format.as_deref())?;
-            let policy =
-                resolve_profile_policy(bytes, fmt, self.options.profile_policy.as_deref())?;
-            let tx = base_tx.clone().with_profile_policy(policy);
-            prepared.push((bytes.as_slice(), fmt, tx));
-        }
-
-        let batch_items: Vec<BatchItem<'_>> = prepared
+        let prepared: Vec<_> = self
+            .inputs
             .iter()
-            .map(|(bytes, fmt, tx)| BatchItem::new(bytes, *fmt, tx.clone()))
+            .map(|bytes| {
+                let (fmt, policy) = input_options.resolve(bytes)?;
+                let tx = base_tx.clone().with_profile_policy(policy);
+                Ok(BatchItem::new(bytes, fmt, tx))
+            })
             .collect();
-
+        let batch_items: Vec<BatchItem<'_>> = prepared.iter().flatten().cloned().collect();
         let results = engine.transcode_batch(&batch_items);
+        let items = merge_results(prepared, results, TranscodeRawResult::from);
         let wall_ms = started.elapsed().as_secs_f64() * 1e3;
 
-        let mut items = Vec::with_capacity(results.len());
-        let mut peak_managed_bytes = 0_usize;
-
-        for res in results {
-            match res {
-                Ok(out) => {
-                    peak_managed_bytes = peak_managed_bytes.max(out.report.peak_managed_bytes);
-                    items.push(TranscodeRawResult {
-                        bytes: out.bytes,
-                        format: format_name(out.format),
-                        width: out.width,
-                        height: out.height,
-                        duration_ms: out.report.timings.total.as_secs_f64() * 1e3,
-                        peak_managed_bytes: out.report.peak_managed_bytes,
-                    });
-                }
-                Err(err) => {
-                    return Err(Error::new(
-                        Status::GenericFailure,
-                        format!("batch item failed: {err}"),
-                    ));
-                }
-            }
-        }
-
+        let peak_managed_bytes = items
+            .iter()
+            .flatten()
+            .map(|item| item.peak_managed_bytes)
+            .max()
+            .unwrap_or(0);
         Ok(BatchRawResult {
             items,
             wall_ms,
-            failed: 0,
             peak_managed_bytes,
             threads: engine.threads() as u32,
         })
     }
 
     fn resolve(&mut self, _env: napi::Env, output: Self::Output) -> Result<Self::JsValue> {
-        let items = output
-            .items
-            .into_iter()
-            .map(|item| JsTranscodeOutput {
-                data: Buffer::from(item.bytes),
-                format: item.format,
-                width: item.width,
-                height: item.height,
-                duration_ms: item.duration_ms,
-                peak_managed_bytes: item.peak_managed_bytes as f64,
-            })
-            .collect();
+        let (items, failed) = js_batch_items(output.items);
         Ok(JsBatchResult {
             items,
             wall_ms: output.wall_ms,
-            failed: output.failed,
+            failed,
             peak_managed_bytes: output.peak_managed_bytes as f64,
             threads: output.threads,
         })
@@ -657,26 +782,13 @@ fn build_recipe(opts: &JsRecipeOptions, policy: InputProfilePolicy) -> Result<Re
             .quality(Quality::High);
     }
 
-    let webp = WebpOptions::Lossy(
-        WebpLossy::default()
-            .with_quality(opts.webp_quality.unwrap_or(80.0) as f32)
-            .with_method(opts.webp_method.unwrap_or(4) as u8),
-    );
-    let chroma = match opts.avif_chroma.as_deref().unwrap_or("420") {
-        "420" => ChromaSubsampling::Yuv420,
-        "444" => ChromaSubsampling::Yuv444,
-        other => {
-            return Err(Error::new(
-                Status::InvalidArg,
-                format!("invalid avifChroma '{other}'"),
-            ));
-        }
-    };
-    let avif = AvifOptions::default()
-        .with_quality(opts.avif_quality.unwrap_or(60) as u8)
-        .with_speed(opts.avif_speed.unwrap_or(6) as u8)
-        .with_chroma(chroma)
-        .with_depth(BitDepth::Exact(opts.avif_depth.unwrap_or(8) as u8));
+    let webp = build_webp_options(opts.webp_quality, opts.webp_method)?;
+    let avif = build_avif_options(
+        opts.avif_quality,
+        opts.avif_speed,
+        opts.avif_chroma.as_deref(),
+        opts.avif_depth,
+    )?;
 
     Ok(recipe
         .with_filter(ResizeFilter::Lanczos3)
@@ -703,6 +815,29 @@ pub struct RecipeRawResult {
     duration_ms: f64,
 }
 
+impl From<RecipeRawResult> for JsRecipeResult {
+    fn from(raw: RecipeRawResult) -> Self {
+        Self {
+            targets: raw
+                .targets
+                .into_iter()
+                .map(|t| JsRecipeTarget {
+                    variant_index: t.variant_index,
+                    format: t.format,
+                    width: t.width,
+                    height: t.height,
+                    data: Buffer::from(t.bytes),
+                })
+                .collect(),
+            decoder_requests: raw.decoder_requests,
+            resize_executions: raw.resize_executions,
+            shared_intermediate_reuses: raw.shared_intermediate_reuses,
+            peak_managed_bytes: raw.peak_managed_bytes as f64,
+            duration_ms: raw.duration_ms,
+        }
+    }
+}
+
 fn recipe_output_to_raw(out: ferrisma::recipe::RecipeOutput) -> RecipeRawResult {
     let targets = out
         .targets
@@ -725,19 +860,16 @@ fn recipe_output_to_raw(out: ferrisma::recipe::RecipeOutput) -> RecipeRawResult 
     }
 }
 
-fn execute_recipe_sync(
+/// Run `base_recipe` for one input with the profile policy that fits it.
+fn run_recipe_for_input(
     engine: &Engine,
     bytes: &[u8],
-    opts: &JsRecipeOptions,
-) -> Result<RecipeRawResult> {
-    validate_profile_policy_name(opts.profile_policy.as_deref())?;
-    let base_recipe = build_recipe(opts, InputProfilePolicy::Strict)?;
-    let fmt = detect_format(bytes, opts.input_format.as_deref())?;
-    let policy = resolve_profile_policy(bytes, fmt, opts.profile_policy.as_deref())?;
-    let recipe = base_recipe.with_profile_policy(policy);
-    let out = engine
-        .run(Source::bytes(bytes, fmt), &recipe)
-        .map_err(|e| Error::new(Status::GenericFailure, e.to_string()))?;
+    input_options: InputOptions,
+    base_recipe: &Recipe,
+) -> std::result::Result<RecipeRawResult, InputFailure> {
+    let (fmt, policy) = input_options.resolve(bytes)?;
+    let recipe = base_recipe.clone().with_profile_policy(policy);
+    let out = engine.run(Source::bytes(bytes, fmt), &recipe)?;
     Ok(recipe_output_to_raw(out))
 }
 
@@ -754,28 +886,21 @@ impl Task for RunRecipeTask {
     fn compute(&mut self) -> Result<Self::Output> {
         let engine = Engine::new(resolve_threads(self.threads)?)
             .map_err(|e| Error::new(Status::GenericFailure, e.to_string()))?;
-        execute_recipe_sync(&engine, &self.input, &self.recipe)
+        let input_options = InputOptions::parse(
+            self.recipe.input_format.as_deref(),
+            self.recipe.profile_policy.as_deref(),
+        )?;
+        let base_recipe = build_recipe(&self.recipe, InputProfilePolicy::Strict)?;
+        Ok(run_recipe_for_input(
+            &engine,
+            &self.input,
+            input_options,
+            &base_recipe,
+        )?)
     }
 
     fn resolve(&mut self, _env: napi::Env, output: Self::Output) -> Result<Self::JsValue> {
-        Ok(JsRecipeResult {
-            targets: output
-                .targets
-                .into_iter()
-                .map(|t| JsRecipeTarget {
-                    variant_index: t.variant_index,
-                    format: t.format,
-                    width: t.width,
-                    height: t.height,
-                    data: Buffer::from(t.bytes),
-                })
-                .collect(),
-            decoder_requests: output.decoder_requests,
-            resize_executions: output.resize_executions,
-            shared_intermediate_reuses: output.shared_intermediate_reuses,
-            peak_managed_bytes: output.peak_managed_bytes as f64,
-            duration_ms: output.duration_ms,
-        })
+        Ok(output.into())
     }
 }
 
@@ -794,8 +919,9 @@ pub fn run_recipe(
 
 #[napi(object)]
 pub struct JsRecipeBatchResult {
-    pub items: Vec<JsRecipeResult>,
+    pub items: Vec<Either<JsRecipeResult, JsFailedBatchItem>>,
     pub wall_ms: f64,
+    pub failed: u32,
     pub total_threads: u32,
     pub parallel: u32,
 }
@@ -808,10 +934,85 @@ pub struct RunRecipeBatchTask {
 }
 
 pub struct RecipeBatchRawResult {
-    items: Vec<RecipeRawResult>,
+    items: RawBatchItems<RecipeRawResult>,
     wall_ms: f64,
     total_threads: u32,
     parallel: u32,
+}
+
+/// Run the batch on one engine, which shares its workers between the images.
+fn run_recipes_on_engine(
+    engine: &Engine,
+    inputs: &[Vec<u8>],
+    input_options: InputOptions,
+    base_recipe: &Recipe,
+) -> RawBatchItems<RecipeRawResult> {
+    let prepared: Vec<_> = inputs
+        .iter()
+        .map(|bytes| {
+            let (fmt, policy) = input_options.resolve(bytes)?;
+            let recipe = base_recipe.clone().with_profile_policy(policy);
+            Ok((Source::bytes(bytes, fmt), recipe))
+        })
+        .collect();
+    let batch_items: Vec<RecipeBatchItem<'_>> = prepared
+        .iter()
+        .flatten()
+        .map(|(source, recipe)| RecipeBatchItem::new(source.clone(), recipe))
+        .collect();
+    let results = engine.run_batch(&batch_items);
+    merge_results(prepared, results, recipe_output_to_raw)
+}
+
+/// Run the batch on `workers` engines, each with one image at a time.
+fn run_recipes_on_workers(
+    workers: usize,
+    worker_threads: Threads,
+    inputs: &[Vec<u8>],
+    input_options: InputOptions,
+    base_recipe: &Recipe,
+) -> Result<RawBatchItems<RecipeRawResult>> {
+    let new_engine = || {
+        Engine::new(worker_threads).map_err(|e| Error::new(Status::GenericFailure, e.to_string()))
+    };
+    if workers == 1 {
+        let engine = new_engine()?;
+        return Ok(inputs
+            .iter()
+            .map(|bytes| run_recipe_for_input(&engine, bytes, input_options, base_recipe))
+            .collect());
+    }
+
+    let next_idx = AtomicUsize::new(0);
+    let slots: Vec<Mutex<Option<_>>> = inputs.iter().map(|_| Mutex::new(None)).collect();
+    std::thread::scope(|scope| -> Result<()> {
+        let mut handles = Vec::with_capacity(workers);
+        for _ in 0..workers {
+            let engine = new_engine()?;
+            let next_ref = &next_idx;
+            let slots_ref = &slots;
+            handles.push(scope.spawn(move || {
+                loop {
+                    let idx = next_ref.fetch_add(1, Ordering::Relaxed);
+                    if idx >= inputs.len() {
+                        break;
+                    }
+                    let res =
+                        run_recipe_for_input(&engine, &inputs[idx], input_options, base_recipe);
+                    *slots_ref[idx].lock().expect("slot lock") = Some(res);
+                }
+            }));
+        }
+        for h in handles {
+            h.join()
+                .map_err(|_| Error::new(Status::GenericFailure, "recipe batch worker panicked"))?;
+        }
+        Ok(())
+    })?;
+    Ok(slots
+        .into_iter()
+        .map(|slot| slot.into_inner().expect("slot lock").expect("slot filled"))
+        .collect())
 }
 
 impl Task for RunRecipeBatchTask {
@@ -819,7 +1020,10 @@ impl Task for RunRecipeBatchTask {
     type JsValue = JsRecipeBatchResult;
 
     fn compute(&mut self) -> Result<Self::Output> {
-        validate_profile_policy_name(self.recipe.profile_policy.as_deref())?;
+        let input_options = InputOptions::parse(
+            self.recipe.input_format.as_deref(),
+            self.recipe.profile_policy.as_deref(),
+        )?;
         let base_recipe = build_recipe(&self.recipe, InputProfilePolicy::Strict)?;
         let total_engine = Engine::new(resolve_threads(self.threads)?)
             .map_err(|e| Error::new(Status::GenericFailure, e.to_string()))?;
@@ -827,122 +1031,38 @@ impl Task for RunRecipeBatchTask {
         let requested_parallel = self.parallel.unwrap_or(0);
 
         let started = Instant::now();
-        let (raw_items, reported_parallel): (Vec<RecipeRawResult>, u32) = if requested_parallel == 0
-        {
-            let mut prepared = Vec::with_capacity(self.inputs.len());
-            for bytes in &self.inputs {
-                let fmt = detect_format(bytes, self.recipe.input_format.as_deref())?;
-                let policy =
-                    resolve_profile_policy(bytes, fmt, self.recipe.profile_policy.as_deref())?;
-                let recipe = base_recipe.clone().with_profile_policy(policy);
-                prepared.push((fmt, recipe));
-            }
-            let batch_items: Vec<RecipeBatchItem<'_>> = self
-                .inputs
-                .iter()
-                .zip(&prepared)
-                .map(|(bytes, (fmt, recipe))| {
-                    RecipeBatchItem::new(Source::bytes(bytes, *fmt), recipe)
-                })
-                .collect();
-            let results = total_engine.run_batch(&batch_items);
-            let mut items = Vec::with_capacity(results.len());
-            for res in results {
-                let out = res.map_err(|e| Error::new(Status::GenericFailure, e.to_string()))?;
-                items.push(recipe_output_to_raw(out));
-            }
+        let (items, parallel) = if requested_parallel == 0 {
+            let items =
+                run_recipes_on_engine(&total_engine, &self.inputs, input_options, &base_recipe);
             (items, 0)
         } else {
             let workers = (requested_parallel as usize).min(self.inputs.len()).max(1);
-            let threads_per_worker = (total_threads / workers).max(1);
-            let worker_threads =
-                NonZeroUsize::new(threads_per_worker).map_or(Threads::ONE, Threads::Count);
-            let items = if workers == 1 {
-                let engine = Engine::new(worker_threads)
-                    .map_err(|e| Error::new(Status::GenericFailure, e.to_string()))?;
-                self.inputs
-                    .iter()
-                    .map(|bytes| execute_recipe_sync(&engine, bytes, &self.recipe))
-                    .collect::<Result<Vec<_>>>()?
-            } else {
-                let next_idx = AtomicUsize::new(0);
-                let slots: Vec<std::sync::Mutex<Option<Result<RecipeRawResult>>>> =
-                    (0..self.inputs.len())
-                        .map(|_| std::sync::Mutex::new(None))
-                        .collect();
-                let inputs_ref = &self.inputs;
-                let recipe_ref = &self.recipe;
-
-                std::thread::scope(|scope| -> Result<()> {
-                    let mut handles = Vec::with_capacity(workers);
-                    for _ in 0..workers {
-                        let engine = Engine::new(worker_threads)
-                            .map_err(|e| Error::new(Status::GenericFailure, e.to_string()))?;
-                        let next_ref = &next_idx;
-                        let slots_ref = &slots;
-                        handles.push(scope.spawn(move || {
-                            loop {
-                                let idx = next_ref.fetch_add(1, Ordering::Relaxed);
-                                if idx >= inputs_ref.len() {
-                                    break;
-                                }
-                                let res =
-                                    execute_recipe_sync(&engine, &inputs_ref[idx], recipe_ref);
-                                *slots_ref[idx].lock().expect("slot lock") = Some(res);
-                            }
-                        }));
-                    }
-                    for h in handles {
-                        h.join().map_err(|_| {
-                            Error::new(Status::GenericFailure, "recipe batch worker panicked")
-                        })?;
-                    }
-                    Ok(())
-                })?;
-
-                slots
-                    .into_iter()
-                    .map(|slot| slot.into_inner().expect("slot lock").expect("slot filled"))
-                    .collect::<Result<Vec<_>>>()?
-            };
+            let worker_threads = NonZeroUsize::new((total_threads / workers).max(1))
+                .map_or(Threads::ONE, Threads::Count);
+            let items = run_recipes_on_workers(
+                workers,
+                worker_threads,
+                &self.inputs,
+                input_options,
+                &base_recipe,
+            )?;
             (items, workers as u32)
         };
 
-        let wall_ms = started.elapsed().as_secs_f64() * 1e3;
         Ok(RecipeBatchRawResult {
-            items: raw_items,
-            wall_ms,
+            items,
+            wall_ms: started.elapsed().as_secs_f64() * 1e3,
             total_threads: total_threads as u32,
-            parallel: reported_parallel,
+            parallel,
         })
     }
 
     fn resolve(&mut self, _env: napi::Env, output: Self::Output) -> Result<Self::JsValue> {
-        let items = output
-            .items
-            .into_iter()
-            .map(|r| JsRecipeResult {
-                targets: r
-                    .targets
-                    .into_iter()
-                    .map(|t| JsRecipeTarget {
-                        variant_index: t.variant_index,
-                        format: t.format,
-                        width: t.width,
-                        height: t.height,
-                        data: Buffer::from(t.bytes),
-                    })
-                    .collect(),
-                decoder_requests: r.decoder_requests,
-                resize_executions: r.resize_executions,
-                shared_intermediate_reuses: r.shared_intermediate_reuses,
-                peak_managed_bytes: r.peak_managed_bytes as f64,
-                duration_ms: r.duration_ms,
-            })
-            .collect();
+        let (items, failed) = js_batch_items(output.items);
         Ok(JsRecipeBatchResult {
             items,
             wall_ms: output.wall_ms,
+            failed,
             total_threads: output.total_threads,
             parallel: output.parallel,
         })
