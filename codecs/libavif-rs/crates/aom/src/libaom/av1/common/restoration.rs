@@ -563,19 +563,20 @@ mod raw_rst {
         #[allow(clippy::too_many_arguments)]
         pub(super) unsafe fn new(
             lim: RestorationTileLimits,
-            ph: i32,
+            plane_h: i32,
             rui: *const RestorationUnitInfo,
             rsb: *const RestorationStripeBoundaries,
             rlbs: *mut RestorationLineBuffers,
             data8: *mut u8,
-            st: i32,
+            stride: i32,
             dst8: *mut u8,
-            ds: i32,
+            dst_stride: i32,
             tmpbuf: *mut i32,
             error_info: *mut aom_internal_error_info,
-            hbd: bool,
+            highbd: bool,
         ) -> Self {
-            let d = Self::build_dims(lim, ph, st, ds, hbd, (!rsb.is_null()).then(|| &*rsb));
+            let rsb = (!rsb.is_null()).then(|| &*rsb);
+            let d = Self::build_dims(lim, plane_h, stride, dst_stride, highbd, rsb);
             Self {
                 d,
                 rui,
@@ -921,30 +922,29 @@ mod raw_rst {
         // single-threaded frame-level loop restoration setup, filtering, or boundary saving.
         #[inline]
         pub(super) unsafe fn new(
-            f: *mut YV12_BUFFER_CONFIG,
-            c: *mut AV1_COMMON,
-            lc: *mut AV1LrStruct,
+            frame: *mut YV12_BUFFER_CONFIG,
+            cm: *mut AV1_COMMON,
+            lr_ctxt: *mut AV1LrStruct,
         ) -> Self {
-            let cs = (!c.is_null() && !(*c).seq_params.is_null())
-                .then(|| (&*c, &*(*c).seq_params, av1_superres_scaled(c) != 0));
-            let fm = (!f.is_null()).then(|| {
-                let r = &*f;
+            let common = (!cm.is_null() && !(*cm).seq_params.is_null())
+                .then(|| (&*cm, &*(*cm).seq_params, av1_superres_scaled(cm) != 0));
+            let geometry = (!frame.is_null()).then(|| {
+                let fr = &*frame;
                 (
-                    r.c2rust_unnamed_1.crop_widths,
-                    r.c2rust_unnamed_2.crop_heights,
-                    r.c2rust_unnamed_3.strides,
-                    r.border,
-                    r.subsampling_x,
-                    r.subsampling_y,
-                    (r.flags & YV12_FLAG_HIGHBITDEPTH) != 0,
+                    fr.c2rust_unnamed_1.crop_widths,
+                    fr.c2rust_unnamed_2.crop_heights,
+                    fr.c2rust_unnamed_3.strides,
+                    fr.border,
+                    fr.subsampling_x,
+                    fr.subsampling_y,
+                    (fr.flags & YV12_FLAG_HIGHBITDEPTH) != 0,
                 )
             });
-            let m = Self::build_meta(fm, cs);
             Self {
-                frame: f,
-                cm: c,
-                lr_ctxt: lc,
-                m,
+                frame,
+                cm,
+                lr_ctxt,
+                m: Self::build_meta(geometry, common),
             }
         }
 
@@ -2089,24 +2089,27 @@ fn sgr_spans(w: i32, h: i32, ds: i32, fs: i32) -> (raw_rst::RowSpan, raw_rst::Ro
 // `flt1` (when `r[1] > 0`) each cover `height` writable rows of `width` `i32`
 // at `flt_stride`, and `sgr_params_idx` is in `0..16`.
 pub unsafe extern "C-unwind" fn av1_selfguided_restoration_c(
-    d8: *const u8,
-    w: i32,
-    h: i32,
-    ds: i32,
-    f0p: *mut i32,
-    f1p: *mut i32,
-    fs: i32,
-    sp: i32,
-    bd: i32,
-    hbd: i32,
+    dgd8: *const u8,
+    width: i32,
+    height: i32,
+    dgd_stride: i32,
+    flt0: *mut i32,
+    flt1: *mut i32,
+    flt_stride: i32,
+    sgr_params_idx: i32,
+    bit_depth: i32,
+    highbd: i32,
 ) -> i32 {
-    use raw_rst::{MutRows as MR, SrcRows as SR};
-    let ((ss, fs_), a) = (sgr_spans(w, h, ds, fs), (w, h, sp, bd));
-    let (mut f0, mut f1) = (MR::new(f0p, fs_), MR::new(f1p, fs_));
-    if hbd != 0 {
-        sgr_wrap(SR::new(CONVERT_TO_SHORTPTR(d8), ss), &mut f0, &mut f1, a)
+    use raw_rst::{MutRows, SrcRows};
+    let (dgd_span, flt_span) = sgr_spans(width, height, dgd_stride, flt_stride);
+    let args = (width, height, sgr_params_idx, bit_depth);
+    let mut f0 = MutRows::new(flt0, flt_span);
+    let mut f1 = MutRows::new(flt1, flt_span);
+    if highbd != 0 {
+        let dgd = SrcRows::new(CONVERT_TO_SHORTPTR(dgd8), dgd_span);
+        sgr_wrap(dgd, &mut f0, &mut f1, args)
     } else {
-        sgr_wrap(SR::new(d8, ss), &mut f0, &mut f1, a)
+        sgr_wrap(SrcRows::new(dgd8, dgd_span), &mut f0, &mut f1, args)
     }
 }
 
@@ -2237,35 +2240,32 @@ fn apply_sgr_spans(
 // `dat8`, `xqd` points to 2 readable `i32`s, `tmpbuf` has at least
 // `2 * RESTORATION_UNITPELS_MAX` writable `i32`s, and `eps` is in `0..16`.
 pub unsafe extern "C-unwind" fn av1_apply_selfguided_restoration_c(
-    s8: *const u8,
+    dat8: *const u8,
     w: i32,
     h: i32,
     ss: i32,
-    ep: i32,
-    xq: *const i32,
-    d8: *mut u8,
+    eps: i32,
+    xqd: *const i32,
+    dst8: *mut u8,
     ds: i32,
     tb: *mut i32,
     bd: i32,
-    hb: i32,
+    hbd: i32,
 ) -> i32 {
     use raw_rst::{MutRows as MR, SrcRows as SR};
-    let ((sp, dp, fp), a) = (
-        apply_sgr_spans(w, h, ss, ds),
-        (w, h, ep, [*xq, *xq.add(1)], bd),
-    );
-    let (mut f0, mut f1) = (
-        MR::new(tb, fp),
-        MR::new(tb.wrapping_offset(RESTORATION_UNITPELS_MAX as isize), fp),
-    );
-    if hb != 0 {
+    let (src_span, dst_span, flt_span) = apply_sgr_spans(w, h, ss, ds);
+    let a = (w, h, eps, [*xqd, *xqd.add(1)], bd);
+    let mut f0 = MR::new(tb, flt_span);
+    let mut f1 = MR::new(tb.offset(RESTORATION_UNITPELS_MAX as isize), flt_span);
+    if hbd != 0 {
         let (s, d) = (
-            SR::new(CONVERT_TO_SHORTPTR(s8), sp),
-            MR::new(CONVERT_TO_SHORTPTR(d8), dp),
+            SR::new(CONVERT_TO_SHORTPTR(dat8), src_span),
+            MR::new(CONVERT_TO_SHORTPTR(dst8), dst_span),
         );
         apply_sgr_wrap(s, d, &mut f0, &mut f1, a)
     } else {
-        apply_sgr_wrap(SR::new(s8, sp), MR::new(d8, dp), &mut f0, &mut f1, a)
+        let (s, d) = (SR::new(dat8, src_span), MR::new(dst8, dst_span));
+        apply_sgr_wrap(s, d, &mut f0, &mut f1, a)
     }
 }
 
@@ -2461,23 +2461,25 @@ pub unsafe extern "C-unwind" fn av1_loop_restoration_filter_unit(
 // `limits`, `tmpbuf`, `rlbs`, and `error_info` satisfy
 // `av1_loop_restoration_filter_unit` for `rest_unit_idx`.
 unsafe extern "C-unwind" fn filter_frame_on_unit(
-    l: *const RestorationTileLimits,
-    i: i32,
+    lim: *const RestorationTileLimits,
+    idx: i32,
     p: *mut core::ffi::c_void,
-    t: *mut i32,
+    tb: *mut i32,
     lb: *mut RestorationLineBuffers,
-    e: *mut aom_internal_error_info,
+    er: *mut aom_internal_error_info,
 ) {
-    use av1_loop_restoration_filter_unit as fu;
+    use self::av1_loop_restoration_filter_unit as lr_u;
     let c = *(p as *const FilterFrameCtxt);
-    let u = (&raw const (*c.rsi).unit_info).read().offset(i as isize);
-    let (b, o) = (
-        &raw const (*c.rsi).boundaries,
+    let u = (&raw const (*c.rsi).unit_info).read().offset(idx as isize);
+    let (opt, b) = (
         (&raw const (*c.rsi).optimized_lr).read(),
+        &raw const (*c.rsi).boundaries,
     );
-    let (w, h, x, y, hb, bd) = (c.plane_w, c.plane_h, c.ss_x, c.ss_y, c.highbd, c.bit_depth);
-    let (d, ds, q, qs) = (c.data8, c.data_stride, c.dst8, c.dst_stride);
-    fu(l, u, b, lb, w, h, x, y, hb, bd, d, ds, q, qs, t, o, e);
+    let (pw, ph, sx, sy, hb, bd) = (c.plane_w, c.plane_h, c.ss_x, c.ss_y, c.highbd, c.bit_depth);
+    let (d8, ds, o8, os) = (c.data8, c.data_stride, c.dst8, c.dst_stride);
+    lr_u(
+        lim, u, b, lb, pw, ph, sx, sy, hb, bd, d8, ds, o8, os, tb, opt, er,
+    );
 }
 
 fn filter_frame_init_safe(env: &mut raw_rst::FrameEnv, optimized_lr: i32, num_planes: i32) {
@@ -2722,21 +2724,27 @@ pub unsafe extern "C-unwind" fn av1_foreach_rest_unit_in_row(
     ls: *mut AV1LrSyncData,
     er: *mut aom_internal_error_info,
 ) {
-    use crate::platform::{sync_op, SyncOp as S};
-    let (rf, wf, uf, lp) = (sr.unwrap(), sw.unwrap(), on.unwrap(), ls.cast());
+    use crate::platform::{sync_op, SyncOp};
+    let (rf, wf, uf) = (sr.unwrap(), sw.unwrap(), on.unwrap());
     let mt = !ls.is_null() && (&raw const (*ls).num_workers).read() > 1;
-    let chk = || {
-        mt && {
-            let m = (&raw const (*ls).job_mutex).read();
-            sync_op(S::MutexLock(m));
-            let e = (&raw const (*ls).lr_mt_exit).read();
-            sync_op(S::MutexUnlock(m));
-            e
-        }
-    };
-    let (rd, wr) = (|r, c| rf(lp, r, c, pl), |c| wf(lp, rn, c, hu, pl));
-    let u = |l: &mut _, i| uf(l, i, pv, tb, lb, er);
-    foreach_rest_unit_in_row_safe(&mut *lim, (pw, rn, us, hu, vu), rd, chk, u, wr);
+    foreach_rest_unit_in_row_safe(
+        &mut *lim,
+        (pw, rn, us, hu, vu),
+        |r, c| rf(ls.cast(), r, c, pl),
+        || {
+            mt && {
+                let m = (&raw const (*ls).job_mutex).read();
+                (
+                    sync_op(SyncOp::MutexLock(m)),
+                    (&raw const (*ls).lr_mt_exit).read(),
+                    sync_op(SyncOp::MutexUnlock(m)),
+                )
+                    .1
+            }
+        },
+        |l, idx| uf(l, idx, pv, tb, lb, er),
+        |c| wf(ls.cast(), rn, c, hu, pl),
+    );
 }
 
 pub extern "C-unwind" fn av1_lr_sync_read_dummy(
