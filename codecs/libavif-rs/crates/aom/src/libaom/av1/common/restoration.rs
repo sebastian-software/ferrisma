@@ -185,17 +185,6 @@ fn upsampled_plane_size(
     (plane_w, plane_h)
 }
 
-#[inline]
-fn upsampled_plane_cm(cm: &AV1_COMMON, s: &SequenceHeader, is_uv: i32) -> (i32, i32) {
-    upsampled_plane_size(
-        cm.superres_upscaled_width,
-        cm.height,
-        s.subsampling_x,
-        s.subsampling_y,
-        is_uv,
-    )
-}
-
 // SAFETY: caller guarantees `cm` and `(*cm).seq_params` are valid for reading,
 // and `plane_w` and `plane_h` are valid writable `i32` pointers.
 pub unsafe extern "C-unwind" fn av1_get_upsampled_plane_size(
@@ -204,7 +193,14 @@ pub unsafe extern "C-unwind" fn av1_get_upsampled_plane_size(
     pw: *mut i32,
     ph: *mut i32,
 ) {
-    let (w, h) = upsampled_plane_cm(&*cm, &*(*cm).seq_params, is_uv);
+    let s = &*(*(&raw const (*cm).seq_params));
+    let (w, h) = upsampled_plane_size(
+        *(&raw const (*cm).superres_upscaled_width),
+        *(&raw const (*cm).height),
+        s.subsampling_x,
+        s.subsampling_y,
+        is_uv,
+    );
     (pw.write(w), ph.write(h));
 }
 
@@ -292,7 +288,7 @@ fn fill_uninit<T: Copy>(dst: &mut [MaybeUninit<T>], val: T) {
 
 mod raw_rst {
     use core::marker::PhantomData;
-    use core::mem::MaybeUninit;
+    use core::mem::{size_of, MaybeUninit};
 
     use crate::aom::aom_codec::aom_internal_error;
     use crate::aom_ports::mem::CONVERT_TO_SHORTPTR;
@@ -339,8 +335,6 @@ mod raw_rst {
         const IS_HIGHBD: bool;
         fn decode_mut(p: *mut u8) -> *mut Self;
         fn decode_const(p: *const u8) -> *const Self;
-        fn save_slot(slot: &mut [u16; 392], src: &[Self]);
-        fn load_slot(slot: &[u16; 392], dst: &mut [MaybeUninit<Self>]);
     }
 
     impl RstBufPixel for u8 {
@@ -352,34 +346,6 @@ mod raw_rst {
         #[inline]
         fn decode_const(p: *const u8) -> *const Self {
             p
-        }
-        #[inline]
-        fn save_slot(slot: &mut [u16; 392], src: &[Self]) {
-            assert!(src.len() <= 392 * 2);
-            let mut pairs = src.chunks_exact(2);
-            for (d, c) in slot.iter_mut().zip(&mut pairs) {
-                *d = u16::from_ne_bytes([c[0], c[1]]);
-            }
-            if let Some(&b) = pairs.remainder().first() {
-                let idx = src.len() / 2;
-                let mut cur = slot[idx].to_ne_bytes();
-                cur[0] = b;
-                slot[idx] = u16::from_ne_bytes(cur);
-            }
-        }
-        #[inline]
-        fn load_slot(slot: &[u16; 392], dst: &mut [MaybeUninit<Self>]) {
-            let n = dst.len();
-            assert!(n <= 392 * 2);
-            let mut pairs = dst.chunks_exact_mut(2);
-            for (&s, c) in slot.iter().zip(&mut pairs) {
-                let b = s.to_ne_bytes();
-                c[0].write(b[0]);
-                c[1].write(b[1]);
-            }
-            if let Some(d) = pairs.into_remainder().first_mut() {
-                d.write(slot[n / 2].to_ne_bytes()[0]);
-            }
         }
     }
 
@@ -393,17 +359,6 @@ mod raw_rst {
         fn decode_const(p: *const u8) -> *const Self {
             p.cast::<u16>()
         }
-        #[inline]
-        fn save_slot(slot: &mut [u16; 392], src: &[Self]) {
-            slot[..src.len()].copy_from_slice(src);
-        }
-        #[inline]
-        fn load_slot(slot: &[u16; 392], dst: &mut [MaybeUninit<Self>]) {
-            let n = dst.len();
-            for (d, &s) in dst.iter_mut().zip(&slot[..n]) {
-                d.write(s);
-            }
-        }
     }
 
     pub(super) enum LineCopy<'a, T> {
@@ -411,10 +366,9 @@ mod raw_rst {
         Load(&'a mut [MaybeUninit<T>]),
     }
 
-    pub(super) struct LineBufSave<'a, T> {
-        rlbs: &'a mut RestorationLineBuffers,
-        _marker: PhantomData<fn() -> T>,
-    }
+    /// The saved rows above a stripe, then those below it, in slots of the same size. They
+    /// can be uninitialized until they are saved.
+    pub(super) struct LineBufSave<'a, T>(&'a mut [MaybeUninit<T>]);
 
     struct UnitDims {
         lim: RestorationTileLimits,
@@ -545,25 +499,28 @@ mod raw_rst {
         }
     }
 
-    impl<'a, T: RstBufPixel> LineBufSave<'a, T> {
+    /// Elements of type `T` in `RestorationLineBuffers`, which only has arrays of `u16`.
+    pub(super) const fn line_buf_len<T>() -> usize {
+        size_of::<RestorationLineBuffers>() / size_of::<T>()
+    }
+
+    impl<'a, T: Copy> LineBufSave<'a, T> {
         #[inline]
-        pub(super) fn from_ref(rlbs: &'a mut RestorationLineBuffers) -> Self {
-            Self {
-                rlbs,
-                _marker: PhantomData,
-            }
+        pub(super) fn new(rows: &'a mut [MaybeUninit<T>]) -> Self {
+            assert!(rows.len() == line_buf_len::<T>());
+            Self(rows)
         }
 
         #[inline]
         pub(super) fn copy_slot(&mut self, is_above: bool, idx: usize, op: LineCopy<'_, T>) {
-            let slot = if is_above {
-                &mut self.rlbs.tmp_save_above[idx]
-            } else {
-                &mut self.rlbs.tmp_save_below[idx]
-            };
+            let border = RESTORATION_BORDER as usize;
+            assert!(idx < border);
+            let len = self.0.len() / (2 * border);
+            let first = if is_above { idx } else { border + idx } * len;
+            let slot = &mut self.0[first..first + len];
             match op {
-                LineCopy::Save(s) => T::save_slot(slot, s),
-                LineCopy::Load(d) => T::load_slot(slot, d),
+                LineCopy::Save(src) => super::copy_slice_to_uninit(src, &mut slot[..src.len()]),
+                LineCopy::Load(dst) => dst.copy_from_slice(&slot[..dst.len()]),
             }
         }
     }
@@ -749,36 +706,6 @@ mod raw_rst {
                 self.error_info,
             );
             let msg = c"Error allocating buffer in av1_apply_selfguided_restoration".as_ptr();
-            let hf = rui
-                .wrapping_byte_add(
-                    core::mem::offset_of!(RestorationUnitInfo, wiener_info)
-                        + core::mem::offset_of!(WienerInfo, hfilter),
-                )
-                .cast::<i16>();
-            let vf = rui
-                .wrapping_byte_add(
-                    core::mem::offset_of!(RestorationUnitInfo, wiener_info)
-                        + core::mem::offset_of!(WienerInfo, vfilter),
-                )
-                .cast::<i16>();
-            let xqd = rui
-                .wrapping_byte_add(
-                    core::mem::offset_of!(RestorationUnitInfo, sgrproj_info)
-                        + core::mem::offset_of!(SgrprojInfo, xqd),
-                )
-                .cast::<i32>();
-            let ep_p = rui
-                .wrapping_byte_add(
-                    core::mem::offset_of!(RestorationUnitInfo, sgrproj_info)
-                        + core::mem::offset_of!(SgrprojInfo, ep),
-                )
-                .cast::<i32>();
-            let (fw8, fwh, fsgr) = (
-                (*super::av1_wiener_convolve_add_src).expect("non-null"),
-                (*super::av1_highbd_wiener_convolve_add_src).expect("non-null"),
-                (*super::av1_apply_selfguided_restoration).expect("non-null"),
-            );
-            let hbi = i32::from(hbd);
             let (s_u16, d_u16) = (
                 CONVERT_TO_SHORTPTR(self.data8).wrapping_offset(tl_src),
                 CONVERT_TO_SHORTPTR(self.dst8).wrapping_offset(tl_dst),
@@ -795,24 +722,34 @@ mod raw_rst {
                 _ => (rspan(0, 0, 0, 0, 0), rspan(0, 0, 0, 0, 0)),
             };
             let (mut cn16, mut cn8) = (None, None);
-            use StripeCall::*;
             // SAFETY: required pointers, bit depth, and stripe geometry within `self.d.lim`/`plane_h`
             // were checked above; kernels come from closed RTCD statics and `rui` uses raw projections.
             unsafe {
                 match call {
-                    Wiener8 { w, h, cp, .. } => fw8(s_c, ss, d_ptr, ds, hf, 16, vf, 16, w, h, cp),
-                    WienerHbd { w, h, cp, bd, .. } => {
-                        fwh(s_c, ss, d_ptr, ds, hf, 16, vf, 16, w, h, cp, bd)
+                    StripeCall::Wiener8 { w, h, cp, .. } => {
+                        let f = (*super::av1_wiener_convolve_add_src).expect("non-null");
+                        let hf = (&raw const (*rui).wiener_info.hfilter).cast();
+                        let vf = (&raw const (*rui).wiener_info.vfilter).cast();
+                        f(s_c, ss, d_ptr, ds, hf, 16, vf, 16, w, h, cp);
                     }
-                    Sgr { w, h, bd, .. } => {
-                        if fsgr(s_c, w, h, st, ep_p.read(), xqd, d_ptr, dt, tb, bd, hbi) != 0 {
+                    StripeCall::WienerHbd { w, h, cp, bd, .. } => {
+                        let f = (*super::av1_highbd_wiener_convolve_add_src).expect("non-null");
+                        let hf = (&raw const (*rui).wiener_info.hfilter).cast();
+                        let vf = (&raw const (*rui).wiener_info.vfilter).cast();
+                        f(s_c, ss, d_ptr, ds, hf, 16, vf, 16, w, h, cp, bd);
+                    }
+                    StripeCall::Sgr { w, h, bd, .. } => {
+                        let f = (*super::av1_apply_selfguided_restoration).expect("non-null");
+                        let ep = (&raw const (*rui).sgrproj_info.ep).read();
+                        let xqd = (&raw const (*rui).sgrproj_info.xqd).cast();
+                        if f(s_c, w, h, st, ep, xqd, d_ptr, dt, tb, bd, i32::from(hbd)) != 0 {
                             aom_internal_error(err, AOM_CODEC_MEM_ERROR, msg);
                         }
                     }
-                    CopyNone { w, h } if hbd => {
+                    StripeCall::CopyNone { w, h } if hbd => {
                         cn16 = Some((w, h, SrcRows::new(s_u16, cs), MutRows::new(d_u16, cd)))
                     }
-                    CopyNone { w, h } => {
+                    StripeCall::CopyNone { w, h } => {
                         cn8 = Some((w, h, SrcRows::new(s_u8, cs), MutRows::new(d_u8, cd)))
                     }
                 }
@@ -890,11 +827,15 @@ mod raw_rst {
                 (dg, zsp)
             };
             // SAFETY: `self` invariants and the bounds checks above guarantee `data8`, `rlbs`,
-            // and any non-null `ab_ptr`/`bl_ptr` cover the requested stripe ranges.
+            // and any non-null `ab_ptr`/`bl_ptr` cover the requested stripe ranges; `T` is `u8` or
+            // `u16` and the line buffers may be uninitialized.
             let (mut d, mut l, a, b) = unsafe {
                 (
                     MutRows::new(dp, dsp),
-                    LineBufSave::from_ref(&mut *rl),
+                    LineBufSave::new(core::slice::from_raw_parts_mut(
+                        rl.cast(),
+                        line_buf_len::<T>(),
+                    )),
                     SrcRows::new(ap, asp),
                     SrcRows::new(bp, bsp),
                 )
@@ -1010,55 +951,47 @@ mod raw_rst {
         #[inline]
         pub(super) fn with_snap<R>(&mut self, f: impl FnOnce(FrameSnap<'_>) -> R) -> R {
             assert!(!self.frame.is_null() && !self.cm.is_null());
-            fn make<'a>(
-                fr_g: ([i32; 2], [i32; 2], [i32; 2], [*mut u8; 3]),
-                rst: ([i32; 2], [*mut u8; 3]),
-                cm: &'a mut AV1_COMMON,
-                seq: &'a SequenceHeader,
-                lc: Option<&'a mut AV1LrStruct>,
-                np: i32,
-                sr: bool,
-            ) -> FrameSnap<'a> {
-                FrameSnap {
-                    crop_w: fr_g.0,
-                    crop_h: fr_g.1,
-                    strides: fr_g.2,
-                    rst_strides: rst.0,
-                    frame_bufs: fr_g.3,
-                    rst_bufs: rst.1,
-                    seq,
-                    rst_info: &mut cm.rst_info,
-                    lr_ctxt: lc,
-                    all_lossless: cm.features.all_lossless,
-                    byte_alignment: cm.features.byte_alignment,
-                    superres_upscaled_width: cm.superres_upscaled_width,
-                    height: cm.height,
-                    num_planes: np,
-                    superres_scaled: sr,
-                }
-            }
-            let (cm, fr, lc) = (self.cm, self.frame, self.lr_ctxt);
             // SAFETY: `!frame.is_null()` and `!cm.is_null()` were asserted above, `seq_params` is
             // checked non-null before borrowing, and `frame`, `cm`, `lr_ctxt` are valid
             // single-threaded pointers per `FrameEnv::new` with disjoint borrowed sub-structs.
-            let snap = unsafe {
+            let (cw, ch, st, fb, rs, rb, seq, ri, lc, ll, ba, sw, ht, np, sr) = unsafe {
+                let (cm, fr, lc) = (self.cm, &*self.frame, self.lr_ctxt);
                 assert!(!(*cm).seq_params.is_null());
-                let (np, sr) = (av1_num_planes(cm), av1_superres_scaled(cm) != 0);
-                let (sq, lcr) = (&*(*cm).seq_params, (!lc.is_null()).then(|| &mut *lc));
-                let (rf, rc) = (&*fr, &mut *cm);
-                let fg = (
-                    rf.c2rust_unnamed_1.crop_widths,
-                    rf.c2rust_unnamed_2.crop_heights,
-                    rf.c2rust_unnamed_3.strides,
-                    rf.c2rust_unnamed_4.buffers,
-                );
-                let rb = (
-                    rc.rst_frame.c2rust_unnamed_3.strides,
-                    rc.rst_frame.c2rust_unnamed_4.buffers,
-                );
-                make(fg, rb, rc, sq, lcr, np, sr)
+                (
+                    fr.c2rust_unnamed_1.crop_widths,
+                    fr.c2rust_unnamed_2.crop_heights,
+                    fr.c2rust_unnamed_3.strides,
+                    fr.c2rust_unnamed_4.buffers,
+                    (*cm).rst_frame.c2rust_unnamed_3.strides,
+                    (*cm).rst_frame.c2rust_unnamed_4.buffers,
+                    &*(*cm).seq_params,
+                    &mut (*cm).rst_info,
+                    (!lc.is_null()).then(|| &mut *lc),
+                    (*cm).features.all_lossless,
+                    (*cm).features.byte_alignment,
+                    (*cm).superres_upscaled_width,
+                    (*cm).height,
+                    av1_num_planes(cm),
+                    av1_superres_scaled(cm) != 0,
+                )
             };
-            f(snap)
+            f(FrameSnap {
+                crop_w: cw,
+                crop_h: ch,
+                strides: st,
+                rst_strides: rs,
+                frame_bufs: fb,
+                rst_bufs: rb,
+                seq,
+                rst_info: ri,
+                lr_ctxt: lc,
+                all_lossless: ll,
+                byte_alignment: ba,
+                superres_upscaled_width: sw,
+                height: ht,
+                num_planes: np,
+                superres_scaled: sr,
+            })
         }
 
         pub(super) fn ffi(&mut self, op: FrameFfi) {
@@ -1174,9 +1107,6 @@ mod raw_rst {
             };
             let ((w, h, sx, sy, hb, al, n_pl), (rp, pw, r, us, hu, vu)) = (rb_a, rr_a);
             let (sp_u, ab, do_up, hbd, ro, sstr, bstr, pl, boff, lns) = sb_a;
-            fn validate_copy_plane(d: (i32, i32, i32, i32), pw: i32, ph: i32) {
-                assert!(pw <= d.0 && ph <= d.1 && pw <= d.2 && ph <= d.3);
-            }
             fn validate_save_boundary(
                 b: &RestorationStripeBoundaries,
                 sr: *mut u8,
@@ -1217,13 +1147,6 @@ mod raw_rst {
                 };
                 (bb, sp.cast_const(), bp)
             }
-            fn run_unit_row(
-                lim: &mut RestorationTileLimits,
-                d: (i32, i32, i32, i32, i32),
-                run: impl FnMut(&mut RestorationTileLimits, i32),
-            ) {
-                foreach_rest_unit_in_row_safe(lim, d, |_, _| {}, || false, run, |_| {});
-            }
             let (mut ps16, mut ps8) = (None, None);
             let (eh, cv) = (
                 RESTORATION_EXTRA_HORZ as isize,
@@ -1242,83 +1165,57 @@ mod raw_rst {
                 ),
                 _ => (rspan(0, 0, 0, 0, 0), rspan(0, 0, 0, 0, 0)),
             };
-            let (rr_d, cf_fn) = (
-                (pw, r, us, hu, vu),
-                COPY_FUNS[match &op {
-                    CopyPlane(p, ..) => *p,
-                    _ => 0,
-                }]
-                .unwrap(),
-            );
-            enum RstFfiStep {
-                Realloc,
-                Ext(usize, i32, i32, i32, i32),
-                Run,
-                Copy(i32, i32, usize),
-                Save,
-            }
-            let zlim = RestorationTileLimits {
-                h_start: 0,
-                h_end: 0,
-                v_start: 0,
-                v_end: 0,
-            };
-            let (step, mut r_lim, sba_opt) = match op {
-                ReallocAndBind(..) => (RstFfiStep::Realloc, zlim, None),
-                ExtendPlane(p, w0, h0, st, hbd0) => {
-                    (RstFfiStep::Ext(p, w0, h0, st, hbd0), zlim, None)
-                }
-                RunRow(.., lim) => (RstFfiStep::Run, lim, None),
-                CopyPlane(p, pw0, ph0) => {
-                    (RstFfiStep::Copy(pw0, ph0, usize::from(p > 0)), zlim, None)
-                }
-                SaveBoundary(a) => (RstFfiStep::Save, zlim, Some(a)),
-            };
             // SAFETY: non-null `fr`/`cm`/`lc`, plane indices, and plane dimensions/borders/strides/HBD
             // were validated above against `FrameEnv::new` (and boundary buffer stride/size/offsets
-            // and `CopyPlane` dst/frame extents are checked by the safe helpers below); no conflicting
-            // Rust borrows are live during the FFI operations.
+            // and `CopyPlane` dst/frame extents are checked below before access); no conflicting Rust
+            // borrows are live during the FFI operations.
             unsafe {
-                match step {
-                    RstFfiStep::Realloc => {
-                        let d = &raw mut (*cm).rst_frame;
-                        (*lc).dst = d;
-                        if rfb(d, w, h, sx, sy, hb, bdr, al, nm(), None, nm(), false, 0) != 0 {
+                match op {
+                    ReallocAndBind(..) => {
+                        let dst = &raw mut (*cm).rst_frame;
+                        (*lc).dst = dst;
+                        if rfb(dst, w, h, sx, sy, hb, bdr, al, nm(), None, nm(), false, 0) != 0 {
                             aom_internal_error((*cm).error, AOM_CODEC_MEM_ERROR, err_msg);
                         }
-                        ((*lc).on_rest_unit, (*lc).frame, post_bind) =
-                            (Some(filter_frame_on_unit as _), fr, n_pl);
+                        (*lc).on_rest_unit = Some(filter_frame_on_unit as _);
+                        ((*lc).frame, post_bind) = (fr, n_pl);
                     }
-                    RstFfiStep::Ext(p, w0, h0, st, h0b) => {
-                        let b = (*fr).c2rust_unnamed_4.buffers[p];
-                        assert!(!b.is_null());
-                        av1_extend_frame(b, w0, h0, st, rb, rb, h0b);
+                    ExtendPlane(p, w, h, st, hbd) => {
+                        let buf = (*fr).c2rust_unnamed_4.buffers[p];
+                        assert!(!buf.is_null());
+                        av1_extend_frame(buf, w, h, st, rb, rb, hbd)
                     }
-                    RstFfiStep::Run => {
-                        let (pv, on) = (
+                    RunRow(.., mut lim) => {
+                        let (pv, on, tb, lb, er) = (
                             (&raw mut (*lc).ctxt[rp as usize]).cast(),
                             (*lc).on_rest_unit.unwrap(),
+                            (*cm).rst_tmpbuf,
+                            (*cm).rlbs,
+                            (*cm).error,
                         );
-                        let (tb, lb, er) = ((*cm).rst_tmpbuf, (*cm).rlbs, (*cm).error);
-                        run_unit_row(&mut r_lim, rr_d, |l, i| on(l, i, pv, tb, lb, er));
-                    }
-                    RstFfiStep::Copy(pw0, ph0, u) => {
-                        let (df, sf) = ((*lc).dst, (*lc).frame);
-                        assert!(!df.is_null() && !sf.is_null());
-                        validate_copy_plane(
-                            (
-                                (*df).c2rust_unnamed_1.crop_widths[u],
-                                (*df).c2rust_unnamed_2.crop_heights[u],
-                                (*sf).c2rust_unnamed_1.crop_widths[u],
-                                (*sf).c2rust_unnamed_2.crop_heights[u],
-                            ),
-                            pw0,
-                            ph0,
+                        foreach_rest_unit_in_row_safe(
+                            &mut lim,
+                            (pw, r, us, hu, vu),
+                            |_, _| {},
+                            || false,
+                            |l, i| on(l, i, pv, tb, lb, er),
+                            |_| {},
                         );
-                        cf_fn(df, sf, 0, pw0, 0, ph0);
                     }
-                    RstFfiStep::Save => {
-                        let (a, sr) = (sba_opt.unwrap(), (*fr).c2rust_unnamed_4.buffers[sp_u]);
+                    CopyPlane(p, pw, ph) => {
+                        let (dst_fr, src_fr) = ((*lc).dst, (*lc).frame);
+                        assert!(!dst_fr.is_null() && !src_fr.is_null());
+                        let u = usize::from(p > 0);
+                        assert!(
+                            pw <= (*dst_fr).c2rust_unnamed_1.crop_widths[u]
+                                && ph <= (*dst_fr).c2rust_unnamed_2.crop_heights[u]
+                                && pw <= (*src_fr).c2rust_unnamed_1.crop_widths[u]
+                                && ph <= (*src_fr).c2rust_unnamed_2.crop_heights[u]
+                        );
+                        COPY_FUNS[p].unwrap()(dst_fr, src_fr, 0, pw, 0, ph)
+                    }
+                    SaveBoundary(a) => {
+                        let sr = (*fr).c2rust_unnamed_4.buffers[sp_u];
                         let (bb, sp, bp) = validate_save_boundary(
                             &(*cm).rst_info[sp_u].boundaries,
                             sr,
@@ -1493,7 +1390,7 @@ fn get_stripe_boundary_info_safe(v_start: i32, plane_h: i32, ss_y: i32) -> (bool
 }
 
 #[allow(clippy::too_many_arguments)]
-fn setup_stripe_boundary_safe<T: raw_rst::RstBufPixel>(
+fn setup_stripe_boundary_safe<T: Copy>(
     limits: &RestorationTileLimits,
     data: &mut raw_rst::MutRows<'_, T>,
     above: &raw_rst::SrcRows<'_, T>,
@@ -1574,7 +1471,7 @@ fn setup_stripe_boundary_safe<T: raw_rst::RstBufPixel>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn restore_stripe_boundary_safe<T: raw_rst::RstBufPixel>(
+fn restore_stripe_boundary_safe<T: Copy>(
     limits: &RestorationTileLimits,
     data: &mut raw_rst::MutRows<'_, T>,
     rlbs: &mut raw_rst::LineBufSave<'_, T>,
@@ -2917,36 +2814,6 @@ fn compute_lr_corners_in_sb(
     Some((c0, c1, r0, r1))
 }
 
-#[inline]
-fn compute_lr_corners_refs(
-    cm: &AV1Common,
-    sq: &SequenceHeader,
-    sr: bool,
-    ok: bool,
-    p: i32,
-    mr: i32,
-    mc: i32,
-    bs: BLOCK_SIZE,
-) -> Option<(i32, i32, i32, i32)> {
-    let rsi = &cm.rst_info[p as usize];
-    compute_lr_corners_in_sb(
-        ok,
-        cm.features.all_lossless,
-        p,
-        mr,
-        mc,
-        bs,
-        sq.sb_size,
-        rsi.restoration_unit_size,
-        rsi.horz_units,
-        rsi.vert_units,
-        sq.subsampling_x,
-        sq.subsampling_y,
-        sr,
-        i32::from(cm.superres_scale_denominator),
-    )
-}
-
 // SAFETY: caller guarantees `cm` and `(*cm).seq_params` are valid for reading,
 // and `rcol0`, `rcol1`, `rrow0`, `rrow1` are valid writable `i32` pointers.
 pub unsafe extern "C-unwind" fn av1_loop_restoration_corners_in_sb(
@@ -2960,10 +2827,31 @@ pub unsafe extern "C-unwind" fn av1_loop_restoration_corners_in_sb(
     r0: *mut i32,
     r1: *mut i32,
 ) -> i32 {
+    macro_rules! rf {
+        ($p:expr, $($f:tt)+) => { (&raw const (*$p).$($f)+).read() };
+    }
+    let (seq, rsi) = (rf!(cm, seq_params), &raw const (*cm).rst_info[p as usize]);
     let ok = !c0.is_null() && !c1.is_null() && !r0.is_null() && !r1.is_null();
-    let sr = av1_superres_scaled(cm) != 0;
-    let res = compute_lr_corners_refs(&*cm, &*(*cm).seq_params, sr, ok, p, mr, mc, bs);
-    let Some((a, b, c, d)) = res else { return 0 };
+    let (ll, sr, sd) = (
+        rf!(cm, features.all_lossless),
+        av1_superres_scaled(cm as *const _) != 0,
+        i32::from(rf!(cm, superres_scale_denominator)),
+    );
+    let (sbs, sx, sy) = (
+        rf!(seq, sb_size),
+        rf!(seq, subsampling_x),
+        rf!(seq, subsampling_y),
+    );
+    let (us, hu, vu) = (
+        rf!(rsi, restoration_unit_size),
+        rf!(rsi, horz_units),
+        rf!(rsi, vert_units),
+    );
+    let Some((a, b, c, d)) =
+        compute_lr_corners_in_sb(ok, ll, p, mr, mc, bs, sbs, us, hu, vu, sx, sy, sr, sd)
+    else {
+        return 0;
+    };
     (c0.write(a), c1.write(b), r0.write(c), r1.write(d));
     i32::from(a < b && c < d)
 }
@@ -3211,6 +3099,14 @@ pub(crate) unsafe extern "C-unwind" fn set_default_wiener(wiener_info: *mut Wien
 mod tests {
     use super::*;
 
+    // SAFETY: caller guarantees `rlbs` is exclusively accessible; it can be uninitialized.
+    unsafe fn line_buf_save<'a, T: Copy>(
+        rlbs: *mut RestorationLineBuffers,
+    ) -> raw_rst::LineBufSave<'a, T> {
+        let len = raw_rst::line_buf_len::<T>();
+        raw_rst::LineBufSave::new(core::slice::from_raw_parts_mut(rlbs.cast(), len))
+    }
+
     unsafe fn extend_frame_raw<T: Copy>(
         data: *mut T,
         width: i32,
@@ -3299,13 +3195,11 @@ mod tests {
         );
         if use_highbd != 0 {
             let mut d = raw_rst::MutRows::new(CONVERT_TO_SHORTPTR(data8), sp);
-            let mut lb =
-                raw_rst::LineBufSave::from_ref(&mut *(rlbs as *mut RestorationLineBuffers));
+            let mut lb = line_buf_save(rlbs as *mut RestorationLineBuffers);
             restore_stripe_boundary_safe(limits, &mut d, &mut lb, h, copy_above, copy_below, opt);
         } else {
             let mut d = raw_rst::MutRows::new(data8, sp);
-            let mut lb =
-                raw_rst::LineBufSave::from_ref(&mut *(rlbs as *mut RestorationLineBuffers));
+            let mut lb = line_buf_save(rlbs as *mut RestorationLineBuffers);
             restore_stripe_boundary_safe(limits, &mut d, &mut lb, h, copy_above, copy_below, opt);
         }
     }
@@ -3533,7 +3427,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "y < self.end_y")]
+    #[should_panic(expected = "y < sp.y1")]
     fn boundary_rows_must_end_inside_the_buffer() {
         read_boundary_rows_longer_than_stride(1);
     }
@@ -3774,7 +3668,7 @@ mod tests {
     fn line_buf_save_rejects_oob_slot_index() {
         // SAFETY: `RestorationLineBuffers` is POD and exclusively owned here.
         let mut rlbs: RestorationLineBuffers = unsafe { core::mem::zeroed() };
-        let mut save = raw_rst::LineBufSave::<u8>::from_ref(&mut rlbs);
+        let mut save = unsafe { line_buf_save::<u8>(&raw mut rlbs) };
         save.copy_slot(
             true,
             RESTORATION_BORDER as usize,
@@ -3784,12 +3678,10 @@ mod tests {
 
     #[test]
     #[should_panic]
-    fn line_buf_save_rejects_oversized_slice() {
-        // SAFETY: `RestorationLineBuffers` is POD and exclusively owned here.
-        let mut rlbs: RestorationLineBuffers = unsafe { core::mem::zeroed() };
-        let mut save = raw_rst::LineBufSave::<u8>::from_ref(&mut rlbs);
-        let big = [0u8; 392 * 2 + 1];
-        save.copy_slot(true, 0, raw_rst::LineCopy::Save(&big));
+    fn line_buf_save_rejects_rows_longer_than_a_slot() {
+        let mut rows = [MaybeUninit::<u8>::uninit(); raw_rst::line_buf_len::<u8>()];
+        let mut save = raw_rst::LineBufSave::new(&mut rows);
+        save.copy_slot(true, 0, raw_rst::LineCopy::Save(&[0u8; 2 * 392 + 1]));
     }
 
     #[test]

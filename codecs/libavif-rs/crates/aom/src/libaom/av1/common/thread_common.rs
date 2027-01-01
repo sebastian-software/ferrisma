@@ -1332,6 +1332,17 @@ mod raw_mt {
         }};
     }
 
+    // The thread of an idle worker may read `status_` at any time, so only the three fields
+    // that belong to the caller are written and no reference to the worker is formed.
+    macro_rules! bind_worker {
+        ($w:expr, $hook:expr, $d1:expr, $d2:expr) => {{
+            let w: *mut AVxWorker = $w;
+            wf!(w, hook, Some($hook));
+            wf!(w, data1, $d1.cast());
+            wf!(w, data2, $d2.cast());
+        }};
+    }
+
     pub(super) enum AllocReq {
         Mutex(i32),
         Cond(i32),
@@ -1705,19 +1716,10 @@ mod raw_mt {
                         let lfdata = rf!(ls, lfdata);
                         assert!(n == 0 || !lfdata.is_null());
                         let xdp = &*(&raw const (*xd).plane);
-                        let ld_s: &mut [LFWorkerData] = opt_slice!(lfdata, n);
-                        let wk_s: &mut [AVxWorker] = opt_slice!(wk, n);
                         for i in (0..n).rev() {
-                            core_impl::reset_lf_worker_data(
-                                &mut ld_s[i],
-                                fr as *mut _,
-                                cm,
-                                xd,
-                                xdp,
-                            );
-                            wk_s[i].hook = Some(loop_filter_row_worker);
-                            wk_s[i].data1 = ls.cast();
-                            wk_s[i].data2 = (&raw mut ld_s[i]).cast();
+                            let d = lfdata.add(i);
+                            core_impl::reset_lf_worker_data(&mut *d, fr as *mut _, cm, xd, xdp);
+                            bind_worker!(wk.add(i), loop_filter_row_worker, ls, d);
                         }
                     }
                     I::Public(ReadRowMeta) => {
@@ -2286,14 +2288,11 @@ mod raw_mt {
                         let n = nw as usize;
                         let wd_p = rf!(ls, lrworkerdata);
                         assert!(n == 0 || !wd_p.is_null());
-                        let wd_s: &mut [LRWorkerData] = opt_slice!(wd_p, n);
-                        let wk_s: &mut [AVxWorker] = opt_slice!(wk, n);
                         for i in (0..n).rev() {
-                            wd_s[i].lr_ctxt = lc.cast();
-                            wd_s[i].do_extend_border = ext_bdr;
-                            wk_s[i].hook = Some(loop_restoration_row_worker);
-                            wk_s[i].data1 = ls.cast();
-                            wk_s[i].data2 = (&raw mut wd_s[i]).cast();
+                            let d = wd_p.add(i);
+                            wf!(d, lr_ctxt, lc.cast());
+                            wf!(d, do_extend_border, ext_bdr);
+                            bind_worker!(wk.add(i), loop_restoration_row_worker, ls, d);
                         }
                     }
                     I::Public(WorkerJmpTarget) => {
@@ -2321,7 +2320,7 @@ mod raw_mt {
                         res = Job(item.expect("LR job queue index out of bounds"));
                     }
                     I::Public(WorkerRunJob(_)) => {
-                        let (w, pc) = (&mut *wd, &raw mut (*lc).ctxt[jp as usize]);
+                        let pc = &raw mut (*lc).ctxt[jp as usize];
                         let (pw, ph, rsi, on) = (
                             rf!(pc, plane_w),
                             rf!(pc, plane_h),
@@ -2349,9 +2348,9 @@ mod raw_mt {
                             (*rsi).restoration_unit_size,
                             (*rsi).horz_units,
                             (*rsi).vert_units,
-                            w.rst_tmpbuf,
-                            w.rlbs.cast(),
-                            &raw mut w.error_info,
+                            rf!(wd, rst_tmpbuf),
+                            rf!(wd, rlbs).cast(),
+                            &raw mut (*wd).error_info,
                         );
                         frur(
                             &raw mut lim,
@@ -2371,7 +2370,7 @@ mod raw_mt {
                             ei,
                         );
                         copy_fn(dst, f, 0, pw, jvs, jve);
-                        if w.do_extend_border != 0 {
+                        if rf!(wd, do_extend_border) != 0 {
                             ext_row(f, jp, jvs, jve);
                         }
                     }
@@ -2617,7 +2616,6 @@ mod raw_mt {
                         if nw > 0 {
                             let n = nw as usize;
                             let cw_s: &mut [AV1CdefWorkerData] = opt_slice!(cw, n);
-                            let wk_s: &mut [AVxWorker] = opt_slice!(wk, n);
                             cw_s[0].srcbuf = (*cm).cdef_info.srcbuf;
                             for p in 0..np_c as usize {
                                 cw_s[0].colbuf[p] = (*cm).cdef_info.colbuf[p];
@@ -2630,21 +2628,21 @@ mod raw_mt {
                                 for p in 0..np_c as usize {
                                     cw_s[i].linebuf[p] = (*cm).cdef_info.linebuf[p];
                                 }
-                                wk_s[i].hook = Some(cdef_sb_row_worker_hook);
-                                wk_s[i].data1 = cs.cast();
-                                wk_s[i].data2 = (&raw mut cw_s[i]).cast();
+                            }
+                            for i in (0..n).rev() {
+                                bind_worker!(wk.add(i), cdef_sb_row_worker_hook, cs, cw.add(i));
                             }
                         }
                         res = R::NumPlanes(np_c);
                     }
                     WorkerMeta => {
-                        let w = &mut *cw;
-                        assert!(!w.cm.is_null());
+                        let wcm = rf!(cw, cm);
+                        assert!(!wcm.is_null());
                         res = R::WorkerMeta(
-                            rf!(w.cm, mi_params.mi_rows),
-                            av1_num_planes(w.cm) as i32,
-                            w.do_extend_border != 0,
-                            (&raw mut w.error_info.jmp).cast(),
+                            rf!(wcm, mi_params.mi_rows),
+                            av1_num_planes(wcm) as i32,
+                            rf!(cw, do_extend_border) != 0,
+                            (&raw mut (*cw).error_info.jmp).cast(),
                         );
                     }
                     WorkerSetJmp(f) => (*cw).error_info.setjmp = f,
@@ -2662,17 +2660,16 @@ mod raw_mt {
                         }));
                     }
                     WorkerRunRow(fbr) => {
-                        let w = &mut *cw;
                         cdef_row(
-                            w.cm,
-                            w.xd,
-                            w.linebuf.as_mut_ptr(),
-                            w.colbuf.as_mut_ptr(),
-                            w.srcbuf,
+                            rf!(cw, cm),
+                            rf!(cw, xd),
+                            (&raw mut (*cw).linebuf).cast(),
+                            (&raw mut (*cw).colbuf).cast(),
+                            rf!(cw, srcbuf),
                             fbr,
-                            w.cdef_init_fb_row_fn,
+                            rf!(cw, cdef_init_fb_row_fn),
                             cs,
-                            &raw mut w.error_info,
+                            &raw mut (*cw).error_info,
                         );
                     }
                     WorkerExtendPlane(fbr, p) => {

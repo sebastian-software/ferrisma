@@ -981,6 +981,24 @@ mod raw_inter {
         InterIntraHead(i32, i32, INTERINTRA_MODE, i8, i8, bool, i32),
     }
 
+    /// Width and height of a block in every plane, 0 where the plane size is not valid.
+    fn block_extents(
+        bsize: Option<BLOCK_SIZE>,
+        planes: &[macroblockd_plane; 3],
+    ) -> ([i32; 3], [i32; 3]) {
+        let (mut bw, mut bh) = ([0i32; 3], [0i32; 3]);
+        if let Some(bs) = bsize.filter(|&b| (b as usize) < BLOCK_SIZES_ALL as usize) {
+            for (p, pd) in planes.iter().enumerate() {
+                let pbs = get_plane_block_size(bs, pd.subsampling_x, pd.subsampling_y) as usize;
+                if pbs < BLOCK_SIZES_ALL as usize {
+                    bw[p] = i32::from(block_size_wide[pbs]);
+                    bh[p] = i32::from(block_size_high[pbs]);
+                }
+            }
+        }
+        (bw, bh)
+    }
+
     impl PredEnv {
         // SAFETY: caller guarantees any non-null pointers in `self` satisfy the corresponding
         // OBMC / neighbor-prediction / interintra entrypoint preconditions, with thread-local
@@ -1013,19 +1031,7 @@ mod raw_inter {
                         .then(|| *mi_pp)
                         .and_then(|mb| (!mb.is_null()).then(|| (&raw const (*mb).bsize).read()))
                 });
-                if let Some(bs) = bs {
-                    if (bs as usize) < BLOCK_SIZES_ALL as usize {
-                        for p in 0..3 {
-                            let sx = (&raw const (*xd).plane[p].subsampling_x).read();
-                            let sy = (&raw const (*xd).plane[p].subsampling_y).read();
-                            let pbs = get_plane_block_size(bs, sx, sy);
-                            if (pbs as usize) < BLOCK_SIZES_ALL as usize {
-                                plane_bw[p] = i32::from(block_size_wide[pbs as usize]);
-                                plane_bh[p] = i32::from(block_size_high[pbs as usize]);
-                            }
-                        }
-                    }
-                }
+                (plane_bw, plane_bh) = block_extents(bs, &*(&raw const (*xd).plane));
                 let cur_buf = (&raw const (*xd).cur_buf).read();
                 (
                     !cur_buf.is_null() && is_cur_buf_hbd(xd) != 0,

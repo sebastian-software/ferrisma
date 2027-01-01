@@ -144,9 +144,83 @@ mod env {
         _marker: PhantomData<&'a AV1_COMMON>,
     }
 
+    struct PlaneLayout {
+        dst: [*mut u8; 3],
+        info: [PlaneInfo; 3],
+        w: [i64; 3],
+        h: [i64; 3],
+        line_cap: [usize; 3],
+        col_cap: [usize; 3],
+    }
+
+    /// Plane extents and the capacities of the line and column buffers in samples.
+    fn plane_layout(
+        mi_params: &CommonModeInfoParams,
+        cdef_info: &CdefInfo,
+        planes: &[macroblockd_plane; 3],
+        num_planes: usize,
+        seq_ss_x: i32,
+    ) -> PlaneLayout {
+        let mut out = PlaneLayout {
+            dst: [ptr::null_mut(); 3],
+            info: [PlaneInfo {
+                dst_stride: 0,
+                ss_x: 0,
+                ss_y: 0,
+            }; 3],
+            w: [0; 3],
+            h: [0; 3],
+            line_cap: [0; 3],
+            col_cap: [0; 3],
+        };
+        let luma_st = ((i64::from(mi_params.mi_cols.max(0)) << 2) + 15) & !15;
+        let aligned_mi_rows = (i64::from(mi_params.mi_rows.max(0)) + 1) & !1;
+        for (p, pd) in planes.iter().enumerate().take(num_planes) {
+            let (dst_stride, ss_x, ss_y) = (pd.dst.stride, pd.subsampling_x, pd.subsampling_y);
+            assert!((0..=1).contains(&ss_x) && (0..=1).contains(&ss_y) && dst_stride >= 0);
+            out.dst[p] = pd.dst.buf;
+            out.info[p] = PlaneInfo {
+                dst_stride,
+                ss_x,
+                ss_y,
+            };
+            out.w[p] = luma_st >> ss_x;
+            out.h[p] = aligned_mi_rows << (MI_SIZE_LOG2 - ss_y);
+            out.line_cap[p] = match cdef_info.allocated_linebuf_size[p] / 2 {
+                0 => {
+                    let stride = (luma_st >> if p == 0 { 0 } else { seq_ss_x }) as usize;
+                    3 * CDEF_VBORDER as usize * stride
+                }
+                size => size,
+            };
+            out.col_cap[p] = match cdef_info.allocated_colbuf_size[p] / 2 {
+                0 => {
+                    let rows = (CDEF_BLOCKSIZE << (MI_SIZE_LOG2 - ss_y)) + 2 * CDEF_VBORDER;
+                    rows as usize * CDEF_HBORDER as usize
+                }
+                size => size,
+            };
+        }
+        out
+    }
+
+    /// Samples from `ptr` to the end of the buffer of `cap` samples at `base`.
+    fn tail_cap(base: *mut u16, cap: usize, ptr: *mut u16) -> usize {
+        if ptr.is_null() {
+            return 0;
+        }
+        assert!(!base.is_null() && ptr.addr() >= base.addr());
+        let diff = ptr.addr() - base.addr();
+        assert!(diff % core::mem::size_of::<u16>() == 0);
+        let off = diff / core::mem::size_of::<u16>();
+        assert!(off <= cap);
+        cap - off
+    }
+
     impl<'a> CdefRowEnv<'a> {
         // SAFETY: caller guarantees `cm` and `xd` are non-null and valid for
-        // concurrent per-field read-only access for `'a` with non-null
+        // concurrent read-only access for `'a` (`mi_params` and `cdef_info` of `cm` and
+        // `plane` of `xd` are not written while rows are filtered) with non-null
         // `(*cm).seq_params`; when `(*cm).mi_params.mi_grid_base` is non-null,
         // it covers `mi_rows.max(0)` rows of `mi_cols.max(0)` `*mut MB_MODE_INFO`
         // pointers at `mi_stride`, each null or pointing to a readable `MB_MODE_INFO`;
@@ -174,83 +248,30 @@ mod env {
             assert!(!cm.is_null() && !xd.is_null() && !(*cm).seq_params.is_null());
             let np = av1_num_planes(cm);
             assert!((0..=3).contains(&np));
-            let (np, mp, seq, ci) = (
-                np as usize,
-                &raw const (*cm).mi_params,
-                (*cm).seq_params,
-                &raw const (*cm).cdef_info,
-            );
-            let (mi_rows, mi_cols, mi_stride) = ((*mp).mi_rows, (*mp).mi_cols, (*mp).mi_stride);
+            let np = np as usize;
+            // Nobody writes these parts of `cm` and `xd` while rows are filtered.
+            let (mp, ci) = (&(*cm).mi_params, &(*cm).cdef_info);
+            let seq = (*cm).seq_params;
+            let (mi_rows, mi_cols, mi_stride) = (mp.mi_rows, mp.mi_cols, mp.mi_stride);
             let seq_ss_x = (*seq).subsampling_x;
             assert!((0..=1).contains(&seq_ss_x));
-            let (mut plane_dst, mut lb, mut cb) = (
-                [ptr::null_mut(); 3],
-                [ptr::null_mut(); 3],
-                [ptr::null_mut(); 3],
-            );
-            let (mut line_cap, mut col_cap) = ([0usize; 3], [0usize; 3]);
-            let (mut plane_w, mut plane_h) = ([0i64; 3], [0i64; 3]);
-            let mut planes = [PlaneInfo {
-                dst_stride: 0,
-                ss_x: 0,
-                ss_y: 0,
-            }; 3];
-            let luma_st = ((i64::from(mi_cols.max(0)) << 2) + 15) & !15;
-            let aligned_mi_rows = (i64::from(mi_rows.max(0)) + 1) & !1;
+            let layout = plane_layout(mp, ci, &(*xd).plane, np, seq_ss_x);
+            let (mut lb, mut cb) = ([ptr::null_mut(); 3], [ptr::null_mut(); 3]);
             for p in 0..np {
-                let pd = &raw const (*xd).plane[p];
-                let (dst_stride, ss_x, ss_y) =
-                    ((*pd).dst.stride, (*pd).subsampling_x, (*pd).subsampling_y);
-                assert!((0..=1).contains(&ss_x) && (0..=1).contains(&ss_y) && dst_stride >= 0);
-                plane_dst[p] = (*pd).dst.buf;
-                planes[p] = PlaneInfo {
-                    dst_stride,
-                    ss_x,
-                    ss_y,
-                };
-                plane_w[p] = luma_st >> ss_x;
-                plane_h[p] = aligned_mi_rows << (MI_SIZE_LOG2 - ss_y);
-                let st = (luma_st >> if p == 0 { 0 } else { seq_ss_x }) as usize;
-                let lb_sz = (*ci).allocated_linebuf_size[p] / 2;
-                let cb_sz = (*ci).allocated_colbuf_size[p] / 2;
                 if !linebuf.is_null() {
                     lb[p] = *linebuf.add(p);
-                    line_cap[p] = if lb_sz > 0 {
-                        lb_sz
-                    } else {
-                        3 * CDEF_VBORDER as usize * st
-                    };
                 }
                 if !colbuf.is_null() {
                     cb[p] = *colbuf.add(p);
-                    let bh =
-                        ((CDEF_BLOCKSIZE << (MI_SIZE_LOG2 - ss_y)) + 2 * CDEF_VBORDER) as usize;
-                    col_cap[p] = if cb_sz > 0 {
-                        cb_sz
-                    } else {
-                        bh * CDEF_HBORDER as usize
-                    };
                 }
             }
             let (mut top_lb, mut bot_lb) = ([ptr::null_mut(); 3], [ptr::null_mut(); 3]);
             let (mut top_cap, mut bot_cap) = ([0usize; 3], [0usize; 3]);
             if let Some((t, b)) = fb_ptrs {
-                let tail_cap = |base: *mut u16, cap: usize, p_ptr: *mut u16| -> usize {
-                    if p_ptr.is_null() {
-                        return 0;
-                    }
-                    assert!(!base.is_null() && p_ptr.addr() >= base.addr());
-                    let diff = p_ptr.addr() - base.addr();
-                    assert!(diff % core::mem::size_of::<u16>() == 0);
-                    let off = diff / core::mem::size_of::<u16>();
-                    assert!(off <= cap);
-                    cap - off
-                };
                 for p in 0..np {
-                    top_lb[p] = t[p];
-                    bot_lb[p] = b[p];
-                    top_cap[p] = tail_cap(lb[p], line_cap[p], t[p]);
-                    bot_cap[p] = tail_cap(lb[p], line_cap[p], b[p]);
+                    (top_lb[p], bot_lb[p]) = (t[p], b[p]);
+                    top_cap[p] = tail_cap(lb[p], layout.line_cap[p], t[p]);
+                    bot_cap[p] = tail_cap(lb[p], layout.line_cap[p], b[p]);
                 }
             }
             Self {
@@ -258,27 +279,27 @@ mod env {
                 mi_rows,
                 mi_cols,
                 mi_stride,
-                mi_grid_base: (*mp).mi_grid_base,
+                mi_grid_base: mp.mi_grid_base,
                 num_planes: np,
                 subsampling_x: seq_ss_x,
                 use_highbd: (*seq).use_highbitdepth != 0,
                 bit_depth: (*seq).bit_depth as u32,
-                cdef_damping: (*ci).cdef_damping,
-                allocated_num_workers: (*ci).allocated_num_workers,
-                cdef_strengths: (*ci).cdef_strengths,
-                cdef_uv_strengths: (*ci).cdef_uv_strengths,
-                plane_dst,
-                planes,
-                plane_w,
-                plane_h,
+                cdef_damping: ci.cdef_damping,
+                allocated_num_workers: ci.allocated_num_workers,
+                cdef_strengths: ci.cdef_strengths,
+                cdef_uv_strengths: ci.cdef_uv_strengths,
+                plane_dst: layout.dst,
+                planes: layout.info,
+                plane_w: layout.w,
+                plane_h: layout.h,
                 linebuf: lb,
                 top_lb,
                 bot_lb,
                 colbuf: cb,
-                line_cap,
+                line_cap: layout.line_cap,
                 top_cap,
                 bot_cap,
-                col_cap,
+                col_cap: layout.col_cap,
                 src,
                 cdef_sync,
                 _marker: PhantomData,

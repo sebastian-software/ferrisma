@@ -128,10 +128,7 @@ mod env {
     use core::ptr;
 
     #[cfg(all(not(miri), debug_assertions))]
-    #[cfg(all(not(miri), debug_assertions))]
-    use crate::aom::aom_codec::aom_internal_error as ef;
-    #[cfg(any(miri, not(debug_assertions)))]
-    use crate::aom::aom_codec::aom_internal_error_static as es;
+    use crate::aom::aom_codec::aom_internal_error;
     use crate::aom_mem::aom_mem::{aom_calloc, aom_free, aom_malloc, aom_memalign};
     use crate::aom_scale::generic::yv12config::aom_free_frame_buffer;
     use crate::av1::common::av1_common_int::av1_num_planes;
@@ -141,12 +138,9 @@ mod env {
 
     use super::{CdefBufferSizes, RESTORATION_TMPBUF_ELEMS};
 
-    #[derive(Clone, Copy)]
     enum AllocKind {
         M(usize),
         A(usize, usize),
-        /// Like `A`, but zeroed.
-        Z(usize, usize),
         C(usize, usize),
     }
 
@@ -237,34 +231,31 @@ mod env {
         );
     }
 
-    #[inline]
-    fn take_ptr<T>(p: &mut *mut T) -> *mut c_void {
-        core::mem::replace(p, ptr::null_mut()).cast()
-    }
-
-    const ALLOC_FILE: &CStr = c"upstream/aom/av1/common/alloccommon.c";
-    const MEM_ERR: aom_codec_err_t = AOM_CODEC_MEM_ERROR;
-
     // SAFETY: caller guarantees `err` is non-null and initialized with an active setjmp frame.
     #[inline]
     unsafe fn alloc_or_oom(
-        e: *mut aom_internal_error_info,
+        err: *mut aom_internal_error_info,
         k: AllocKind,
         s: OomSpec,
     ) -> *mut c_void {
-        assert_setjmp((*e).setjmp, s);
+        assert_setjmp((*err).setjmp, s);
         let p = match k {
             AllocKind::M(n) => aom_malloc(n),
-            AllocKind::A(a, n) | AllocKind::Z(a, n) => aom_memalign(a, n),
+            AllocKind::A(a, n) => aom_memalign(a, n),
             AllocKind::C(n, sz) => aom_calloc(n, sz),
         };
         if p.is_null() {
             #[cfg(all(not(miri), debug_assertions))]
-            ef(e, MEM_ERR, s.dbg.as_ptr(), ALLOC_FILE.as_ptr(), s.line);
+            {
+                let f = c"upstream/aom/av1/common/alloccommon.c".as_ptr();
+                aom_internal_error(err, AOM_CODEC_MEM_ERROR, s.dbg.as_ptr(), f, s.line);
+            }
             #[cfg(any(miri, not(debug_assertions)))]
-            es(e, MEM_ERR, Some(s.rel.to_bytes()));
-        } else if let AllocKind::Z(_, n) = k {
-            p.write_bytes(0, n);
+            crate::aom::aom_codec::aom_internal_error_static(
+                err,
+                AOM_CODEC_MEM_ERROR,
+                Some(s.rel.to_bytes()),
+            );
         }
         p
     }
@@ -300,76 +291,59 @@ mod env {
         AllocCol(Option<usize>, usize, usize),
         AllocWorkers(usize),
         AllocRowSync(usize),
-        RowSyncSlot(usize, bool, bool),
+        FreeRowSyncSlot(usize),
+        InitRowSyncSlot(usize),
         CommitSizes(CdefBufferSizes, i32),
-    }
-
-    struct CdefMeta {
-        state: Option<CdefAllocState>,
-        old_mi_rows: i32,
-        old_num_workers: i32,
-        owns_workers: bool,
-        worker_cap: Option<usize>,
-        row_sync_cap: Option<usize>,
     }
 
     pub(super) struct CdefEnv<'a> {
         cm: *mut AV1_COMMON,
         cw: *mut *mut AV1CdefWorkerData,
         cs: *mut AV1CdefSync,
-        m: CdefMeta,
+        state: Option<CdefAllocState>,
+        old_mi_rows: i32,
+        old_num_workers: i32,
+        owns_workers: bool,
+        worker_cap: Option<usize>,
+        row_sync_cap: Option<usize>,
         _marker: PhantomData<&'a mut AV1_COMMON>,
     }
 
-    enum CdefLeaf {
-        Alloc(AllocKind, OomSpec),
-        Free,
-        RsInit(bool, AllocKind, OomSpec),
-        RsFree(bool),
+    impl CdefAllocState {
+        fn new(cm: &AV1_COMMON, seq: &SequenceHeader, num_planes: i32, has_worker: bool) -> Self {
+            assert!((0..=3).contains(&num_planes));
+            let ci = &cm.cdef_info;
+            Self {
+                num_planes,
+                mi_rows: cm.mi_params.mi_rows,
+                mi_cols: cm.mi_params.mi_cols,
+                subsampling_x: seq.subsampling_x,
+                is_cdef_enabled: seq.enable_cdef != 0 && cm.tiles.single_tile_decoding == 0,
+                old_srcbuf_size: ci.allocated_srcbuf_size,
+                old_colbuf_size: ci.allocated_colbuf_size,
+                old_linebuf_size: ci.allocated_linebuf_size,
+                old_mi_rows: ci.allocated_mi_rows,
+                old_num_workers: ci.allocated_num_workers,
+                has_worker,
+            }
+        }
     }
 
     impl<'a> CdefEnv<'a> {
         fn check_slot(&self, s: CdefSlot) {
-            let m = &self.m;
             match s {
                 CdefSlot::Line(p) => assert!(p < 3),
                 CdefSlot::Src(Some(i)) => {
-                    assert!(m.owns_workers && m.worker_cap.is_some_and(|c| i < c));
+                    assert!(self.owns_workers && self.worker_cap.is_some_and(|c| i < c));
                 }
                 CdefSlot::Col(w, p) => {
                     assert!(p < 3);
                     if let Some(i) = w {
-                        assert!(m.owns_workers && m.worker_cap.is_some_and(|c| i < c));
+                        assert!(self.owns_workers && self.worker_cap.is_some_and(|c| i < c));
                     }
                 }
-                CdefSlot::Workers => assert!(m.owns_workers),
+                CdefSlot::Workers => assert!(self.owns_workers),
                 _ => {}
-            }
-        }
-
-        fn build_meta(
-            r: &AV1_COMMON,
-            sq: Option<&SequenceHeader>,
-            np: i32,
-            hw: bool,
-            hrm: bool,
-            owns_workers: bool,
-        ) -> CdefMeta {
-            let state = sq.map(|s| {
-                assert!((0..=3).contains(&np));
-                Self::make_state(r, s, np, hw)
-            });
-            let (omr, onw) = (
-                r.cdef_info.allocated_mi_rows,
-                r.cdef_info.allocated_num_workers,
-            );
-            CdefMeta {
-                state,
-                old_mi_rows: omr,
-                old_num_workers: onw,
-                owns_workers,
-                worker_cap: (owns_workers && hw).then_some(onw.max(0) as usize),
-                row_sync_cap: hrm.then_some(omr.max(0) as usize),
             }
         }
 
@@ -388,60 +362,55 @@ mod env {
             cm: *mut AV1_COMMON,
             cw: *mut *mut AV1CdefWorkerData,
             cs: *mut AV1CdefSync,
-            ws: bool,
-            ow: bool,
+            with_seq: bool,
+            owns_workers: bool,
         ) -> Self {
             assert!(!cm.is_null() && !cw.is_null() && !cs.is_null());
-            let (r, hw, hr) = (&*cm, !(*cw).is_null(), !(*cs).cdef_row_mt.is_null());
-            assert!(!ws || (!r.seq_params.is_null() && !r.error.is_null()));
-            let (sq, np) = if ws {
-                (Some(&*r.seq_params), av1_num_planes(cm))
+            let (r, hw) = (&*cm, !(*cw).is_null());
+            let (omr, onw) = (
+                r.cdef_info.allocated_mi_rows,
+                r.cdef_info.allocated_num_workers,
+            );
+            let worker_cap = if owns_workers && hw {
+                Some(onw.max(0) as usize)
             } else {
-                (None, 0)
+                None
             };
-            let m = Self::build_meta(r, sq, np, hw, hr, ow);
+            let row_sync_cap = if !(*cs).cdef_row_mt.is_null() {
+                Some(omr.max(0) as usize)
+            } else {
+                None
+            };
+            let state = with_seq.then(|| {
+                assert!(!r.seq_params.is_null() && !r.error.is_null());
+                CdefAllocState::new(r, &*r.seq_params, av1_num_planes(cm), hw)
+            });
             Self {
                 cm,
                 cw,
                 cs,
-                m,
+                state,
+                old_mi_rows: omr,
+                old_num_workers: onw,
+                owns_workers,
+                worker_cap,
+                row_sync_cap,
                 _marker: PhantomData,
             }
         }
 
-        fn make_state(
-            r: &AV1_COMMON,
-            s: &SequenceHeader,
-            np: i32,
-            has_worker: bool,
-        ) -> CdefAllocState {
-            CdefAllocState {
-                num_planes: np,
-                mi_rows: r.mi_params.mi_rows,
-                mi_cols: r.mi_params.mi_cols,
-                subsampling_x: s.subsampling_x,
-                is_cdef_enabled: s.enable_cdef != 0 && r.tiles.single_tile_decoding == 0,
-                old_srcbuf_size: r.cdef_info.allocated_srcbuf_size,
-                old_colbuf_size: r.cdef_info.allocated_colbuf_size,
-                old_linebuf_size: r.cdef_info.allocated_linebuf_size,
-                old_mi_rows: r.cdef_info.allocated_mi_rows,
-                old_num_workers: r.cdef_info.allocated_num_workers,
-                has_worker,
-            }
-        }
-
         pub(super) fn state(&self) -> CdefAllocState {
-            self.m.state.expect("CdefEnv constructed without seq state")
+            self.state.expect("CdefEnv constructed without seq state")
         }
         pub(super) fn free_meta(&self) -> (i32, i32, bool) {
             (
-                self.m.old_mi_rows,
-                self.m.old_num_workers,
-                self.m.worker_cap.is_some_and(|c| c > 0),
+                self.old_mi_rows,
+                self.old_num_workers,
+                self.worker_cap.is_some_and(|c| c > 0),
             )
         }
         pub(super) fn row_sync_cap(&self) -> usize {
-            self.m.row_sync_cap.unwrap_or(0)
+            self.row_sync_cap.unwrap_or(0)
         }
 
         pub(super) fn exec(&mut self, op: CdefOp) -> bool {
@@ -458,29 +427,26 @@ mod env {
                     None
                 }
                 CdefOp::AllocLinebuf(p, sz) => {
-                    assert!(self.m.state.is_some(), "alloc requires seq/error state");
+                    assert!(self.state.is_some(), "alloc requires seq/error state");
                     let s = CdefSlot::Line(*p);
                     self.check_slot(s);
                     Some((s, AllocKind::M(*sz), OOM_LINEBUF))
                 }
                 CdefOp::AllocSrc(w, sz) => {
-                    assert!(self.m.state.is_some(), "alloc requires seq/error state");
+                    assert!(self.state.is_some(), "alloc requires seq/error state");
                     let s = CdefSlot::Src(*w);
                     self.check_slot(s);
                     Some((s, AllocKind::A(16, *sz), OOM_SRCBUF))
                 }
                 CdefOp::AllocCol(w, p, sz) => {
-                    assert!(self.m.state.is_some(), "alloc requires seq/error state");
+                    assert!(self.state.is_some(), "alloc requires seq/error state");
                     let s = CdefSlot::Col(*w, *p);
                     self.check_slot(s);
                     Some((s, AllocKind::M(*sz), OOM_COLBUF))
                 }
                 CdefOp::AllocWorkers(n) => {
-                    assert!(self.m.state.is_some(), "alloc requires seq/error state");
-                    assert!(
-                        self.m.owns_workers,
-                        "AllocWorkers requires worker ownership"
-                    );
+                    assert!(self.state.is_some(), "alloc requires seq/error state");
+                    assert!(self.owns_workers, "AllocWorkers requires worker ownership");
                     assert!(i32::try_from(*n).is_ok(), "worker count overflow");
                     cap_upd = Some((true, Some(*n)));
                     Some((
@@ -490,7 +456,7 @@ mod env {
                     ))
                 }
                 CdefOp::AllocRowSync(n) => {
-                    assert!(self.m.state.is_some(), "alloc requires seq/error state");
+                    assert!(self.state.is_some(), "alloc requires seq/error state");
                     assert!(i32::try_from(*n).is_ok(), "row sync count overflow");
                     cap_upd = Some((false, Some(*n)));
                     Some((
@@ -499,22 +465,23 @@ mod env {
                         OOM_ROWMT,
                     ))
                 }
-                CdefOp::RowSyncSlot(r, _, init) => {
-                    assert!(
-                        (!init || self.m.state.is_some())
-                            && self.m.row_sync_cap.is_some_and(|c| *r < c)
-                    );
+                CdefOp::FreeRowSyncSlot(r) => {
+                    assert!(self.row_sync_cap.is_some_and(|c| *r < c));
+                    None
+                }
+                CdefOp::InitRowSyncSlot(r) => {
+                    assert!(self.state.is_some() && self.row_sync_cap.is_some_and(|c| *r < c));
                     None
                 }
                 CdefOp::CommitSizes(s, nw) => {
                     assert!(s.num_mi_rows >= 0 && *nw >= 0);
-                    if let Some(cap) = self.m.worker_cap {
+                    if let Some(cap) = self.worker_cap {
                         assert!(
                             (*nw as usize) <= cap,
                             "CommitSizes worker count exceeds live allocation"
                         );
                     }
-                    if let Some(cap) = self.m.row_sync_cap {
+                    if let Some(cap) = self.row_sync_cap {
                         assert!(
                             (s.num_mi_rows as usize) <= cap,
                             "CommitSizes row count exceeds live allocation"
@@ -523,172 +490,126 @@ mod env {
                     None
                 }
             };
-            fn direct_slot(
-                cm: *mut AV1_COMMON,
-                cw: *mut *mut AV1CdefWorkerData,
-                cs: *mut AV1CdefSync,
-                s: CdefSlot,
-            ) -> Option<*mut *mut c_void> {
-                let ci_off = core::mem::offset_of!(AV1_COMMON, cdef_info);
-                Some(match s {
-                    CdefSlot::Line(p) => cm
-                        .wrapping_byte_add(ci_off + core::mem::offset_of!(CdefInfo, linebuf))
-                        .cast::<*mut u16>()
-                        .wrapping_add(p)
-                        .cast(),
-                    CdefSlot::Src(None) => cm
-                        .wrapping_byte_add(ci_off + core::mem::offset_of!(CdefInfo, srcbuf))
-                        .cast(),
-                    CdefSlot::Col(None, p) => cm
-                        .wrapping_byte_add(ci_off + core::mem::offset_of!(CdefInfo, colbuf))
-                        .cast::<*mut u16>()
-                        .wrapping_add(p)
-                        .cast(),
-                    CdefSlot::Workers => cw.cast(),
-                    CdefSlot::RowSync => cs
-                        .wrapping_byte_add(core::mem::offset_of!(AV1CdefSync, cdef_row_mt))
-                        .cast(),
-                    CdefSlot::Src(Some(_)) | CdefSlot::Col(Some(_), _) => return None,
-                })
-            }
-            fn finish_meta(
-                ci: &mut CdefInfo,
-                op: &CdefOp,
-                cap_upd: Option<(bool, Option<usize>)>,
-                ok: bool,
-            ) {
-                if ok {
-                    if let Some((is_w, v)) = cap_upd {
-                        let n = v.unwrap_or(0) as i32;
-                        if is_w {
-                            ci.allocated_num_workers = n;
-                        } else {
-                            ci.allocated_mi_rows = n;
-                        }
-                    }
-                }
-                if let CdefOp::CommitSizes(s, nw) = op {
-                    ci.allocated_srcbuf_size = s.srcbuf_size;
-                    ci.allocated_colbuf_size = s.colbuf_size;
-                    ci.allocated_linebuf_size = s.linebuf_size;
-                    ci.allocated_mi_rows = s.num_mi_rows;
-                    ci.allocated_num_workers = *nw;
-                }
-            }
-            let (cm, cw, cs) = (self.cm, self.cw, self.cs);
-            let slot_p = match &op {
-                CdefOp::Free(s) => direct_slot(cm, cw, cs, *s),
-                _ => alloc_spec
-                    .as_ref()
-                    .and_then(|(s, _, _)| direct_slot(cm, cw, cs, *s)),
-            };
-            let w_slot = match &op {
-                CdefOp::Free(s) => Some(*s),
-                _ => alloc_spec.as_ref().map(|(s, _, _)| *s),
-            };
-            let leaf = match (&op, alloc_spec) {
-                (_, Some((_, k, o))) => Some(CdefLeaf::Alloc(k, o)),
-                (CdefOp::Free(_), _) => Some(CdefLeaf::Free),
-                (CdefOp::RowSyncSlot(_, true, true), _) => Some(CdefLeaf::RsInit(
-                    true,
-                    AllocKind::M(size_of::<pthread_cond_t>()),
-                    OOM_COND,
-                )),
-                (CdefOp::RowSyncSlot(_, false, true), _) => Some(CdefLeaf::RsInit(
-                    false,
-                    AllocKind::M(size_of::<pthread_mutex_t>()),
-                    OOM_MUTEX,
-                )),
-                (CdefOp::RowSyncSlot(_, c, false), _) => Some(CdefLeaf::RsFree(*c)),
-                _ => None,
-            };
-            fn mk_sync(p: *mut c_void, cond: bool, init: bool) -> SyncOp {
-                match (cond, init) {
-                    (true, true) => SyncOp::CondInit(p.cast(), ptr::null()),
-                    (false, true) => SyncOp::MutexInit(p.cast(), ptr::null()),
-                    (true, false) => SyncOp::CondDestroy(p.cast()),
-                    (false, false) => SyncOp::MutexDestroy(p.cast()),
-                }
-            }
-            fn run_cdef_leaf(
-                leaf: Option<CdefLeaf>,
-                p_null: bool,
-                q_null: bool,
-                mut alloc_p: impl FnMut(AllocKind, OomSpec) -> bool,
-                mut free_p: impl FnMut(),
-                mut alloc_q: impl FnMut(AllocKind, OomSpec) -> bool,
-                mut sync_q: impl FnMut(bool, bool),
-                mut free_q: impl FnMut(),
-            ) -> bool {
-                match leaf {
-                    Some(CdefLeaf::Alloc(k, o)) if p_null => alloc_p(k, o),
-                    Some(CdefLeaf::Free) => {
-                        free_p();
-                        true
-                    }
-                    Some(CdefLeaf::RsInit(c, k, o)) if q_null => {
-                        if alloc_q(k, o) {
-                            sync_q(c, true);
-                        }
-                        false
-                    }
-                    Some(CdefLeaf::RsFree(c)) if !q_null => {
-                        sync_q(c, false);
-                        free_q();
-                        false
-                    }
-                    _ => false,
-                }
-            }
-            fn set_slot(slot: &mut *mut c_void, v: *mut c_void) -> bool {
-                *slot = v;
-                !v.is_null()
-            }
             // SAFETY: all slot/worker/row bounds, ownership, element sizes, and `error`
-            // non-null invariants were established above; `(*cm).cdef_info` is only borrowed
-            // mutably after raw slot access completes (no aliasing under SB/TB); freed
-            // pointers are nulled immediately and capacities update only on non-null allocs.
+            // non-null invariants were established above; freed pointers are nulled
+            // immediately, allocated pointers are stored before any subsequent fallible
+            // allocation, and `worker_cap`/`row_sync_cap` become `Some(n)` only when the
+            // returned pointer is non-null.
             let ok = unsafe {
-                let p = slot_p.unwrap_or_else(|| match w_slot {
-                    Some(CdefSlot::Src(Some(i))) => (&raw mut (*(*cw).add(i)).srcbuf).cast(),
-                    Some(CdefSlot::Col(Some(i), j)) => (&raw mut (*(*cw).add(i)).colbuf[j]).cast(),
-                    _ => ptr::null_mut(),
-                });
-                let q = match op {
-                    CdefOp::RowSyncSlot(r, true, _) => {
-                        (&raw mut (*(*cs).cdef_row_mt.add(r)).row_cond_).cast()
+                let (ci, err, cw, cs) = (
+                    &mut (*self.cm).cdef_info,
+                    (*self.cm).error,
+                    self.cw,
+                    self.cs,
+                );
+                let mut slot = |s: CdefSlot| -> *mut *mut c_void {
+                    match s {
+                        CdefSlot::Line(p) => (&raw mut ci.linebuf[p]).cast(),
+                        CdefSlot::Src(None) => (&raw mut ci.srcbuf).cast(),
+                        CdefSlot::Src(Some(i)) => (&raw mut (*(*cw).add(i)).srcbuf).cast(),
+                        CdefSlot::Col(None, p) => (&raw mut ci.colbuf[p]).cast(),
+                        CdefSlot::Col(Some(i), p) => (&raw mut (*(*cw).add(i)).colbuf[p]).cast(),
+                        CdefSlot::Workers => cw.cast(),
+                        CdefSlot::RowSync => (&raw mut (*cs).cdef_row_mt).cast(),
                     }
-                    CdefOp::RowSyncSlot(r, false, _) => {
-                        (&raw mut (*(*cs).cdef_row_mt.add(r)).row_mutex_).cast::<*mut c_void>()
-                    }
-                    _ => ptr::null_mut(),
                 };
-                let e = (*cm).error;
-                let (pn, qn) = (
-                    !p.is_null() && (*p).is_null(),
-                    !q.is_null() && (*q).is_null(),
-                );
-                let ok = run_cdef_leaf(
-                    leaf,
-                    pn,
-                    qn,
-                    |k, o| set_slot(&mut *p, alloc_or_oom(e, k, o)),
-                    || aom_free(take_ptr(&mut *p)),
-                    |k, o| set_slot(&mut *q, alloc_or_oom(e, k, o)),
-                    |c, i| {
-                        let _ = sync_op(mk_sync(*q, c, i));
-                    },
-                    || aom_free(take_ptr(&mut *q)),
-                );
-                finish_meta(&mut (*cm).cdef_info, &op, cap_upd, ok);
-                ok
+                if let Some((s, k, oom)) = alloc_spec {
+                    let p = slot(s);
+                    let was_null = (*p).is_null();
+                    if was_null {
+                        *p = alloc_or_oom(err, k, oom);
+                    }
+                    let allocated = was_null && !(*p).is_null();
+                    if allocated {
+                        if let Some((is_w, Some(n))) = cap_upd {
+                            if is_w {
+                                ci.allocated_num_workers = n as i32;
+                            } else {
+                                ci.allocated_mi_rows = n as i32;
+                            }
+                        }
+                    }
+                    allocated
+                } else {
+                    match op {
+                        CdefOp::Free(s) => {
+                            let p = slot(s);
+                            (aom_free(*p), *p = ptr::null_mut());
+                            if matches!(s, CdefSlot::Workers) {
+                                ci.allocated_num_workers = 0;
+                            }
+                            if matches!(s, CdefSlot::RowSync) {
+                                ci.allocated_mi_rows = 0;
+                            }
+                            true
+                        }
+                        CdefOp::FreeRowSyncSlot(r) => {
+                            let e = &mut *(*cs).cdef_row_mt.add(r);
+                            if !e.row_mutex_.is_null() {
+                                sync_op(SyncOp::MutexDestroy(e.row_mutex_));
+                                (
+                                    aom_free(e.row_mutex_.cast()),
+                                    e.row_mutex_ = ptr::null_mut(),
+                                );
+                            }
+                            if !e.row_cond_.is_null() {
+                                sync_op(SyncOp::CondDestroy(e.row_cond_));
+                                (aom_free(e.row_cond_.cast()), e.row_cond_ = ptr::null_mut());
+                            }
+                            false
+                        }
+                        CdefOp::InitRowSyncSlot(r) => {
+                            let e = &mut *(*cs).cdef_row_mt.add(r);
+                            if e.row_mutex_.is_null() {
+                                e.row_mutex_ = alloc_or_oom(
+                                    err,
+                                    AllocKind::M(size_of::<pthread_mutex_t>()),
+                                    OOM_MUTEX,
+                                )
+                                .cast();
+                                if !e.row_mutex_.is_null() {
+                                    sync_op(SyncOp::MutexInit(e.row_mutex_, ptr::null()));
+                                }
+                            }
+                            if e.row_cond_.is_null() {
+                                e.row_cond_ = alloc_or_oom(
+                                    err,
+                                    AllocKind::M(size_of::<pthread_cond_t>()),
+                                    OOM_COND,
+                                )
+                                .cast();
+                                if !e.row_cond_.is_null() {
+                                    sync_op(SyncOp::CondInit(e.row_cond_, ptr::null()));
+                                }
+                            }
+                            false
+                        }
+                        CdefOp::CommitSizes(s, nw) => {
+                            (
+                                ci.allocated_srcbuf_size,
+                                ci.allocated_colbuf_size,
+                                ci.allocated_linebuf_size,
+                                ci.allocated_mi_rows,
+                                ci.allocated_num_workers,
+                            ) = (
+                                s.srcbuf_size,
+                                s.colbuf_size,
+                                s.linebuf_size,
+                                s.num_mi_rows,
+                                nw,
+                            );
+                            false
+                        }
+                        _ => unreachable!(),
+                    }
+                }
             };
             if ok {
                 if let Some((is_w, cap)) = cap_upd {
                     if is_w {
-                        self.m.worker_cap = cap;
+                        self.worker_cap = cap;
                     } else {
-                        self.m.row_sync_cap = cap;
+                        self.row_sync_cap = cap;
                     }
                 }
             }
@@ -718,27 +639,30 @@ mod env {
         _marker: PhantomData<&'a mut AV1_COMMON>,
     }
 
-    impl<'a> RstEnv<'a> {
-        fn make_state(r: &AV1_COMMON, sq: &SequenceHeader, np: i32) -> RstInfoState {
-            assert!((0..=3).contains(&np));
-            RstInfoState {
-                num_planes: np as usize,
-                mi_rows: r.mi_params.mi_rows,
-                frame_w: r.superres_upscaled_width,
-                use_highbd: i32::from(sq.use_highbitdepth),
-                subsampling_x: sq.subsampling_x,
+    impl RstInfoState {
+        fn new(cm: &AV1_COMMON, seq: &SequenceHeader, num_planes: i32) -> Self {
+            assert!((0..=3).contains(&num_planes));
+            Self {
+                num_planes: num_planes as usize,
+                mi_rows: cm.mi_params.mi_rows,
+                frame_w: cm.superres_upscaled_width,
+                use_highbd: i32::from(seq.use_highbitdepth),
+                subsampling_x: seq.subsampling_x,
             }
         }
+    }
 
+    impl<'a> RstEnv<'a> {
         // SAFETY: caller guarantees `cm` is non-null, aligned, and exclusively
         // owned for `'a` with valid `rst_info`; when `with_seq` is true,
         // `(*cm).seq_params` and `(*cm).error` are non-null and valid.
         #[inline]
-        pub(super) unsafe fn new(cm: *mut AV1_COMMON, ws: bool) -> Self {
+        pub(super) unsafe fn new(cm: *mut AV1_COMMON, with_seq: bool) -> Self {
             assert!(!cm.is_null());
-            let state = ws.then(|| {
-                assert!(!(*cm).seq_params.is_null() && !(*cm).error.is_null());
-                Self::make_state(&*cm, &*(*cm).seq_params, av1_num_planes(cm))
+            let state = with_seq.then(|| {
+                let r = &*cm;
+                assert!(!r.seq_params.is_null() && !r.error.is_null());
+                RstInfoState::new(r, &*r.seq_params, av1_num_planes(cm))
             });
             Self {
                 cm,
@@ -758,91 +682,67 @@ mod env {
                 RstOp::FreePlane(p) => assert!(p < 3),
                 RstOp::FreeBase => {}
             }
-            enum RstLeaf {
-                Alloc(u8, usize, AllocKind, OomSpec),
-                Free(u8, usize),
-            }
-            fn rst_take(c: &mut AV1_COMMON, t: u8, p: usize) -> *mut c_void {
-                match t {
-                    0 => take_ptr(&mut c.rst_tmpbuf),
-                    1 => take_ptr(&mut c.rlbs),
-                    2 => take_ptr(&mut c.rst_info[p].boundaries.stripe_boundary_above),
-                    _ => take_ptr(&mut c.rst_info[p].boundaries.stripe_boundary_below),
-                }
-            }
-            fn rst_set(c: &mut AV1_COMMON, t: u8, p: usize, v: *mut c_void) {
-                match t {
-                    0 => c.rst_tmpbuf = v.cast(),
-                    1 => c.rlbs = v.cast(),
-                    2 => c.rst_info[p].boundaries.stripe_boundary_above = v.cast(),
-                    _ => c.rst_info[p].boundaries.stripe_boundary_below = v.cast(),
-                }
-            }
-            fn run_rst(c: &mut AV1_COMMON, op: RstOp, mut f: impl FnMut(&mut AV1_COMMON, RstLeaf)) {
-                match op {
-                    RstOp::AllocBase(sgr) => {
-                        if sgr && c.rst_tmpbuf.is_null() {
-                            f(
-                                c,
-                                RstLeaf::Alloc(
-                                    0,
-                                    0,
-                                    AllocKind::A(16, RESTORATION_TMPBUF_ELEMS * 4),
-                                    OOM_RST_TMP,
-                                ),
-                            );
-                        }
-                        if c.rlbs.is_null() {
-                            f(
-                                c,
-                                RstLeaf::Alloc(
-                                    1,
-                                    0,
-                                    AllocKind::M(size_of::<RestorationLineBuffers>()),
-                                    OOM_RLBS,
-                                ),
-                            );
-                        }
-                    }
-                    RstOp::ReallocPlane(p, st, sz) => {
-                        let b = &mut c.rst_info[p].boundaries;
-                        if sz != b.stripe_boundary_size
-                            || b.stripe_boundary_above.is_null()
-                            || b.stripe_boundary_below.is_null()
-                        {
-                            f(c, RstLeaf::Free(2, p));
-                            f(c, RstLeaf::Free(3, p));
-                            // Zeroed as a safeguard: the filter should only read saved rows.
-                            let k = AllocKind::Z(32, sz as usize);
-                            f(c, RstLeaf::Alloc(2, p, k, OOM_ABOVE));
-                            f(c, RstLeaf::Alloc(3, p, k, OOM_BELOW));
-                        }
-                        let b = &mut c.rst_info[p].boundaries;
-                        (b.stripe_boundary_size, b.stripe_boundary_stride) = (sz, st);
-                    }
-                    RstOp::FreePlane(p) => {
-                        f(c, RstLeaf::Free(4, p));
-                        f(c, RstLeaf::Free(2, p));
-                        f(c, RstLeaf::Free(3, p));
-                    }
-                    RstOp::FreeBase => {
-                        f(c, RstLeaf::Free(0, 0));
-                        f(c, RstLeaf::Free(1, 0));
-                        f(c, RstLeaf::Free(5, 0));
-                    }
-                }
-            }
-            use RstLeaf as RL;
             // SAFETY: `RstEnv::new` validated exclusive ownership of `cm` and
             // non-null `error` for allocating ops; freed pointers are nulled
             // immediately and allocated pointers are stored before the next alloc.
             unsafe {
-                run_rst(&mut *self.cm, op, |c, l| match l {
-                    RL::Alloc(t, p, k, o) => rst_set(c, t, p, alloc_or_oom(c.error, k, o)),
-                    RL::Free(4, p) => av1_free_restoration_struct(&raw mut c.rst_info[p]),
-                    RL::Free(5, _) => _ = aom_free_frame_buffer(&raw mut c.rst_frame),
-                    RL::Free(t, p) => aom_free(rst_take(c, t, p)),
-                });
+                let cm = &mut *self.cm;
+                let free_p = |p: *mut *mut c_void| {
+                    aom_free(*p);
+                    *p = ptr::null_mut();
+                };
+                match op {
+                    RstOp::AllocBase(sgr) => {
+                        if cm.rst_tmpbuf.is_null() && sgr {
+                            cm.rst_tmpbuf = alloc_or_oom(
+                                cm.error,
+                                AllocKind::A(16, RESTORATION_TMPBUF_ELEMS * 4),
+                                OOM_RST_TMP,
+                            )
+                            .cast();
+                        }
+                        if cm.rlbs.is_null() {
+                            cm.rlbs = alloc_or_oom(
+                                cm.error,
+                                AllocKind::M(size_of::<RestorationLineBuffers>()),
+                                OOM_RLBS,
+                            )
+                            .cast();
+                        }
+                    }
+                    RstOp::ReallocPlane(p, st, sz) => {
+                        let b = &mut cm.rst_info[p].boundaries;
+                        if sz != b.stripe_boundary_size
+                            || b.stripe_boundary_above.is_null()
+                            || b.stripe_boundary_below.is_null()
+                        {
+                            free_p((&raw mut b.stripe_boundary_above).cast());
+                            free_p((&raw mut b.stripe_boundary_below).cast());
+                            // Zeroed as a safeguard: the filter should only read saved rows.
+                            let alloc = |oom| {
+                                let p = alloc_or_oom(cm.error, AllocKind::A(32, sz as usize), oom);
+                                if !p.is_null() {
+                                    p.write_bytes(0, sz as usize);
+                                }
+                                p.cast()
+                            };
+                            b.stripe_boundary_above = alloc(OOM_ABOVE);
+                            b.stripe_boundary_below = alloc(OOM_BELOW);
+                        }
+                        (b.stripe_boundary_size, b.stripe_boundary_stride) = (sz, st);
+                    }
+                    RstOp::FreePlane(p) => {
+                        av1_free_restoration_struct(&raw mut cm.rst_info[p]);
+                        let b = &mut cm.rst_info[p].boundaries;
+                        free_p((&raw mut b.stripe_boundary_above).cast());
+                        free_p((&raw mut b.stripe_boundary_below).cast());
+                    }
+                    RstOp::FreeBase => {
+                        free_p((&raw mut cm.rst_tmpbuf).cast());
+                        free_p((&raw mut cm.rlbs).cast());
+                        aom_free_frame_buffer(&raw mut cm.rst_frame);
+                    }
+                }
             }
         }
     }
@@ -855,130 +755,114 @@ mod env {
         FreeTable(usize),
     }
 
-    struct AboveCaps {
-        rows: usize,
-        planes: usize,
-        tables: [usize; 5],
-    }
-
     pub(super) struct AboveCtxEnv<'a> {
         ctx: *mut CommonContexts,
-        c: AboveCaps,
+        rows_cap: usize,
+        planes_cap: usize,
+        table_caps: [usize; 5],
         _marker: PhantomData<&'a mut CommonContexts>,
     }
 
     impl<'a> AboveCtxEnv<'a> {
-        fn caps(c: &CommonContexts) -> AboveCaps {
-            const {
-                assert!(size_of::<ENTROPY_CONTEXT>() == 1);
-                assert!(size_of::<PARTITION_CONTEXT>() == 1);
-                assert!(size_of::<TXFM_CONTEXT>() == 1);
-            }
-            let r = c.num_tile_rows.max(0) as usize;
-            let p = (c.num_planes.max(0) as usize).min(3);
-            let tables = [
-                if c.entropy[0].is_null() { 0 } else { r },
-                if c.entropy[1].is_null() { 0 } else { r },
-                if c.entropy[2].is_null() { 0 } else { r },
-                if c.partition.is_null() { 0 } else { r },
-                if c.txfm.is_null() { 0 } else { r },
-            ];
-            AboveCaps {
-                rows: r,
-                planes: p,
-                tables,
-            }
-        }
-
         // SAFETY: caller guarantees `ctx` is non-null, aligned, and exclusively
         // owned for `'a`, with all non-null sub-arrays allocated by `aom_calloc`
         // for at least `num_tile_rows.max(0)` row slots.
         #[inline]
         pub(super) unsafe fn new(ctx: *mut CommonContexts) -> Self {
+            const {
+                assert!(size_of::<ENTROPY_CONTEXT>() == 1);
+                assert!(size_of::<PARTITION_CONTEXT>() == 1);
+                assert!(size_of::<TXFM_CONTEXT>() == 1);
+            }
             assert!(!ctx.is_null());
+            let (r, p) = (
+                (*ctx).num_tile_rows.max(0) as usize,
+                ((*ctx).num_planes.max(0) as usize).min(3),
+            );
+            let tc = [
+                if (*ctx).entropy[0].is_null() { 0 } else { r },
+                if (*ctx).entropy[1].is_null() { 0 } else { r },
+                if (*ctx).entropy[2].is_null() { 0 } else { r },
+                if (*ctx).partition.is_null() { 0 } else { r },
+                if (*ctx).txfm.is_null() { 0 } else { r },
+            ];
             Self {
                 ctx,
-                c: Self::caps(&*ctx),
+                rows_cap: r,
+                planes_cap: p,
+                table_caps: tc,
                 _marker: PhantomData,
             }
         }
 
         pub(super) fn free_dims(&self) -> (usize, usize) {
-            (self.c.rows, self.c.planes)
+            (self.rows_cap, self.planes_cap)
         }
 
         pub(super) fn exec(&mut self, op: AboveOp) -> bool {
-            let tbl_k = match op {
+            match op {
                 AboveOp::SetMeta(r, c, p) => {
                     assert!(r >= 0 && c >= 0 && (0..=3).contains(&p));
-                    self.c.rows = r as usize;
-                    self.c.planes = p as usize;
-                    None
+                    self.rows_cap = r as usize;
+                    self.planes_cap = p as usize;
                 }
                 AboveOp::AllocTable(k, _) => {
-                    assert!(k < 5 && (k >= 3 || k < self.c.planes) && self.c.tables[k] == 0);
-                    Some(k)
+                    assert!(k < 5 && (k >= 3 || k < self.planes_cap) && self.table_caps[k] == 0);
                 }
-                AboveOp::FreeTable(k) => {
-                    assert!(k < 5 && (k >= 3 || k < self.c.planes));
-                    Some(k)
-                }
+                AboveOp::FreeTable(k) => assert!(k < 5 && (k >= 3 || k < self.planes_cap)),
                 AboveOp::AllocCell(k, r, _) => {
-                    assert!(k < 5 && (k >= 3 || k < self.c.planes) && r < self.c.tables[k]);
-                    Some(k)
+                    assert!(k < 5 && (k >= 3 || k < self.planes_cap) && r < self.table_caps[k]);
                 }
                 AboveOp::FreeCell(k, r) => {
-                    assert!(k < 5 && (k >= 3 || k < self.c.planes));
-                    if self.c.tables[k] == 0 {
+                    assert!(k < 5 && (k >= 3 || k < self.planes_cap));
+                    if self.table_caps[k] == 0 {
                         return k >= 3;
                     }
-                    assert!(r < self.c.tables[k]);
-                    Some(k)
+                    assert!(r < self.table_caps[k]);
                 }
-            };
-            let tbl: *mut *mut *mut u8 = match tbl_k {
-                Some(k @ 0..=2) => self
-                    .ctx
-                    .wrapping_byte_add(core::mem::offset_of!(CommonContexts, entropy))
-                    .cast::<*mut *mut u8>()
-                    .wrapping_add(k),
-                Some(3) => self
-                    .ctx
-                    .wrapping_byte_add(core::mem::offset_of!(CommonContexts, partition))
-                    .cast(),
-                Some(_) => self
-                    .ctx
-                    .wrapping_byte_add(core::mem::offset_of!(CommonContexts, txfm))
-                    .cast(),
-                None => ptr::null_mut(),
-            };
-            fn set_meta(c: &mut CommonContexts, r: i32, cols: i32, p: i32) -> bool {
-                (c.num_tile_rows, c.num_mi_cols, c.num_planes) = (r, cols, p);
-                true
             }
-            fn set_p<T>(s: &mut *mut T, v: *mut c_void) -> bool {
-                *s = v.cast();
-                !v.is_null()
-            }
-            fn ok_unit(_: ()) -> bool {
-                true
-            }
-            let ps = size_of::<*mut u8>();
             // SAFETY: `AboveCtxEnv::new` validated exclusive ownership of `ctx`;
-            // per-table capacities `c.tables[k]` bound every row index `r`;
+            // per-table capacities `table_caps[k]` bound every row index `r`;
             // all three context element types are 1 byte (asserted at compile time).
             let ok = unsafe {
+                let c = &mut *self.ctx;
+                let mut tbl = |k| -> *mut *mut *mut u8 {
+                    match k {
+                        0..=2 => (&raw mut c.entropy[k]).cast(),
+                        3 => (&raw mut c.partition).cast(),
+                        _ => (&raw mut c.txfm).cast(),
+                    }
+                };
                 match op {
-                    AboveOp::SetMeta(r, c, p) => set_meta(&mut *self.ctx, r, c, p),
-                    AboveOp::AllocTable(_, n) => set_p(&mut *tbl, aom_calloc(n, ps)),
-                    AboveOp::AllocCell(_, r, n) => set_p(&mut *(*tbl).add(r), aom_calloc(n, 1)),
-                    AboveOp::FreeCell(_, r) => ok_unit(aom_free(take_ptr(&mut *(*tbl).add(r)))),
-                    AboveOp::FreeTable(_) => ok_unit(aom_free(take_ptr(&mut *tbl))),
+                    AboveOp::SetMeta(r, cols, p) => {
+                        (c.num_tile_rows, c.num_mi_cols, c.num_planes) = (r, cols, p);
+                        true
+                    }
+                    AboveOp::AllocTable(k, rows) => {
+                        let t = tbl(k);
+                        *t = aom_calloc(rows, size_of::<*mut u8>()).cast();
+                        !(*t).is_null()
+                    }
+                    AboveOp::AllocCell(k, r, cols) => {
+                        let s = (*tbl(k)).add(r);
+                        *s = aom_calloc(cols, 1).cast();
+                        !(*s).is_null()
+                    }
+                    AboveOp::FreeCell(k, r) => {
+                        let s = (*tbl(k)).add(r);
+                        (aom_free((*s).cast()), *s = ptr::null_mut());
+                        true
+                    }
+                    AboveOp::FreeTable(k) => {
+                        let t = tbl(k);
+                        (aom_free((*t).cast()), *t = ptr::null_mut());
+                        true
+                    }
                 }
             };
             match op {
-                AboveOp::AllocTable(k, rows) if ok => self.c.tables[k] = rows,
-                AboveOp::FreeTable(k) => self.c.tables[k] = 0,
+                AboveOp::AllocTable(k, rows) if ok => self.table_caps[k] = rows,
+                AboveOp::FreeTable(k) => self.table_caps[k] = 0,
                 _ => {}
             }
             ok
@@ -1021,8 +905,7 @@ mod core_impl {
     fn free_cdef_row_sync(env: &mut CdefEnv<'_>) {
         let cap = env.row_sync_cap();
         for r in 0..cap {
-            env.exec(CdefOp::RowSyncSlot(r, false, false));
-            env.exec(CdefOp::RowSyncSlot(r, true, false));
+            env.exec(CdefOp::FreeRowSyncSlot(r));
         }
         env.exec(CdefOp::Free(CdefSlot::RowSync));
     }
@@ -1098,8 +981,7 @@ mod core_impl {
         let rows = sizes.num_mi_rows.max(0) as usize;
         if env.exec(CdefOp::AllocRowSync(rows)) {
             for r in 0..rows {
-                env.exec(CdefOp::RowSyncSlot(r, false, true));
-                env.exec(CdefOp::RowSyncSlot(r, true, true));
+                env.exec(CdefOp::InitRowSyncSlot(r));
             }
         }
     }
@@ -1207,59 +1089,35 @@ mod core_impl {
     }
 }
 
-#[inline]
-fn take_mut_ptr<T>(p: &mut *mut T) -> *mut core::ffi::c_void {
-    core::mem::replace(p, ptr::null_mut()).cast()
-}
-
-fn clear_fb_ext(fb: &mut RefCntBuffer) {
-    fb.raw_frame_buffer = aom_codec_frame_buffer_t {
-        data: ptr::null_mut(),
-        size: 0,
-        priv_0: ptr::null_mut(),
-    };
-    fb.ref_count = 0;
-}
-
-fn free_ref_fb_safe(
-    p: &mut BufferPool,
-    fbs: &mut [RefCntBuffer],
-    mut rel: impl FnMut(&mut RefCntBuffer),
-    mut free_bufs: impl FnMut(&mut RefCntBuffer),
-) {
-    for fb in fbs {
-        if fb.ref_count > 0 && !fb.raw_frame_buffer.data.is_null() {
-            rel(fb);
-            clear_fb_ext(fb);
-        }
-        free_bufs(fb);
-    }
-    p.num_frame_bufs = 0;
-}
-
 // SAFETY: caller guarantees `pool` points to an initialized writable
 // `BufferPool` whose `frame_bufs` (when `num_frame_bufs > 0`) was allocated by
 // `aom_calloc`/`aom_malloc` with `num_frame_bufs` entries, and `release_fb_cb`
 // is valid whenever any buffer has `ref_count > 0 && !raw_frame_buffer.data.is_null()`.
 pub unsafe extern "C-unwind" fn av1_free_ref_frame_buffers(pool: *mut BufferPool) {
     let p = &mut *pool;
-    let (cb, priv_p) = (p.release_fb_cb, p.cb_priv);
-    let fbs = core::slice::from_raw_parts_mut(p.frame_bufs, usize::from(p.num_frame_bufs));
-    free_ref_fb_safe(
-        p,
-        fbs,
-        |f| {
-            cb.unwrap()(priv_p, &raw mut f.raw_frame_buffer);
-        },
-        |f| {
-            (
-                aom_free(take_mut_ptr(&mut f.mvs)),
-                aom_free(take_mut_ptr(&mut f.seg_map)),
-            );
-            aom_free_frame_buffer(&raw mut f.buf);
-        },
+    for fb in core::slice::from_raw_parts_mut(p.frame_bufs, usize::from(p.num_frame_bufs)) {
+        if fb.ref_count > 0 && !fb.raw_frame_buffer.data.is_null() {
+            p.release_fb_cb.expect("non-null")(p.cb_priv, &raw mut fb.raw_frame_buffer);
+            fb.raw_frame_buffer = aom_codec_frame_buffer_t {
+                data: ptr::null_mut(),
+                size: 0,
+                priv_0: ptr::null_mut(),
+            };
+            fb.ref_count = 0;
+        }
+        (
+            aom_free(fb.mvs.cast()),
+            fb.mvs = ptr::null_mut(),
+            aom_free(fb.seg_map.cast()),
+            fb.seg_map = ptr::null_mut(),
+        );
+        aom_free_frame_buffer(&raw mut fb.buf);
+    }
+    (
+        aom_free(p.frame_bufs.cast()),
+        p.frame_bufs = ptr::null_mut(),
+        p.num_frame_bufs = 0,
     );
-    aom_free(take_mut_ptr(&mut p.frame_bufs));
 }
 
 // SAFETY: caller guarantees `cm`, `cdef_worker`, and `cdef_sync` point to
@@ -1283,8 +1141,12 @@ pub unsafe extern "C-unwind" fn av1_alloc_cdef_buffers(
     nw: i32,
     init: i32,
 ) {
-    let iw = init != 0;
-    core_impl::alloc_cdef_buffers(&mut env::CdefEnv::new(cm, cw, cs, true, iw), nw, iw);
+    let init_worker = init != 0;
+    core_impl::alloc_cdef_buffers(
+        &mut env::CdefEnv::new(cm, cw, cs, true, init_worker),
+        nw,
+        init_worker,
+    );
 }
 
 // SAFETY: caller guarantees `cm` (including `cm.seq_params` and `cm.error`)
@@ -1328,73 +1190,55 @@ pub unsafe extern "C-unwind" fn av1_alloc_above_context_buffers(
     core_impl::alloc_above_context_buffers(&mut env::AboveCtxEnv::new(ctx), r, c, p)
 }
 
-fn alloc_ctx_safe(
-    mp: &mut CommonModeInfoParams,
-    mut free_mi: impl FnMut(&mut CommonModeInfoParams),
-    mut alloc_step: impl FnMut(&mut CommonModeInfoParams, usize, usize, usize, i32, i32) -> bool,
-    mut on_oom: impl FnMut(),
-) -> i32 {
-    let (gs, asz) = mi_buffer_sizes(mp);
-    if mp.mi_alloc_size >= asz && mp.mi_grid_size >= gs {
-        return 0;
-    }
-    free_mi(mp);
-    let specs = [
-        (asz as usize, size_of::<MB_MODE_INFO>()),
-        (gs as usize, size_of::<*mut MB_MODE_INFO>()),
-        (gs as usize, size_of::<TX_TYPE>()),
-    ];
-    for (i, (n, sz)) in specs.into_iter().enumerate() {
-        if !alloc_step(mp, i, n, sz, asz, gs) {
-            on_oom();
-            return 1;
-        }
-    }
-    0
-}
-
-fn store_mi_step(
-    mp: &mut CommonModeInfoParams,
-    i: usize,
-    p: *mut core::ffi::c_void,
-    asz: i32,
-    gs: i32,
-) -> bool {
-    match i {
-        0 => {
-            mp.mi_alloc = p.cast();
-            if !p.is_null() {
-                mp.mi_alloc_size = asz;
-            }
-        }
-        1 => mp.mi_grid_base = p.cast(),
-        _ => {
-            mp.tx_type_map = p.cast();
-            if !p.is_null() {
-                mp.mi_grid_size = gs;
-            }
-        }
-    }
-    !p.is_null()
-}
-
 // SAFETY: caller guarantees `cm` points to an initialized writable `AV1_COMMON`
 // with valid `mi_params.set_mb_mi` and `mi_params.free_mi` callbacks.
 pub unsafe extern "C-unwind" fn av1_alloc_context_buffers(
     cm: *mut AV1_COMMON,
     w: i32,
     h: i32,
-    bs: BLOCK_SIZE,
+    mp_bs: BLOCK_SIZE,
 ) -> i32 {
     let mp = &raw mut (*cm).mi_params;
-    let set_mi = (*mp).set_mb_mi.unwrap();
-    set_mi(mp, w, h, bs);
-    alloc_ctx_safe(
-        &mut *mp,
-        |m| m.free_mi.unwrap()(m),
-        |m, i, n, sz, a, g| store_mi_step(m, i, aom_calloc(n, sz), a, g),
+    let set_mi = (*mp).set_mb_mi.expect("non-null");
+    set_mi(mp, w, h, mp_bs);
+    let (gs, asz) = mi_buffer_sizes(&*mp);
+    core_impl::alloc_context_buffers_flow(
+        (*mp).mi_alloc_size,
+        (*mp).mi_grid_size,
+        asz,
+        gs,
+        || (*mp).free_mi.expect("non-null")(mp),
+        |step| {
+            let (n, sz, dst, sz_slot) = match step {
+                0 => (
+                    asz,
+                    size_of::<MB_MODE_INFO>(),
+                    (&raw mut (*mp).mi_alloc).cast(),
+                    Some((&raw mut (*mp).mi_alloc_size, asz)),
+                ),
+                1 => (
+                    gs,
+                    size_of::<*mut MB_MODE_INFO>(),
+                    (&raw mut (*mp).mi_grid_base).cast(),
+                    None,
+                ),
+                _ => (
+                    gs,
+                    size_of::<TX_TYPE>(),
+                    (&raw mut (*mp).tx_type_map).cast(),
+                    Some((&raw mut (*mp).mi_grid_size, gs)),
+                ),
+            };
+            let p = aom_calloc(n as usize, sz);
+            *dst = p;
+            if let (false, Some((s, v))) = (p.is_null(), sz_slot) {
+                *s = v;
+            }
+            !p.is_null()
+        },
         || {
-            (set_mi(mp, 0, 0, BLOCK_4X4), av1_free_context_buffers(cm));
+            set_mi(mp, 0, 0, BLOCK_4X4);
+            av1_free_context_buffers(cm);
         },
     )
 }
@@ -1404,8 +1248,11 @@ pub unsafe extern "C-unwind" fn av1_alloc_context_buffers(
 // (or are null).
 pub unsafe extern "C-unwind" fn av1_remove_common(cm: *mut AV1_COMMON) {
     av1_free_context_buffers(cm);
-    aom_free(take_mut_ptr(&mut (*cm).fc));
-    aom_free(take_mut_ptr(&mut (*cm).default_frame_context));
+    (aom_free((*cm).fc.cast()), (*cm).fc = ptr::null_mut());
+    (
+        aom_free((*cm).default_frame_context.cast()),
+        (*cm).default_frame_context = ptr::null_mut(),
+    );
 }
 
 // SAFETY: caller guarantees `mi_params` points to an initialized writable
@@ -1713,7 +1560,7 @@ mod tests {
         }))
         .is_err());
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _ = e.exec(env::CdefOp::RowSyncSlot(500, false, false));
+            let _ = e.exec(env::CdefOp::FreeRowSyncSlot(500));
         }));
         e.exec(env::CdefOp::Free(env::CdefSlot::RowSync));
         if let Err(err) = res {

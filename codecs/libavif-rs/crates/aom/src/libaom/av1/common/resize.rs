@@ -802,21 +802,6 @@ mod raw_resize {
             borders: (usize, usize),
             bd: i32,
         ) -> Self {
-            Self::from_parts(
-                (src.0, src.1, src.2.max(0) as usize, src.3.max(0) as usize),
-                (dst.0, dst.1, dst.2.max(0) as usize, dst.3.max(0) as usize),
-                borders,
-                bd,
-            )
-        }
-
-        #[inline]
-        fn from_parts(
-            src: (*const T, i32, usize, usize),
-            dst: (*mut T, i32, usize, usize),
-            borders: (usize, usize),
-            bd: i32,
-        ) -> Self {
             assert!(if T::IS_HIGHBD {
                 (8..=12).contains(&bd)
             } else {
@@ -825,12 +810,12 @@ mod raw_resize {
             Self {
                 src: src.0,
                 src_stride: src.1 as isize,
-                src_w: src.2,
-                src_h: src.3,
+                src_w: src.2.max(0) as usize,
+                src_h: src.3.max(0) as usize,
                 dst: dst.0,
                 dst_stride: dst.1 as isize,
-                dst_w: dst.2,
-                dst_h: dst.3,
+                dst_w: dst.2.max(0) as usize,
+                dst_h: dst.3.max(0) as usize,
                 left_border: borders.0,
                 right_border: borders.1,
                 bit_depth: bd,
@@ -1060,6 +1045,21 @@ mod raw_resize {
         UpscaleCurFramePlane(i32),
         ExtendCurFrameAndFreeCopy(i32),
         InternalError(&'static core::ffi::CStr),
+        NonnormPlane(usize),
+        UpscaleTile(UpscaleTileJob),
+    }
+
+    /// One plane (or tile column of it) for `PlaneIo::new`; offsets and sizes are in samples.
+    struct PlaneReq {
+        hbd: bool,
+        bd: i32,
+        src: *const u8,
+        src_off: isize,
+        src_dims: (i32, i32, i32),
+        dst: *mut u8,
+        dst_off: isize,
+        dst_dims: (i32, i32, i32),
+        borders: (usize, usize),
     }
 
     pub(super) enum FrameRes<'a> {
@@ -1140,14 +1140,11 @@ mod raw_resize {
     }
 
     impl FrameIo {
+        /// Everything but the pointers, which stay null (every operation refuses null) until
+        /// `new` sets them. `rows` is `(src_stride, dst_stride, count, plane)`.
         fn build(
-            ptrs: (
-                *mut AV1_COMMON,
-                *const YV12_BUFFER_CONFIG,
-                *mut YV12_BUFFER_CONFIG,
-                *mut BufferPool,
-            ),
-            rows: (*const u8, i32, *mut u8, i32, i32, i32),
+            has_pool: bool,
+            rows: (i32, i32, i32, i32),
             plane_count: usize,
             bd_override: Option<i32>,
             cr: Option<&AV1_COMMON>,
@@ -1163,20 +1160,20 @@ mod raw_resize {
                 sr,
                 np_c,
                 (sg.0[0], sg.1[0], sg.0[1], sg.1[1], md, hb),
-                !ptrs.3.is_null(),
+                has_pool,
             );
             if cr.is_none() {
                 meta.bit_depth = if hb { bd_override.unwrap_or(8) } else { 8 };
                 meta.use_hbd = i32::from(hb);
             }
             let (rows_src_limit, rows_src_ext_limit, rows_dst_limit) = if let Some(c) = cr {
-                let ss_x = i32::from(rows.5 > 0 && meta.ss_x != 0);
+                let ss_x = i32::from(rows.3 > 0 && meta.ss_x != 0);
                 let src_mi_w = c.mi_params.mi_cols << (MI_SIZE_LOG2 - ss_x);
                 let bdr = UPSCALE_NORMATIVE_TAPS / 2 + 1;
                 let dst_up_w = (meta.sr_width + ((1 << ss_x) >> 1)) >> ss_x;
                 (
-                    src_mi_w.min(rows.1).max(0),
-                    src_mi_w.saturating_add(bdr).min(rows.1).max(0),
+                    src_mi_w.min(rows.0).max(0),
+                    src_mi_w.saturating_add(bdr).min(rows.0).max(0),
                     // Not limited to the stride: rows of the stripe boundaries can overlap.
                     dst_up_w.max(0),
                 )
@@ -1184,15 +1181,15 @@ mod raw_resize {
                 (0, 0, 0)
             };
             Self {
-                cm: ptrs.0,
-                src: ptrs.1,
-                dst: ptrs.2,
-                pool: ptrs.3,
-                rows_src: rows.0,
-                rows_src_stride: rows.1,
-                rows_dst: rows.2,
-                rows_dst_stride: rows.3,
-                rows_count: rows.4,
+                cm: nm(),
+                src: np(),
+                dst: nm(),
+                pool: nm(),
+                rows_src: np(),
+                rows_src_stride: rows.0,
+                rows_dst: nm(),
+                rows_dst_stride: rows.1,
+                rows_count: rows.2,
                 rows_src_limit,
                 rows_src_ext_limit,
                 rows_dst_limit,
@@ -1207,25 +1204,12 @@ mod raw_resize {
                 src_cw: sg.0,
                 src_ch: sg.1,
                 src_st: sg.2,
-                src_bufs: sg.3,
+                src_bufs: [nm(); 3],
                 dst_cw: dg.0,
                 dst_ch: dg.1,
                 dst_st: dg.2,
-                dst_bufs: dg.3,
+                dst_bufs: [nm(); 3],
             }
-        }
-
-        fn update_dst_geom(&mut self, dg: (YBufGeom, bool, bool)) {
-            (
-                self.dst_cw,
-                self.dst_ch,
-                self.dst_st,
-                self.dst_bufs,
-                _,
-                _,
-                _,
-            ) = dg.0;
-            self.dst_is_highbd = dg.2;
         }
 
         // SAFETY: caller guarantees any non-null pointers among `ptrs` and `rows` are valid for
@@ -1246,7 +1230,7 @@ mod raw_resize {
             plane_count: usize,
             bd_override: Option<i32>,
         ) -> Self {
-            let (cm, s, d, _) = ptrs;
+            let (cm, s, d, pool) = ptrs;
             let (cr, sr, n) = if cm.is_null() {
                 (None, None, 0)
             } else {
@@ -1257,17 +1241,28 @@ mod raw_resize {
                     if sq.is_null() { 0 } else { av1_num_planes(cm) },
                 )
             };
-            Self::build(
-                ptrs,
-                rows,
-                plane_count,
-                bd_override,
-                cr,
-                sr,
-                n,
-                ybuf_g!(s),
-                ybuf_g!(d),
-            )
+            let (src_info, dst_info) = (ybuf_g!(s), ybuf_g!(d));
+            Self {
+                cm,
+                src: s,
+                dst: d,
+                pool,
+                rows_src: rows.0,
+                rows_dst: rows.2,
+                src_bufs: src_info.0 .3,
+                dst_bufs: dst_info.0 .3,
+                ..Self::build(
+                    !pool.is_null(),
+                    (rows.1, rows.3, rows.4, rows.5),
+                    plane_count,
+                    bd_override,
+                    cr,
+                    sr,
+                    n,
+                    src_info,
+                    dst_info,
+                )
+            }
         }
 
         #[inline]
@@ -1294,55 +1289,35 @@ mod raw_resize {
 
         #[inline]
         pub(super) fn nonnorm_plane(&mut self, plane: usize) -> FrameRes<'_> {
-            assert!(!self.src.is_null() && !self.dst.is_null() && plane < self.plane_count);
-            let is_hbd = self.meta.src_is_highbd;
-            assert!(self.dst_is_highbd == is_hbd);
-            let u = usize::from(plane > 0);
-            let (sh, sw, ss, sb) = (
-                self.src_ch[u],
-                self.src_cw[u],
-                self.src_st[u],
-                self.src_bufs[plane],
-            );
-            let (dh, dw, ds, db) = (
-                self.dst_ch[u],
-                self.dst_cw[u],
-                self.dst_st[u],
-                self.dst_bufs[plane],
-            );
-            assert!(!sb.is_null() && !db.is_null());
-            let (su, hu, du, dhu) = (
-                sw.max(0) as usize,
-                sh.max(0) as usize,
-                dw.max(0) as usize,
-                dh.max(0) as usize,
-            );
-            if is_hbd {
-                FrameRes::Plane16(
-                    PlaneIo::from_parts(
-                        (CONVERT_TO_SHORTPTR(sb), ss, su, hu),
-                        (CONVERT_TO_SHORTPTR(db), ds, du, dhu),
-                        (0, 0),
-                        self.meta.bit_depth,
-                    ),
-                    sh,
-                    sw,
-                    dh,
-                    dw,
-                )
-            } else {
-                FrameRes::Plane8(
-                    PlaneIo::from_parts((sb, ss, su, hu), (db, ds, du, dhu), (0, 0), 8),
-                    sh,
-                    sw,
-                    dh,
-                    dw,
-                )
-            }
+            self.ffi(FrameFfi::NonnormPlane(plane))
         }
 
         #[inline]
-        pub(super) fn upscale_tile(&mut self, j: UpscaleTileJob) -> FrameRes<'_> {
+        pub(super) fn upscale_tile(&mut self, job: UpscaleTileJob) -> FrameRes<'_> {
+            self.ffi(FrameFfi::UpscaleTile(job))
+        }
+
+        fn nonnorm_plane_req(&self, plane: usize) -> PlaneReq {
+            assert!(!self.src.is_null() && !self.dst.is_null() && plane < self.plane_count);
+            let hbd = self.meta.src_is_highbd;
+            assert!(self.dst_is_highbd == hbd);
+            let u = usize::from(plane > 0);
+            let (src, dst) = (self.src_bufs[plane], self.dst_bufs[plane]);
+            assert!(!src.is_null() && !dst.is_null());
+            PlaneReq {
+                hbd,
+                bd: if hbd { self.meta.bit_depth } else { 8 },
+                src,
+                src_off: 0,
+                src_dims: (self.src_st[u], self.src_cw[u], self.src_ch[u]),
+                dst,
+                dst_off: 0,
+                dst_dims: (self.dst_st[u], self.dst_cw[u], self.dst_ch[u]),
+                borders: (0, 0),
+            }
+        }
+
+        fn upscale_tile_req(&self, j: &UpscaleTileJob) -> PlaneReq {
             let bdr = (UPSCALE_NORMATIVE_TAPS / 2 + 1) as usize;
             let (lb, rb) = (
                 if j.pad_left == 0 { bdr } else { 0 },
@@ -1367,49 +1342,21 @@ mod raw_resize {
                         <= i64::from(self.rows_dst_limit)
             );
             let hbd = self.meta.use_hbd != 0;
-            let (sw, dw, rh) = (
-                j.src_width as usize,
-                j.dst_width as usize,
-                self.rows_count as usize,
-            );
-            let (sx, dx) = (j.downscaled_x0 as isize, j.upscaled_x0 as isize);
-            let (rs, rss, rd, rds, rc) = (
-                self.rows_src,
-                self.rows_src_stride,
-                self.rows_dst,
-                self.rows_dst_stride,
-                self.rows_count,
-            );
-            if hbd {
-                FrameRes::Plane16(
-                    PlaneIo::from_parts(
-                        (CONVERT_TO_SHORTPTR(rs).wrapping_offset(sx), rss, sw, rh),
-                        (CONVERT_TO_SHORTPTR(rd).wrapping_offset(dx), rds, dw, rh),
-                        (lb, rb),
-                        self.meta.bit_depth,
-                    ),
-                    rc,
-                    j.src_width,
-                    rc,
-                    j.dst_width,
-                )
-            } else {
-                FrameRes::Plane8(
-                    PlaneIo::from_parts(
-                        (rs.wrapping_offset(sx), rss, sw, rh),
-                        (rd.wrapping_offset(dx), rds, dw, rh),
-                        (lb, rb),
-                        8,
-                    ),
-                    rc,
-                    j.src_width,
-                    rc,
-                    j.dst_width,
-                )
+            PlaneReq {
+                hbd,
+                bd: if hbd { self.meta.bit_depth } else { 8 },
+                src: self.rows_src,
+                src_off: j.downscaled_x0 as isize,
+                src_dims: (self.rows_src_stride, j.src_width, self.rows_count),
+                dst: self.rows_dst,
+                dst_off: j.upscaled_x0 as isize,
+                dst_dims: (self.rows_dst_stride, j.dst_width, self.rows_count),
+                borders: (lb, rb),
             }
         }
 
-        pub(super) fn ffi(&mut self, op: FrameFfi) -> FrameRes<'static> {
+        pub(super) fn ffi(&mut self, op: FrameFfi) -> FrameRes<'_> {
+            let mut plane_req = None;
             match &op {
                 FrameFfi::ScaleTile(call, f) => {
                     assert!(
@@ -1502,6 +1449,8 @@ mod raw_resize {
                 FrameFfi::InternalError(_) => {
                     assert!(!self.cm.is_null());
                 }
+                FrameFfi::NonnormPlane(plane) => plane_req = Some(self.nonnorm_plane_req(*plane)),
+                FrameFfi::UpscaleTile(job) => plane_req = Some(self.upscale_tile_req(job)),
             }
             use crate::aom_scale::generic::yv12config::{
                 aom_alloc_frame_buffer as alloc_fb, aom_copy_metadata_to_frame_buffer as copy_md,
@@ -1548,7 +1497,7 @@ mod raw_resize {
             use FrameRes::*;
             // SAFETY: required `cm`/`src`/`dst`/`pool`/plane pointers, overflow-checked source and
             // destination extents (including tap borders for `ScaleTile`), tile/plane/filter indices,
-            // and `copy_buf` allocation state were validated above; `CopyFrameToCopyBuf` and
+            // the extents of `plane_req` and `copy_buf` allocation state were validated above; `CopyFrameToCopyBuf` and
             // `UpscaleCurFramePlane` also assert matching `cur_frame` and `copy_buf` geometry below.
             unsafe {
                 match op {
@@ -1579,7 +1528,10 @@ mod raw_resize {
                     ReallocDst(_) => {
                         let rc = realloc_fb(dst, w, h, sx, sy, hb, b, al, zfb, None, zp, ap, 0);
                         if rc == 0 {
-                            self.update_dst_geom(ybuf_g!(dst));
+                            let (geom, _, hbd) = ybuf_g!(dst);
+                            (self.dst_cw, self.dst_ch) = (geom.0, geom.1);
+                            (self.dst_st, self.dst_bufs) = (geom.2, geom.3);
+                            self.dst_is_highbd = hbd;
                         }
                         res = Int(rc);
                     }
@@ -1669,6 +1621,23 @@ mod raw_resize {
                     }
                     InternalError(msg) => {
                         aom_internal_error((*cm).error, AOM_CODEC_MEM_ERROR, msg.as_ptr())
+                    }
+                    NonnormPlane(_) | UpscaleTile(_) => {
+                        let q = plane_req.unwrap();
+                        let ((ss, sw, sh), (ds, dw, dh)) = (q.src_dims, q.dst_dims);
+                        if q.hbd {
+                            let sp = CONVERT_TO_SHORTPTR(q.src).wrapping_offset(q.src_off);
+                            let dp = CONVERT_TO_SHORTPTR(q.dst).wrapping_offset(q.dst_off);
+                            let io =
+                                PlaneIo::new((sp, ss, sw, sh), (dp, ds, dw, dh), q.borders, q.bd);
+                            res = Plane16(io, sh, sw, dh, dw);
+                        } else {
+                            let sp = q.src.wrapping_offset(q.src_off);
+                            let dp = q.dst.wrapping_offset(q.dst_off);
+                            let io =
+                                PlaneIo::new((sp, ss, sw, sh), (dp, ds, dw, dh), q.borders, q.bd);
+                            res = Plane8(io, sh, sw, dh, dw);
+                        }
                     }
                 }
             }
