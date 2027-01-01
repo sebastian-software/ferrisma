@@ -39,7 +39,7 @@ export const meta: ArdoMetaFunction = () => [
   {
     name: "description",
     content:
-      "Decode a photo once and write every crop, width and format from its original pixels, in linear light. Rust ports of libjpeg-turbo, libwebp, libjxl and libavif, plus native PNG and JPEG encoders, with a report for every conversion.",
+      "Decode a photo once and write every crop, width and format from its original pixels, in linear light. Rust ports of libjpeg-turbo, libwebp, libjxl and libavif, plus a native PNG codec and JPEG encoder, with a report for every conversion.",
   },
 ];
 
@@ -104,10 +104,10 @@ const LAYERS: MonoLayerItem[] = [
   {
     code: "L1",
     role: "Codecs",
-    title: "Four Rust codec ports, plus PNG and JPEG output",
+    title: "Four Rust codec ports, plus our own PNG codec and JPEG encoder",
     metric: `${PORTS.length} ports`,
     status: "Pinned originals",
-    chips: ["libjpeg-turbo", "libwebp", "libjxl", "libavif + libaom + dav1d", "PNG & JPEG enc"],
+    chips: ["libjpeg-turbo", "libwebp", "libjxl", "libavif + libaom + dav1d", "PNG codec", "JPEG encoder"],
     tone: "core",
   },
   {

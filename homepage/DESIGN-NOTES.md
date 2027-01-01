@@ -133,7 +133,7 @@ token (`drawings.css`); oxide marks the one element each drawing is about.
 Nothing moves. No drawing shows a figure that is not in a committed record,
 and none draws the family's members.
 
-- **The pipeline in cross-section** (`Pipeline.tsx`). Four files enter one
+- **The pipeline in cross-section** (`Pipeline.tsx`). Five files enter one
   channel; five stations (decode, linear light, geometry, quantize, encode)
   under one memory-budget bracket; the image and the report (oxide) leave
   side by side. It shows what text cannot: that the route is the same for
@@ -284,7 +284,8 @@ the homepage leads with what a user gets. The homepage now follows his order:
    `docs/getting-started.md`, then the pipeline drawing.
 3. **All Rust, one build** (`#rust`) with a new drawing (`OneBuild.tsx`):
    binding the C and C++ originals (compilers, CMake, NASM) beside Ferrisma
-   (Cargo). Targets verified today: macOS ARM64 and GNU Linux x86-64.
+   (Cargo). The supported matrix lists the
+   [native targets](../docs/supported-matrix.md#native-targets).
 4. **Memory safety where the files come in** (`#safety`): exactly what
    `docs/unsafe-review.md` backs, including that the JPEG XL and AVIF ports
    still carry much unsafe code behind documented bridges. No claim that the

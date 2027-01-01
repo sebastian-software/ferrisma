@@ -883,8 +883,8 @@ function InteractiveExplorer() {
 
       <MonoCaption>
         AVIF and WebP outputs are served directly as encoded by Ferrisma ({scene.width}×
-        {scene.height}). Classical JPEG is encoded with <code>libjpeg-turbo</code> as a baseline
-        (Ferrisma reads JPEG and writes AVIF, WebP, and JPEG XL). JPEG XL previews are decoded from
+        {scene.height}). Classical JPEG is encoded with <code>libjpeg-turbo</code> as a baseline,
+        not with Ferrisma's own JPEG encoder. JPEG XL previews are decoded from
         Ferrisma's <code>.jxl</code> output to bit-identical lossless WebP so every browser renders
         exact JPEG XL pixels while displaying the measured <code>.jxl</code> byte size.
       </MonoCaption>
