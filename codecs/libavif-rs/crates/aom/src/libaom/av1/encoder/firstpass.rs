@@ -1266,9 +1266,12 @@ pub unsafe extern "C-unwind" fn av1_accumulate_stats(
 }
 
 // SAFETY: caller guarantees `cpi` points to an initialized `AV1_COMP` with
-// valid `ppi` and `ppi->twopass.stats_buf_ctx`.
+// valid `ppi` and `ppi->twopass.stats_buf_ctx`. `run_end_first_pass` only reads
+// the configuration and then, if there are total stats and a packet list, adds
+// their packet.
 pub unsafe extern "C-unwind" fn av1_end_first_pass(cpi: *mut AV1_COMP) {
-    env::FpEnv::new(env::RawFp::Cpi(cpi)).run_end_first_pass();
+    let (p, mut s) = (env::Ptrs::cpi(cpi), env::State::empty());
+    env::FpEnv::new(|o| exec_fp(p, &mut s, o)).run_end_first_pass();
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -1353,44 +1356,54 @@ unsafe extern "C-unwind" fn first_pass_intra_pred_and_calc_diff(
     av1_subtract_txb(x, pl, pbs, bc, br, tx, DCT_DCT as _, a.do_border_pad);
 }
 
+/// The first pass in safe code. Everything it does to the encoder is an `Op`
+/// that it hands to the executor its caller supplies.
+#[forbid(unsafe_code)]
 mod env {
     use ::core::mem::MaybeUninit;
     use ::core::ptr::{null as np, null_mut as nm};
 
     use super::*;
-    use crate::av1::encoder::av1_quantize::av1_frame_init_quantizer as init_q;
-    use crate::av1::encoder::encodeframe::av1_alloc_tile_data as alloc_td;
-    use crate::av1::encoder::encoder::av1_set_mv_search_params as set_msp;
-    use crate::av1::encoder::encoder_utils::release_scaled_references as rel_refs;
-    use crate::av1::encoder::rd::av1_initialize_rd_consts as init_rd;
-    use crate::av1::encoder::superres_scale::av1_setup_frame_size as set_fs;
-
-    pub(super) enum RawFp {
-        Cpi(*mut AV1_COMP),
-        Row(
-            *mut AV1_COMP,
-            *mut ThreadData,
-            *mut TileDataEnc,
-            i32,
-            BLOCK_SIZE,
-        ),
-        Info(*mut FIRSTPASS_INFO),
-        InfoInit(*mut FIRSTPASS_INFO, *mut FIRSTPASS_STATS, i32),
-        InfoPush(*mut FIRSTPASS_INFO, *const FIRSTPASS_STATS),
-    }
-
     #[derive(Clone, Copy)]
     pub(super) struct Ptrs {
         pub(super) c: *mut AV1_COMP,
         pub(super) t: *mut ThreadData,
         pub(super) e: *mut TileDataEnc,
         pub(super) b: BLOCK_SIZE,
-        pub(super) f: *mut FIRSTPASS_INFO,
-        pub(super) x: *mut FIRSTPASS_STATS,
-        pub(super) i: *const FIRSTPASS_STATS,
+    }
+
+    impl Ptrs {
+        #[inline(always)]
+        pub(super) fn cpi(c: *mut AV1_COMP) -> Self {
+            if c.is_null() {
+                invalid_state("expected non-null Cpi");
+            }
+            Self {
+                c,
+                t: nm(),
+                e: nm(),
+                b: BLOCK_4X4,
+            }
+        }
+
+        #[inline(always)]
+        pub(super) fn row(
+            c: *mut AV1_COMP,
+            t: *mut ThreadData,
+            e: *mut TileDataEnc,
+            b: BLOCK_SIZE,
+        ) -> Self {
+            if c.is_null() || t.is_null() || e.is_null() {
+                invalid_state("expected non-null Row");
+            }
+            Self { c, t, e, b }
+        }
     }
 
     pub(super) struct State {
+        /// Entries of `raw_motion_err_list` and `mb_stats` that `Op::FdAlloc`
+        /// allocated.
+        pub(super) fd_n: [usize; 2],
         pub(super) cm: *mut AV1_COMMON,
         pub(super) mp: *const CommonModeInfoParams,
         pub(super) ppi: *mut AV1_PRIMARY,
@@ -1414,8 +1427,9 @@ mod env {
 
     impl State {
         #[inline(always)]
-        fn empty() -> Self {
+        pub(super) fn empty() -> Self {
             Self {
+                fd_n: [0; 2],
                 cm: nm(),
                 mp: np(),
                 ppi: nm(),
@@ -1461,8 +1475,18 @@ mod env {
         ((i32, i32, i32, i32, i32, i32), (bool, bool, bool, bool)),
     );
 
+    /// Encoder functions that take only `cpi`.
+    pub(super) enum CpiFn {
+        AllocTileData,
+        SetFrameSize,
+        SetMvSearchParams,
+        FrameInitQuantizer,
+        InitRdConsts,
+        ReleaseScaledReferences,
+    }
+
     pub(super) enum Op<'a> {
-        CpiFn(unsafe extern "C-unwind" fn(*mut AV1_COMP)),
+        CpiFn(CpiFn),
         CpiCfg(CpiCfgCb<'a>),
         TpPkt(bool),
         TpWr(FIRSTPASS_STATS),
@@ -1473,8 +1497,9 @@ mod env {
         TpShift,
         FdFree,
         FdNull,
-        FdAlloc(usize, usize, bool),
-        IntErr(*const ::core::ffi::c_char),
+        /// Allocates `mb_stats` if set, else `raw_motion_err_list`.
+        FdAlloc(usize, bool),
+        IntErr(&'static ::core::ffi::CStr),
         WithStM(usize, &'a mut dyn FnMut(&mut [FRAME_STATS])),
         WithSt(usize, &'a mut dyn FnMut(&[FRAME_STATS])),
         WithEl(usize, &'a mut dyn FnMut(&[i32])),
@@ -1535,12 +1560,6 @@ mod env {
         RowPre(isize, isize, usize),
         RowFin((i32, BLOCK_SIZE, MV, i32, bool)),
         RowAdv(isize, isize, usize),
-        InfoInit(bool, i32),
-        InfoAcc(isize),
-        InfoRead,
-        InfoCur(i32, i32, i32),
-        InfoStart(i32, i32, i32),
-        InfoPush(isize),
     }
 
     pub(super) enum Res {
@@ -1553,14 +1572,11 @@ mod env {
         InPrep(i32, i32, BLOCK_SIZE),
         Intra(i32, i32, i64),
         Srch(i32, FULLPEL_MV),
-        Info(i32, i32, i32, i32, i32, i32, bool),
     }
-
-    pub(super) use super::exec_fp;
 
     #[cold]
     #[inline(never)]
-    fn invalid_state(msg: &'static str) -> ! {
+    pub(super) fn invalid_state(msg: &'static str) -> ! {
         panic!("firstpass::env invariant violated: {msg}");
     }
 
@@ -1592,62 +1608,20 @@ mod env {
         has_src: bool,
     }
 
-    pub(super) struct FpEnv {
-        raw: RawFp,
-        ptrs: Ptrs,
-        st: State,
+    /// Orchestrates one entry point through `ex`, which runs its operations.
+    pub(super) struct FpEnv<F> {
+        ex: F,
     }
 
-    impl FpEnv {
+    impl<F: FnMut(Op<'_>) -> Res> FpEnv<F> {
         #[inline(always)]
-        fn unpack(raw: &RawFp) -> Ptrs {
-            let mut p = Ptrs {
-                c: nm(),
-                t: nm(),
-                e: nm(),
-                b: BLOCK_4X4,
-                f: nm(),
-                x: nm(),
-                i: np(),
-            };
-            match *raw {
-                RawFp::Cpi(c) => p.c = c,
-                RawFp::Row(c, t, e, _, b) => (p.c, p.t, p.e, p.b) = (c, t, e, b),
-                RawFp::Info(f) => p.f = f,
-                RawFp::InfoInit(f, x, _) => (p.f, p.x) = (f, x),
-                RawFp::InfoPush(f, i) => (p.f, p.i) = (f, i),
-            }
-            p
-        }
-
-        // SAFETY: caller guarantees the pointers inside `raw` satisfy the exact
-        // preconditions of the corresponding `firstpass.rs` entry point (and for
-        // `RawFp::Row`, disjoint worker ownership of the row stripe; for
-        // `RawFp::InfoInit`, `ext` has at least `ext_sz` initialized elements
-        // when non-null).
-        #[inline(always)]
-        pub(super) unsafe fn new(raw: RawFp) -> Self {
-            Self {
-                ptrs: Self::unpack(&raw),
-                raw,
-                st: State::empty(),
-            }
+        pub(super) fn new(ex: F) -> Self {
+            Self { ex }
         }
 
         #[inline(always)]
         fn exec(&mut self, op: Op<'_>) -> Res {
-            // SAFETY: `self.ptrs` was established by `FpEnv::new`, and every safe
-            // `FpEnv::run_*` method validates variant, non-nullness, capacities, and
-            // overflow-safe bounds before calling `exec`.
-            unsafe { exec_fp(self.ptrs, &mut self.st, op) }
-        }
-
-        #[inline(always)]
-        fn check_cpi(&self) {
-            match self.raw {
-                RawFp::Cpi(c) if !c.is_null() => {}
-                _ => invalid_state("expected non-null Cpi"),
-            }
+            (self.ex)(op)
         }
 
         fn snap_cpi(&mut self) -> CpiSnap {
@@ -1706,23 +1680,21 @@ mod env {
             self.exec(Op::FdNull);
             let sj = self.snap_cpi().setjmp;
             core::assert_setjmp_firstpass_data(sj, 1102);
-            let Res::Bool(ok1) = self.exec(Op::FdAlloc(cnt, size_of::<i32>(), false)) else {
+            let Res::Bool(ok1) = self.exec(Op::FdAlloc(cnt, false)) else {
                 unreachable!()
             };
             if !ok1 {
                 self.exec(Op::IntErr(
-                    c"Failed to allocate firstpass_data->raw_motion_err_list".as_ptr(),
+                    c"Failed to allocate firstpass_data->raw_motion_err_list",
                 ));
             }
             let sj2 = self.snap_cpi().setjmp;
             core::assert_setjmp_firstpass_data(sj2, 1105);
-            let Res::Bool(ok2) = self.exec(Op::FdAlloc(cnt, size_of::<FRAME_STATS>(), true)) else {
+            let Res::Bool(ok2) = self.exec(Op::FdAlloc(cnt, true)) else {
                 unreachable!()
             };
             if !ok2 {
-                self.exec(Op::IntErr(
-                    c"Failed to allocate firstpass_data->mb_stats".as_ptr(),
-                ));
+                self.exec(Op::IntErr(c"Failed to allocate firstpass_data->mb_stats"));
             }
             if cnt > 0 {
                 self.exec(Op::WithStM(cnt, &mut |sl| {
@@ -1786,7 +1758,6 @@ mod env {
 
         #[inline]
         pub(super) fn run_end_first_pass(&mut self) {
-            self.check_cpi();
             let c = self.snap_cpi();
             if c.has_tot && !c.lap && c.has_pkt {
                 self.exec(Op::TpPkt(true));
@@ -1795,7 +1766,6 @@ mod env {
 
         #[inline]
         pub(super) fn run_noop(&mut self, ts_duration: i64) {
-            self.check_cpi();
             let c = self.snap_cpi();
             let (ur, uc) =
                 core::compute_unit_grid(c.mb_rows, c.mb_cols, c.max_w, c.max_h, BLOCK_16X16);
@@ -1808,7 +1778,6 @@ mod env {
 
         #[inline]
         pub(super) fn run_first_pass(&mut self, ts_duration: i64) {
-            self.check_cpi();
             let c0 = self.snap_cpi();
             let qi = av1_find_qindex(FIRST_PASS_Q, c0.bd, 0, QINDEX_RANGE - 1);
             self.exec(Op::SetRff(core::first_pass_ref_flags()));
@@ -1826,7 +1795,7 @@ mod env {
             let cnt = Self::checked_grid_count(ur, uc);
             self.setup_data(cnt);
             if c1.alloc_t != c1.tc * c1.tr {
-                self.exec(Op::CpiFn(alloc_td));
+                self.exec(Op::CpiFn(CpiFn::AllocTileData));
             }
             let Res::Bool(mt) = self.exec(Op::InitTd) else {
                 unreachable!()
@@ -1838,19 +1807,19 @@ mod env {
                 };
                 (has_lf, has_gf, has_l2) = (lf != 0, (g2 & 1) != 0, (g2 & 2) != 0);
             }
-            self.exec(Op::CpiFn(set_fs));
-            self.exec(Op::CpiFn(set_msp));
+            self.exec(Op::CpiFn(CpiFn::SetFrameSize));
+            self.exec(Op::CpiFn(CpiFn::SetMvSearchParams));
             let Res::Bool(tf_ok) = self.exec(Op::FpFrame(bs, qi, c0.np, c0.io, c1.q_args)) else {
                 unreachable!()
             };
             core::assert_first_pass_frames(tf_ok, c0.io || has_lf);
-            self.exec(Op::CpiFn(init_q));
+            self.exec(Op::CpiFn(CpiFn::FrameInitQuantizer));
             self.exec(Op::WithFc(&mut |fc, base_q| {
                 av1_default_coef_probs(fc, base_q);
                 av1_init_mode_probs(fc);
                 av1_init_mv_probs(fc);
             }));
-            self.exec(Op::CpiFn(init_rd));
+            self.exec(Op::CpiFn(CpiFn::InitRdConsts));
             if mt {
                 self.exec(Op::FpMtSet(true));
             } else {
@@ -1905,7 +1874,7 @@ mod env {
             }
             self.exec(Op::EndFp(c2.fnum.wrapping_add(1), c0.rff));
             if !c0.io {
-                self.exec(Op::CpiFn(rel_refs));
+                self.exec(Op::CpiFn(CpiFn::ReleaseScaledReferences));
             }
         }
 
@@ -1938,11 +1907,7 @@ mod env {
         }
 
         #[inline]
-        pub(super) fn run_row(&mut self) {
-            let (urow, rbs) = match self.raw {
-                RawFp::Row(c, t, e, r, b) if !c.is_null() && !t.is_null() && !e.is_null() => (r, b),
-                _ => invalid_state("expected non-null Row"),
-            };
+        pub(super) fn run_row(&mut self, urow: i32, rbs: BLOCK_SIZE) {
             let (mut p_opt, mut bdr, mut ri, mut rb) =
                 (None, 0, (0, 0, 0, 0, 0, 0), (false, false, false, false));
             self.exec(Op::RowCfg(
@@ -2100,86 +2065,283 @@ mod env {
                 }
             });
         }
+    }
+}
 
-        #[inline]
-        pub(super) fn run_info_init(&mut self) -> aom_codec_err_t {
-            let (fi_ok, ext_null, sz) = match self.raw {
-                RawFp::InfoInit(fi, ext, sz) => (!fi.is_null(), ext.is_null(), sz),
-                _ => invalid_state("expected InfoInit"),
+/// `FIRSTPASS_INFO` behind operations that are checked in every build.
+mod info {
+    use super::env::invalid_state;
+    use super::*;
+
+    pub(super) enum RawInfo {
+        /// A possibly uninitialized info, and external entries or null.
+        Init(*mut FIRSTPASS_INFO, *const FIRSTPASS_STATS, i32),
+        Live(*mut FIRSTPASS_INFO),
+        /// An initialized info, and the entry to push.
+        Push(*mut FIRSTPASS_INFO, *const FIRSTPASS_STATS),
+    }
+
+    #[derive(Clone, Copy)]
+    enum Op {
+        /// Resets the info to its external entries, or to its own empty buffer.
+        Init,
+        /// Adds external entry `i` to the total.
+        Acc(usize),
+        Read,
+        /// `cur_index`, `future_stats_count`, `past_stats_count`.
+        Cur(i32, i32, i32),
+        /// `start_index`, `stats_count`, `past_stats_count`.
+        Start(i32, i32, i32),
+        /// Writes the new entry to index `i`.
+        Push(i32),
+    }
+
+    #[derive(Clone, Copy, Default)]
+    struct Fields {
+        start: i32,
+        cur: i32,
+        count: i32,
+        past: i32,
+        future: i32,
+        size: i32,
+        has_buf: bool,
+    }
+
+    pub(super) struct InfoEnv {
+        raw: RawInfo,
+        f: *mut FIRSTPASS_INFO,
+        /// Whether the fields of `f` are initialized.
+        live: bool,
+    }
+
+    impl InfoEnv {
+        // SAFETY: caller guarantees that the info in `raw` is null or valid for
+        // writes and not accessed elsewhere, that it was set up by
+        // `av1_firstpass_info_init` unless the variant is `Init`, that the
+        // external entries are null or as many initialized ones as stated (which
+        // then stay valid as long as the info), and that the entry to push is
+        // null or initialized.
+        #[inline(always)]
+        pub(super) unsafe fn new(raw: RawInfo) -> Self {
+            let (f, live) = match raw {
+                RawInfo::Init(f, _, _) => (f, false),
+                RawInfo::Live(f) | RawInfo::Push(f, _) => (f, true),
             };
-            if !fi_ok {
+            Self { raw, f, live }
+        }
+
+        #[inline(always)]
+        fn exec(&mut self, op: Op) -> Fields {
+            let (f, mut out) = (self.f, Fields::default());
+            if f.is_null() {
                 invalid_state("null firstpass_info");
             }
-            core::assert_info_init(!ext_null || sz == 0);
-            if ext_null {
-                self.exec(Op::InfoInit(true, 0));
-                if sz == 0 {
+            if !self.live && !matches!(op, Op::Init) {
+                invalid_state("firstpass_info not initialized");
+            }
+            // SAFETY: `f` is valid by `new`, non-null, and initialized unless
+            // `Init` does that now. Each arm checks its variant, pointer and
+            // index before it uses them. Raw projections keep the provenance of
+            // `stats_buf -> static_stats_buf`.
+            unsafe {
+                match op {
+                    Op::Init => {
+                        let RawInfo::Init(_, ext, n) = self.raw else {
+                            invalid_state("expected Init");
+                        };
+                        let (b, n, k) = if ext.is_null() {
+                            ((&raw mut (*f).static_stats_buf).cast(), 49, 0)
+                        } else if n < 0 {
+                            invalid_state("negative external size");
+                        } else {
+                            (ext.cast_mut(), n, n)
+                        };
+                        (&raw mut (*f).total_stats).write(core::all_zero_firstpass_stats());
+                        ((*f).start_index, (*f).cur_index, (*f).past_stats_count) = (0, 0, 0);
+                        ((*f).stats_buf, (*f).stats_buf_size) = (b, n);
+                        ((*f).stats_count, (*f).future_stats_count) = (k, k);
+                        self.live = true;
+                    }
+                    Op::Acc(i) => {
+                        let RawInfo::Init(_, ext, n) = self.raw else {
+                            invalid_state("expected Init");
+                        };
+                        if ext.is_null() || i >= n.max(0) as usize {
+                            invalid_state("external entry out of bounds");
+                        }
+                        av1_accumulate_stats(&raw mut (*f).total_stats, ext.add(i));
+                    }
+                    Op::Read => {
+                        out = Fields {
+                            start: (*f).start_index,
+                            cur: (*f).cur_index,
+                            count: (*f).stats_count,
+                            past: (*f).past_stats_count,
+                            future: (*f).future_stats_count,
+                            size: (*f).stats_buf_size,
+                            has_buf: !(*f).stats_buf.is_null(),
+                        }
+                    }
+                    Op::Cur(i, future, past) => {
+                        check_ring((*f).stats_buf_size, i, future, past);
+                        (*f).cur_index = i;
+                        ((*f).future_stats_count, (*f).past_stats_count) = (future, past);
+                    }
+                    Op::Start(i, count, past) => {
+                        check_ring((*f).stats_buf_size, i, count, past);
+                        (*f).start_index = i;
+                        ((*f).stats_count, (*f).past_stats_count) = (count, past);
+                    }
+                    Op::Push(i) => {
+                        let RawInfo::Push(_, inp) = self.raw else {
+                            invalid_state("expected Push");
+                        };
+                        let (n, k) = ((*f).stats_count, (*f).future_stats_count);
+                        check_ring((*f).stats_buf_size, i, n, k);
+                        if inp.is_null() || (*f).stats_buf.is_null() || n.max(k) == i32::MAX {
+                            invalid_state("invalid Push");
+                        }
+                        let v = *inp;
+                        (*f).stats_buf.add(i as usize).write(v);
+                        ((*f).stats_count, (*f).future_stats_count) = (n + 1, k + 1);
+                        av1_accumulate_stats(&raw mut (*f).total_stats, &raw const v);
+                    }
+                }
+            }
+            out
+        }
+
+        #[inline]
+        pub(super) fn run_init(&mut self) -> aom_codec_err_t {
+            let RawInfo::Init(_, ext, n) = self.raw else {
+                invalid_state("expected Init");
+            };
+            core::assert_info_init(!ext.is_null() || n == 0);
+            if !ext.is_null() && n < 0 {
+                return AOM_CODEC_ERROR;
+            }
+            self.exec(Op::Init);
+            if ext.is_null() {
+                return if n == 0 {
                     AOM_CODEC_OK
                 } else {
                     AOM_CODEC_ERROR
-                }
-            } else {
-                if sz < 0 {
-                    return AOM_CODEC_ERROR;
-                }
-                self.exec(Op::InfoInit(false, sz));
-                for i in 0..sz {
-                    self.exec(Op::InfoAcc(i as isize));
-                }
-                AOM_CODEC_OK
+                };
             }
-        }
-
-        #[inline]
-        pub(super) fn run_info_move_cur(&mut self) -> aom_codec_err_t {
-            match self.raw {
-                RawFp::Info(fi) if !fi.is_null() => {}
-                _ => invalid_state("expected non-null Info"),
+            for i in 0..n as usize {
+                self.exec(Op::Acc(i));
             }
-            let Res::Info(_, cur, cnt, past, fut, bsz, _) = self.exec(Op::InfoRead) else {
-                unreachable!()
-            };
-            core::assert_info_counts(fut, past, cnt);
-            let Some((c, f, p)) = core::firstpass_info_move_cur(cur, fut, past, bsz) else {
-                return AOM_CODEC_ERROR;
-            };
-            self.exec(Op::InfoCur(c, f, p));
             AOM_CODEC_OK
         }
 
         #[inline]
-        pub(super) fn run_info_pop(&mut self) -> aom_codec_err_t {
-            match self.raw {
-                RawFp::Info(fi) if !fi.is_null() => {}
-                _ => invalid_state("expected non-null Info"),
+        pub(super) fn run_move_cur(&mut self) -> aom_codec_err_t {
+            let v = self.exec(Op::Read);
+            core::assert_info_counts(v.future, v.past, v.count);
+            match core::firstpass_info_move_cur(v.cur, v.future, v.past, v.size) {
+                Some((c, f, p)) => {
+                    self.exec(Op::Cur(c, f, p));
+                    AOM_CODEC_OK
+                }
+                None => AOM_CODEC_ERROR,
             }
-            let Res::Info(start, _, cnt, past, _, bsz, _) = self.exec(Op::InfoRead) else {
-                unreachable!()
-            };
-            let Some((s, c, p)) = core::firstpass_info_pop_indices(start, cnt, past, bsz) else {
-                return AOM_CODEC_ERROR;
-            };
-            self.exec(Op::InfoStart(s, c, p));
-            AOM_CODEC_OK
         }
 
         #[inline]
-        pub(super) fn run_info_push(&mut self) -> aom_codec_err_t {
-            match self.raw {
-                RawFp::InfoPush(fi, inp) if !fi.is_null() && !inp.is_null() => {}
-                _ => invalid_state("expected non-null InfoPush"),
+        pub(super) fn run_pop(&mut self) -> aom_codec_err_t {
+            let v = self.exec(Op::Read);
+            match core::firstpass_info_pop_indices(v.start, v.count, v.past, v.size) {
+                Some((s, c, p)) => {
+                    self.exec(Op::Start(s, c, p));
+                    AOM_CODEC_OK
+                }
+                None => AOM_CODEC_ERROR,
             }
-            let Res::Info(start, _, cnt, _, fut, bsz, has_buf) = self.exec(Op::InfoRead) else {
-                unreachable!()
-            };
-            if !has_buf || cnt.checked_add(1).is_none() || fut.checked_add(1).is_none() {
+        }
+
+        #[inline]
+        pub(super) fn run_push(&mut self) -> aom_codec_err_t {
+            let v = self.exec(Op::Read);
+            if !v.has_buf || v.count.checked_add(1).is_none() || v.future.checked_add(1).is_none() {
                 return AOM_CODEC_ERROR;
             }
-            let Some(idx) = core::firstpass_info_push_index(start, cnt, bsz) else {
-                return AOM_CODEC_ERROR;
+            match core::firstpass_info_push_index(v.start, v.count, v.size) {
+                Some(i) => {
+                    self.exec(Op::Push(i));
+                    AOM_CODEC_OK
+                }
+                None => AOM_CODEC_ERROR,
+            }
+        }
+    }
+
+    /// Checks an index and two counts before they are stored, because later
+    /// calls compute offsets from them.
+    #[inline(always)]
+    fn check_ring(size: i32, i: i32, a: i32, b: i32) {
+        if i < 0 || i >= size || a < 0 || b < 0 {
+            invalid_state("ring index out of bounds");
+        }
+    }
+
+    /// Safe calls of `exec` outside what `InfoEnv::new` vouches for. Each must
+    /// panic, in release builds too, before it touches memory.
+    #[cfg(test)]
+    mod probes {
+        use super::*;
+
+        fn zeroed_info() -> Box<FIRSTPASS_INFO> {
+            // SAFETY: zero is a valid value for every field.
+            unsafe { Box::new(::core::mem::zeroed()) }
+        }
+
+        /// Runs `op` on an info with one external entry.
+        fn after_init(op: Op) {
+            let (mut info, ext) = (zeroed_info(), [core::zero_firstpass_stats()]);
+            // SAFETY: a writable info and one initialized entry.
+            let mut e = unsafe { InfoEnv::new(RawInfo::Init(&raw mut *info, ext.as_ptr(), 1)) };
+            assert_eq!(e.run_init(), AOM_CODEC_OK);
+            e.exec(op);
+        }
+
+        #[test]
+        #[should_panic(expected = "external entry out of bounds")]
+        fn external_entry_out_of_bounds() {
+            after_init(Op::Acc(1000));
+        }
+
+        #[test]
+        #[should_panic(expected = "ring index out of bounds")]
+        fn cur_index_out_of_bounds() {
+            after_init(Op::Cur(1000, 0, 0));
+        }
+
+        #[test]
+        #[should_panic(expected = "expected Push")]
+        fn push_without_an_entry() {
+            after_init(Op::Push(0));
+        }
+
+        #[test]
+        #[should_panic(expected = "ring index out of bounds")]
+        fn push_out_of_bounds() {
+            let (mut info, v) = (zeroed_info(), core::zero_firstpass_stats());
+            let f = &raw mut *info;
+            // SAFETY: a writable info that is initialized before the push.
+            let mut e = unsafe {
+                assert_eq!(av1_firstpass_info_init(f, ptr::null_mut(), 0), AOM_CODEC_OK);
+                InfoEnv::new(RawInfo::Push(f, &raw const v))
             };
-            self.exec(Op::InfoPush(idx as isize));
-            AOM_CODEC_OK
+            e.exec(Op::Push(1000));
+        }
+
+        #[test]
+        #[should_panic(expected = "firstpass_info not initialized")]
+        fn read_before_init() {
+            let mut info = Box::<FIRSTPASS_INFO>::new_uninit();
+            // SAFETY: a writable, uninitialized info.
+            let mut e = unsafe { InfoEnv::new(RawInfo::Init(info.as_mut_ptr(), ptr::null(), 0)) };
+            e.exec(Op::Read);
         }
     }
 }
@@ -2206,10 +2368,13 @@ mod fp_ffi {
         av1_setup_dst_planes as dst_pl, av1_setup_pre_planes as pre_pl,
     };
     pub(super) use crate::av1::common::scale::av1_is_scaled as is_sc;
-    pub(super) use crate::av1::encoder::av1_quantize::av1_set_quantizer as set_q;
+    pub(super) use crate::av1::encoder::av1_quantize::{
+        av1_frame_init_quantizer as init_q, av1_set_quantizer as set_q,
+    };
     pub(super) use crate::av1::encoder::dwt::av1_haar_ac_sad_mxn_uint8_input as haar;
     pub(super) use crate::av1::encoder::encodeframe::{
-        av1_init_tile_data as init_td, av1_setup_src_planes as src_pl,
+        av1_alloc_tile_data as alloc_td, av1_init_tile_data as init_td,
+        av1_setup_src_planes as src_pl,
     };
     pub(super) use crate::av1::encoder::encodeframe_utils::{
         av1_alloc_src_diff_buf as alloc_sd, av1_dealloc_src_diff_buf as free_sd,
@@ -2219,10 +2384,12 @@ mod fp_ffi {
         av1_foreach_transformed_block_in_plane as txb_fe,
     };
     pub(super) use crate::av1::encoder::encoder::{
-        av1_set_screen_content_options as set_sc, get_ref_frame_yv12_buf as ryv12,
-        set_pixels_to_frame_edge as px_e,
+        av1_set_mv_search_params as set_msp, av1_set_screen_content_options as set_sc,
+        get_ref_frame_yv12_buf as ryv12, set_pixels_to_frame_edge as px_e,
     };
-    pub(super) use crate::av1::encoder::encoder_utils::av1_scale_references as sc_refs;
+    pub(super) use crate::av1::encoder::encoder_utils::{
+        av1_scale_references as sc_refs, release_scaled_references as rel_refs,
+    };
     pub(super) use crate::av1::encoder::ethread::{
         av1_fp_encode_tiles_row_mt as fp_mt, av1_row_mt_sync_read as mt_r,
         av1_row_mt_sync_read_dummy as mt_rd, av1_row_mt_sync_write as mt_w,
@@ -2233,25 +2400,57 @@ mod fp_ffi {
         av1_make_default_fullpel_ms_params as mk_fms, av1_refresh_search_site_config as ref_ss,
         av1_set_mv_col_limits as mv_cl, av1_set_mv_row_limits as mv_rl,
     };
-    pub(super) use crate::av1::encoder::rd::av1_get_scaled_ref_frame as sc_rf;
+    pub(super) use crate::av1::encoder::rd::{
+        av1_get_scaled_ref_frame as sc_rf, av1_initialize_rd_consts as init_rd,
+    };
     pub(super) use crate::av1::encoder::reconinter_enc::av1_enc_build_inter_predictor as bld_ip;
     pub(super) use crate::av1::encoder::speed_features::av1_set_speed_features_framesize_independent as set_sf;
+    pub(super) use crate::av1::encoder::superres_scale::av1_setup_frame_size as set_fs;
     pub(super) use crate::platform::{sync_op, SyncOp};
 }
 
-// SAFETY: caller guarantees `p` pointers satisfy the exact preconditions of
-// `op` as established by `FpEnv::new` and validated by `FpEnv::run_*` callers.
-// All `cpi`/`cm`/`xd` and self-referential `FIRSTPASS_INFO` accesses use
-// disjoint raw projections.
+/// Refuses a view of more first-pass entries than are allocated.
+#[inline(always)]
+fn check_fd(n: usize, allocated: usize) {
+    if n == 0 || n > allocated {
+        env::invalid_state("firstpass_data out of bounds");
+    }
+}
+
+// SAFETY: caller guarantees that
+// - `p` holds the pointers of the entry point it was built for, valid for that
+//   entry point, and `s` belongs to this call alone;
+// - the operation belongs to that entry point: `Row*` to `av1_first_pass_row`
+//   on the thread that owns the row, all others to the three frame entry
+//   points on the main thread;
+// - `CpiCfg`, or for a row `RowCfg` and then `RowBind`, ran on `s` before any
+//   operation that uses what they store in it (all but `Cpi*`, `Set{Rff,Bs}`,
+//   `Fd*` and `With{St,StM,El}`), and otherwise the operations come in the order
+//   of the original function, as each one relies on the encoder state the
+//   earlier ones left;
+// - row, column, tile, block size, reference frame and offset arguments are
+//   those of the frame, tile and block in progress;
+// - a callback issues no operation.
+//
+// The lengths of `With{St,StM,El}` are checked here instead.
+//
+// All `cpi`/`cm`/`xd` accesses use disjoint raw projections.
 #[inline(always)]
 unsafe fn exec_fp(p: env::Ptrs, s: &mut env::State, op: env::Op<'_>) -> env::Res {
     use env::{Op as O, Res as R};
     use fp_ffi::*;
-    let (c, t, e, f, fms) = (p.c, p.t, p.e, p.f, s.fms.as_mut_ptr());
+    let (c, t, e, fms) = (p.c, p.t, p.e, s.fms.as_mut_ptr());
     let (mut s1, mut s2, mut bm, mut out) = (0u32, 0u32, kZeroFullMv, R::Unit);
     let (ns, dr, py) = (NSTEP as _, DRY_RUN_NORMAL as _, AOM_PLANE_Y);
     match op {
-        O::CpiFn(g) => g(c),
+        O::CpiFn(g) => match g {
+            env::CpiFn::AllocTileData => alloc_td(c),
+            env::CpiFn::SetFrameSize => set_fs(c),
+            env::CpiFn::SetMvSearchParams => set_msp(c),
+            env::CpiFn::FrameInitQuantizer => init_q(c),
+            env::CpiFn::InitRdConsts => init_rd(c),
+            env::CpiFn::ReleaseScaledReferences => rel_refs(c),
+        },
         O::CpiCfg(g) => {
             let (m, q) = (&raw mut (*c).common, (*c).ppi);
             let (tp, x) = (&raw mut (*q).twopass, &raw mut (*c).td.mb);
@@ -2305,26 +2504,42 @@ unsafe fn exec_fp(p: env::Ptrs, s: &mut env::State, op: env::Op<'_>) -> env::Res
             }
             ((*c).twopass_frame.stats_in, (*s.sc).stats_in_end) = (st, st.offset(n));
         }
-        O::FdFree => av1_free_firstpass_data(&raw mut (*c).firstpass_data),
+        O::FdFree => {
+            s.fd_n = [0; 2];
+            av1_free_firstpass_data(&raw mut (*c).firstpass_data);
+        }
         O::FdNull => {
+            s.fd_n = [0; 2];
             (
                 (*c).firstpass_data.raw_motion_err_list,
                 (*c).firstpass_data.mb_stats,
             ) = (nm(), nm())
         }
-        O::FdAlloc(n, sz, st) => {
-            let q = aom_calloc(n, sz);
-            if st {
-                (*c).firstpass_data.mb_stats = q.cast();
+        O::FdAlloc(n, st) => {
+            let fd = &raw mut (*c).firstpass_data;
+            let ok = if st {
+                (*fd).mb_stats = aom_calloc(n, size_of::<FRAME_STATS>()).cast();
+                !(*fd).mb_stats.is_null()
             } else {
-                (*c).firstpass_data.raw_motion_err_list = q.cast();
-            }
-            out = R::Bool(!q.is_null());
+                (*fd).raw_motion_err_list = aom_calloc(n, size_of::<i32>()).cast();
+                !(*fd).raw_motion_err_list.is_null()
+            };
+            s.fd_n[usize::from(st)] = if ok { n } else { 0 };
+            out = R::Bool(ok);
         }
-        O::IntErr(m) => int_err((*s.cm).error, AOM_CODEC_MEM_ERROR, m),
-        O::WithStM(n, g) => g(rpm((*c).firstpass_data.mb_stats, n)),
-        O::WithSt(n, g) => g(rp((*c).firstpass_data.mb_stats, n)),
-        O::WithEl(n, g) => g(rp((*c).firstpass_data.raw_motion_err_list, n)),
+        O::IntErr(m) => int_err((*s.cm).error, AOM_CODEC_MEM_ERROR, m.as_ptr()),
+        O::WithStM(n, g) => {
+            check_fd(n, s.fd_n[1]);
+            g(rpm((*c).firstpass_data.mb_stats, n));
+        }
+        O::WithSt(n, g) => {
+            check_fd(n, s.fd_n[1]);
+            g(rp((*c).firstpass_data.mb_stats, n));
+        }
+        O::WithEl(n, g) => {
+            check_fd(n, s.fd_n[0]);
+            g(rp((*c).firstpass_data.raw_motion_err_list, n));
+        }
         O::SetRff(a) => (*c).ref_frame_flags = a,
         O::SetSc => {
             (*s.xd).cur_buf = (*c).source;
@@ -2661,50 +2876,6 @@ unsafe fn exec_fp(p: env::Ptrs, s: &mut env::State, op: env::Op<'_>) -> env::Res
                 *b = (*b).offset(if i == 0 { fw } else { uvw });
             }
         }
-        O::InfoInit(st, sz) => {
-            (&raw mut (*f).total_stats).write(core::all_zero_firstpass_stats());
-            ((*f).start_index, (*f).cur_index, (*f).past_stats_count) = (0, 0, 0);
-            let (b, n, k) = if st {
-                ((&raw mut (*f).static_stats_buf).cast(), 49, 0)
-            } else {
-                (p.x, sz, sz)
-            };
-            (
-                (*f).stats_buf,
-                (*f).stats_buf_size,
-                (*f).stats_count,
-                (*f).future_stats_count,
-            ) = (b, n, k, k);
-        }
-        O::InfoAcc(i) => av1_accumulate_stats(&raw mut (*f).total_stats, p.x.offset(i)),
-        O::InfoRead => {
-            out = R::Info(
-                (*f).start_index,
-                (*f).cur_index,
-                (*f).stats_count,
-                (*f).past_stats_count,
-                (*f).future_stats_count,
-                (*f).stats_buf_size,
-                !(*f).stats_buf.is_null(),
-            )
-        }
-        O::InfoCur(a, b, d) => {
-            (
-                (*f).cur_index,
-                (*f).future_stats_count,
-                (*f).past_stats_count,
-            ) = (a, b, d)
-        }
-        O::InfoStart(a, b, d) => {
-            ((*f).start_index, (*f).stats_count, (*f).past_stats_count) = (a, b, d)
-        }
-        O::InfoPush(i) => {
-            let v = *p.i;
-            (*f).stats_buf.offset(i).write(v);
-            ((*f).stats_count, (*f).future_stats_count) =
-                ((*f).stats_count + 1, (*f).future_stats_count + 1);
-            av1_accumulate_stats(&raw mut (*f).total_stats, &raw const v);
-        }
     }
     out
 }
@@ -2737,7 +2908,9 @@ pub unsafe extern "C-unwind" fn av1_get_unit_cols_in_tile(
 // field projections into shared `cpi`, `cm`, `tile_data`, `mb_stats`, and
 // `raw_motion_err_list`, mutating strictly the block entries owned by
 // `(unit_row, unit_col_start..unit_col_start + unit_cols_in_tile)` and the
-// thread-local `td`.
+// thread-local `td`. `run_row` issues `RowCfg` and `RowBind` first, then the
+// operations of the original in its order, for the units of `unit_row` inside
+// the tile, and none from a callback.
 pub unsafe extern "C-unwind" fn av1_first_pass_row(
     cpi: *mut AV1_COMP,
     td: *mut ThreadData,
@@ -2745,19 +2918,28 @@ pub unsafe extern "C-unwind" fn av1_first_pass_row(
     unit_row: i32,
     fp_block_size: BLOCK_SIZE,
 ) {
-    env::FpEnv::new(env::RawFp::Row(cpi, td, tile_data, unit_row, fp_block_size)).run_row();
+    let p = env::Ptrs::row(cpi, td, tile_data, fp_block_size);
+    let mut s = env::State::empty();
+    env::FpEnv::new(|o| exec_fp(p, &mut s, o)).run_row(unit_row, fp_block_size);
 }
 
 // SAFETY: caller guarantees `cpi` is valid on the main thread with an active
 // `cm->error->setjmp` handler and initialized two-pass stats buffers.
+// `run_noop` reads the configuration first and otherwise only allocates, reads
+// and frees `firstpass_data` and writes the stats buffers.
 pub unsafe extern "C-unwind" fn av1_noop_first_pass_frame(cpi: *mut AV1_COMP, ts_duration: i64) {
-    env::FpEnv::new(env::RawFp::Cpi(cpi)).run_noop(ts_duration);
+    let (p, mut s) = (env::Ptrs::cpi(cpi), env::State::empty());
+    env::FpEnv::new(|o| exec_fp(p, &mut s, o)).run_noop(ts_duration);
 }
 
 // SAFETY: caller guarantees `cpi` is valid on the main thread with an active
 // `cm->error->setjmp` handler, valid source frame, and initialized encoder state.
+// `run_first_pass` reads the configuration first and issues the other
+// operations in the order of the original, with tile and unit indices from the
+// tiles and unit grid of this frame, and none from a callback.
 pub unsafe extern "C-unwind" fn av1_first_pass(cpi: *mut AV1_COMP, ts_duration: i64) {
-    env::FpEnv::new(env::RawFp::Cpi(cpi)).run_first_pass(ts_duration);
+    let (p, mut s) = (env::Ptrs::cpi(cpi), env::State::empty());
+    env::FpEnv::new(|o| exec_fp(p, &mut s, o)).run_first_pass(ts_duration);
 }
 
 // SAFETY: caller guarantees `firstpass_info` is valid for writes and, when
@@ -2769,7 +2951,7 @@ pub unsafe extern "C-unwind" fn av1_firstpass_info_init(
     ext: *mut FIRSTPASS_STATS,
     ext_sz: i32,
 ) -> aom_codec_err_t {
-    env::FpEnv::new(env::RawFp::InfoInit(fi, ext, ext_sz)).run_info_init()
+    info::InfoEnv::new(info::RawInfo::Init(fi, ext, ext_sz)).run_init()
 }
 
 // SAFETY: caller guarantees `firstpass_info` was initialized by
@@ -2778,14 +2960,14 @@ pub unsafe extern "C-unwind" fn av1_firstpass_info_init(
 pub unsafe extern "C-unwind" fn av1_firstpass_info_move_cur_index(
     fi: *mut FIRSTPASS_INFO,
 ) -> aom_codec_err_t {
-    env::FpEnv::new(env::RawFp::Info(fi)).run_info_move_cur()
+    info::InfoEnv::new(info::RawInfo::Live(fi)).run_move_cur()
 }
 
 // SAFETY: caller guarantees `firstpass_info` was initialized by
 // `av1_firstpass_info_init`. Accesses fields via raw pointers to preserve the
 // `stats_buf` self-pointer provenance.
 pub unsafe extern "C-unwind" fn av1_firstpass_info_pop(fi: *mut FIRSTPASS_INFO) -> aom_codec_err_t {
-    env::FpEnv::new(env::RawFp::Info(fi)).run_info_pop()
+    info::InfoEnv::new(info::RawInfo::Live(fi)).run_pop()
 }
 
 // SAFETY: caller guarantees `firstpass_info` was initialized by
@@ -2806,7 +2988,7 @@ pub unsafe extern "C-unwind" fn av1_firstpass_info_push(
     fi: *mut FIRSTPASS_INFO,
     input_stats: *const FIRSTPASS_STATS,
 ) -> aom_codec_err_t {
-    env::FpEnv::new(env::RawFp::InfoPush(fi, input_stats)).run_info_push()
+    info::InfoEnv::new(info::RawInfo::Push(fi, input_stats)).run_push()
 }
 
 // SAFETY: caller guarantees `firstpass_info` was initialized by
@@ -2924,37 +3106,45 @@ mod tests {
 
     #[test]
     #[should_panic(expected = "expected non-null Cpi")]
-    fn fp_env_rejects_variant_mismatch() {
-        let mut e = unsafe { env::FpEnv::new(env::RawFp::Info(ptr::null_mut())) };
-        e.run_end_first_pass();
+    fn first_pass_rejects_null_cpi() {
+        // SAFETY: null must be refused before it is read.
+        unsafe { av1_end_first_pass(ptr::null_mut()) };
     }
 
     #[test]
     #[should_panic(expected = "expected non-null Row")]
-    fn fp_env_rejects_null_row() {
-        let mut e = unsafe {
-            env::FpEnv::new(env::RawFp::Row(
-                ptr::null_mut(),
-                ptr::null_mut(),
-                ptr::null_mut(),
-                0,
-                BLOCK_16X16,
-            ))
-        };
-        e.run_row();
+    fn first_pass_rejects_null_row() {
+        let null = ptr::null_mut();
+        // SAFETY: null must be refused before it is read.
+        unsafe { av1_first_pass_row(null, ptr::null_mut(), ptr::null_mut(), 0, BLOCK_16X16) };
     }
 
     #[test]
-    fn fp_env_info_overflow_and_zero_buf_size_are_safe() {
-        let mut info: Box<FIRSTPASS_INFO> =
-            unsafe { Box::from_raw(Box::into_raw(Box::new(::core::mem::zeroed()))) };
+    #[should_panic(expected = "firstpass_data out of bounds")]
+    fn first_pass_rejects_more_stats_than_allocated() {
+        let mut s = env::State::empty();
+        let p = env::Ptrs::cpi(ptr::NonNull::dangling().as_ptr());
+        // SAFETY: nothing is allocated, so the length must be refused before
+        // `cpi` is read.
+        unsafe { exec_fp(p, &mut s, env::Op::WithSt(4, &mut |_| {})) };
+    }
+
+    #[test]
+    fn info_overflow_and_zero_buf_size_are_safe() {
+        // SAFETY: zero is a valid value for every field.
+        let mut info: Box<FIRSTPASS_INFO> = unsafe { Box::new(::core::mem::zeroed()) };
         let ip = &raw mut *info;
         let s = core::zero_firstpass_stats();
         // Zero buf_size / null stats_buf must return AOM_CODEC_ERROR cleanly without UB.
-        let mut e = unsafe { env::FpEnv::new(env::RawFp::InfoPush(ip, &raw const s)) };
-        assert_eq!(e.run_info_push(), AOM_CODEC_ERROR);
-        let mut e2 = unsafe { env::FpEnv::new(env::RawFp::Info(ip)) };
-        assert_eq!(e2.run_info_pop(), AOM_CODEC_ERROR);
+        // SAFETY: `ip` and `s` are initialized.
+        unsafe {
+            assert_eq!(av1_firstpass_info_push(ip, &raw const s), AOM_CODEC_ERROR);
+            assert_eq!(av1_firstpass_info_pop(ip), AOM_CODEC_ERROR);
+            assert_eq!(
+                av1_firstpass_info_init(ip, (&raw const s).cast_mut(), -1),
+                AOM_CODEC_ERROR
+            );
+        }
         // Overflow-safe index helpers under extreme i32 values:
         assert_eq!(
             core::firstpass_info_push_index(i32::MAX, 1, i32::MAX),

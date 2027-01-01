@@ -8,7 +8,7 @@
 #   [forbid]: the file is under #![forbid(unsafe_code)].
 # copies <n>: the functions and statics that stand identically in more than one
 #   place, counted without the first of each; copy <kind> <name> <n> lists them.
-lines 227795 50088
+lines 227295 50477
 module api.rs 0 0 forbid
 module fast_paths.rs 0 0 forbid
 module jump.rs 0 0 forbid
@@ -154,7 +154,7 @@ module libaom/av1/encoder/hash.rs 2 0
 module libaom/av1/encoder/hash_motion.rs 13 0
 module libaom/av1/encoder/hybrid_fwd_txfm.rs 6 0
 module libaom/av1/encoder/interp_search.rs 15 0
-module libaom/av1/encoder/intra_mode_search.rs 14 0
+module libaom/av1/encoder/intra_mode_search.rs 12 0
 module libaom/av1/encoder/intra_mode_search_utils.rs 4 0
 module libaom/av1/encoder/level.rs 6 0
 module libaom/av1/encoder/lookahead.rs 8 0
