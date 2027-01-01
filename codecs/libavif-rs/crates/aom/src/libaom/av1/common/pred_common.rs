@@ -11,9 +11,6 @@
 
 // Ported from upstream/aom/av1/common/pred_common.c and pred_common.h.
 
-use crate::av1::common::av1_common_int::get_ref_frame_buf;
-use crate::av1::common::filter::av1_extract_interp_filter;
-use crate::av1::common::mvref_common::get_relative_dist;
 use crate::types::*;
 
 #[forbid(unsafe_code)]
@@ -569,6 +566,89 @@ mod core {
     }
 
     #[inline]
+    pub(super) fn pred_context_switchable_interp_mbmi(
+        cur: &MB_MODE_INFO,
+        left: Option<&MB_MODE_INFO>,
+        above: Option<&MB_MODE_INFO>,
+        dir: i32,
+    ) -> i32 {
+        let f = |m: &MB_MODE_INFO| {
+            (
+                m.ref_frame,
+                crate::av1::common::filter::av1_extract_interp_filter(m.interp_filters, dir & 1),
+            )
+        };
+        pred_context_switchable_interp_rf(cur.ref_frame, left.map(f), above.map(f), dir)
+    }
+
+    #[inline]
+    pub(super) fn palette_cache_len<'a>(
+        mb_to_top_edge: i32,
+        above: Option<&'a MB_MODE_INFO>,
+        left: Option<&'a MB_MODE_INFO>,
+        plane: i32,
+    ) -> (&'a [u16], &'a [u16], usize) {
+        let a = if (-mb_to_top_edge >> 3) % (1 << MIN_SB_SIZE_LOG2) != 0 {
+            above
+        } else {
+            None
+        };
+        let (ac, lc) = (
+            palette_neighbor_colors(a, plane),
+            palette_neighbor_colors(left, plane),
+        );
+        let n = ac.len() + lc.len();
+        (ac, lc, n)
+    }
+
+    #[inline]
+    pub(super) fn spatial_seg_pred_flow(
+        up: bool,
+        left: bool,
+        mi_row: i32,
+        mi_col: i32,
+        skip_over4x4: i32,
+        mut read_seg: impl FnMut(i32, i32) -> u8,
+    ) -> (u8, i32) {
+        let cs = spatial_seg_coords(up, left, mi_row, mi_col, skip_over4x4);
+        let p = cs.map(|c| c.map_or(u8::MAX, |(r, col)| read_seg(r, col)));
+        spatial_seg_pred_from_neighbors(p[0], p[1], p[2])
+    }
+
+    #[inline]
+    pub(super) fn segment_id_rows(
+        mi_rows: i32,
+        mi_cols: i32,
+        bsize: BLOCK_SIZE,
+        r: i32,
+        c: i32,
+        mut read_row: impl FnMut(isize, usize, u8) -> u8,
+    ) -> u8 {
+        let (xm, ym) = segment_id_bounds(mi_rows, mi_cols, bsize, r, c);
+        let mut seg = MAX_SEGMENTS as u8;
+        if xm > 0 {
+            for y in 0..ym {
+                seg = read_row(
+                    (r as isize + y as isize) * mi_cols as isize + c as isize,
+                    xm,
+                    seg,
+                );
+            }
+        }
+        segment_id_finish(seg)
+    }
+
+    #[inline]
+    pub(super) fn tx_size_context_mbmi(
+        cur_bsize: BLOCK_SIZE,
+        above: Option<(&MB_MODE_INFO, u8)>,
+        left: Option<(&MB_MODE_INFO, u8)>,
+    ) -> i32 {
+        let m = |(p, tc): (&MB_MODE_INFO, u8)| (is_inter(p), p.bsize, tc);
+        tx_size_context_vals(cur_bsize, above.map(m), left.map(m))
+    }
+
+    #[inline]
     pub(super) fn tx_size_context_vals(
         bsize: BLOCK_SIZE,
         above: Option<(bool, BLOCK_SIZE, u8)>,
@@ -598,25 +678,211 @@ mod core {
     }
 }
 
+macro_rules! define_avail_mbmi_ctx_shims {
+    ($(($name:ident, $core_fn:ident)),* $(,)?) => {
+        $(
+            // SAFETY: caller guarantees `xd` is valid and `above_mbmi`/`left_mbmi` are valid when available.
+            pub unsafe extern "C-unwind" fn $name(xd: *const MACROBLOCKD) -> i32 {
+                core::$core_fn((*xd).up_available.then(|| &*(*xd).above_mbmi), (*xd).left_available.then(|| &*(*xd).left_mbmi))
+            }
+        )*
+    };
+}
+
+macro_rules! define_ref_count_ctx_shims {
+    ($(($name:ident, $core_fn:ident)),* $(,)?) => {
+        $(
+            // SAFETY: caller guarantees `xd` points to a valid `MACROBLOCKD`.
+            pub unsafe extern "C-unwind" fn $name(xd: *const MACROBLOCKD) -> i32 {
+                core::$core_fn(&(*xd).neighbors_ref_counts)
+            }
+        )*
+    };
+}
+
+macro_rules! define_opt_mbmi_ctx_shims {
+    ($(($name:ident, $core_fn:ident, $ret:ty)),* $(,)?) => {
+        $(
+            // SAFETY: caller guarantees `xd` is valid and any non-null `above_mbmi`/`left_mbmi` are valid.
+            #[inline]
+            pub(crate) unsafe extern "C-unwind" fn $name(xd: *const MACROBLOCKD) -> $ret {
+                core::$core_fn((*xd).above_mbmi.as_ref(), (*xd).left_mbmi.as_ref())
+            }
+        )*
+    };
+}
+
+macro_rules! define_ref_cdf_shims {
+    ($(($name:ident, $ctx_fn:ident, $field:ident, $idx:expr)),* $(,)?) => {
+        $(
+            // SAFETY: caller guarantees `xd` and `xd.tile_ctx` are valid.
+            #[inline]
+            pub(crate) unsafe extern "C-unwind" fn $name(xd: *const MACROBLOCKD) -> *mut aom_cdf_prob {
+                (&raw mut (*(*xd).tile_ctx).$field[$ctx_fn(xd) as usize][$idx]).cast()
+            }
+        )*
+    };
+}
+
+macro_rules! define_1d_cdf_shims {
+    ($(($name:ident, $ctx_fn:ident, $field:ident)),* $(,)?) => {
+        $(
+            // SAFETY: caller guarantees `xd` and `xd.tile_ctx` are valid, and `above_mbmi`/`left_mbmi` when available.
+            #[inline]
+            pub(crate) unsafe extern "C-unwind" fn $name(xd: *const MACROBLOCKD) -> *mut aom_cdf_prob {
+                (&raw mut (*(*xd).tile_ctx).$field[$ctx_fn(xd) as usize]).cast()
+            }
+        )*
+    };
+}
+
+mod env {
+    use crate::av1::common::av1_common_int::get_ref_frame_buf;
+    use crate::av1::common::mvref_common::get_relative_dist;
+    use crate::types::*;
+
+    use super::{core, get_segment_id};
+
+    pub(super) enum PredOp {
+        SwitchInterp(*const MACROBLOCKD, i32),
+        PalCache(*const MACROBLOCKD, i32, *mut u16),
+        SpatialSeg(*const AV1_COMMON, *const MACROBLOCKD, *mut i32, i32),
+        CompIdx(*const AV1_COMMON, *const MACROBLOCKD),
+        SegId(*const CommonModeInfoParams, *const u8, BLOCK_SIZE, i32, i32),
+        TxSize(*const MACROBLOCKD),
+    }
+
+    pub(super) struct PredCall(PredOp);
+
+    impl PredCall {
+        // SAFETY: caller guarantees pointers in `op` satisfy the selected entry point's preconditions.
+        #[inline(always)]
+        pub(super) unsafe fn new(op: PredOp) -> Self {
+            Self(op)
+        }
+
+        #[inline(always)]
+        pub(super) fn run_i32(self) -> i32 {
+            match self.0 {
+                PredOp::SwitchInterp(xd, dir) => {
+                    // SAFETY: `PredCall::new` guarantees `xd` and `*xd.mi` are valid.
+                    let (xr, mi) = unsafe { (&*xd, (*xd).mi) };
+                    let ms = xr.mi_stride as isize;
+                    // SAFETY: `PredCall::new` guarantees `*mi` and available neighbors are valid.
+                    let cur = unsafe { &**mi };
+                    // SAFETY: `PredCall::new` guarantees left neighbor is valid when `left_available`.
+                    let l = xr.left_available.then(|| unsafe { &**mi.offset(-1) });
+                    // SAFETY: `PredCall::new` guarantees above neighbor is valid when `up_available`.
+                    let a = xr.up_available.then(|| unsafe { &**mi.offset(-ms) });
+                    core::pred_context_switchable_interp_mbmi(cur, l, a, dir)
+                }
+                PredOp::PalCache(xd, plane, cache) => {
+                    // SAFETY: `PredCall::new` guarantees `xd` is valid.
+                    let xr = unsafe { &*xd };
+                    // SAFETY: `PredCall::new` guarantees non-null neighbor pointers are valid.
+                    let (ab, lf) = unsafe { (xr.above_mbmi.as_ref(), xr.left_mbmi.as_ref()) };
+                    let (ac, lc, n) = core::palette_cache_len(xr.mb_to_top_edge, ab, lf, plane);
+                    if n == 0 {
+                        0
+                    } else {
+                        // SAFETY: `PredCall::new` guarantees `cache` covers `n` writable `u16`s.
+                        let dst = unsafe { ::core::slice::from_raw_parts_mut(cache.cast(), n) };
+                        core::palette_cache(ac, lc, dst)
+                    }
+                }
+                PredOp::CompIdx(cm, xd) => {
+                    // SAFETY: `PredCall::new` guarantees `cm`, `xd`, and `*xd.mi` are valid.
+                    let (xr, rf) = unsafe { (&*xd, (**(*xd).mi).ref_frame) };
+                    // SAFETY: `PredCall::new` guarantees `cm.cur_frame` and `cm.seq_params` are valid.
+                    let cur = unsafe { (*(*cm).cur_frame).order_hint as i32 };
+                    // SAFETY: `PredCall::new` guarantees `cm.seq_params` is valid.
+                    let oh = unsafe { &raw const (*(*cm).seq_params).order_hint_info };
+                    // SAFETY: `PredCall::new` guarantees `cm` and ref frame buffers are valid.
+                    let b0 = unsafe { get_ref_frame_buf(cm, rf[0]) };
+                    // SAFETY: `PredCall::new` guarantees `cm` and ref frame buffers are valid.
+                    let b1 = unsafe { get_ref_frame_buf(cm, rf[1]) };
+                    let r0 = if b0.is_null() {
+                        0
+                    } else {
+                        // SAFETY: non-null ref frame buffer is valid per `PredCall::new`.
+                        unsafe { (*b0).order_hint as i32 }
+                    };
+                    let r1 = if b1.is_null() {
+                        0
+                    } else {
+                        // SAFETY: non-null ref frame buffer is valid per `PredCall::new`.
+                        unsafe { (*b1).order_hint as i32 }
+                    };
+                    // SAFETY: `oh` points to valid `OrderHintInfo` from `cm.seq_params`.
+                    let fwd = unsafe { get_relative_dist(oh, r1, cur) }.wrapping_abs();
+                    // SAFETY: `oh` points to valid `OrderHintInfo` from `cm.seq_params`.
+                    let bck = unsafe { get_relative_dist(oh, cur, r0) }.wrapping_abs();
+                    // SAFETY: `PredCall::new` guarantees non-null neighbor pointers are valid.
+                    let (ab, lf) = unsafe { (xr.above_mbmi.as_ref(), xr.left_mbmi.as_ref()) };
+                    core::comp_index_context(fwd, bck, ab, lf)
+                }
+                PredOp::TxSize(xd) => {
+                    // SAFETY: `PredCall::new` guarantees `xd` and `*xd.mi` are valid.
+                    let (xr, bs) = unsafe { (&*xd, (**(*xd).mi).bsize) };
+                    // SAFETY: `PredCall::new` guarantees above neighbor and txfm context when `up_available`.
+                    let a = xr
+                        .up_available
+                        .then(|| unsafe { (&*xr.above_mbmi, *xr.above_txfm_context as u8) });
+                    // SAFETY: `PredCall::new` guarantees left neighbor and txfm context when `left_available`.
+                    let l = xr
+                        .left_available
+                        .then(|| unsafe { (&*xr.left_mbmi, *xr.left_txfm_context as u8) });
+                    core::tx_size_context_mbmi(bs, a, l)
+                }
+                _ => unreachable!(),
+            }
+        }
+
+        #[inline(always)]
+        pub(super) fn run_u8(self) -> u8 {
+            match self.0 {
+                PredOp::SpatialSeg(cm, xd, cdf_index, skip) => {
+                    // SAFETY: `PredCall::new` guarantees `cm`, `cur_frame`, and `xd` are valid.
+                    let (sm, mp, xr) =
+                        unsafe { ((*(*cm).cur_frame).seg_map, &raw const (*cm).mi_params, &*xd) };
+                    let (pred, idx) = core::spatial_seg_pred_flow(
+                        xr.up_available,
+                        xr.left_available,
+                        xr.mi_row,
+                        xr.mi_col,
+                        skip,
+                        // SAFETY: `PredCall::new` guarantees available neighbor cells in `sm` are readable.
+                        |r, c| unsafe { get_segment_id(mp, sm, BLOCK_4X4, r, c) },
+                    );
+                    // SAFETY: `PredCall::new` guarantees `cdf_index` is writable.
+                    unsafe { cdf_index.write(idx) };
+                    pred
+                }
+                PredOp::SegId(mp, seg_ids, bsize, r, c) => {
+                    // SAFETY: `PredCall::new` guarantees `mp` is valid.
+                    let (mr, mc) = unsafe { ((*mp).mi_rows, (*mp).mi_cols) };
+                    core::segment_id_rows(mr, mc, bsize, r, c, |off, len, seg| {
+                        // SAFETY: `PredCall::new` guarantees `seg_ids` covers the clipped block rows.
+                        let row =
+                            unsafe { ::core::slice::from_raw_parts(seg_ids.offset(off), len) };
+                        core::segment_id_min_row(seg, row)
+                    })
+                }
+                _ => unreachable!(),
+            }
+        }
+    }
+}
+
+use env::{PredCall as PC, PredOp as PO};
+
 // SAFETY: caller guarantees `xd` is valid and `xd.mi` points to a valid `MB_MODE_INFO` pointer;
 // neighbor pointers at `-1` and `-mi_stride` are valid when `left_available`/`up_available`.
 pub unsafe extern "C-unwind" fn av1_get_pred_context_switchable_interp(
     xd: *const MACROBLOCKD,
     dir: i32,
 ) -> i32 {
-    let (mi, ms) = ((*xd).mi, (*xd).mi_stride as isize);
-    let rd = |o: isize| {
-        let p = *mi.offset(o);
-        (
-            (*p).ref_frame,
-            av1_extract_interp_filter((*p).interp_filters, dir & 1),
-        )
-    };
-    let (l, a) = (
-        (*xd).left_available.then(|| rd(-1)),
-        (*xd).up_available.then(|| rd(-ms)),
-    );
-    core::pred_context_switchable_interp_rf((**mi).ref_frame, l, a, dir)
+    PC::new(PO::SwitchInterp(xd, dir)).run_i32()
 }
 
 // SAFETY: caller guarantees `xd` is valid, any non-null `above_mbmi`/`left_mbmi`
@@ -626,293 +892,171 @@ pub unsafe extern "C-unwind" fn av1_get_palette_cache(
     plane: i32,
     cache: *mut u16,
 ) -> i32 {
-    let a = if (-((*xd).mb_to_top_edge) >> 3) % (1 << MIN_SB_SIZE_LOG2) != 0 {
-        (*xd).above_mbmi.as_ref()
-    } else {
-        None
-    };
-    let (ac, lc) = (
-        core::palette_neighbor_colors(a, plane),
-        core::palette_neighbor_colors((*xd).left_mbmi.as_ref(), plane),
-    );
-    let n = ac.len() + lc.len();
-    if n == 0 {
-        0
-    } else {
-        core::palette_cache(ac, lc, ::core::slice::from_raw_parts_mut(cache.cast(), n))
-    }
+    PC::new(PO::PalCache(xd, plane, cache)).run_i32()
 }
 
-// SAFETY: caller guarantees `xd` is valid, and `above_mbmi`/`left_mbmi` are valid when available.
-pub unsafe extern "C-unwind" fn av1_get_intra_inter_context(xd: *const MACROBLOCKD) -> i32 {
-    core::intra_inter_context(
-        (*xd).up_available.then(|| &*(*xd).above_mbmi),
-        (*xd).left_available.then(|| &*(*xd).left_mbmi),
-    )
-}
+define_avail_mbmi_ctx_shims!(
+    (av1_get_intra_inter_context, intra_inter_context),
+    (av1_get_reference_mode_context, reference_mode_context),
+    (
+        av1_get_comp_reference_type_context,
+        comp_reference_type_context
+    ),
+);
 
-// SAFETY: caller guarantees `xd` is valid, and `above_mbmi`/`left_mbmi` are valid when available.
-pub unsafe extern "C-unwind" fn av1_get_reference_mode_context(xd: *const MACROBLOCKD) -> i32 {
-    core::reference_mode_context(
-        (*xd).up_available.then(|| &*(*xd).above_mbmi),
-        (*xd).left_available.then(|| &*(*xd).left_mbmi),
-    )
-}
+define_ref_count_ctx_shims!(
+    (av1_get_pred_context_uni_comp_ref_p, pred_context_fwd_vs_bwd),
+    (
+        av1_get_pred_context_uni_comp_ref_p1,
+        pred_context_uni_comp_ref_p1
+    ),
+    (
+        av1_get_pred_context_uni_comp_ref_p2,
+        pred_context_last3_or_gld
+    ),
+    (av1_get_pred_context_comp_ref_p, pred_context_ll2_or_l3gld),
+    (av1_get_pred_context_comp_ref_p1, pred_context_last_or_last2),
+    (av1_get_pred_context_comp_ref_p2, pred_context_last3_or_gld),
+    (
+        av1_get_pred_context_comp_bwdref_p,
+        pred_context_brfarf2_or_arf
+    ),
+    (
+        av1_get_pred_context_comp_bwdref_p1,
+        pred_context_brf_or_arf2
+    ),
+    (av1_get_pred_context_single_ref_p1, pred_context_fwd_vs_bwd),
+    (
+        av1_get_pred_context_single_ref_p2,
+        pred_context_brfarf2_or_arf
+    ),
+    (
+        av1_get_pred_context_single_ref_p3,
+        pred_context_ll2_or_l3gld
+    ),
+    (
+        av1_get_pred_context_single_ref_p4,
+        pred_context_last_or_last2
+    ),
+    (
+        av1_get_pred_context_single_ref_p5,
+        pred_context_last3_or_gld
+    ),
+    (av1_get_pred_context_single_ref_p6, pred_context_brf_or_arf2),
+);
 
-// SAFETY: caller guarantees `xd` is valid, and `above_mbmi`/`left_mbmi` are valid when available.
-pub unsafe extern "C-unwind" fn av1_get_comp_reference_type_context(xd: *const MACROBLOCKD) -> i32 {
-    core::comp_reference_type_context(
-        (*xd).up_available.then(|| &*(*xd).above_mbmi),
-        (*xd).left_available.then(|| &*(*xd).left_mbmi),
-    )
-}
-
-// SAFETY: caller guarantees `xd` points to a valid `MACROBLOCKD`.
-pub unsafe extern "C-unwind" fn av1_get_pred_context_uni_comp_ref_p(xd: *const MACROBLOCKD) -> i32 {
-    core::pred_context_fwd_vs_bwd(&(*xd).neighbors_ref_counts)
-}
-
-// SAFETY: caller guarantees `xd` points to a valid `MACROBLOCKD`.
-pub unsafe extern "C-unwind" fn av1_get_pred_context_uni_comp_ref_p1(
-    xd: *const MACROBLOCKD,
-) -> i32 {
-    core::pred_context_uni_comp_ref_p1(&(*xd).neighbors_ref_counts)
-}
-
-// SAFETY: caller guarantees `xd` points to a valid `MACROBLOCKD`.
-pub unsafe extern "C-unwind" fn av1_get_pred_context_uni_comp_ref_p2(
-    xd: *const MACROBLOCKD,
-) -> i32 {
-    core::pred_context_last3_or_gld(&(*xd).neighbors_ref_counts)
-}
-
-// SAFETY: caller guarantees `xd` points to a valid `MACROBLOCKD`.
-pub unsafe extern "C-unwind" fn av1_get_pred_context_comp_ref_p(xd: *const MACROBLOCKD) -> i32 {
-    core::pred_context_ll2_or_l3gld(&(*xd).neighbors_ref_counts)
-}
-
-// SAFETY: caller guarantees `xd` points to a valid `MACROBLOCKD`.
-pub unsafe extern "C-unwind" fn av1_get_pred_context_comp_ref_p1(xd: *const MACROBLOCKD) -> i32 {
-    core::pred_context_last_or_last2(&(*xd).neighbors_ref_counts)
-}
-
-// SAFETY: caller guarantees `xd` points to a valid `MACROBLOCKD`.
-pub unsafe extern "C-unwind" fn av1_get_pred_context_comp_ref_p2(xd: *const MACROBLOCKD) -> i32 {
-    core::pred_context_last3_or_gld(&(*xd).neighbors_ref_counts)
-}
-
-// SAFETY: caller guarantees `xd` points to a valid `MACROBLOCKD`.
-pub unsafe extern "C-unwind" fn av1_get_pred_context_comp_bwdref_p(xd: *const MACROBLOCKD) -> i32 {
-    core::pred_context_brfarf2_or_arf(&(*xd).neighbors_ref_counts)
-}
-
-// SAFETY: caller guarantees `xd` points to a valid `MACROBLOCKD`.
-pub unsafe extern "C-unwind" fn av1_get_pred_context_comp_bwdref_p1(xd: *const MACROBLOCKD) -> i32 {
-    core::pred_context_brf_or_arf2(&(*xd).neighbors_ref_counts)
-}
-
-// SAFETY: caller guarantees `xd` points to a valid `MACROBLOCKD`.
-pub unsafe extern "C-unwind" fn av1_get_pred_context_single_ref_p1(xd: *const MACROBLOCKD) -> i32 {
-    core::pred_context_fwd_vs_bwd(&(*xd).neighbors_ref_counts)
-}
-
-// SAFETY: caller guarantees `xd` points to a valid `MACROBLOCKD`.
-pub unsafe extern "C-unwind" fn av1_get_pred_context_single_ref_p2(xd: *const MACROBLOCKD) -> i32 {
-    core::pred_context_brfarf2_or_arf(&(*xd).neighbors_ref_counts)
-}
-
-// SAFETY: caller guarantees `xd` points to a valid `MACROBLOCKD`.
-pub unsafe extern "C-unwind" fn av1_get_pred_context_single_ref_p3(xd: *const MACROBLOCKD) -> i32 {
-    core::pred_context_ll2_or_l3gld(&(*xd).neighbors_ref_counts)
-}
-
-// SAFETY: caller guarantees `xd` points to a valid `MACROBLOCKD`.
-pub unsafe extern "C-unwind" fn av1_get_pred_context_single_ref_p4(xd: *const MACROBLOCKD) -> i32 {
-    core::pred_context_last_or_last2(&(*xd).neighbors_ref_counts)
-}
-
-// SAFETY: caller guarantees `xd` points to a valid `MACROBLOCKD`.
-pub unsafe extern "C-unwind" fn av1_get_pred_context_single_ref_p5(xd: *const MACROBLOCKD) -> i32 {
-    core::pred_context_last3_or_gld(&(*xd).neighbors_ref_counts)
-}
-
-// SAFETY: caller guarantees `xd` points to a valid `MACROBLOCKD`.
-pub unsafe extern "C-unwind" fn av1_get_pred_context_single_ref_p6(xd: *const MACROBLOCKD) -> i32 {
-    core::pred_context_brf_or_arf2(&(*xd).neighbors_ref_counts)
-}
-
-// SAFETY: caller guarantees `xd` and `xd.tile_ctx` are valid, and `above_mbmi`/`left_mbmi` when available.
-#[inline]
-pub(crate) unsafe extern "C-unwind" fn av1_get_comp_reference_type_cdf(
-    xd: *const MACROBLOCKD,
-) -> *mut aom_cdf_prob {
-    let c = av1_get_comp_reference_type_context(xd) as usize;
-    (&raw mut (*(*xd).tile_ctx).comp_ref_type_cdf[c]).cast()
-}
+define_1d_cdf_shims!(
+    (
+        av1_get_comp_reference_type_cdf,
+        av1_get_comp_reference_type_context,
+        comp_ref_type_cdf
+    ),
+    (
+        av1_get_reference_mode_cdf,
+        av1_get_reference_mode_context,
+        comp_inter_cdf
+    ),
+);
 
 #[inline]
 pub(crate) extern "C-unwind" fn av1_get_palette_bsize_ctx(bsize: BLOCK_SIZE) -> i32 {
     core::palette_bsize_ctx(bsize)
 }
 
-// SAFETY: caller guarantees `xd` is valid and any non-null `above_mbmi`/`left_mbmi` are valid.
-#[inline]
-pub(crate) unsafe extern "C-unwind" fn av1_get_palette_mode_ctx(xd: *const MACROBLOCKD) -> i32 {
-    core::palette_mode_ctx((*xd).above_mbmi.as_ref(), (*xd).left_mbmi.as_ref())
-}
+define_opt_mbmi_ctx_shims!(
+    (av1_get_palette_mode_ctx, palette_mode_ctx, i32),
+    (av1_get_pred_context_seg_id, pred_context_seg_id, u8),
+    (av1_get_skip_mode_context, skip_mode_context, i32),
+    (av1_get_skip_txfm_context, skip_txfm_context, i32),
+    (get_comp_group_idx_context, comp_group_idx_context, i32),
+);
 
-// SAFETY: caller guarantees `xd` and `xd.tile_ctx` are valid.
-#[inline]
-pub(crate) unsafe extern "C-unwind" fn av1_get_pred_cdf_comp_bwdref_p(
-    xd: *const MACROBLOCKD,
-) -> *mut aom_cdf_prob {
-    let c = av1_get_pred_context_comp_bwdref_p(xd) as usize;
-    (&raw mut (*(*xd).tile_ctx).comp_bwdref_cdf[c][0]).cast()
-}
-
-// SAFETY: caller guarantees `xd` and `xd.tile_ctx` are valid.
-#[inline]
-pub(crate) unsafe extern "C-unwind" fn av1_get_pred_cdf_comp_bwdref_p1(
-    xd: *const MACROBLOCKD,
-) -> *mut aom_cdf_prob {
-    let c = av1_get_pred_context_comp_bwdref_p1(xd) as usize;
-    (&raw mut (*(*xd).tile_ctx).comp_bwdref_cdf[c][1]).cast()
-}
-
-// SAFETY: caller guarantees `xd` and `xd.tile_ctx` are valid.
-#[inline]
-pub(crate) unsafe extern "C-unwind" fn av1_get_pred_cdf_comp_ref_p(
-    xd: *const MACROBLOCKD,
-) -> *mut aom_cdf_prob {
-    let c = av1_get_pred_context_comp_ref_p(xd) as usize;
-    (&raw mut (*(*xd).tile_ctx).comp_ref_cdf[c][0]).cast()
-}
-
-// SAFETY: caller guarantees `xd` and `xd.tile_ctx` are valid.
-#[inline]
-pub(crate) unsafe extern "C-unwind" fn av1_get_pred_cdf_comp_ref_p1(
-    xd: *const MACROBLOCKD,
-) -> *mut aom_cdf_prob {
-    let c = av1_get_pred_context_comp_ref_p1(xd) as usize;
-    (&raw mut (*(*xd).tile_ctx).comp_ref_cdf[c][1]).cast()
-}
-
-// SAFETY: caller guarantees `xd` and `xd.tile_ctx` are valid.
-#[inline]
-pub(crate) unsafe extern "C-unwind" fn av1_get_pred_cdf_comp_ref_p2(
-    xd: *const MACROBLOCKD,
-) -> *mut aom_cdf_prob {
-    let c = av1_get_pred_context_comp_ref_p2(xd) as usize;
-    (&raw mut (*(*xd).tile_ctx).comp_ref_cdf[c][2]).cast()
-}
-
-// SAFETY: caller guarantees `xd` and `xd.tile_ctx` are valid.
-#[inline]
-pub(crate) unsafe extern "C-unwind" fn av1_get_pred_cdf_single_ref_p1(
-    xd: *const MACROBLOCKD,
-) -> *mut aom_cdf_prob {
-    let c = av1_get_pred_context_single_ref_p1(xd) as usize;
-    (&raw mut (*(*xd).tile_ctx).single_ref_cdf[c][0]).cast()
-}
-
-// SAFETY: caller guarantees `xd` and `xd.tile_ctx` are valid.
-#[inline]
-pub(crate) unsafe extern "C-unwind" fn av1_get_pred_cdf_single_ref_p2(
-    xd: *const MACROBLOCKD,
-) -> *mut aom_cdf_prob {
-    let c = av1_get_pred_context_single_ref_p2(xd) as usize;
-    (&raw mut (*(*xd).tile_ctx).single_ref_cdf[c][1]).cast()
-}
-
-// SAFETY: caller guarantees `xd` and `xd.tile_ctx` are valid.
-#[inline]
-pub(crate) unsafe extern "C-unwind" fn av1_get_pred_cdf_single_ref_p3(
-    xd: *const MACROBLOCKD,
-) -> *mut aom_cdf_prob {
-    let c = av1_get_pred_context_single_ref_p3(xd) as usize;
-    (&raw mut (*(*xd).tile_ctx).single_ref_cdf[c][2]).cast()
-}
-
-// SAFETY: caller guarantees `xd` and `xd.tile_ctx` are valid.
-#[inline]
-pub(crate) unsafe extern "C-unwind" fn av1_get_pred_cdf_single_ref_p4(
-    xd: *const MACROBLOCKD,
-) -> *mut aom_cdf_prob {
-    let c = av1_get_pred_context_single_ref_p4(xd) as usize;
-    (&raw mut (*(*xd).tile_ctx).single_ref_cdf[c][3]).cast()
-}
-
-// SAFETY: caller guarantees `xd` and `xd.tile_ctx` are valid.
-#[inline]
-pub(crate) unsafe extern "C-unwind" fn av1_get_pred_cdf_single_ref_p5(
-    xd: *const MACROBLOCKD,
-) -> *mut aom_cdf_prob {
-    let c = av1_get_pred_context_single_ref_p5(xd) as usize;
-    (&raw mut (*(*xd).tile_ctx).single_ref_cdf[c][4]).cast()
-}
-
-// SAFETY: caller guarantees `xd` and `xd.tile_ctx` are valid.
-#[inline]
-pub(crate) unsafe extern "C-unwind" fn av1_get_pred_cdf_single_ref_p6(
-    xd: *const MACROBLOCKD,
-) -> *mut aom_cdf_prob {
-    let c = av1_get_pred_context_single_ref_p6(xd) as usize;
-    (&raw mut (*(*xd).tile_ctx).single_ref_cdf[c][5]).cast()
-}
-
-// SAFETY: caller guarantees `xd` and `xd.tile_ctx` are valid.
-#[inline]
-pub(crate) unsafe extern "C-unwind" fn av1_get_pred_cdf_uni_comp_ref_p(
-    xd: *const MACROBLOCKD,
-) -> *mut aom_cdf_prob {
-    let c = av1_get_pred_context_uni_comp_ref_p(xd) as usize;
-    (&raw mut (*(*xd).tile_ctx).uni_comp_ref_cdf[c][0]).cast()
-}
-
-// SAFETY: caller guarantees `xd` and `xd.tile_ctx` are valid.
-#[inline]
-pub(crate) unsafe extern "C-unwind" fn av1_get_pred_cdf_uni_comp_ref_p1(
-    xd: *const MACROBLOCKD,
-) -> *mut aom_cdf_prob {
-    let c = av1_get_pred_context_uni_comp_ref_p1(xd) as usize;
-    (&raw mut (*(*xd).tile_ctx).uni_comp_ref_cdf[c][1]).cast()
-}
-
-// SAFETY: caller guarantees `xd` and `xd.tile_ctx` are valid.
-#[inline]
-pub(crate) unsafe extern "C-unwind" fn av1_get_pred_cdf_uni_comp_ref_p2(
-    xd: *const MACROBLOCKD,
-) -> *mut aom_cdf_prob {
-    let c = av1_get_pred_context_uni_comp_ref_p2(xd) as usize;
-    (&raw mut (*(*xd).tile_ctx).uni_comp_ref_cdf[c][2]).cast()
-}
-
-// SAFETY: caller guarantees `xd` is valid and any non-null `above_mbmi`/`left_mbmi` are valid.
-#[inline]
-pub(crate) unsafe extern "C-unwind" fn av1_get_pred_context_seg_id(xd: *const MACROBLOCKD) -> u8 {
-    core::pred_context_seg_id((*xd).above_mbmi.as_ref(), (*xd).left_mbmi.as_ref())
-}
-
-// SAFETY: caller guarantees `xd` and `xd.tile_ctx` are valid, and `above_mbmi`/`left_mbmi` when available.
-#[inline]
-pub(crate) unsafe extern "C-unwind" fn av1_get_reference_mode_cdf(
-    xd: *const MACROBLOCKD,
-) -> *mut aom_cdf_prob {
-    let c = av1_get_reference_mode_context(xd) as usize;
-    (&raw mut (*(*xd).tile_ctx).comp_inter_cdf[c]).cast()
-}
-
-// SAFETY: caller guarantees `xd` is valid and any non-null `above_mbmi`/`left_mbmi` are valid.
-#[inline]
-pub(crate) unsafe extern "C-unwind" fn av1_get_skip_mode_context(xd: *const MACROBLOCKD) -> i32 {
-    core::skip_mode_context((*xd).above_mbmi.as_ref(), (*xd).left_mbmi.as_ref())
-}
-
-// SAFETY: caller guarantees `xd` is valid and any non-null `above_mbmi`/`left_mbmi` are valid.
-#[inline]
-pub(crate) unsafe extern "C-unwind" fn av1_get_skip_txfm_context(xd: *const MACROBLOCKD) -> i32 {
-    core::skip_txfm_context((*xd).above_mbmi.as_ref(), (*xd).left_mbmi.as_ref())
-}
+define_ref_cdf_shims!(
+    (
+        av1_get_pred_cdf_comp_bwdref_p,
+        av1_get_pred_context_comp_bwdref_p,
+        comp_bwdref_cdf,
+        0
+    ),
+    (
+        av1_get_pred_cdf_comp_bwdref_p1,
+        av1_get_pred_context_comp_bwdref_p1,
+        comp_bwdref_cdf,
+        1
+    ),
+    (
+        av1_get_pred_cdf_comp_ref_p,
+        av1_get_pred_context_comp_ref_p,
+        comp_ref_cdf,
+        0
+    ),
+    (
+        av1_get_pred_cdf_comp_ref_p1,
+        av1_get_pred_context_comp_ref_p1,
+        comp_ref_cdf,
+        1
+    ),
+    (
+        av1_get_pred_cdf_comp_ref_p2,
+        av1_get_pred_context_comp_ref_p2,
+        comp_ref_cdf,
+        2
+    ),
+    (
+        av1_get_pred_cdf_single_ref_p1,
+        av1_get_pred_context_single_ref_p1,
+        single_ref_cdf,
+        0
+    ),
+    (
+        av1_get_pred_cdf_single_ref_p2,
+        av1_get_pred_context_single_ref_p2,
+        single_ref_cdf,
+        1
+    ),
+    (
+        av1_get_pred_cdf_single_ref_p3,
+        av1_get_pred_context_single_ref_p3,
+        single_ref_cdf,
+        2
+    ),
+    (
+        av1_get_pred_cdf_single_ref_p4,
+        av1_get_pred_context_single_ref_p4,
+        single_ref_cdf,
+        3
+    ),
+    (
+        av1_get_pred_cdf_single_ref_p5,
+        av1_get_pred_context_single_ref_p5,
+        single_ref_cdf,
+        4
+    ),
+    (
+        av1_get_pred_cdf_single_ref_p6,
+        av1_get_pred_context_single_ref_p6,
+        single_ref_cdf,
+        5
+    ),
+    (
+        av1_get_pred_cdf_uni_comp_ref_p,
+        av1_get_pred_context_uni_comp_ref_p,
+        uni_comp_ref_cdf,
+        0
+    ),
+    (
+        av1_get_pred_cdf_uni_comp_ref_p1,
+        av1_get_pred_context_uni_comp_ref_p1,
+        uni_comp_ref_cdf,
+        1
+    ),
+    (
+        av1_get_pred_cdf_uni_comp_ref_p2,
+        av1_get_pred_context_uni_comp_ref_p2,
+        uni_comp_ref_cdf,
+        2
+    ),
+);
 
 // SAFETY: caller guarantees `cm`, `cm.cur_frame`, and `xd` are valid, `cdf_index` is writable,
 // and each available neighbor cell in `cm.cur_frame.seg_map` is valid with no concurrent writers.
@@ -923,28 +1067,7 @@ pub(crate) unsafe extern "C-unwind" fn av1_get_spatial_seg_pred(
     cdf_index: *mut i32,
     skip_over4x4: i32,
 ) -> u8 {
-    let (sm, mp) = ((*(*cm).cur_frame).seg_map, &raw const (*cm).mi_params);
-    let cs = core::spatial_seg_coords(
-        (*xd).up_available,
-        (*xd).left_available,
-        (*xd).mi_row,
-        (*xd).mi_col,
-        skip_over4x4,
-    );
-    let p = cs.map(|c| {
-        c.map_or(u8::MAX, |(r, col)| {
-            get_segment_id(mp, sm, BLOCK_4X4, r, col)
-        })
-    });
-    let (pred, idx) = core::spatial_seg_pred_from_neighbors(p[0], p[1], p[2]);
-    cdf_index.write(idx);
-    pred
-}
-
-// SAFETY: caller guarantees `xd` is valid and any non-null `above_mbmi`/`left_mbmi` are valid.
-#[inline]
-pub(crate) unsafe extern "C-unwind" fn get_comp_group_idx_context(xd: *const MACROBLOCKD) -> i32 {
-    core::comp_group_idx_context((*xd).above_mbmi.as_ref(), (*xd).left_mbmi.as_ref())
+    PC::new(PO::SpatialSeg(cm, xd, cdf_index, skip_over4x4)).run_u8()
 }
 
 // SAFETY: caller guarantees `cm`, `cm.cur_frame`, `cm.seq_params`, `xd`, and `*xd.mi` are valid,
@@ -954,34 +1077,7 @@ pub(crate) unsafe extern "C-unwind" fn get_comp_index_context(
     cm: *const AV1_COMMON,
     xd: *const MACROBLOCKD,
 ) -> i32 {
-    let rf = (**(*xd).mi).ref_frame;
-    let (bb, fb) = (get_ref_frame_buf(cm, rf[0]), get_ref_frame_buf(cm, rf[1]));
-    let (cur, oh) = (
-        (*(*cm).cur_frame).order_hint as i32,
-        &raw const (*(*cm).seq_params).order_hint_info,
-    );
-    let (bi, fi) = (
-        if bb.is_null() {
-            0
-        } else {
-            (*bb).order_hint as i32
-        },
-        if fb.is_null() {
-            0
-        } else {
-            (*fb).order_hint as i32
-        },
-    );
-    let (fwd, bck) = (
-        get_relative_dist(oh, fi, cur).wrapping_abs(),
-        get_relative_dist(oh, cur, bi).wrapping_abs(),
-    );
-    core::comp_index_context(
-        fwd,
-        bck,
-        (*xd).above_mbmi.as_ref(),
-        (*xd).left_mbmi.as_ref(),
-    )
+    PC::new(PO::CompIdx(cm, xd)).run_i32()
 }
 
 // SAFETY: caller guarantees `mp` is valid and the clipped block's rows in `seg_ids`
@@ -994,40 +1090,13 @@ pub(crate) unsafe extern "C-unwind" fn get_segment_id(
     r: i32,
     c: i32,
 ) -> u8 {
-    let cols = (*mp).mi_cols;
-    let (xm, ym) = core::segment_id_bounds((*mp).mi_rows, cols, bsize, r, c);
-    let mut seg = MAX_SEGMENTS as u8;
-    for y in 0..ym {
-        if xm > 0 {
-            seg = core::segment_id_min_row(
-                seg,
-                ::core::slice::from_raw_parts(
-                    seg_ids.offset((r as isize + y as isize) * cols as isize + c as isize),
-                    xm,
-                ),
-            );
-        }
-    }
-    core::segment_id_finish(seg)
+    PC::new(PO::SegId(mp, seg_ids, bsize, r, c)).run_u8()
 }
 
 // SAFETY: caller guarantees `xd` and `*xd.mi` are valid, and neighbor pointers are valid when available.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn get_tx_size_context(xd: *const MACROBLOCKD) -> i32 {
-    let rd = |p: *mut MB_MODE_INFO, tc: *mut TXFM_CONTEXT| {
-        (
-            (*p).use_intrabc() != 0 || i32::from((*p).ref_frame[0]) > INTRA_FRAME,
-            (*p).bsize,
-            *tc as u8,
-        )
-    };
-    let a = (*xd)
-        .up_available
-        .then(|| rd((*xd).above_mbmi, (*xd).above_txfm_context));
-    let l = (*xd)
-        .left_available
-        .then(|| rd((*xd).left_mbmi, (*xd).left_txfm_context));
-    core::tx_size_context_vals((**(*xd).mi).bsize, a, l)
+    PC::new(PO::TxSize(xd)).run_i32()
 }
 
 #[cfg(test)]

@@ -15,7 +15,6 @@
 use ::core::ptr::{null, null_mut};
 
 use crate::aom_mem::aom_mem::{aom_calloc, aom_free, aom_memalign};
-use crate::av1::common::resize::{av1_resize_plane, av1_resize_plane_to_half};
 use crate::platform::{pthread_mutexattr_t, sync_op, SyncOp};
 use crate::types::*;
 
@@ -46,6 +45,7 @@ mod core {
         pub levels: [LevelSpec; MAX_PYRAMID_LEVELS],
     }
 
+    #[derive(Clone, Copy)]
     pub(super) struct HbdLayer0Span {
         pub src_len: usize,
         pub dst_back: usize,
@@ -319,32 +319,168 @@ mod core {
         fill_border(dst, width, height, dst_stride);
     }
 
-    pub(super) fn run_fill_pyramid(
-        mut filled: i32,
-        max_l: i32,
-        nl: i32,
+    #[inline]
+    pub(super) fn downshift_hbd_layer0(
+        sp: HbdLayer0Span,
+        src: &[u16],
+        dst: &mut [MaybeUninit<u8>],
+        shift: i32,
+    ) {
+        downshift_hbd_plane(src, sp.src_stride, dst, sp.dst_stride, sp.w, sp.h, shift);
+    }
+
+    #[inline]
+    pub(super) fn fill_layer_border(t: PyramidLayer, dst: &mut [MaybeUninit<u8>]) {
+        fill_border(dst, t.width as usize, t.height as usize, t.stride as usize);
+    }
+
+    #[inline]
+    pub(super) fn resize_fn(
+        use_half: bool,
+    ) -> unsafe extern "C-unwind" fn(*const u8, i32, i32, i32, *mut u8, i32, i32, i32) -> bool {
+        if use_half {
+            crate::av1::common::resize::av1_resize_plane_to_half
+        } else {
+            crate::av1::common::resize::av1_resize_plane
+        }
+    }
+
+    pub(super) enum AllocStep {
+        AllocPyr,
+        AllocLayers(usize),
+        AllocBuf(usize),
+        InitLayers(*mut PyramidLayer, usize, *mut u8),
+        Finish(*mut ImagePyramid, *mut PyramidLayer, i32, *mut u8),
+        Free(*mut ::core::ffi::c_void),
+    }
+
+    pub(super) fn alloc_pyramid_flow(
+        w: i32,
+        h: i32,
+        is_16bit: bool,
+        mut step: impl FnMut(AllocStep, &PyramidLayout) -> *mut ::core::ffi::c_void,
+    ) -> *mut ImagePyramid {
+        let l = compute_pyramid_layout(w, h, is_16bit);
+        let pyr = step(AllocStep::AllocPyr, &l).cast::<ImagePyramid>();
+        if pyr.is_null() {
+            return ::core::ptr::null_mut();
+        }
+        let layers = step(AllocStep::AllocLayers(l.n_levels as usize), &l).cast::<PyramidLayer>();
+        if layers.is_null() {
+            step(AllocStep::Free(pyr.cast()), &l);
+            return ::core::ptr::null_mut();
+        }
+        let buf = step(AllocStep::AllocBuf(l.buffer_size), &l).cast::<u8>();
+        if buf.is_null() {
+            step(AllocStep::Free(layers.cast()), &l);
+            step(AllocStep::Free(pyr.cast()), &l);
+            return ::core::ptr::null_mut();
+        }
+        step(AllocStep::InitLayers(layers, l.n_levels as usize, buf), &l);
+        step(AllocStep::Finish(pyr, layers, l.n_levels, buf), &l);
+        pyr
+    }
+
+    #[derive(Clone, Copy)]
+    pub(super) struct ComputeInfo {
+        pub filled: i32,
+        pub max_levels: i32,
+        pub fw: i32,
+        pub fh: i32,
+        pub fs: i32,
+        pub is_hbd: bool,
+        pub y_buf: *mut u8,
+        pub layer0: PyramidLayer,
+    }
+
+    pub(super) enum ComputeOp {
+        FillHbd0(HbdLayer0Span, i32),
+        WriteLayer0(PyramidLayer),
+        ResizeAndBorder(usize),
+        SetFilled(i32),
+        Unlock(i32, i32),
+    }
+
+    #[inline]
+    pub(super) fn make_compute_info(
+        filled: i32,
+        max_levels: i32,
         fw: i32,
         fh: i32,
-        mut fill_level0: impl FnMut(),
-        mut fill_level: impl FnMut(usize) -> bool,
-        mut set_filled: impl FnMut(i32),
+        fs: i32,
+        flags: i32,
+        y_buf: *mut u8,
+        layer0: PyramidLayer,
+    ) -> ComputeInfo {
+        ComputeInfo {
+            filled,
+            max_levels,
+            fw,
+            fh,
+            fs,
+            is_hbd: flags & crate::types::YV12_FLAG_HIGHBITDEPTH != 0,
+            y_buf,
+            layer0,
+        }
+    }
+
+    pub(super) fn compute_pyramid_flow(
+        pyr_null: bool,
+        bd: i32,
+        nl_in: i32,
+        mut read_info: impl FnMut() -> ComputeInfo,
+        mut exec: impl FnMut(ComputeOp) -> bool,
     ) -> i32 {
-        validate_fill_dims(nl, max_l, fw, fh);
-        if filled >= nl {
-            return nl;
-        }
-        if filled == 0 {
-            fill_level0();
-            filled = 1;
-        }
-        for lv in filled as usize..nl as usize {
-            if !fill_level(lv) {
-                set_filled(nl);
-                return -1;
+        assert_pyr_nonnull(pyr_null, 385, c"aom_compute_pyramid");
+        let info = read_info();
+        let nl = nl_in.min(info.max_levels);
+        let res = if info.filled < nl {
+            validate_fill_dims(nl, info.max_levels, info.fw, info.fh);
+            let mut filled = info.filled;
+            if filled == 0 {
+                if info.is_hbd {
+                    let sp = hbd_layer0_span(info.layer0, info.fw, info.fh, info.fs);
+                    exec(ComputeOp::FillHbd0(sp, bd - 8));
+                } else {
+                    exec(ComputeOp::WriteLayer0(PyramidLayer {
+                        buffer: info.y_buf,
+                        width: info.fw,
+                        height: info.fh,
+                        stride: info.fs,
+                    }));
+                }
+                filled = 1;
             }
-        }
-        set_filled(nl);
-        nl
+            let mut ok = true;
+            for lv in filled as usize..nl as usize {
+                if !exec(ComputeOp::ResizeAndBorder(lv)) {
+                    ok = false;
+                    break;
+                }
+            }
+            exec(ComputeOp::SetFilled(nl));
+            if ok {
+                nl
+            } else {
+                -1
+            }
+        } else {
+            nl
+        };
+        let filled_after = if info.filled < nl { nl } else { info.filled };
+        assert_filled_postcondition(res, filled_after, nl);
+        exec(ComputeOp::Unlock(res, nl));
+        res
+    }
+
+    #[inline]
+    pub(super) fn is_pyramid_valid_flow(
+        pyr_null: bool,
+        nl: i32,
+        read_filled: impl FnOnce() -> i32,
+    ) -> bool {
+        assert_pyr_nonnull(pyr_null, 425, c"aom_is_pyramid_valid");
+        read_filled() >= nl
     }
 }
 
@@ -364,143 +500,110 @@ pub unsafe extern "C-unwind" fn aom_alloc_pyramid(
     h: i32,
     is_16bit: bool,
 ) -> *mut ImagePyramid {
-    let l = core::compute_pyramid_layout(w, h, is_16bit);
-    let pyr = aom_calloc(1, ::core::mem::size_of::<ImagePyramid>()).cast::<ImagePyramid>();
-    if pyr.is_null() {
-        return null_mut();
-    }
-    let layers = aom_calloc(l.n_levels as usize, ::core::mem::size_of::<PyramidLayer>())
-        .cast::<PyramidLayer>();
-    if layers.is_null() {
-        aom_free(pyr.cast());
-        return null_mut();
-    }
-    ((*pyr).layers, (*pyr).max_levels, (*pyr).filled_levels) = (layers, l.n_levels, 0);
-    let buf = aom_memalign(PYRAMID_ALIGNMENT as usize, l.buffer_size).cast::<u8>();
-    if buf.is_null() {
-        (
-            (*pyr).layers = null_mut(),
-            aom_free(layers.cast()),
-            aom_free(pyr.cast()),
-        );
-        return null_mut();
-    }
-    (*pyr).buffer_alloc = buf;
-    core::init_pyramid_layers(
-        ::core::slice::from_raw_parts_mut(layers, l.n_levels as usize),
-        buf,
-        &l,
-    );
-    sync_op(SyncOp::MutexInit(
-        &raw mut (*pyr).mutex,
-        null::<pthread_mutexattr_t>(),
-    ));
-    pyr
-}
-
-// SAFETY: caller holds `(*fp).mutex`, guarantees `f` points to a valid
-// `YV12_BUFFER_CONFIG`, `fp` points to an allocated `ImagePyramid`, and
-// `0 < n_levels <= (*fp).max_levels`. Accesses `layers` strictly via raw
-// pointers so concurrent readers on `layers[0..filled_levels]` never alias.
-#[inline]
-unsafe fn fill_pyramid_locked(
-    f: *const YV12_BUFFER_CONFIG,
-    bd: i32,
-    nl: i32,
-    fp: *mut ImagePyramid,
-) -> i32 {
-    use ::core::slice::{from_raw_parts as sl, from_raw_parts_mut as slm};
-    let (fw, fh, fs, lp) = (
-        (*f).c2rust_unnamed_1.c2rust_unnamed.y_crop_width,
-        (*f).c2rust_unnamed_2.c2rust_unnamed.y_crop_height,
-        (*f).c2rust_unnamed_3.c2rust_unnamed.y_stride,
-        (*fp).layers,
-    );
-    core::run_fill_pyramid(
-        (*fp).filled_levels,
-        (*fp).max_levels,
-        nl,
-        fw,
-        fh,
-        || {
-            let yb = (*f).c2rust_unnamed_4.c2rust_unnamed.y_buffer;
-            if (*f).flags & YV12_FLAG_HIGHBITDEPTH != 0 {
-                let (l0, s16) = (
-                    *lp,
-                    ::core::ptr::with_exposed_provenance::<u16>(yb.addr() << 1),
-                );
-                let sp = core::hbd_layer0_span(l0, fw, fh, fs);
-                core::downshift_hbd_plane(
-                    sl(s16, sp.src_len),
-                    sp.src_stride,
-                    slm(l0.buffer.sub(sp.dst_back).cast(), sp.dst_len),
-                    sp.dst_stride,
-                    sp.w,
-                    sp.h,
-                    bd - 8,
-                );
-            } else {
-                lp.write(PyramidLayer {
-                    buffer: yb,
-                    width: fw,
-                    height: fh,
-                    stride: fs,
-                });
-            }
-        },
-        |lv| {
-            let (p, t) = (*lp.add(lv - 1), *lp.add(lv));
-            let rs = core::level_resize_spec(t);
-            let rfn = if rs.use_half {
-                av1_resize_plane_to_half
-            } else {
-                av1_resize_plane
-            };
-            let ok = rfn(
-                p.buffer, rs.input_h, rs.input_w, p.stride, t.buffer, t.height, t.width, t.stride,
-            );
-            if ok {
-                core::fill_border(
-                    slm(t.buffer.sub(rs.dst_back).cast(), rs.dst_len),
-                    t.width as usize,
-                    t.height as usize,
-                    t.stride as usize,
-                );
-            }
-            ok
-        },
-        |v| (*fp).filled_levels = v,
-    )
+    use core::AllocStep as S;
+    core::alloc_pyramid_flow(w, h, is_16bit, |st, l| match st {
+        S::AllocPyr => aom_calloc(1, ::core::mem::size_of::<ImagePyramid>()),
+        S::AllocLayers(n) => aom_calloc(n, ::core::mem::size_of::<PyramidLayer>()),
+        S::AllocBuf(sz) => aom_memalign(PYRAMID_ALIGNMENT as usize, sz),
+        S::InitLayers(lp, n, b) => {
+            core::init_pyramid_layers(::core::slice::from_raw_parts_mut(lp, n), b, l);
+            null_mut()
+        }
+        S::Finish(p, lp, nl, b) => {
+            (
+                (*p).layers,
+                (*p).max_levels,
+                (*p).filled_levels,
+                (*p).buffer_alloc,
+            ) = (lp, nl, 0, b);
+            sync_op(SyncOp::MutexInit(
+                &raw mut (*p).mutex,
+                null::<pthread_mutexattr_t>(),
+            ));
+            null_mut()
+        }
+        S::Free(p) => {
+            aom_free(p);
+            null_mut()
+        }
+    })
 }
 
 // SAFETY: caller guarantees `pyr` points to an allocated `ImagePyramid` and
 // `frame` points to a valid `YV12_BUFFER_CONFIG` matching `pyr`'s dimensions.
+// Accesses `layers` strictly via raw pointers so concurrent readers on
+// `layers[0..filled_levels]` never alias.
 pub unsafe extern "C-unwind" fn aom_compute_pyramid(
-    frame: *const YV12_BUFFER_CONFIG,
+    f: *const YV12_BUFFER_CONFIG,
     bd: i32,
     nl: i32,
     pyr: *mut ImagePyramid,
 ) -> i32 {
-    core::assert_pyr_nonnull(pyr.is_null(), 385, c"aom_compute_pyramid");
-    sync_op(SyncOp::MutexLock(&raw mut (*pyr).mutex));
-    let nl = nl.min((*pyr).max_levels);
-    let res = if (*pyr).filled_levels < nl {
-        fill_pyramid_locked(frame, bd, nl, pyr)
-    } else {
-        nl
+    use ::core::slice::{from_raw_parts as sl, from_raw_parts_mut as slm};
+    use core::ComputeOp as Op;
+    let init = || {
+        sync_op(SyncOp::MutexLock(&raw mut (*pyr).mutex));
+        core::make_compute_info(
+            (*pyr).filled_levels,
+            (*pyr).max_levels,
+            (*f).c2rust_unnamed_1.c2rust_unnamed.y_crop_width,
+            (*f).c2rust_unnamed_2.c2rust_unnamed.y_crop_height,
+            (*f).c2rust_unnamed_3.c2rust_unnamed.y_stride,
+            (*f).flags,
+            (*f).c2rust_unnamed_4.c2rust_unnamed.y_buffer,
+            *(*pyr).layers,
+        )
     };
-    core::assert_filled_postcondition(res, (*pyr).filled_levels, nl);
-    sync_op(SyncOp::MutexUnlock(&raw mut (*pyr).mutex));
-    res
+    core::compute_pyramid_flow(pyr.is_null(), bd, nl, init, |op| match op {
+        Op::FillHbd0(sp, sh) => {
+            let (l0, s16) = (
+                *(*pyr).layers,
+                ::core::ptr::with_exposed_provenance::<u16>(
+                    (*f).c2rust_unnamed_4.c2rust_unnamed.y_buffer.addr() << 1,
+                ),
+            );
+            core::downshift_hbd_layer0(
+                sp,
+                sl(s16, sp.src_len),
+                slm(l0.buffer.sub(sp.dst_back).cast(), sp.dst_len),
+                sh,
+            );
+            true
+        }
+        Op::WriteLayer0(l0) => {
+            (*pyr).layers.write(l0);
+            true
+        }
+        Op::ResizeAndBorder(lv) => {
+            let (p, t) = (*(*pyr).layers.add(lv - 1), *(*pyr).layers.add(lv));
+            let rs = core::level_resize_spec(t);
+            let ok = core::resize_fn(rs.use_half)(
+                p.buffer, rs.input_h, rs.input_w, p.stride, t.buffer, t.height, t.width, t.stride,
+            );
+            if ok {
+                core::fill_layer_border(t, slm(t.buffer.sub(rs.dst_back).cast(), rs.dst_len));
+            }
+            ok
+        }
+        Op::SetFilled(v) => {
+            (*pyr).filled_levels = v;
+            true
+        }
+        Op::Unlock(_, _) => {
+            sync_op(SyncOp::MutexUnlock(&raw mut (*pyr).mutex));
+            true
+        }
+    })
 }
 
 // SAFETY: caller guarantees `pyr` points to an allocated `ImagePyramid`.
 pub unsafe extern "C-unwind" fn aom_is_pyramid_valid(pyr: *mut ImagePyramid, nl: i32) -> bool {
-    core::assert_pyr_nonnull(pyr.is_null(), 425, c"aom_is_pyramid_valid");
-    sync_op(SyncOp::MutexLock(&raw mut (*pyr).mutex));
-    let ok = (*pyr).filled_levels >= nl;
-    sync_op(SyncOp::MutexUnlock(&raw mut (*pyr).mutex));
-    ok
+    core::is_pyramid_valid_flow(pyr.is_null(), nl, || {
+        sync_op(SyncOp::MutexLock(&raw mut (*pyr).mutex));
+        let f = (*pyr).filled_levels;
+        sync_op(SyncOp::MutexUnlock(&raw mut (*pyr).mutex));
+        f
+    })
 }
 
 // SAFETY: caller guarantees `pyr` is either null or points to an allocated
@@ -518,11 +621,9 @@ pub unsafe extern "C-unwind" fn aom_invalidate_pyramid(pyr: *mut ImagePyramid) {
 pub unsafe extern "C-unwind" fn aom_free_pyramid(pyr: *mut ImagePyramid) {
     if !pyr.is_null() {
         sync_op(SyncOp::MutexDestroy(&raw mut (*pyr).mutex));
-        (
-            aom_free((*pyr).buffer_alloc.cast()),
-            aom_free((*pyr).layers.cast()),
-            aom_free(pyr.cast()),
-        );
+        aom_free((*pyr).buffer_alloc.cast());
+        aom_free((*pyr).layers.cast());
+        aom_free(pyr.cast());
     }
 }
 
