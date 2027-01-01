@@ -2627,7 +2627,6 @@ pub unsafe extern "C-unwind" fn av1_highbd_dr_prediction_z3_neon(
 #[cfg(test)]
 mod z2_tests {
     use super::*;
-    use crate::av1::common::reconintra::av1_highbd_dr_prediction_z2_c;
 
     /// The non-zero entries `(angle, derivative)` of `DR_INTRA_DERIVATIVE`.
     const DERIVATIVES: [(i32, i32); 27] = [
@@ -2637,9 +2636,25 @@ mod z2_tests {
         (84, 7), (87, 3),
     ];
 
+    /// One z2 pixel as the scalar predictor computes it without upsampling.
+    /// `above` and `left` start at the corner pixel.
+    fn z2_pixel(above: &[u16], left: &[u16], r: usize, c: usize, dx: i32, dy: i32) -> u16 {
+        let (r, c) = (r as i32, c as i32);
+        let x = (c << 6) - (r + 1) * dx;
+        let (edge, pos) = if x >> 6 >= -1 {
+            (above, x)
+        } else {
+            let y = (r << 6) - (c + 1) * dy;
+            assert!(((y >> 6) + 1) < (left.len() - 1).min(Z2_MAX_LEFT_PAIRS) as i32);
+            (left, y)
+        };
+        let slot = ((pos >> 6) + 1) as usize;
+        let shift = ((pos & 0x3f) >> 1) as u32;
+        ((u32::from(edge[slot]) * (32 - shift) + u32::from(edge[slot + 1]) * shift + 16) >> 5) as u16
+    }
+
     /// Every z2 angle on every block size gathers only slots that
-    /// `Z2LeftPairs` holds (its `debug_assert!` checks each one), and the
-    /// output equals the scalar predictor.
+    /// `Z2LeftPairs` holds, and the output equals the scalar formula.
     #[test]
     fn z2_gather_slots_fit_every_block_size() {
         const SIZES: [(usize, usize); 19] = [
@@ -2658,29 +2673,22 @@ mod z2_tests {
                 let above: Vec<u16> = (0..=w).map(|i| (i * 397 % 1024) as u16).collect();
                 let left: Vec<u16> = (0..=h).map(|i| (1023 - i * 211 % 1024) as u16).collect();
                 let mut simd = vec![0u16; w * h];
-                let mut scalar = vec![0u16; w * h];
-                // SAFETY: both outputs hold `h` rows of `w` pixels, and both
+                // SAFETY: the output holds `h` rows of `w` pixels, and the
                 // edges cover `[-1, w)` and `[-1, h)` around the passed pointers.
                 unsafe {
-                    for (f, out) in [
-                        (av1_highbd_dr_prediction_z2_neon as ZnFn, &mut simd),
-                        (av1_highbd_dr_prediction_z2_c as ZnFn, &mut scalar),
-                    ] {
-                        f(
-                            out.as_mut_ptr(), w as isize, w as i32, h as i32,
-                            above.as_ptr().add(1), left.as_ptr().add(1), 0, 0, dx, dy, 10,
-                        );
-                    }
+                    av1_highbd_dr_prediction_z2_neon(
+                        simd.as_mut_ptr(), w as isize, w as i32, h as i32,
+                        above.as_ptr().add(1), left.as_ptr().add(1), 0, 0, dx, dy, 10,
+                    );
                 }
+                let scalar: Vec<u16> = (0..w * h)
+                    .map(|i| z2_pixel(&above, &left, i / w, i % w, dx, dy))
+                    .collect();
                 assert_eq!(simd, scalar, "{w}x{h} angle {angle}");
             }
         }
         assert_eq!(angles, 27);
     }
-
-    type ZnFn = unsafe extern "C-unwind" fn(
-        *mut u16, isize, i32, i32, *const u16, *const u16, i32, i32, i32, i32, i32,
-    );
 }
 
 #[cfg(test)]

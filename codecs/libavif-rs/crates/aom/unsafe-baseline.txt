@@ -8,7 +8,7 @@
 #   [forbid]: the file is under #![forbid(unsafe_code)].
 # copies <n>: the functions and statics that stand identically in more than one
 #   place, counted without the first of each; copy <kind> <name> <n> lists them.
-lines 225840 49208
+lines 231440 43975
 module api.rs 0 0 forbid
 module fast_paths.rs 0 0 forbid
 module jump.rs 0 0 forbid
@@ -127,7 +127,7 @@ module libaom/av1/encoder/aq_variance.rs 6 0
 module libaom/av1/encoder/av1_fwd_txfm1d.rs 12 0
 module libaom/av1/encoder/av1_fwd_txfm2d.rs 22 0
 module libaom/av1/encoder/av1_noise_estimate.rs 3 0
-module libaom/av1/encoder/av1_quantize.rs 23 0
+module libaom/av1/encoder/av1_quantize.rs 22 0
 module libaom/av1/encoder/bitstream.rs 26 0
 module libaom/av1/encoder/block.rs 2 0
 module libaom/av1/encoder/cnn.rs 14 0
@@ -138,7 +138,7 @@ module libaom/av1/encoder/dwt.rs 2 0
 module libaom/av1/encoder/encode_strategy.rs 11 0
 module libaom/av1/encoder/encodeframe.rs 20 0
 module libaom/av1/encoder/encodeframe_utils.rs 35 0
-module libaom/av1/encoder/encodemb.rs 23 0
+module libaom/av1/encoder/encodemb.rs 22 0
 module libaom/av1/encoder/encodemv.rs 8 0
 module libaom/av1/encoder/encoder.rs 135 0
 module libaom/av1/encoder/encoder_alloc.rs 9 0
@@ -168,7 +168,7 @@ module libaom/av1/encoder/nonrd_pickmode.rs 15 0
 module libaom/av1/encoder/palette.rs 14 0
 module libaom/av1/encoder/partition_search.rs 37 0
 module libaom/av1/encoder/partition_strategy.rs 25 0
-module libaom/av1/encoder/pass2_strategy.rs 34 0
+module libaom/av1/encoder/pass2_strategy.rs 20 0
 module libaom/av1/encoder/pickcdef.rs 12 0
 module libaom/av1/encoder/picklpf.rs 4 0
 module libaom/av1/encoder/pickrst.rs 18 0
@@ -187,7 +187,7 @@ module libaom/av1/encoder/temporal_filter.rs 20 0
 module libaom/av1/encoder/tokenize.rs 5 0
 module libaom/av1/encoder/tpl_model.rs 23 0
 module libaom/av1/encoder/tx_search.rs 33 0
-module libaom/av1/encoder/txb_rdopt.rs 6 0
+module libaom/av1/encoder/txb_rdopt.rs 5 0
 module libaom/av1/encoder/txb_rdopt_utils.rs 1 0
 module libaom/av1/encoder/types.rs 0 0 forbid
 module libaom/av1/encoder/var_based_part.rs 4 0
@@ -210,7 +210,7 @@ module simd/aom_dsp/arm/highbd_sse_neon.rs 1 0
 module simd/aom_dsp/arm/highbd_variance_neon.rs 3 0
 module simd/aom_dsp/arm/intrapred_neon.rs 14 0
 module simd/aom_dsp/arm/loopfilter_neon.rs 6 0
-module simd/aom_dsp/arm/mem_neon.rs 0 0 forbid
+module simd/aom_dsp/arm/mem_neon.rs 18 0
 module simd/aom_dsp/arm/sse_neon.rs 1 0
 module simd/aom_dsp/arm/subtract_neon.rs 2 0
 module simd/aom_dsp/arm/sum_neon.rs 0 0 forbid
