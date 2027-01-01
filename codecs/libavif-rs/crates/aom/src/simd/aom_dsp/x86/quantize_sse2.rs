@@ -43,12 +43,15 @@ use core::arch::x86_64::*;
 
 #[inline]
 #[target_feature(enable = "sse2")]
-fn aom_quantize_b_sse2_body<_F0: Fn(isize, u16)>(
-    (_op5, n_coeffs): (_F0, isize),
+fn aom_quantize_b_sse2_body<
+    _F0: Fn(usize, isize, __m128i),
+    _F1: Fn(isize) -> __m128i,
+    _F2: Fn(isize) -> __m128i,
+    _F3: Fn(isize, u16),
+>(
+    (_op2, _op1): (_F0, _F1),
+    (_op4, _op5, n_coeffs): (_F2, _F3, isize),
     _op0: impl Fn(&mut __m128i, &mut __m128i, &mut __m128i, &mut __m128i, &mut __m128i),
-    _op1: impl Fn(isize) -> __m128i,
-    _op2: impl Fn(usize, __m128i, isize),
-    _op4: impl Fn(&mut __m128i, &mut __m128i, __m128i, __m128i, i32, __m128i) -> __m128i,
 ) {
     let zero: __m128i = _mm_setzero_si128();
     let mut index: i32 = 16;
@@ -71,8 +74,10 @@ fn aom_quantize_b_sse2_body<_F0: Fn(isize, u16)>(
     // Setup global values.
     _op0(&mut zbin, &mut round, &mut quant, &mut dequant, &mut shift);
     // Do DC and first 15 AC.
-    coeff0 = _op1(0_isize);
-    coeff1 = _op1(8_isize);
+    coeff0 = crate::simd::aom_dsp__x86__quantize_x86::load_coefficients_body(&_op1);
+    coeff1 = crate::simd::aom_dsp__x86__quantize_x86::load_coefficients_body(|o| {
+        _op1(((8_isize) * 4_isize) + o)
+    });
     // Poor man's abs().
     coeff0_sign = _mm_srai_epi16::<{ 15 }>(coeff0);
     coeff1_sign = _mm_srai_epi16::<{ 15 }>(coeff1);
@@ -92,18 +97,33 @@ fn aom_quantize_b_sse2_body<_F0: Fn(isize, u16)>(
     // Mask out zbin threshold coeffs
     qcoeff0 = _mm_and_si128(qcoeff0, cmp_mask0);
     qcoeff1 = _mm_and_si128(qcoeff1, cmp_mask1);
-    _op2(0, qcoeff0, 0_isize);
-    _op2(0, qcoeff1, 8_isize);
+    crate::simd::aom_dsp__x86__quantize_x86::store_coefficients_body(qcoeff0, |_r0, _r1| {
+        _op2(0, _r0, _r1)
+    });
+    crate::simd::aom_dsp__x86__quantize_x86::store_coefficients_body(qcoeff1, |o, v| {
+        _op2(0, ((8_isize) * 4_isize) + o, v)
+    });
     coeff0 = calculate_dqcoeff(qcoeff0, dequant);
     dequant = _mm_unpackhi_epi64(dequant, dequant);
     coeff1 = calculate_dqcoeff(qcoeff1, dequant);
-    _op2(1, coeff0, 0_isize);
-    _op2(1, coeff1, 8_isize);
-    eob = _op4(&mut coeff0, &mut coeff1, cmp_mask0, cmp_mask1, 0, zero);
+    crate::simd::aom_dsp__x86__quantize_x86::store_coefficients_body(coeff0, |_r0, _r1| {
+        _op2(1, _r0, _r1)
+    });
+    crate::simd::aom_dsp__x86__quantize_x86::store_coefficients_body(coeff1, |o, v| {
+        _op2(1, ((8_isize) * 4_isize) + o, v)
+    });
+    eob = crate::simd::aom_dsp__x86__quantize_x86::scan_for_eob_body(
+        (&coeff0, &coeff1, cmp_mask0, cmp_mask1, 0, zero),
+        &_op4,
+    );
     // AC only loop.
     while (index as isize) < n_coeffs {
-        coeff0 = _op1(index as isize);
-        coeff1 = _op1((index as isize) + 8_isize);
+        coeff0 = crate::simd::aom_dsp__x86__quantize_x86::load_coefficients_body(|o| {
+            _op1(((index as isize) * 4_isize) + o)
+        });
+        coeff1 = crate::simd::aom_dsp__x86__quantize_x86::load_coefficients_body(|o| {
+            _op1((((index as isize) + 8_isize) * 4_isize) + o)
+        });
         coeff0_sign = _mm_srai_epi16::<{ 15 }>(coeff0);
         coeff1_sign = _mm_srai_epi16::<{ 15 }>(coeff1);
         qcoeff0 = invert_sign_sse2(coeff0, coeff0_sign);
@@ -116,13 +136,24 @@ fn aom_quantize_b_sse2_body<_F0: Fn(isize, u16)>(
         qcoeff1 = invert_sign_sse2(qcoeff1, coeff1_sign);
         qcoeff0 = _mm_and_si128(qcoeff0, cmp_mask0);
         qcoeff1 = _mm_and_si128(qcoeff1, cmp_mask1);
-        _op2(0, qcoeff0, index as isize);
-        _op2(0, qcoeff1, (index as isize) + 8_isize);
+        crate::simd::aom_dsp__x86__quantize_x86::store_coefficients_body(qcoeff0, |o, v| {
+            _op2(0, ((index as isize) * 4_isize) + o, v)
+        });
+        crate::simd::aom_dsp__x86__quantize_x86::store_coefficients_body(qcoeff1, |o, v| {
+            _op2(0, (((index as isize) + 8_isize) * 4_isize) + o, v)
+        });
         coeff0 = calculate_dqcoeff(qcoeff0, dequant);
         coeff1 = calculate_dqcoeff(qcoeff1, dequant);
-        _op2(1, coeff0, index as isize);
-        _op2(1, coeff1, (index as isize) + 8_isize);
-        eob0 = _op4(&mut coeff0, &mut coeff1, cmp_mask0, cmp_mask1, index, zero);
+        crate::simd::aom_dsp__x86__quantize_x86::store_coefficients_body(coeff0, |o, v| {
+            _op2(1, ((index as isize) * 4_isize) + o, v)
+        });
+        crate::simd::aom_dsp__x86__quantize_x86::store_coefficients_body(coeff1, |o, v| {
+            _op2(1, (((index as isize) + 8_isize) * 4_isize) + o, v)
+        });
+        eob0 = crate::simd::aom_dsp__x86__quantize_x86::scan_for_eob_body(
+            (&coeff0, &coeff1, cmp_mask0, cmp_mask1, index, zero),
+            &_op4,
+        );
         eob = _mm_max_epi16(eob, eob0);
         index += 16;
     }
@@ -146,7 +177,8 @@ pub unsafe extern "C-unwind" fn aom_quantize_b_sse2(
 ) {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`coeff_ptr`, `zbin_ptr`, `round_ptr`, `quant_ptr`, `quant_shift_ptr`, `qcoeff_ptr`, `dqcoeff_ptr`, `dequant_ptr`, `eob_ptr`, `scan_ptr`, `iscan_ptr`) are valid for the region and alignment accessed by `aom_quantize_b_sse2`.
     aom_quantize_b_sse2_body(
-        (_wr(eob_ptr), n_coeffs),
+        (_wra_bn([qcoeff_ptr, dqcoeff_ptr]), _rda_b(coeff_ptr)),
+        (_rda_b(iscan_ptr), _wr(eob_ptr), n_coeffs),
         |a1, a3, a5, a7, a9| unsafe {
             load_b_values(
                 zbin_ptr,
@@ -160,13 +192,6 @@ pub unsafe extern "C-unwind" fn aom_quantize_b_sse2(
                 quant_shift_ptr,
                 a9 as *mut _,
             )
-        },
-        |o0| unsafe { load_coefficients(coeff_ptr.offset(o0)) },
-        |i: usize, a0, o1| unsafe {
-            store_coefficients(a0, [qcoeff_ptr, dqcoeff_ptr][i].offset(o1))
-        },
-        |a0, a1, a2, a3, a5, a6| unsafe {
-            scan_for_eob(a0 as *mut _, a1 as *mut _, a2, a3, iscan_ptr, a5, a6)
         },
     );
 }

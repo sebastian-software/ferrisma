@@ -96,20 +96,30 @@ pub(crate) use btf_16_adds_subs_out_sse2;
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-pub unsafe fn round_shift_16bit_ssse3(in_: *mut __m128i, size: i32, bit: i32) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and `in_` points
-    // to a valid, aligned buffer of at least `size` `__m128i` vectors.
+fn round_shift_16bit_ssse3_body(
+    size: i32,
+    bit: i32,
+    rd: impl Fn(isize) -> __m128i,
+    wr: impl Fn(isize, __m128i),
+) {
     if bit < 0 {
         let scale: __m128i = _mm_set1_epi16((1 << (15 + bit)) as i16);
         for i in 0..size {
-            *in_.offset(i as isize) = _mm_mulhrs_epi16(*in_.offset(i as isize), scale);
+            wr(i as isize, _mm_mulhrs_epi16(rd(i as isize), scale));
         }
     } else if bit > 0 {
         for i in 0..size {
-            *in_.offset(i as isize) =
-                _mm_sll_epi16(*in_.offset(i as isize), _mm_cvtsi32_si128(bit));
+            wr(i as isize, _mm_sll_epi16(rd(i as isize), _mm_cvtsi32_si128(bit)));
         }
     }
+}
+
+#[inline]
+#[target_feature(enable = "ssse3")]
+pub unsafe fn round_shift_16bit_ssse3(in_: *mut __m128i, size: i32, bit: i32) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and `in_` points
+    // to a valid, aligned buffer of at least `size` `__m128i` vectors.
+    round_shift_16bit_ssse3_body(size, bit, _rd(in_.cast_const()), _wr(in_));
 }
 
 pub type transform_1d_ssse3 = Option<unsafe fn(*const __m128i, *mut __m128i)>;

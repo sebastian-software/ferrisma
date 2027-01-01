@@ -88,13 +88,13 @@ fn integral_images_body(
     _op1: impl Fn(isize, u8, usize),
     _op2: impl Fn(isize) -> i32,
     _op3: impl Fn(isize, u8, usize),
-    _op4: impl Fn(isize, i32),
-    _op5: impl Fn(isize, i32),
+    mut _op4: impl FnMut(isize, i32),
+    mut _op5: impl FnMut(isize, i32),
     _op6: impl Fn(isize) -> __m128i,
     _op7: impl Fn(isize) -> __m128i,
     _op8: impl Fn(isize) -> i32,
-    _op9: impl Fn(isize, __m128i),
-    _op10: impl Fn(isize, __m128i),
+    mut _op9: impl FnMut(isize, __m128i),
+    mut _op10: impl FnMut(isize, __m128i),
 ) {
     // Write out the zero top row
     _op1(
@@ -152,13 +152,13 @@ fn integral_images_highbd_body(
     _op1: impl Fn(isize, u8, usize),
     _op2: impl Fn(isize) -> i32,
     _op3: impl Fn(isize, u8, usize),
-    _op4: impl Fn(isize, i32),
-    _op5: impl Fn(isize, i32),
+    mut _op4: impl FnMut(isize, i32),
+    mut _op5: impl FnMut(isize, i32),
     _op6: impl Fn(isize) -> __m128i,
     _op7: impl Fn(isize) -> __m128i,
     _op8: impl Fn(isize) -> i64,
-    _op9: impl Fn(isize, __m128i),
-    _op10: impl Fn(isize, __m128i),
+    mut _op9: impl FnMut(isize, __m128i),
+    mut _op10: impl FnMut(isize, __m128i),
 ) {
     // Write out the zero top row
     _op1(
@@ -262,17 +262,15 @@ fn calc_ab_body(
         i32,
         i32,
     ),
-    _op0: impl Fn(isize, usize) -> i32,
-    _op1: impl Fn(isize, usize) -> i32,
-    _op2: impl Fn(isize) -> __m128i,
-    _op3: impl Fn(isize) -> __m128i,
-    _op4: impl Fn(isize, __m128i),
-    _op5: impl Fn(isize, __m128i),
+    _op0: impl Fn(isize) -> __m128i,
+    _op1: impl Fn(isize) -> __m128i,
+    mut _op2: impl FnMut(isize, __m128i),
+    mut _op3: impl FnMut(isize, __m128i),
 ) {
-    let mut params: isize = sgr_params_idx as isize;
-    let r: i32 = _op0(params, radius_idx as usize);
+    let params: &sgr_params_type = &av1_sgr_params[sgr_params_idx as usize];
+    let r: i32 = params.r[radius_idx as usize];
     let n: i32 = (2 * r + 1) * (2 * r + 1);
-    let s: __m128i = _mm_set1_epi32(_op1(params, radius_idx as usize));
+    let s: __m128i = _mm_set1_epi32(params.s[radius_idx as usize]);
     // one_over_n[n-1] is 2^12/n, so easily fits in an int16
     let one_over_n: __m128i = _mm_set1_epi32(av1_one_by_x[(n - 1) as usize]);
     let rnd_z: __m128i = round_for_shift(20);
@@ -288,8 +286,8 @@ fn calc_ab_body(
         for j in (-1..width + 1).step_by(4) {
             let mut Cij: isize = ((i * buf_stride) as isize) + (j as isize);
             let mut Dij: isize = ((i * buf_stride) as isize) + (j as isize);
-            let mut sum1: __m128i = boxsum_from_ii_body((buf_stride, r), |o| _op2((Dij) + o));
-            let mut sum2: __m128i = boxsum_from_ii_body((buf_stride, r), |o| _op3((Cij) + o));
+            let mut sum1: __m128i = boxsum_from_ii_body((buf_stride, r), |o| _op0((Dij) + o));
+            let mut sum2: __m128i = boxsum_from_ii_body((buf_stride, r), |o| _op1((Cij) + o));
             // When width + 2 isn't a multiple of 4, sum1 and sum2 will contain
             // some uninitialised data in their upper words. We use a mask to
             // ensure that these bits are set to 0.
@@ -312,7 +310,7 @@ fn calc_ab_body(
                 av1_x_by_xplus1[_mm_extract_epi32::<1>(z) as usize],
                 av1_x_by_xplus1[_mm_extract_epi32::<0>(z) as usize],
             );
-            _op4(((i * buf_stride) as isize) + (j as isize), a_res);
+            _op2(((i * buf_stride) as isize) + (j as isize), a_res);
             let a_complement: __m128i = _mm_sub_epi32(_mm_set1_epi32(1 << 8), a_res);
             // sum1 might have lanes greater than 2^15, so we can't use madd to do
             // multiplication involving sum1. However, a_complement and one_over_n
@@ -320,7 +318,7 @@ fn calc_ab_body(
             let a_comp_over_n: __m128i = _mm_madd_epi16(a_complement, one_over_n);
             let b_int: __m128i = _mm_mullo_epi32(a_comp_over_n, sum1);
             let b_res: __m128i = _mm_srli_epi32::<{ 12 }>(_mm_add_epi32(b_int, rnd_res));
-            _op5(((i * buf_stride) as isize) + (j as isize), b_res);
+            _op3(((i * buf_stride) as isize) + (j as isize), b_res);
         }
     }
 }
@@ -368,10 +366,12 @@ fn cross_sum_body(stride: i32, _op0: impl Fn(isize) -> __m128i) -> __m128i {
 // across A, B with "cross sums" (see cross_sum implementation above).
 #[inline]
 #[target_feature(enable = "sse4.1")]
-fn final_filter_body<_F0: Fn(usize, isize) -> __m128i, _F1: Fn(isize, __m128i)>(
-    (_op0, dst_stride, buf_stride, dgd_stride): (_F0, i32, i32, i32),
-    (_op3, height, highbd, width): (_F1, i32, i32, i32),
+fn final_filter_body(
+    (dst_stride, buf_stride, dgd_stride, width, height, highbd): (i32, i32, i32, i32, i32, i32),
+    _op0: impl Fn(isize) -> __m128i,
+    _op1: impl Fn(isize) -> __m128i,
     _op2: impl Fn((bool, isize)) -> i64,
+    mut _op3: impl FnMut(isize, __m128i),
 ) {
     let nb: i32 = 5;
     let rounding: __m128i = round_for_shift((8 + nb - 4) as u32);
@@ -383,10 +383,10 @@ fn final_filter_body<_F0: Fn(usize, isize) -> __m128i, _F1: Fn(isize, __m128i)>(
     for i in 0..height {
         for j in (0..width).step_by(4) {
             let a: __m128i = cross_sum_body(buf_stride, |o| {
-                _op0(0, (((i * buf_stride) as isize) + (j as isize)) + o)
+                _op0((((i * buf_stride) as isize) + (j as isize)) + o)
             });
             let b: __m128i = cross_sum_body(buf_stride, |o| {
-                _op0(1, (((i * buf_stride) as isize) + (j as isize)) + o)
+                _op1((((i * buf_stride) as isize) + (j as isize)) + o)
             });
             let raw: __m128i = _mm_cvtsi64_si128(_op2({
                 let _p = dgd_real;
@@ -405,36 +405,6 @@ fn final_filter_body<_F0: Fn(usize, isize) -> __m128i, _F1: Fn(isize, __m128i)>(
     }
 }
 
-#[inline]
-#[target_feature(enable = "sse4.1")]
-unsafe fn final_filter(
-    dst: *mut i32,
-    dst_stride: i32,
-    A: *const i32,
-    B: *const i32,
-    buf_stride: i32,
-    dgd8: *const core::ffi::c_void,
-    dgd_stride: i32,
-    width: i32,
-    height: i32,
-    highbd: i32,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse4.1` is available and pointer arguments (`dst`, `A`, `B`, `dgd8`) are valid for the region and alignment accessed by `final_filter`.
-    let _b_4 = ((dgd8 as usize) << 1) as *mut u16;
-    let _s0 = |(s, o): (bool, isize)| unsafe {
-        if s {
-            dgd8.offset(o) as *const i64
-        } else {
-            _b_4.byte_offset(o) as *const i64
-        }
-    };
-    final_filter_body(
-        (_rdu_n([A, B]), dst_stride, buf_stride, dgd_stride),
-        (_wru(dst), height, highbd, width),
-        |(s, o)| unsafe { core::ptr::read_unaligned(_s0((s, o))) },
-    );
-}
-
 // Assumes that C, D are integral images for the original buffer which has been
 // extended to have a padding of SGRPROJ_BORDER_VERT/SGRPROJ_BORDER_HORZ pixels
 // on the sides. A, B, C, D point at logical position (0, 0).
@@ -449,17 +419,15 @@ fn calc_ab_fast_body(
         i32,
         i32,
     ),
-    _op0: impl Fn(isize, usize) -> i32,
-    _op1: impl Fn(isize, usize) -> i32,
-    _op2: impl Fn(isize) -> __m128i,
-    _op3: impl Fn(isize) -> __m128i,
-    _op4: impl Fn(isize, __m128i),
-    _op5: impl Fn(isize, __m128i),
+    _op0: impl Fn(isize) -> __m128i,
+    _op1: impl Fn(isize) -> __m128i,
+    mut _op2: impl FnMut(isize, __m128i),
+    mut _op3: impl FnMut(isize, __m128i),
 ) {
-    let mut params: isize = sgr_params_idx as isize;
-    let r: i32 = _op0(params, radius_idx as usize);
+    let params: &sgr_params_type = &av1_sgr_params[sgr_params_idx as usize];
+    let r: i32 = params.r[radius_idx as usize];
     let n: i32 = (2 * r + 1) * (2 * r + 1);
-    let s: __m128i = _mm_set1_epi32(_op1(params, radius_idx as usize));
+    let s: __m128i = _mm_set1_epi32(params.s[radius_idx as usize]);
     // one_over_n[n-1] is 2^12/n, so easily fits in an int16
     let one_over_n: __m128i = _mm_set1_epi32(av1_one_by_x[(n - 1) as usize]);
     let rnd_z: __m128i = round_for_shift(20);
@@ -475,8 +443,8 @@ fn calc_ab_fast_body(
         for j in (-1..width + 1).step_by(4) {
             let mut Cij: isize = ((i * buf_stride) as isize) + (j as isize);
             let mut Dij: isize = ((i * buf_stride) as isize) + (j as isize);
-            let mut sum1: __m128i = boxsum_from_ii_body((buf_stride, r), |o| _op2((Dij) + o));
-            let mut sum2: __m128i = boxsum_from_ii_body((buf_stride, r), |o| _op3((Cij) + o));
+            let mut sum1: __m128i = boxsum_from_ii_body((buf_stride, r), |o| _op0((Dij) + o));
+            let mut sum2: __m128i = boxsum_from_ii_body((buf_stride, r), |o| _op1((Cij) + o));
             // When width + 2 isn't a multiple of 4, sum1 and sum2 will contain
             // some uninitialised data in their upper words. We use a mask to
             // ensure that these bits are set to 0.
@@ -499,7 +467,7 @@ fn calc_ab_fast_body(
                 av1_x_by_xplus1[_mm_extract_epi32::<1>(z) as usize],
                 av1_x_by_xplus1[_mm_extract_epi32::<0>(z) as usize],
             );
-            _op4(((i * buf_stride) as isize) + (j as isize), a_res);
+            _op2(((i * buf_stride) as isize) + (j as isize), a_res);
             let a_complement: __m128i = _mm_sub_epi32(_mm_set1_epi32(1 << 8), a_res);
             // sum1 might have lanes greater than 2^15, so we can't use madd to do
             // multiplication involving sum1. However, a_complement and one_over_n
@@ -507,7 +475,7 @@ fn calc_ab_fast_body(
             let a_comp_over_n: __m128i = _mm_madd_epi16(a_complement, one_over_n);
             let b_int: __m128i = _mm_mullo_epi32(a_comp_over_n, sum1);
             let b_res: __m128i = _mm_srli_epi32::<{ 12 }>(_mm_add_epi32(b_int, rnd_res));
-            _op5(((i * buf_stride) as isize) + (j as isize), b_res);
+            _op3(((i * buf_stride) as isize) + (j as isize), b_res);
         }
     }
 }
@@ -582,10 +550,12 @@ fn cross_sum_fast_odd_row_body(_op0: impl Fn(isize) -> __m128i) -> __m128i {
 // implementations above).
 #[inline]
 #[target_feature(enable = "sse4.1")]
-fn final_filter_fast_body<_F0: Fn(usize, isize) -> __m128i, _F1: Fn(isize, __m128i)>(
-    (_op0, dst_stride, buf_stride, dgd_stride): (_F0, i32, i32, i32),
-    (_op3, height, highbd, width): (_F1, i32, i32, i32),
+fn final_filter_fast_body(
+    (dst_stride, buf_stride, dgd_stride, width, height, highbd): (i32, i32, i32, i32, i32, i32),
+    _op0: impl Fn(isize) -> __m128i,
+    _op1: impl Fn(isize) -> __m128i,
     _op2: impl Fn((bool, isize)) -> i64,
+    mut _op3: impl FnMut(isize, __m128i),
 ) {
     let nb0: i32 = 5;
     let nb1: i32 = 4;
@@ -601,10 +571,10 @@ fn final_filter_fast_body<_F0: Fn(usize, isize) -> __m128i, _F1: Fn(isize, __m12
             // even row
             for j in (0..width).step_by(4) {
                 let a: __m128i = cross_sum_fast_even_row_body(buf_stride, |o| {
-                    _op0(0, (((i * buf_stride) as isize) + (j as isize)) + o)
+                    _op0((((i * buf_stride) as isize) + (j as isize)) + o)
                 });
                 let b: __m128i = cross_sum_fast_even_row_body(buf_stride, |o| {
-                    _op0(1, (((i * buf_stride) as isize) + (j as isize)) + o)
+                    _op1((((i * buf_stride) as isize) + (j as isize)) + o)
                 });
                 let raw: __m128i = _mm_cvtsi64_si128(_op2({
                     let _p = dgd_real;
@@ -624,10 +594,10 @@ fn final_filter_fast_body<_F0: Fn(usize, isize) -> __m128i, _F1: Fn(isize, __m12
             // odd row
             for j in (0..width).step_by(4) {
                 let a: __m128i = cross_sum_fast_odd_row_body(|o| {
-                    _op0(0, (((i * buf_stride) as isize) + (j as isize)) + o)
+                    _op0((((i * buf_stride) as isize) + (j as isize)) + o)
                 });
                 let b: __m128i = cross_sum_fast_odd_row_body(|o| {
-                    _op0(1, (((i * buf_stride) as isize) + (j as isize)) + o)
+                    _op1((((i * buf_stride) as isize) + (j as isize)) + o)
                 });
                 let raw: __m128i = _mm_cvtsi64_si128(_op2({
                     let _p = dgd_real;
@@ -649,56 +619,23 @@ fn final_filter_fast_body<_F0: Fn(usize, isize) -> __m128i, _F1: Fn(isize, __m12
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
-unsafe fn final_filter_fast(
-    dst: *mut i32,
-    dst_stride: i32,
-    A: *const i32,
-    B: *const i32,
-    buf_stride: i32,
-    dgd8: *const core::ffi::c_void,
-    dgd_stride: i32,
-    width: i32,
-    height: i32,
-    highbd: i32,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse4.1` is available and pointer arguments (`dst`, `A`, `B`, `dgd8`) are valid for the region and alignment accessed by `final_filter_fast`.
-    let _b_4 = ((dgd8 as usize) << 1) as *mut u16;
-    let _s0 = |(s, o): (bool, isize)| unsafe {
-        if s {
-            dgd8.offset(o) as *const i64
-        } else {
-            _b_4.byte_offset(o) as *const i64
-        }
-    };
-    final_filter_fast_body(
-        (_rdu_n([A, B]), dst_stride, buf_stride, dgd_stride),
-        (_wru(dst), height, highbd, width),
-        |(s, o)| unsafe { core::ptr::read_unaligned(_s0((s, o))) },
-    );
-}
-
-#[inline]
-#[target_feature(enable = "sse4.1")]
 fn av1_selfguided_restoration_sse4_1_body<
     _F0: Fn(isize) -> i64,
-    _F1: Fn(isize) -> __m128i,
+    _F1: Fn(usize, isize, __m128i),
     _F2: Fn(isize) -> __m128i,
-    _F3: Fn(isize) -> i32,
-    _F4: Fn(isize, u8, usize),
-    _F5: Fn(isize) -> i32,
-    _F6: Fn(isize, __m128i),
-    _F7: Fn(isize, __m128i),
-    _F8: Fn(isize, i32),
+    _F3: Fn(isize) -> __m128i,
+    _F4: Fn(isize) -> i32,
+    _F5: Fn(isize, u8, usize),
+    _F6: Fn(isize) -> i32,
+    _F7: Fn(isize) -> i64,
+    _F8: Fn(isize, __m128i),
+    _F9: Fn(isize, i32),
 >(
-    (_op4, _op3): (_F0, _F1),
-    (_op9, _op0, height): (_F2, _F3, i32),
-    (sgr_params_idx, _op1, dgd_stride, flt_stride): (i32, _F4, i32, i32),
-    (_op6, bit_depth, _op5, _op10, _op2): (_F5, i32, _F6, _F7, _F8),
-    (highbd, width): (i32, i32),
-    _op7: impl Fn(isize, usize) -> i32,
-    _op8: impl Fn(isize, usize) -> i32,
-    _op11: impl Fn(i32, isize, isize, i32, i32, i32, i32, i32),
-    _op12: impl Fn(i32, isize, isize, i32, i32, i32, i32, i32),
+    (_op4, _op8): (_F0, _F1),
+    (_op3, _op7, height): (_F2, _F3, i32),
+    (_op0, sgr_params_idx, _op1): (_F4, i32, _F5),
+    (dgd_stride, flt_stride, _op6, _op9, highbd): (i32, i32, _F6, _F7, i32),
+    (bit_depth, _op5, _op2, width): (i32, _F8, _F9, i32),
 ) -> i32 {
     _op1(
         0_isize,
@@ -765,40 +702,44 @@ fn av1_selfguided_restoration_sse4_1_body<
             |o, v| _op5((Ctl) + o, v),
         );
     }
-    let mut params: isize = sgr_params_idx as isize;
+    let params: &sgr_params_type = &av1_sgr_params[sgr_params_idx as usize];
     // Write to flt0 and flt1
     // If params->r == 0 we skip the corresponding filter. We only allow one of
     // the radii to be 0, as having both equal to 0 would be equivalent to
     // skipping SGR entirely.
-    debug_assert!(!(_op7(params, 0 as usize) == 0 && _op7(params, 1 as usize) == 0));
-    debug_assert!(_op7(params, 0 as usize) < (if 3 < 3 { 3 } else { 3 }));
-    debug_assert!(_op7(params, 1 as usize) < (if 3 < 3 { 3 } else { 3 }));
-    if _op7(params, 0 as usize) > 0 {
+    debug_assert!(!(params.r[0] == 0 && params.r[1] == 0));
+    debug_assert!(params.r[0] < (if 3 < 3 { 3 } else { 3 }));
+    debug_assert!(params.r[1] < (if 3 < 3 { 3 } else { 3 }));
+    if params.r[0] > 0 {
         calc_ab_fast_body(
             (width, height, buf_stride, bit_depth, sgr_params_idx, 0),
-            &_op7,
-            &_op8,
-            |o| _op9((D) + o),
-            |o| _op9((C) + o),
-            |o, v| _op10((A) + o, v),
-            |o, v| _op10((B) + o, v),
+            |o| _op7((D) + o),
+            |o| _op7((C) + o),
+            |o, v| _op8(0, (A) + o, v),
+            |o, v| _op8(0, (B) + o, v),
         );
-        _op11(
-            flt_stride, A, B, buf_stride, dgd_stride, width, height, highbd,
+        final_filter_fast_body(
+            (flt_stride, buf_stride, dgd_stride, width, height, highbd),
+            |o| _op7((A) + o),
+            |o| _op7((B) + o),
+            |(s, o)| if s { _op9(o) } else { _op4(o) },
+            |_r0, _r1| _op8(1, _r0, _r1),
         );
     }
-    if _op7(params, 1 as usize) > 0 {
+    if params.r[1] > 0 {
         calc_ab_body(
             (width, height, buf_stride, bit_depth, sgr_params_idx, 1),
-            &_op7,
-            &_op8,
-            |o| _op9((D) + o),
-            |o| _op9((C) + o),
-            |o, v| _op10((A) + o, v),
-            |o, v| _op10((B) + o, v),
+            |o| _op7((D) + o),
+            |o| _op7((C) + o),
+            |o, v| _op8(0, (A) + o, v),
+            |o, v| _op8(0, (B) + o, v),
         );
-        _op12(
-            flt_stride, A, B, buf_stride, dgd_stride, width, height, highbd,
+        final_filter_body(
+            (flt_stride, buf_stride, dgd_stride, width, height, highbd),
+            |o| _op7((A) + o),
+            |o| _op7((B) + o),
+            |(s, o)| if s { _op9(o) } else { _op4(o) },
+            |_r0, _r1| _op8(2, _r0, _r1),
         );
     }
     return 0;
@@ -825,43 +766,13 @@ pub unsafe extern "C-unwind" fn av1_selfguided_restoration_sse4_1(
     if buf.is_null() {
         return -1;
     }
-    let _b_4 = ((dgd8 as usize) << 1) as *mut u16;
+    let _b_4 = (dgd8.addr() << 1) as *mut u16;
     let _ret = av1_selfguided_restoration_sse4_1_body(
-        (_rdu_b(_b_4.cast_const()), _rda(buf.cast_const())),
-        (_rdu(buf.cast_const()), _rd(buf.cast_const()), height),
-        (sgr_params_idx, _wbytes(buf), dgd_stride, flt_stride),
-        (_rdu(dgd8), bit_depth, _wra(buf), _wru(buf), _wr(buf)),
-        (highbd, width),
-        |o, i| unsafe { (*av1_sgr_params.as_ptr().offset(o)).r[i] },
-        |o, i| unsafe { (*av1_sgr_params.as_ptr().offset(o)).s[i] },
-        |a1, o2, o3, a4, a6, a7, a8, a9| unsafe {
-            final_filter_fast(
-                flt0,
-                a1,
-                buf.offset(o2) as *const _,
-                buf.offset(o3) as *const _,
-                a4,
-                dgd8 as *const _,
-                a6,
-                a7,
-                a8,
-                a9,
-            )
-        },
-        |a1, o2, o3, a4, a6, a7, a8, a9| unsafe {
-            final_filter(
-                flt1,
-                a1,
-                buf.offset(o2) as *const _,
-                buf.offset(o3) as *const _,
-                a4,
-                dgd8 as *const _,
-                a6,
-                a7,
-                a8,
-                a9,
-            )
-        },
+        (_rdu_b(_b_4.cast_const()), _wru_n([buf, flt0, flt1])),
+        (_rda(buf.cast_const()), _rdu(buf.cast_const()), height),
+        (_rd(buf.cast_const()), sgr_params_idx, _wbytes(buf)),
+        (dgd_stride, flt_stride, _rdu(dgd8), _rdu(dgd8), highbd),
+        (bit_depth, _wra(buf), _wr(buf), width),
     );
     aom_free(buf as *mut core::ffi::c_void);
     return _ret;
@@ -870,30 +781,28 @@ pub unsafe extern "C-unwind" fn av1_selfguided_restoration_sse4_1(
 #[inline]
 #[target_feature(enable = "sse4.1")]
 fn av1_apply_selfguided_restoration_sse4_1_body<
-    _F0: Fn(isize) -> __m128i,
+    _F0: Fn(isize, &mut [i32], isize, &sgr_params_type),
     _F1: Fn(isize) -> __m128i,
-    _F2: Fn(isize) -> i64,
-    _F3: Fn(isize, __m128i),
-    _F4: Fn(isize, i64),
+    _F2: Fn(isize) -> __m128i,
+    _F3: Fn(isize) -> i64,
+    _F4: Fn(isize, __m128i),
+    _F5: Fn(isize, i64),
 >(
-    (_op5, _op2): (_F0, _F1),
-    (dst_stride, _op3, _op6, _op7, height): (i32, _F2, _F3, _F4, i32),
-    (bit_depth, stride, highbd, width, eps): (i32, i32, i32, i32, i32),
-    _op0: impl Fn(i32, i32, i32, isize, isize, i32, i32, i32, i32) -> i32,
-    _op1: impl Fn(isize, &mut [i32], isize, isize),
-    _op4: impl Fn(isize, usize) -> i32,
+    (_op1, _op4): (_F0, _F1),
+    (_op2, dst_stride, _op3, width): (_F2, i32, _F3, i32),
+    (_op5, _op6, bit_depth, height, stride, eps): (_F4, _F5, i32, i32, i32, i32),
+    highbd: i32,
+    _op0: impl Fn(isize, isize) -> i32,
 ) -> i32 {
     let mut flt0: isize = 0_isize;
     let mut flt1: isize =
         flt0 + (((256 * 3 / 2 + 2 * 3 + 16) * (256 * 3 / 2 + 2 * 3 + 8)) as isize);
     debug_assert!(width * height <= (256 * 3 / 2 + 2 * 3 + 16) * (256 * 3 / 2 + 2 * 3 + 8));
-    let ret: i32 = _op0(
-        width, height, stride, flt0, flt1, width, eps, bit_depth, highbd,
-    );
+    let ret: i32 = _op0(flt0, flt1);
     if ret != 0 {
         return ret;
     }
-    let mut params: isize = eps as isize;
+    let params: &sgr_params_type = &av1_sgr_params[eps as usize];
     let mut xq: [i32; 2] = [0; 2];
     _op1(0_isize, &mut xq[..], 0_isize, params);
     let mut xq0: __m128i = _mm_set1_epi32(xq[0]);
@@ -915,16 +824,16 @@ fn av1_apply_selfguided_restoration_sse4_1_body<
             let u_1: __m128i = _mm_cvtepu16_epi32(_mm_srli_si128::<8>(u));
             let mut v_0: __m128i = _mm_slli_epi32::<{ 7 }>(u_0);
             let mut v_1: __m128i = _mm_slli_epi32::<{ 7 }>(u_1);
-            if _op4(params, 0 as usize) > 0 {
-                let f1_0: __m128i = _mm_sub_epi32(_op5(flt0 + (k as isize)), u_0);
+            if params.r[0] > 0 {
+                let f1_0: __m128i = _mm_sub_epi32(_op4(flt0 + (k as isize)), u_0);
                 v_0 = _mm_add_epi32(v_0, _mm_mullo_epi32(xq0, f1_0));
-                let f1_1: __m128i = _mm_sub_epi32(_op5(flt0 + ((k + 4) as isize)), u_1);
+                let f1_1: __m128i = _mm_sub_epi32(_op4(flt0 + ((k + 4) as isize)), u_1);
                 v_1 = _mm_add_epi32(v_1, _mm_mullo_epi32(xq0, f1_1));
             }
-            if _op4(params, 1 as usize) > 0 {
-                let f2_0: __m128i = _mm_sub_epi32(_op5(flt1 + (k as isize)), u_0);
+            if params.r[1] > 0 {
+                let f2_0: __m128i = _mm_sub_epi32(_op4(flt1 + (k as isize)), u_0);
                 v_0 = _mm_add_epi32(v_0, _mm_mullo_epi32(xq1, f2_0));
-                let f2_1: __m128i = _mm_sub_epi32(_op5(flt1 + ((k + 4) as isize)), u_1);
+                let f2_1: __m128i = _mm_sub_epi32(_op4(flt1 + ((k + 4) as isize)), u_1);
                 v_1 = _mm_add_epi32(v_1, _mm_mullo_epi32(xq1, f2_1));
             }
             let rounding: __m128i = round_for_shift((7 + 4) as u32);
@@ -935,13 +844,13 @@ fn av1_apply_selfguided_restoration_sse4_1_body<
                 let tmp: __m128i = _mm_packus_epi32(w_0, w_1);
                 let max: __m128i = _mm_set1_epi16(((1 << bit_depth) - 1) as i16);
                 let res: __m128i = _mm_min_epi16(tmp, max);
-                _op6(m as isize, res);
+                _op5(m as isize, res);
             } else {
                 // Pack into 8 bits and clamp to [0, 256)
                 let tmp: __m128i = _mm_packs_epi32(w_0, w_1);
                 let res: __m128i = _mm_packus_epi16(tmp, tmp);
                 // "don't care" value
-                _op7(m as isize, _mm_cvtsi128_si64(res));
+                _op6(m as isize, _mm_cvtsi128_si64(res));
             }
         }
     }
@@ -963,33 +872,26 @@ pub unsafe extern "C-unwind" fn av1_apply_selfguided_restoration_sse4_1(
     highbd: i32,
 ) -> i32 {
     // SAFETY: Caller guarantees x86-64 `sse4.1` is available and pointer arguments (`dat8`, `xqd`, `dst8`, `tmpbuf`) are valid for the region and alignment accessed by `av1_apply_selfguided_restoration_sse4_1`.
-    let _b_5 = ((dat8 as usize) << 1) as *mut u16;
-    let _b_6 = ((dst8 as usize) << 1) as *mut u16;
+    let _b_4 = (dat8.addr() << 1) as *mut u16;
+    let _b_5 = (dst8.addr() << 1) as *mut u16;
     return av1_apply_selfguided_restoration_sse4_1_body(
-        (_rdu(tmpbuf.cast_const()), _rdu(_b_5.cast_const())),
-        (dst_stride, _rdu(dat8), _wru(_b_6), _wru(dst8), height),
-        (bit_depth, stride, highbd, width, eps),
-        |a1, a2, a3, o4, o5, a6, a7, a8, a9| unsafe {
+        (_c1s1r(xqd, av1_decode_xq), _rdu(tmpbuf.cast_const())),
+        (_rdu(_b_4.cast_const()), dst_stride, _rdu(dat8), width),
+        (_wru(_b_5), _wru(dst8), bit_depth, height, stride, eps),
+        highbd,
+        |o4, o5| unsafe {
             av1_selfguided_restoration_sse4_1(
                 dat8,
-                a1,
-                a2,
-                a3,
+                width,
+                height,
+                stride,
                 tmpbuf.offset(o4),
                 tmpbuf.offset(o5),
-                a6,
-                a7,
-                a8,
-                a9,
+                width,
+                eps,
+                bit_depth,
+                highbd,
             )
         },
-        |o0, a1, o1, o2| unsafe {
-            av1_decode_xq(
-                xqd.offset(o0),
-                a1.as_mut_ptr().offset(o1),
-                av1_sgr_params.as_ptr().offset(o2),
-            )
-        },
-        |o, i| unsafe { (*av1_sgr_params.as_ptr().offset(o)).r[i] },
     );
 }
