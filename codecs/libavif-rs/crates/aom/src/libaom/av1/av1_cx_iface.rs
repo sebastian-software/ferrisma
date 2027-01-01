@@ -2104,10 +2104,8 @@ mod core {
             {
                 return Err(c"Cannot change width or height after initialization");
             }
-            let allow_ref_scaled_upscale = new_cfg.g_forced_max_frame_width != 0
-                && new_cfg.g_forced_max_frame_height != 0
-                && new_cfg.g_pass == AOM_RC_ONE_PASS
-                && new_cfg.g_lag_in_frames == 0;
+            let allow_ref_scaled_upscale =
+                new_cfg.g_forced_max_frame_width != 0 && new_cfg.g_forced_max_frame_height != 0;
             if number_spatial_layers == 1
                 && last_coded_width != 0
                 && last_coded_height != 0
@@ -4332,7 +4330,7 @@ mod env {
         Pr1b,
         Pr2,
         Pr3,
-        QueuedChromaShifts,
+        QueuedFrame,
         Pw0(i32, i32),
         Pw1(u32),
         Pw2(u32),
@@ -4372,7 +4370,7 @@ mod env {
         I1(i32),
         I2(i32, i32),
         U2(u32, u32),
-        ChromaShifts(Option<(u32, u32)>),
+        QueuedFrame(Option<&'a lookahead_entry>),
         ErrC(aom_codec_err_t),
         ErrP(*mut aom_internal_error_info),
         Ctx(&'a mut aom_codec_alg_priv),
@@ -4695,10 +4693,15 @@ mod env {
         }
 
         pub(super) fn queued_chroma_shifts(&mut self) -> Option<(u32, u32)> {
-            let BO::ChromaShifts(shifts) = cx_brw(self, B::QueuedChromaShifts) else {
+            let BO::QueuedFrame(frame) = cx_brw(self, B::QueuedFrame) else {
                 unreachable!()
             };
-            shifts
+            frame.map(|entry| {
+                (
+                    entry.img.subsampling_x as u32,
+                    entry.img.subsampling_y as u32,
+                )
+            })
         }
 
         #[inline(always)]
@@ -5843,17 +5846,11 @@ mod env {
                     (*p).number_temporal_layers,
                 ),
                 B::Pr3 => O::B2((*cx_nn(p)).lookahead.is_null(), !(*p).cpi.is_null()),
-                B::QueuedChromaShifts => {
-                    // The encode stage is initialized with the queue. A null queue or an empty
-                    // encode stage returns a null entry. Only the frame metadata is borrowed here.
-                    let entry = av1_lookahead_peek((*cx_nn(p)).lookahead, 0, ENCODE_STAGE as _);
-                    O::ChromaShifts(entry.as_ref().map(|entry| {
-                        (
-                            entry.img.subsampling_x as u32,
-                            entry.img.subsampling_y as u32,
-                        )
-                    }))
-                }
+                // The encode stage is initialized with the queue. With no pending frames, the
+                // peek returns null. A returned entry borrows the queue through `e`.
+                B::QueuedFrame => O::QueuedFrame(
+                    av1_lookahead_peek((*cx_nn(p)).lookahead, 0, ENCODE_STAGE as _).as_ref(),
+                ),
                 B::Pw0(a, b) => O::S(((*cx_nn(p)).num_fp_contexts, (*p).use_svc) = (a, b)),
                 B::Pw1(a) => O::S((*cx_nn(p)).number_spatial_layers = a),
                 B::Pw2(a) => O::S((*cx_nn(p)).number_temporal_layers = a),
