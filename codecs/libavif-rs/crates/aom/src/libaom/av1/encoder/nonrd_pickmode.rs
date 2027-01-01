@@ -34,31 +34,26 @@ use crate::av1::common::mv::core::{
 };
 use crate::av1::common::mvref_common::{
     av1_drl_ctx, av1_findSamples, av1_find_mv_refs, av1_find_ref_dv, av1_is_dv_valid,
-    av1_mode_context_analyzer, av1_ref_frame_type, av1_selectSamples,
+    av1_mode_context_analyzer, av1_selectSamples,
 };
 use crate::av1::common::pred_common::{
     av1_get_comp_reference_type_context, av1_get_intra_inter_context, av1_get_skip_txfm_context,
 };
-use crate::av1::common::reconinter::{
-    init_inter_block_params, init_subpel_params, set_default_interp_filters,
-};
-use crate::av1::common::reconintra::av1_allow_intrabc;
-use crate::av1::common::scale::{av1_is_scaled, av1_setup_scale_factors_for_frame};
+use crate::av1::common::reconinter::{init_inter_block_params, init_subpel_params};
+use crate::av1::common::scale::av1_is_scaled;
 use crate::av1::common::warped_motion::av1_find_projection;
 use crate::av1::encoder::aq_cyclicrefresh::cyclic_refresh_segment_id_boosted;
 use crate::av1::encoder::av1_noise_estimate::av1_noise_estimate_extract_level;
 use crate::av1::encoder::encodemb::av1_foreach_transformed_block_in_plane;
 use crate::av1::encoder::encodemv::{av1_find_best_ref_mvs_from_stack, av1_get_ref_mv};
 use crate::av1::encoder::encoder::{
-    cond_cost_list, get_chessboard_index, get_ref_frame_yv12_buf, is_lossless_requested,
-    is_one_pass_rt_lag_params, set_ref_ptrs, warped_motion_update_num_proj_ref,
+    cond_cost_list, get_chessboard_index, get_ref_frame_yv12_buf, set_ref_ptrs,
 };
 use crate::av1::encoder::intra_mode_search::av1_search_palette_mode_luma;
 use crate::av1::encoder::mcomp::{
     av1_find_best_sub_pixel_tree_pruned_more, av1_full_pixel_search, av1_int_pro_motion_estimation,
-    av1_intrabc_hash_search, av1_is_subpelmv_in_range, av1_make_default_fullpel_ms_params,
-    av1_make_default_subpel_ms_params, av1_mv_bit_cost, av1_refine_warped_mv,
-    av1_set_ms_to_intra_mode, get_buf_from_fullmv,
+    av1_intrabc_hash_search, av1_make_default_fullpel_ms_params, av1_make_default_subpel_ms_params,
+    av1_mv_bit_cost, av1_refine_warped_mv, av1_set_ms_to_intra_mode, get_buf_from_fullmv,
 };
 use crate::av1::encoder::model_rd::model_rd_with_curvfit;
 use crate::av1::encoder::motion_search_facade::{
@@ -74,7 +69,6 @@ use crate::av1::encoder::rd::{
     av1_get_scaled_ref_frame, av1_get_switchable_rate, av1_setup_pred_block, mode_offset,
     rd_less_than_thresh,
 };
-use crate::av1::encoder::rdopt::av1_copy_mbmi_ext_to_mbmi_ext_frame;
 use crate::av1::encoder::rdopt_utils::{av1_copy_usable_ref_mv_stack_and_weight, is_mode_intra};
 use crate::av1::encoder::reconinter_enc::{
     av1_enc_build_inter_predictor, av1_enc_build_inter_predictor_y_nonrd,
@@ -2767,9 +2761,22 @@ mod core_impl {
         Unit,
     }
 
+    pub(super) enum MiField {
+        Mode(PREDICTION_MODE),
+        Mv([int_mv; 2]),
+        TxSize(TX_SIZE),
+        Filters(int_interpfilters),
+        NumProjRef(u8),
+    }
+
     pub(super) trait NonrdOps {
         fn with_x<R>(&mut self, f: impl FnOnce(&mut MACROBLOCK) -> R) -> R;
+        fn with_x_ref<R>(&self, f: impl FnOnce(&MACROBLOCK) -> R) -> R;
         fn with_mi<R>(&mut self, f: impl FnOnce(&mut MB_MODE_INFO) -> R) -> R;
+        /// Stores one field of the current mode info. Only the new value needs a check.
+        fn set_mi(&mut self, v: MiField);
+        /// The mode info of the current block. Unlike [`Self::with_mi`], a read needs no check.
+        fn mi(&self) -> &MB_MODE_INFO;
         fn with_ctx<R>(&mut self, f: impl FnOnce(&mut PICK_MODE_CONTEXT) -> R) -> R;
         fn with_tx_maps(&mut self, n: usize, f: impl FnOnce(&mut [u8], &mut [u8]));
         fn read_frame_info(&self, bsize: BLOCK_SIZE) -> NonrdFrameInfo;
@@ -2804,8 +2811,8 @@ mod core_impl {
 
     #[inline(always)]
     fn store_coding_context(ops: &mut impl NonrdOps) {
-        let skip = ops.with_x(|x| x.txfm_search_info.skip_txfm);
-        let mi = ops.with_mi(|mi| *mi);
+        let skip = ops.with_x_ref(|x| x.txfm_search_info.skip_txfm);
+        let mi = *ops.mi();
         ops.with_ctx(|ctx| {
             ctx.rd_stats.skip_txfm = skip;
             ctx.skippable = skip as i32;
@@ -2860,8 +2867,10 @@ mod core_impl {
         best_rd_sofar: i64,
         use_base_mv: i32,
     ) -> i32 {
-        let (ref_0, ref_mv_idx) =
-            ops.with_mi(|mi| (mi.ref_frame[0] as i32, mi.ref_mv_idx() as i32));
+        let (ref_0, ref_mv_idx) = {
+            let mi = ops.mi();
+            (mi.ref_frame[0] as i32, mi.ref_mv_idx() as i32)
+        };
         let step_param = if fi.rt_fullpel_step != 0 {
             fi.rt_fullpel_step
         } else {
@@ -2923,7 +2932,7 @@ mod core_impl {
             unreachable!()
         };
         *rate_mv = r_mv;
-        let (rdmult, qindex, src_sad, src_var) = ops.with_x(|x| {
+        let (rdmult, qindex, src_sad, src_var) = ops.with_x_ref(|x| {
             (
                 x.rdmult,
                 x.qindex,
@@ -3033,7 +3042,7 @@ mod core_impl {
             )) else {
                 unreachable!()
             };
-            let (pred_mv_sad_last, qindex, src_sad, src_var) = ops.with_x(|x| {
+            let (pred_mv_sad_last, qindex, src_sad, src_var) = ops.with_x_ref(|x| {
                 (
                     x.pred_mv_sad[LAST_FRAME as usize],
                     x.qindex,
@@ -3044,7 +3053,7 @@ mod core_impl {
             if tmp_sad > pred_mv_sad_last {
                 return -1;
             }
-            let mi_mv0 = ops.with_mi(|mi| mi.mv[0]);
+            let mi_mv0 = ops.mi().mv[0];
             let (_, mut cur_mv, _) = super::mv_bits(mi_mv0);
             cur_mv.row = (cur_mv.row as i32 >> 3) as i16;
             cur_mv.col = (cur_mv.col as i32 >> 3) as i16;
@@ -3127,7 +3136,7 @@ mod core_impl {
     ) {
         let bw = b_width_log2_lookup[bsize as usize] as i32;
         let bh = b_height_log2_lookup[bsize as usize] as i32;
-        let (src_sad, color_sens, uv_sub) = ops.with_x(|x| {
+        let (src_sad, color_sens, uv_sub) = ops.with_x_ref(|x| {
             (
                 x.content_state_sb.source_sad_nonrd as u32,
                 x.color_sensitivity,
@@ -3236,7 +3245,10 @@ mod core_impl {
         var_output: Option<&mut u32>,
         var_prune_threshold: u32,
     ) {
-        let (mi_tx, mi_mode) = ops.with_mi(|mi| (mi.tx_size, mi.mode));
+        let (mi_tx, mi_mode) = {
+            let mi = ops.mi();
+            (mi.tx_size, mi.mode)
+        };
         c_assert!(
             mi_tx as i32 == TX_16X16 as i32,
             c"xd->mi[0]->tx_size == TX_16X16",
@@ -3270,7 +3282,7 @@ mod core_impl {
             c"block_variance_16x16_dual"
         );
 
-        let (s_st, d_st) = ops.with_x(|x| (x.plane[0].src.stride, x.e_mbd.plane[0].dst.stride));
+        let (s_st, d_st) = ops.with_x_ref(|x| (x.plane[0].src.stride, x.e_mbd.plane[0].dst.stride));
         let mut sse16x16 = [0u32; 64];
         let mut var16x16 = [0u32; 64];
         let (mut sse, mut sum, mut k, mut row) = (0u32, 0i32, 0usize, 0i32);
@@ -3301,7 +3313,7 @@ mod core_impl {
         }
         rd_stats.sse = sse as i64;
         *early_term = 0;
-        let (tx_mode_search_type, bd, src_var, color_sens) = ops.with_x(|x| {
+        let (tx_mode_search_type, bd, src_var, color_sens) = ops.with_x_ref(|x| {
             (
                 x.txfm_search_params.tx_mode_search_type,
                 x.e_mbd.bd,
@@ -3370,8 +3382,8 @@ mod core_impl {
         var_output: Option<&mut u32>,
         var_prune_threshold: u32,
     ) {
-        let (force_skip_blk, tx_mode_search_type, qindex, bd, src_var, color_sens) =
-            ops.with_x(|x| {
+        let (force_skip_blk, tx_mode_search_type, qindex, bd, src_var, color_sens) = ops
+            .with_x_ref(|x| {
                 (
                     x.force_zeromv_skip_for_blk,
                     x.txfm_search_params.tx_mode_search_type,
@@ -3389,7 +3401,7 @@ mod core_impl {
             return;
         }
         if tx_mode_search_type as i32 != ONLY_4X4 as i32 && bsize as i32 > BLOCK_32X32 as i32 {
-            ops.with_mi(|mi| mi.tx_size = TX_16X16 as TX_SIZE);
+            ops.set_mi(MiField::TxSize(TX_16X16 as TX_SIZE));
             model_skip_for_sb_y_large_64(
                 ops,
                 fi,
@@ -3424,7 +3436,7 @@ mod core_impl {
             c"block_variance"
         );
 
-        let (s_st, d_st) = ops.with_x(|x| (x.plane[0].src.stride, x.e_mbd.plane[0].dst.stride));
+        let (s_st, d_st) = ops.with_x_ref(|x| (x.plane[0].src.stride, x.e_mbd.plane[0].dst.stride));
         let mut sse8x8 = [0u32; 256];
         let mut sum8x8 = [0i32; 256];
         let mut var8x8 = [0u32; 256];
@@ -3456,7 +3468,10 @@ mod core_impl {
             }
         }
         rd_stats.sse = sse as i64;
-        let (seg_id, mi_mode) = ops.with_mi(|mi| (mi.segment_id() as i32, mi.mode));
+        let (seg_id, mi_mode) = {
+            let mi = ops.mi();
+            (mi.segment_id() as i32, mi.mode)
+        };
         let mut early_term_val = 0i32;
         let mut tx_size = calculate_tx_size(
             tx_mode_search_type,
@@ -3484,7 +3499,7 @@ mod core_impl {
         if (tx_size as i32) < TX_8X8 as i32 {
             tx_size = TX_8X8 as TX_SIZE;
         }
-        ops.with_mi(|mi| mi.tx_size = tx_size);
+        ops.set_mi(MiField::TxSize(tx_size));
 
         let mut test_skip = 1i32;
         if calculate_rd == 0
@@ -3562,8 +3577,8 @@ mod core_impl {
         calculate_rd: i32,
         early_term: Option<&mut i32>,
     ) {
-        let (force_skip_blk, tx_mode_search_type, qindex, bd, src_var, color_sens) =
-            ops.with_x(|x| {
+        let (force_skip_blk, tx_mode_search_type, qindex, bd, src_var, color_sens) = ops
+            .with_x_ref(|x| {
                 (
                     x.force_zeromv_skip_for_blk,
                     x.txfm_search_params.tx_mode_search_type,
@@ -3581,7 +3596,10 @@ mod core_impl {
                 rd_stats.sse = 0;
             }
         }
-        let (ref_0, seg_id) = ops.with_mi(|mi| (mi.ref_frame[0] as i32, mi.segment_id() as i32));
+        let (ref_0, seg_id) = {
+            let mi = ops.mi();
+            (mi.ref_frame[0] as i32, mi.segment_id() as i32)
+        };
         c_assert!(
             (bsize as i32) < BLOCK_SIZES_ALL as i32,
             c"bsize < BLOCK_SIZES_ALL",
@@ -3610,7 +3628,7 @@ mod core_impl {
             seg_id,
             &mut force_skip,
         );
-        ops.with_mi(|mi| mi.tx_size = tx_size);
+        ops.set_mi(MiField::TxSize(tx_size));
         if let Some(vo) = var_out {
             *vo = var;
         }
@@ -3679,8 +3697,8 @@ mod core_impl {
             pos_y: 0,
         };
         if is_single_pred {
-            let mv0 = ops.with_mi(|mi| super::mv_bits(mi.mv[0]).1);
-            let sf0 = ops.with_x(|x| x.e_mbd.block_ref_scale_factors[0]);
+            let mv0 = super::mv_bits(ops.mi().mv[0]).1;
+            let sf0 = ops.with_x_ref(|x| x.e_mbd.block_ref_scale_factors[0]);
             inter_pred_params_sr.scale_factors = sf0;
             let PredVarFfiRes::Subpel(sp) =
                 ops.pred_var_ffi(PredVarFfi::InitSubpelParams(&mv0, inter_pred_params_sr))
@@ -3689,14 +3707,14 @@ mod core_impl {
             };
             subpel_params = sp;
         }
-        let rdmult = ops.with_x(|x| x.rdmult);
+        let rdmult = ops.with_x_ref(|x| x.rdmult);
         let (best_filter_index, out_stats, best_tx_size, best_early_term, best_var) =
             search_filter_ref_core(
                 fi.disable_dual_filter,
                 rdmult,
                 ops,
                 |ops, f| {
-                    ops.with_mi(|mi| mi.interp_filters = int_interpfilters { as_filters: f });
+                    ops.set_mi(MiField::Filters(int_interpfilters { as_filters: f }));
                     if is_single_pred {
                         ops.pred_var_ffi(PredVarFfi::BuildInterPredYNonrd(
                             inter_pred_params_sr,
@@ -3744,7 +3762,7 @@ mod core_impl {
                         unreachable!()
                     };
                     stats.rate += sw_rate;
-                    let tx_sz = ops.with_mi(|mi| mi.tx_size);
+                    let tx_sz = ops.mi().tx_size;
                     (stats, tx_sz, *this_early_term, curr_var)
                 },
                 |ops| {
@@ -3815,7 +3833,7 @@ mod core_impl {
         rate_mv: &mut i32,
         best_sse: i64,
     ) {
-        let base_mbmi = ops.with_mi(|mi| *mi);
+        let base_mbmi = *ops.mi();
         let has_sec = base_mbmi.ref_frame[1] as i32 > INTRA_FRAME as i32;
         let mm_allowed =
             match ops.motion_ffi(MotionFfi::MotionModeAllowed(fi.allow_warped_motion_feat)) {
@@ -3850,7 +3868,7 @@ mod core_impl {
             SIMPLE_TRANSLATION as MOTION_MODE,
             WARPED_CAUSAL as MOTION_MODE,
         ];
-        let rdmult = ops.with_x(|x| x.rdmult);
+        let rdmult = ops.with_x_ref(|x| x.rdmult);
 
         for mode_index in 0..mode_search_size {
             let motion_mode = motion_modes[mode_index as usize];
@@ -3915,7 +3933,7 @@ mod core_impl {
                 });
                 let (mut pts, mut pts_r) = ([0i32; 16], [0i32; 16]);
                 let n = (total_samples * 2) as usize;
-                ops.with_x(|x| {
+                ops.with_x_ref(|x| {
                     pts[..n].copy_from_slice(&x.warp_sample_info[ref0].pts[..n]);
                     pts_r[..n].copy_from_slice(&x.warp_sample_info[ref0].pts_inref[..n]);
                 });
@@ -3949,8 +3967,7 @@ mod core_impl {
                             fi.warp_search_method,
                             fi.warp_search_iters,
                         ));
-                        let (refined_int, refined_mv, _) =
-                            ops.with_mi(|mi| super::mv_bits(mi.mv[0]));
+                        let (refined_int, refined_mv, _) = super::mv_bits(ops.mi().mv[0]);
                         if refined_int == ref_mv_int {
                             skip_update = true;
                         } else if super::mv_bits(mv0).0 != refined_int {
@@ -4003,9 +4020,9 @@ mod core_impl {
                                 None,
                             );
                         }
-                        let mm = ops.with_mi(|mi| mi.motion_mode as usize);
+                        let mm = ops.mi().motion_mode as usize;
                         let mm_cost =
-                            ops.with_x(|x| x.mode_costs.motion_mode_cost[bsize as usize][mm]);
+                            ops.with_x_ref(|x| x.mode_costs.motion_mode_cost[bsize as usize][mm]);
                         pf_rd_stats[mode_index as usize].rate += mm_cost;
                         Some(rdcost_calc(
                             pf_rd_stats[mode_index as usize].rate,
@@ -4026,7 +4043,7 @@ mod core_impl {
                     best_cost = c;
                     best_skip = pf_rd_stats[mode_index as usize].skip_txfm as i32;
                     best_early_term = *this_early_term;
-                    best_mbmi = ops.with_mi(|mi| *mi);
+                    best_mbmi = *ops.mi();
                 }
             }
         }
@@ -4063,7 +4080,7 @@ mod core_impl {
         this_rdc: &mut RD_STATS,
         best_dv: &mut int_mv,
     ) {
-        let (mi_row, mi_col, tile, ori_pre, intrabc_cost1, rdmult) = ops.with_x(|x| {
+        let (mi_row, mi_col, tile, ori_pre, intrabc_cost1, rdmult) = ops.with_x_ref(|x| {
             let mut ori = [ZERO_BUF_2D; 3];
             for i in 0..fi.num_planes as usize {
                 ori[i] = x.e_mbd.plane[i].pre[0];
@@ -4284,7 +4301,7 @@ mod core_impl {
             up_avail,
             left_avail,
             rdmult,
-        ) = ops.with_x(|x| {
+        ) = ops.with_x_ref(|x| {
             (
                 x.e_mbd.mi_row,
                 x.e_mbd.mi_col,
@@ -4296,7 +4313,7 @@ mod core_impl {
                 x.rdmult,
             )
         });
-        let seg_id = ops.with_mi(|mi| mi.segment_id() as usize);
+        let seg_id = ops.mi().segment_id() as usize;
         let tx_size = select_intra_tx_size(
             bsize,
             tx_mode_search_type,
@@ -4305,7 +4322,7 @@ mod core_impl {
             mi_row,
             mi_col,
         );
-        ops.with_mi(|mi| mi.tx_size = tx_size);
+        ops.set_mi(MiField::TxSize(tx_size));
         c_assert!(
             lossless_seg[seg_id] == 0 || tx_size as i32 == TX_4X4 as i32,
             c"IMPLIES(xd->lossless[mi->segment_id], mi->tx_size == TX_4X4)",
@@ -4325,7 +4342,7 @@ mod core_impl {
         };
         let above_ctx = intra_mode_context[above_mode as usize] as usize;
         let left_ctx = intra_mode_context[left_mode as usize] as usize;
-        let bmode_costs = ops.with_x(|x| x.mode_costs.y_mode_costs[above_ctx][left_ctx]);
+        let bmode_costs = ops.with_x_ref(|x| x.mode_costs.y_mode_costs[above_ctx][left_ctx]);
         let flat_blocks_screen = fi.content == AOM_CONTENT_SCREEN as u32
             && fi.oxcf_mode == REALTIME as i32
             && source_variance == 0
@@ -4338,13 +4355,10 @@ mod core_impl {
             NONE_FRAME as MV_REFERENCE_FRAME,
             fi.interp_filter,
         );
-        ops.with_mi(|mi| {
-            mi.mv[1] = int_mv { as_int: INVALID_MV };
-            mi.mv[0] = int_mv { as_int: INVALID_MV };
-        });
+        ops.set_mi(MiField::Mv([int_mv { as_int: INVALID_MV }; 2]));
 
         let skip_ctx = query_i32(ops, NonrdQuery::SkipTxfmCtx) as usize;
-        let skip_txfm_cost = ops.with_x(|x| x.mode_costs.skip_txfm_cost[skip_ctx]);
+        let skip_txfm_cost = ops.with_x_ref(|x| x.mode_costs.skip_txfm_cost[skip_ctx]);
         let mut this_rdc = invalid_rd_stats();
         let (mut best_rdc, mut best_mode) = pick_intra_mode_loop_core(
             source_variance,
@@ -4366,7 +4380,7 @@ mod core_impl {
                 this_rdc.dist = 0;
                 args.mode = this_mode;
                 args.skippable = 1;
-                ops.with_mi(|mi| mi.mode = this_mode);
+                ops.set_mi(MiField::Mode(this_mode));
                 ops.intra_misc_ffi(IntraMiscFfi::ForeachEstimateIntra(
                     bsize,
                     &mut args,
@@ -4376,7 +4390,7 @@ mod core_impl {
             },
         );
 
-        let mi_bsize = ops.with_mi(|mi| mi.bsize);
+        let mi_bsize = ops.mi().bsize;
         let (try_palette, palette_thresh) = should_try_palette_intra(
             fi.enable_palette,
             fi.allow_screen_content_tools,
@@ -4473,7 +4487,7 @@ mod core_impl {
         } else {
             COMP_REF_MODE_SET[comp_index as usize].ref_frame
         };
-        let (src_var, cs_g, cs_alt) = ops.with_x(|x| {
+        let (src_var, cs_g, cs_alt) = ops.with_x_ref(|x| {
             (
                 x.source_variance,
                 x.color_sensitivity_sb_g,
@@ -4508,7 +4522,7 @@ mod core_impl {
                 x.mbmi_ext.ref_mv_count[rfc as usize] = u8::MAX;
             });
             ops.motion_ffi(MotionFfi::FindMvRefs(rfc));
-            ref_mv_idx = ops.with_mi(|mi| mi.ref_mv_idx() as i32 + 1);
+            ref_mv_idx = ops.mi().ref_mv_idx() as i32 + 1;
             *last_comp_ref_frame = rf[1];
         }
         ops.with_mi(|mi| {
@@ -4523,12 +4537,12 @@ mod core_impl {
         let (mv0_int, mv1_int) = if this_mode as i32 == GLOBAL_GLOBALMV as i32 {
             (0u32, 0u32)
         } else if this_mode as i32 == NEAREST_NEARESTMV as i32 {
-            ops.with_x(|x| {
+            ops.with_x_ref(|x| {
                 let e = x.e_mbd.ref_mv_stack[ref_frame_comp][0];
                 (super::mv_bits(e.this_mv).0, super::mv_bits(e.comp_mv).0)
             })
         } else if this_mode as i32 == NEAR_NEARMV as i32 {
-            ops.with_x(|x| {
+            ops.with_x_ref(|x| {
                 let e = x.e_mbd.ref_mv_stack[ref_frame_comp][ref_mv_idx as usize];
                 (super::mv_bits(e.this_mv).0, super::mv_bits(e.comp_mv).0)
             })
@@ -4557,7 +4571,7 @@ mod core_impl {
         bsize: BLOCK_SIZE,
     ) {
         let fi = ops.read_frame_info(bsize);
-        let segment_id = ops.with_mi(|mi| mi.segment_id());
+        let segment_id = ops.mi().segment_id();
         let num_inter_modes = if fi.is_rt_lag {
             NUM_INTER_MODES_FULL
         } else {
@@ -4588,7 +4602,7 @@ mod core_impl {
         let bh = block_size_high[bsize as usize] as i32;
         let bw = block_size_wide[bsize as usize] as i32;
         let pixels_in_block = bh * bw;
-        let (mut orig_dst, mi_row, mi_col) = ops.with_x(|x| {
+        let (mut orig_dst, mi_row, mi_col) = ops.with_x_ref(|x| {
             (
                 x.e_mbd.plane[AOM_PLANE_Y as usize].dst,
                 x.e_mbd.mi_row,
@@ -4673,16 +4687,17 @@ mod core_impl {
             ));
         }
         if !fi.is_rt_lag {
-            let (nr_prune, src_var, src_sad, cs_g, cs_alt, pred_mv_sad_last) = ops.with_x(|x| {
-                (
-                    x.nonrd_prune_ref_frame_search,
-                    x.source_variance,
-                    x.content_state_sb.source_sad_nonrd as u32,
-                    x.color_sensitivity_sb_g,
-                    x.color_sensitivity_sb_alt,
-                    x.pred_mv_sad[LAST_FRAME as usize],
-                )
-            });
+            let (nr_prune, src_var, src_sad, cs_g, cs_alt, pred_mv_sad_last) =
+                ops.with_x_ref(|x| {
+                    (
+                        x.nonrd_prune_ref_frame_search,
+                        x.source_variance,
+                        x.content_state_sb.source_sad_nonrd as u32,
+                        x.color_sensitivity_sb_g,
+                        x.color_sensitivity_sb_alt,
+                        x.pred_mv_sad[LAST_FRAME as usize],
+                    )
+                });
             let mask_input = RefMaskInput {
                 set_ref_frame_config: fi.set_ref_frame_config,
                 use_nonrd_altref_frame: fi.use_nonrd_altref_frame,
@@ -4730,7 +4745,7 @@ mod core_impl {
             source_sad_nonrd,
             source_variance,
             tx_mode_search_type,
-        ) = ops.with_x(|x| {
+        ) = ops.with_x_ref(|x| {
             (
                 x.color_sensitivity,
                 x.nonrd_prune_ref_frame_search,
@@ -4823,7 +4838,7 @@ mod core_impl {
         let init_tx = (max_txsize_lookup[bsize as usize] as i32)
             .min(tx_mode_to_biggest_tx_size[tx_mode_search_type as usize] as i32)
             .min(TX_16X16 as i32) as TX_SIZE;
-        ops.with_mi(|mi| mi.tx_size = init_tx);
+        ops.set_mi(MiField::TxSize(init_tx));
 
         let (
             inter_compound_mode_cost,
@@ -4835,7 +4850,7 @@ mod core_impl {
             rdmult,
             sb_me_partition,
             uv_sub,
-        ) = ops.with_x(|x| {
+        ) = ops.with_x_ref(|x| {
             (
                 x.mode_costs.inter_compound_mode_cost,
                 x.mode_costs.newmv_mode_cost,
@@ -4872,7 +4887,7 @@ mod core_impl {
         );
 
         let mut last_comp_ref_frame = NONE_FRAME as MV_REFERENCE_FRAME;
-        let (pd_w, pd_h, sx, sy, bd_y) = ops.with_x(|x| {
+        let (pd_w, pd_h, sx, sy, bd_y) = ops.with_x_ref(|x| {
             let pd = &x.e_mbd.plane[0];
             (
                 pd.width as i32,
@@ -4955,14 +4970,15 @@ mod core_impl {
                         }
                     });
                 }
-                let (pred_mv0_last, pred_mv1_last, mut cs, force_color_check) = ops.with_x(|x| {
-                    (
-                        x.pred_mv0_sad[LAST_FRAME as usize],
-                        x.pred_mv1_sad[LAST_FRAME as usize],
-                        x.color_sensitivity,
-                        x.force_color_check_block_level,
-                    )
-                });
+                let (pred_mv0_last, pred_mv1_last, mut cs, force_color_check) =
+                    ops.with_x_ref(|x| {
+                        (
+                            x.pred_mv0_sad[LAST_FRAME as usize],
+                            x.pred_mv1_sad[LAST_FRAME as usize],
+                            x.color_sensitivity,
+                            x.force_color_check_block_level,
+                        )
+                    });
                 if use_ref_frame_mask[LAST_FRAME as usize] != 0 && pred_mv0_last != i32::MAX {
                     let y_sad = select_y_sad_for_color_sensitivity(
                         pred_mv0_last,
@@ -5061,7 +5077,7 @@ mod core_impl {
                 pmv_sad_r,
                 pmv0_sad_r,
                 pmv1_sad_r,
-            ) = ops.with_x(|x| {
+            ) = ops.with_x_ref(|x| {
                 (
                     super::mv_bits(x.sb_me_mv).0,
                     x.block_is_zero_sad,
@@ -5270,13 +5286,9 @@ mod core_impl {
             } else {
                 super::mv_bits(frame_mv[this_mode as usize][ref_frame2 as usize]).0
             };
-            ops.with_mi(|mi| {
-                mi.mode = this_mode;
-                mi.mv[0] = int_mv {
-                    as_int: this_mv_int,
-                };
-                mi.mv[1] = int_mv { as_int: mv1_int };
-            });
+            ops.set_mi(MiField::Mode(this_mode));
+            let mv = [this_mv_int, mv1_int].map(|as_int| int_mv { as_int });
+            ops.set_mi(MiField::Mv(mv));
 
             if reuse_inter_pred != 0 {
                 if this_mode_pred.is_none() {
@@ -5293,7 +5305,7 @@ mod core_impl {
 
             ops.with_mi(|mi| mi.motion_mode = SIMPLE_TRANSLATION as MOTION_MODE);
             if fi.allow_warped_cfg {
-                ops.with_mi(|mi| mi.num_proj_ref = 1);
+                ops.set_mi(MiField::NumProjRef(1));
                 if fi.switchable_motion_mode {
                     let MotionFfiRes::MotionMode(mm_allow) =
                         ops.motion_ffi(MotionFfi::MotionModeAllowed(fi.allow_warped_motion_feat))
@@ -5301,7 +5313,7 @@ mod core_impl {
                         unreachable!()
                     };
                     if mm_allow as i32 == WARPED_CAUSAL as i32 {
-                        let cur_n = ops.with_x(|x| x.warp_sample_info[ref_frame as usize].num);
+                        let cur_n = ops.with_x_ref(|x| x.warp_sample_info[ref_frame as usize].num);
                         let n_samp = if cur_n < 0 {
                             let MotionFfiRes::I32(n) =
                                 ops.motion_ffi(MotionFfi::FindSamples(ref_frame as usize))
@@ -5313,7 +5325,7 @@ mod core_impl {
                         } else {
                             cur_n
                         };
-                        ops.with_mi(|mi| mi.num_proj_ref = n_samp as u8);
+                        ops.set_mi(MiField::NumProjRef(n_samp as u8));
                     }
                 }
             }
@@ -5328,7 +5340,7 @@ mod core_impl {
                 &vars,
             );
 
-            let cur_mv_safe = ops.with_mi(|mi| read_safe_mv(mi.mv[0]));
+            let cur_mv_safe = read_safe_mv(ops.mi().mv[0]);
             let is_mv_subpel = cur_mv_safe.is_subpel();
             let enable_filt_search_this_mode = if filter_search_enabled_blk == 2 {
                 true
@@ -5369,7 +5381,7 @@ mod core_impl {
                     &mut rate_mv,
                     best_pickmode.best_sse,
                 );
-                frame_mv[this_mode as usize][ref_frame as usize] = ops.with_mi(|mi| mi.mv[0]);
+                frame_mv[this_mode as usize][ref_frame as usize] = ops.mi().mv[0];
             } else {
                 let filt = select_default_interp_filter(
                     fi.interp_filter,
@@ -5378,10 +5390,10 @@ mod core_impl {
                     cb_pred_filter_search,
                     filt_select,
                 );
-                ops.with_mi(|mi| mi.interp_filters = filt);
+                ops.set_mi(MiField::Filters(filt));
                 if is_single_pred {
-                    let mv0 = ops.with_mi(|mi| super::mv_bits(mi.mv[0]).1);
-                    let sf0 = ops.with_x(|x| x.e_mbd.block_ref_scale_factors[0]);
+                    let mv0 = super::mv_bits(ops.mi().mv[0]).1;
+                    let sf0 = ops.with_x_ref(|x| x.e_mbd.block_ref_scale_factors[0]);
                     inter_pred_params_cur.scale_factors = sf0;
                     let PredVarFfiRes::Subpel(sp) = ops.pred_var_ffi(PredVarFfi::InitSubpelParams(
                         &mv0,
@@ -5464,7 +5476,7 @@ mod core_impl {
             }
 
             let skip_ctx = query_i32(ops, NonrdQuery::SkipTxfmCtx) as usize;
-            let (no_skip_txfm_cost, skip_txfm_cost, cur_cs) = ops.with_x(|x| {
+            let (no_skip_txfm_cost, skip_txfm_cost, cur_cs) = ops.with_x_ref(|x| {
                 (
                     x.mode_costs.skip_txfm_cost[skip_ctx][0],
                     x.mode_costs.skip_txfm_cost[skip_ctx][1],
@@ -5477,7 +5489,7 @@ mod core_impl {
                 this_rdc.rate = skip_txfm_cost;
                 this_rdc.dist = this_rdc.sse << 4;
             } else {
-                let mi_tx = ops.with_mi(|mi| mi.tx_size);
+                let mi_tx = ops.mi().tx_size;
                 ops.pred_var_ffi(PredVarFfi::BlockYrd(
                     bsize,
                     mi_tx,
@@ -5552,7 +5564,7 @@ mod core_impl {
             let mut this_best_mode = this_mode;
             this_rdc.rate += rate_mv;
             if !is_single_pred {
-                let rf_cur = ops.with_mi(|mi| mi.ref_frame);
+                let rf_cur = ops.mi().ref_frame;
                 let mode_ctx = query_i32(ops, NonrdQuery::ModeContextAnalyzer(rf_cur)) as i16;
                 this_rdc.rate += cost_mv_ref(
                     &inter_compound_mode_cost,
@@ -5571,7 +5583,7 @@ mod core_impl {
                         ops,
                         NonrdQuery::RefFrameType([ref_frame, NONE_FRAME as MV_REFERENCE_FRAME]),
                     ) as usize;
-                    let ref_mv_count = ops.with_x(|x| x.mbmi_ext.ref_mv_count[rft]);
+                    let ref_mv_count = ops.with_x_ref(|x| x.mbmi_ext.ref_mv_count[rft]);
                     if is_globalmv_better(
                         this_mode,
                         ref_frame,
@@ -5716,7 +5728,7 @@ mod core_impl {
             ));
         }
 
-        let cur_cs = ops.with_x(|x| x.color_sensitivity);
+        let cur_cs = ops.with_x_ref(|x| x.color_sensitivity);
         let skip_idtx_palette = should_skip_idtx_palette(
             cur_cs,
             source_sad_nonrd,
@@ -5782,7 +5794,7 @@ mod core_impl {
                 };
                 this_mode_pred = Some(idx_buf);
                 ops.pred_var_ffi(PredVarFfi::SetXdDstToSlot(idx_buf, Some(bw)));
-                let cur_tx = ops.with_mi(|mi| mi.tx_size);
+                let cur_tx = ops.mi().tx_size;
                 ops.pred_var_ffi(PredVarFfi::BlockYrdIdtx(
                     best_pred_slot.expect("active best pred slot"),
                     bsize,
@@ -5981,9 +5993,9 @@ mod core_impl {
 
         store_coding_context(ops);
         *rd_cost = best_rdc;
-        ops.with_mi(|mi| mi.num_proj_ref = 0);
+        ops.set_mi(MiField::NumProjRef(0));
         if let MotionFfiRes::OptU8(Some(n_samples)) = ops.motion_ffi(MotionFfi::UpdateNumProjRef) {
-            ops.with_mi(|mi| mi.num_proj_ref = n_samples);
+            ops.set_mi(MiField::NumProjRef(n_samples));
         }
         ops.pred_var_ffi(PredVarFfi::SetRefPtrs(final_rf0, final_rf1));
     }
@@ -5997,26 +6009,46 @@ fn mv_bits(mv: int_mv) -> (u32, MV, FULLPEL_MV) {
 }
 
 #[inline(always)]
-fn read_filter_x(f: int_interpfilters) -> (u32, u16) {
+pub(crate) fn read_filter_x(f: int_interpfilters) -> (u32, u16) {
     // SAFETY: `int_interpfilters` is a C union of `as_int: u32` and `as_filters: InterpFilters`,
     // both valid for any initialized bit pattern.
     unsafe { (f.as_int, f.as_filters.x_filter) }
 }
 
 mod raw_nonrd {
+    use super::core_impl::NonrdOps as _;
     use super::*;
 
-    pub(super) struct IntrabcParamsHandle(FULLPEL_MOTION_SEARCH_PARAMS);
+    use crate::av1::encoder::encoder::field::{fld, Element as _, Field, Project as _};
+
+    /// Number of single and compound reference types with their own motion vector stack.
+    const REF_TYPES: i8 = 29;
+
+    /// The encoder state, cost tables and block position that search parameters belong to.
+    type Origin = (
+        *const AV1_COMP,
+        *const MACROBLOCK,
+        *const IntraBCMVCosts,
+        (i32, i32),
+    );
+
+    /// Search parameters for the current block. `params` points at the caller's reference vector,
+    /// so each use points it at a copy of `ref_mv` instead.
+    pub(super) struct IntrabcParamsHandle {
+        params: FULLPEL_MOTION_SEARCH_PARAMS,
+        ref_mv: MV,
+        origin: Origin,
+    }
 
     impl IntrabcParamsHandle {
         #[inline(always)]
         pub(super) fn mv_limits(&self) -> FullMvLimits {
-            self.0.mv_limits
+            self.params.mv_limits
         }
 
         #[inline(always)]
         pub(super) fn set_mv_limits(&mut self, lim: FullMvLimits) {
-            self.0.mv_limits = lim;
+            self.params.mv_limits = lim;
         }
     }
 
@@ -6025,33 +6057,63 @@ mod raw_nonrd {
         x: *mut MACROBLOCK,
         ctx: *mut PICK_MODE_CONTEXT,
         tx_map_cap: usize,
+        /// Size and position (row, column) of the current block.
+        block: BLOCK_SIZE,
+        pos: (i32, i32),
+        num_planes: i32,
+        /// The frame that is being encoded has 16-bit buffers.
+        hbd: bool,
+        /// Luma destination of the current block when the search started.
+        orig_dst: buf_2d,
+        /// Last block vector that `av1_is_dv_valid` accepted.
+        valid_dv: Option<MV>,
+        /// Last `SubpelParams` handed out, with the vector, reference and scaling they belong to.
+        subpel: Option<(SubpelParams, MV, *mut u8, *const scale_factors)>,
         tmp_buffer: Option<&'a mut [PRED_BUFFER; 4]>,
         pred_buf: Option<&'a mut [MaybeUninit<u8>; 49152]>,
         last_ref_bufs: [buf_2d; 3],
     }
 
     impl<'a> RawNonrdOps<'a> {
-        // SAFETY: caller guarantees `cpi` is valid for encoder state access outside `x`,
-        // `x` and `ctx` are exclusively owned by this tile thread and disjoint from each other
-        // and from `(*cpi).common`/`sf`/`oxcf`/`svc`/`rc`/`rd`, and when `tx_type_map` is
-        // non-null both `(*x).e_mbd.tx_type_map` and `(*ctx).tx_type_map` have at least
-        // `(*ctx).num_4x4_blk` writable bytes.
+        // SAFETY: for as long as the adapter lives, the caller guarantees that
+        // - `cpi` is valid and set up for the current frame; other threads may read it, and nothing
+        //   writes the fields that the search reads.
+        // - `x` and `ctx` are valid, disjoint from each other and from `cpi` outside its `td.mb`,
+        //   and used by this thread only.
+        // - `x` is set up for a block of size `bsize` in the current tile, as the encoder leaves it
+        //   before the mode search: `mi`, neighbor and context pointers, segment, quantizer, cost
+        //   tables and scratch buffers. Source, reconstruction and reference planes are readable for
+        //   a whole superblock from the block, and the reconstruction of the block is writable.
+        // - when `tx_type_map` is non-null, the maps of `x` and `ctx` hold `(*ctx).num_4x4_blk`
+        //   initialized bytes each.
+        // - the closures given to `with_x`, `with_mi` and `with_ctx` keep it that way: they store
+        //   only pointers and buffer descriptions that came from these structures or the adapter.
         #[inline(always)]
         pub(super) unsafe fn new(
             cpi: *mut AV1_COMP,
             x: *mut MACROBLOCK,
             ctx: *mut PICK_MODE_CONTEXT,
+            bsize: BLOCK_SIZE,
             pred_pool: Option<(&'a mut [PRED_BUFFER; 4], &'a mut [MaybeUninit<u8>; 49152])>,
         ) -> Self {
-            let (tmp_buffer, pred_buf) = match pred_pool {
-                Some((tb, pb)) => (Some(tb), Some(pb)),
-                None => (None, None),
-            };
+            assert!(bsize < BLOCK_SIZES_ALL, "block size out of range");
+            let (tmp_buffer, pred_buf) =
+                pred_pool.map_or((None, None), |(t, p)| (Some(t), Some(p)));
+            let xd = &raw const (*x).e_mbd;
+            let mono = (*(*cpi).common.seq_params).monochrome != 0;
+            let flags = (*xd).cur_buf.as_ref().map_or(0, |b| b.flags);
             Self {
                 cpi,
                 x,
                 ctx,
                 tx_map_cap: (*ctx).num_4x4_blk.max(0) as usize,
+                block: bsize,
+                pos: ((*xd).mi_row, (*xd).mi_col),
+                num_planes: if mono { 1 } else { MAX_MB_PLANE as i32 },
+                hbd: flags & YV12_FLAG_HIGHBITDEPTH != 0,
+                orig_dst: (*xd).plane[0].dst,
+                valid_dv: None,
+                subpel: None,
                 tmp_buffer,
                 pred_buf,
                 last_ref_bufs: [core_impl::ZERO_BUF_2D; 3],
@@ -6059,13 +6121,412 @@ mod raw_nonrd {
         }
 
         #[inline(always)]
-        fn x_mut<F>(&self, off: usize) -> *mut F {
-            self.x.wrapping_byte_add(off).cast()
+        fn x_mut<F>(&self, f: Field<MACROBLOCK, F>) -> *mut F {
+            self.x.at(f)
         }
 
         #[inline(always)]
-        fn x_const<F>(&self, off: usize) -> *const F {
-            self.x.wrapping_byte_add(off).cast()
+        fn x_const<F>(&self, f: Field<MACROBLOCK, F>) -> *const F {
+            self.x.cast_const().at(f)
+        }
+
+        #[inline(always)]
+        fn mi_mut(&mut self) -> &mut MB_MODE_INFO {
+            // SAFETY: `(*self.x).e_mbd.mi[0]` points to the current block's initialized `MB_MODE_INFO`
+            // owned by this tile thread and disjoint from `self.x` and `self.ctx`.
+            unsafe { &mut **(*self.x).e_mbd.mi }
+        }
+
+        /// Whether the luma prediction goes to the frame and not to a slot of the pool. Intra modes
+        /// and palettes need that, because they read the samples around the block.
+        #[inline(always)]
+        fn predicts_to_frame(&self) -> bool {
+            let (o, d) = (&self.orig_dst, self.with_x_ref(|x| x.e_mbd.plane[0].dst));
+            (d.buf, d.stride) == (o.buf, o.stride)
+        }
+
+        /// Whether a slot of the pool is unused.
+        #[inline(always)]
+        fn has_free_slot(&self) -> bool {
+            self.tmp_buffer
+                .as_deref()
+                .is_some_and(|t| t[..3].iter().any(|b| b.in_use == 0 && !b.data.is_null()))
+        }
+
+        #[inline(always)]
+        fn is_hbd(&self) -> bool {
+            self.hbd
+        }
+
+        /// Size of the current block in plane `p`.
+        #[inline(always)]
+        fn plane_block(&self, p: i32) -> Option<BLOCK_SIZE> {
+            (0..self.num_planes).contains(&p).then(|| {
+                let (sx, sy) = self.with_x_ref(|x| {
+                    let pd = &x.e_mbd.plane[p as usize];
+                    (pd.subsampling_x, pd.subsampling_y)
+                });
+                get_plane_block_size(self.block, sx, sy)
+            })
+        }
+
+        /// Whether the frame has a buffer for reference `rf`.
+        #[inline(always)]
+        fn has_ref(&self, rf: i32) -> bool {
+            (1..=7).contains(&rf) && {
+                let i = *self.cpi_ref(fld!(AV1_COMP, common.remapped_ref_idx).nth(rf as usize - 1));
+                let map = self.cpi_ref(fld!(AV1_COMP, common.ref_frame_map));
+                usize::try_from(i).is_ok_and(|i| map.get(i).is_some_and(|b| !b.is_null()))
+            }
+        }
+
+        /// Whether the current mode info can be predicted from: its references have buffers and
+        /// scale factors in `x`, and a block vector was accepted before. Other vectors must stay
+        /// inside the border of the reference.
+        #[inline(always)]
+        fn can_predict(&self, planes: ::core::ops::RangeInclusive<i32>) -> bool {
+            let mi = self.mi();
+            let refs = if mi.use_intrabc() != 0 {
+                let (dv, ok) = (mv_bits(mi.mv[0]).1, self.valid_dv);
+                if !ok.is_some_and(|v| (v.row, v.col) == (dv.row, dv.col)) {
+                    return false;
+                }
+                1
+            } else if mi.ref_frame[0] >= INTRA_FRAME as i8 {
+                // The chroma check of an intra block predicts from the last searched reference.
+                1 + usize::from(mi.ref_frame[1] > INTRA_FRAME as i8)
+            } else {
+                return false;
+            };
+            *planes.start() >= 0
+                && *planes.end() < self.num_planes
+                && crate::av1::encoder::rdopt::warp_in_range(mi)
+                && self.with_x_ref(|x| {
+                    let xd = &x.e_mbd;
+                    (0..refs).all(|i| {
+                        (mi.use_intrabc() != 0 || !xd.block_ref_scale_factors[i].is_null())
+                            && planes
+                                .clone()
+                                .all(|p| !xd.plane[p as usize].pre[i].buf.is_null())
+                    }) && (mi.use_intrabc() != 0
+                        // SAFETY: `cpi` is valid (see `new`), and the scale factors were checked.
+                        || unsafe {
+                            crate::av1::encoder::rdopt::vectors_in_border(
+                                self.cpi,
+                                xd,
+                                mi,
+                                refs,
+                                planes.clone(),
+                            )
+                        })
+                })
+        }
+
+        /// Whether `ip` describes an unmasked prediction of the current luma block.
+        #[inline(always)]
+        fn holds_luma_params(&self, ip: &InterPredParams) -> bool {
+            let hbd = self.is_hbd();
+            let (r, c) = self.pos;
+            let conv = get_conv_params(0, AOM_PLANE_Y, ip.bit_depth);
+            self.with_x_ref(|x| {
+                let (xd, pd) = (&x.e_mbd, &x.e_mbd.plane[0]);
+                (ip.block_width, ip.block_height) == (i32::from(pd.width), i32::from(pd.height))
+                    && (ip.pix_row, ip.pix_col) == (r * MI_SIZE, c * MI_SIZE)
+                    && (ip.subsampling_x, ip.subsampling_y) == (0, 0)
+                    && (ip.bit_depth, ip.use_hbd_buf != 0) == (xd.bd, hbd)
+                    && (ip.mode, ip.comp_mode) == (TRANSLATION_PRED, UNIFORM_SINGLE)
+                    && ip.is_intrabc == 0
+                    && ip.conv_params.is_compound == 0
+                    && ip.conv_params.do_average == 0
+                    && (ip.conv_params.round_0, ip.conv_params.round_1)
+                        == (conv.round_0, conv.round_1)
+                    && !ip.scale_factors.is_null()
+                    && ip.scale_factors == xd.block_ref_scale_factors[0]
+            })
+        }
+
+        /// Whether the offsets `so` and `d` name the same `w` by `h` part of the current 8-bit
+        /// luma block in the source and in the prediction.
+        #[inline(always)]
+        fn holds_cell(&self, so: isize, d: isize, ss: i32, ds: i32, w: i32, h: i32) -> bool {
+            let strides = self.with_x_ref(|x| (x.plane[0].src.stride, x.e_mbd.plane[0].dst.stride));
+            let (bw, bh) = self.dims();
+            (ss, ds) == strides && ss >= bw && ds >= bw && so >= 0 && !self.is_hbd() && {
+                let (row, col) = (so / ss as isize, so % ss as isize);
+                col + w as isize <= bw as isize
+                    && row + h as isize <= bh as isize
+                    && row * ds as isize + col == d
+            }
+        }
+
+        /// Width and height of the current block in luma samples.
+        #[inline(always)]
+        fn dims(&self) -> (i32, i32) {
+            (
+                i32::from(block_size_wide[self.block as usize]),
+                i32::from(block_size_high[self.block as usize]),
+            )
+        }
+
+        #[inline(always)]
+        fn holds_tx(&self, tx: TX_SIZE) -> bool {
+            tx <= TX_16X16 as TX_SIZE && tx <= max_txsize_lookup[self.block as usize]
+        }
+
+        /// Whether `lim` keeps the current block inside its tile.
+        #[inline(always)]
+        fn holds_limits(&self, lim: &FullMvLimits) -> bool {
+            let (tile, (r, c), (w, h)) = (self.with_x_ref(|x| x.e_mbd.tile), self.pos, self.dims());
+            lim.col_min >= (tile.mi_col_start - c) * MI_SIZE
+                && lim.col_max <= (tile.mi_col_end - c) * MI_SIZE - w
+                && lim.row_min >= (tile.mi_row_start - r) * MI_SIZE
+                && lim.row_max <= (tile.mi_row_end - r) * MI_SIZE - h
+        }
+
+        /// Whether `op` stays inside the current block, its references and the cost tables.
+        #[cfg_attr(not(debug_assertions), inline(always))]
+        fn check_motion(&self, op: &core_impl::MotionFfi<'_>) -> bool {
+            use core_impl::MotionFfi as M;
+            let mi = self.mi();
+            // The cost tables cover differences up to `MV_MAX` in each direction.
+            let near = |a: &MV, b: &MV| {
+                (i32::from(a.row) - i32::from(b.row)).abs() <= MV_MAX
+                    && (i32::from(a.col) - i32::from(b.col)).abs() <= MV_MAX
+            };
+            match op {
+                M::CheckScaledRef(rf) => self.has_ref(*rf),
+                M::MvBitCost(mv, rmv, _) => near(mv, rmv),
+                M::IntProMe(bs, r, c, _, w, h) => {
+                    let (bw, bh) = self.dims();
+                    *bs == self.block
+                        && (*r, *c) == self.pos
+                        && bw >= 16
+                        && bh >= 16
+                        && (*w, *h) == (bw >> 1, bh >> 1)
+                        && self.has_ref(i32::from(mi.ref_frame[0]))
+                        && self.can_predict(0..=0)
+                        // libaom projects 8-bit samples whenever the bit depth is 8.
+                        && (self.with_x_ref(|x| x.e_mbd.bd) != 8 || !self.is_hbd())
+                }
+                M::GetRefMv(i) => (0..=1).contains(i) && mi.ref_frame[0] >= 0,
+                M::FindPredictors(rf, _, _, bs, ..) => {
+                    *bs == self.block && self.has_ref(i32::from(*rf))
+                }
+                M::SetupCompPred(rf, _, np) => {
+                    (1..=7).contains(rf) && (0..=self.num_planes).contains(np)
+                }
+                M::FindMvRefs(rf) => (0..REF_TYPES).contains(rf),
+                M::MotionModeAllowed(_) => {
+                    mi.ref_frame[0] >= 0
+                        && self.with_x_ref(|x| !x.e_mbd.block_ref_scale_factors[0].is_null())
+                }
+                M::FindSamples(rf) => *rf < REF_FRAMES as usize && mi.ref_frame[0] >= 0,
+                M::SelectAndProject(_, _, bs, r, c, m) => {
+                    *bs == self.block
+                        && (*r, *c) == self.pos
+                        && i32::from(m.num_proj_ref) <= LEAST_SQUARES_SAMPLES_MAX
+                }
+                M::RefineWarpedMv(rf, n, bs, rmv, ..) => {
+                    *rf < REF_FRAMES as usize
+                        && *bs == self.block
+                        && (0..=LEAST_SQUARES_SAMPLES_MAX).contains(n)
+                        && near(&mv_bits(mi.mv[0]).1, rmv)
+                        && self.can_predict(0..=0)
+                }
+                M::UpdateNumProjRef => mi.ref_frame[0] >= 0,
+            }
+        }
+
+        /// Like [`Self::check_motion`], for predictions, variances and transforms.
+        #[cfg_attr(not(debug_assertions), inline(always))]
+        fn check_pred(&self, op: &core_impl::PredVarFfi<'_>) -> bool {
+            use core_impl::PredVarFfi as P;
+            let (bw, bh) = self.dims();
+            let slot = |s: u8| {
+                self.tmp_buffer
+                    .as_deref()
+                    .and_then(|t| t.get(usize::from(s)))
+                    .is_some_and(|b| !b.data.is_null())
+            };
+            match op {
+                P::SetRefPtrs(a, b) => (-1..=7).contains(a) && (-1..=7).contains(b),
+                P::InitInterBlockParams(..) => true,
+                P::InitSubpelParams(_, ip) => self.holds_luma_params(ip),
+                P::BuildInterPredYNonrd(ip, sp) => {
+                    let mv = mv_bits(self.mi().mv[0]).1;
+                    let pre = self.with_x_ref(|x| x.e_mbd.plane[0].pre[0].buf);
+                    let key =
+                        |s: &SubpelParams| (s.xs, s.ys, s.subpel_x, s.subpel_y, s.pos_x, s.pos_y);
+                    self.holds_luma_params(ip)
+                        && self.can_predict(0..=0)
+                        && self.subpel.is_some_and(|(s, m, p, sf)| {
+                            key(&s) == key(sp)
+                                && (m.row, m.col) == (mv.row, mv.col)
+                                && p == pre
+                                && sf == ip.scale_factors
+                        })
+                }
+                P::BuildInterPred(r, c, bs, from, to) => {
+                    *bs == self.block && (*r, *c) == self.pos && self.can_predict(*from..=*to)
+                }
+                P::VarSse16x16DualCell(so, d, ss, ds, ..) => {
+                    self.holds_cell(*so, *d, *ss, *ds, 32, 16)
+                }
+                P::VarSse8x8QuadCell(so, d, ss, ds, ..) => {
+                    self.holds_cell(*so, *d, *ss, *ds, 32, 8)
+                }
+                P::VfPlane(p, bs) | P::SdfLastRef(p, bs) => self.plane_block(*p) == Some(*bs),
+                P::ModelRdCurvfit(bs, sse, n) => *bs == self.block && *sse >= 0 && *n == bw * bh,
+                P::SwitchableRate(_, dual) => (0..=1).contains(dual),
+                P::BlockYrd(bs, tx, ..) => *bs == self.block && self.holds_tx(*tx),
+                P::BlockYrdIdtx(s, bs, tx, ..) => {
+                    slot(*s) && *bs == self.block && self.holds_tx(*tx) && !self.is_hbd()
+                }
+                // The block vector search passes the luma size here, as libaom does.
+                P::ModelRdUv(bs, _, from, to) => {
+                    (*bs == self.block || self.plane_block(1) == Some(*bs))
+                        && *from >= 1
+                        && *to < self.num_planes
+                }
+                P::InitPredPool(w, n) => *w == bw && *n == (bw * bh) as usize && !self.is_hbd(),
+                P::SetXdDstToSlot(s, stride) => {
+                    slot(*s)
+                        && stride.is_none_or(|v| {
+                            self.tmp_buffer
+                                .as_deref()
+                                .is_some_and(|t| t[usize::from(*s)].stride == v)
+                        })
+                }
+                P::CopySlotIfOrig(s, w, h) | P::CopySlotToXdDstIfNotOrig(s, w, h) => {
+                    slot(*s) && (*w, *h) == (bw, bh)
+                }
+                P::SetDefaultInterpFilters(_)
+                | P::SetupScaleFactorsNoScale(..)
+                | P::GetPredBuffer
+                | P::FreePredBuffer(_) => true,
+            }
+        }
+
+        /// Like [`Self::check_motion`], for full and subpixel search.
+        #[cfg_attr(not(debug_assertions), inline(always))]
+        fn check_search(&self, op: &ExtraMotion<'_>) -> bool {
+            self.can_predict(0..=0)
+                && match op {
+                    ExtraMotion::Fullpel(bs, center, _, step, ..) => {
+                        // libaom searches where the range around `center` meets the limits. If
+                        // they don't meet, it leaves the frame.
+                        let meets = |v: i16, lo: i32, hi: i32| {
+                            (i32::from(v) >> 3) + MAX_FULL_PEL_VAL as i32 >= lo
+                                && ((i32::from(v) + 7) >> 3) - MAX_FULL_PEL_VAL as i32 <= hi
+                        };
+                        let lim = self.with_x_ref(|x| x.mv_limits);
+                        *bs == self.block
+                            && (0..MAX_MVSEARCH_STEPS).contains(step)
+                            && meets(center.row, lim.row_min, lim.row_max)
+                            && meets(center.col, lim.col_min, lim.col_max)
+                    }
+                    ExtraMotion::Subpel(bs, _, _, _, start, _, _, rf, ..) => {
+                        // The start is read without a look at the limits.
+                        let inside =
+                            |v: i16, lo: i32, hi: i32| (lo * 8..=hi * 8).contains(&i32::from(v));
+                        let lim = self.with_x_ref(|x| x.mv_limits);
+                        *bs == self.block
+                            && *rf < REF_FRAMES as usize
+                            && inside(start.row, lim.row_min, lim.row_max)
+                            && inside(start.col, lim.col_min, lim.col_max)
+                    }
+                }
+        }
+
+        #[inline(always)]
+        fn origin(&self) -> Origin {
+            let costs = self.with_x_ref(|x| x.dv_costs);
+            (self.cpi, self.x, costs, self.pos)
+        }
+
+        /// Like [`Self::check_motion`], for intra modes, block vectors and queries.
+        #[cfg_attr(not(debug_assertions), inline(always))]
+        fn check_intra(&self, op: &core_impl::IntraMiscFfi<'_>) -> bool {
+            use core_impl::{IntraMiscFfi as I, NonrdQuery as Q};
+            let costs = || self.with_x_ref(|x| !x.dv_costs.is_null());
+            let params = |p: &IntrabcParamsHandle| {
+                p.params.bsize == self.block
+                    && p.origin == self.origin()
+                    && self.holds_limits(&p.params.mv_limits)
+                    && costs()
+            };
+            let is_ref_pair = crate::av1::encoder::rdopt::is_ref_pair;
+            match op {
+                I::SetupCurPredBlock(_, np) => (0..=self.num_planes).contains(np),
+                I::FindBestRefMvs(rf) => (0..=7).contains(rf),
+                I::FindRefDv(_, mib, r) => (16..=32).contains(mib) && *r == self.pos.0,
+                I::InitIntrabcFullpel(bs, ..) => {
+                    *bs == self.block
+                        && costs()
+                        && self.with_x_ref(|x| !x.e_mbd.plane[0].pre[0].buf.is_null())
+                }
+                I::IntrabcHashSearch(p, _) => params(p),
+                I::IntrabcFullSearch(_, p, step, _) => {
+                    params(p) && (0..MAX_MVSEARCH_STEPS).contains(step)
+                }
+                I::IntrabcProbeSad(p, mv) => {
+                    let l = &p.params.mv_limits;
+                    params(p)
+                        && (l.row_min..=l.row_max).contains(&i32::from(mv.row))
+                        && (l.col_min..=l.col_max).contains(&i32::from(mv.col))
+                }
+                I::IsDvValid(_, r, c, bs, log2) => {
+                    *bs == self.block && (*r, *c) == self.pos && (4..=5).contains(log2)
+                }
+                I::ForeachEstimateIntra(bs, a, _) => {
+                    *bs == self.block
+                        && u32::from(a.mode) < INTRA_MODES
+                        && self.mi().tx_size <= max_txsize_lookup[self.block as usize]
+                        && self.predicts_to_frame()
+                }
+                I::SearchPaletteLuma(bs, ..) => {
+                    *bs == self.block
+                        && crate::av1::common::blockd::av1_allow_palette(1, *bs) != 0
+                        && self.predicts_to_frame()
+                }
+                // A best prediction in the frame (slot 3) moves to a free slot of the pool first.
+                I::EstimateIntraMode(bs, _, _, reuse, dst, _, best, ..) => {
+                    let o = &self.orig_dst;
+                    *bs == self.block
+                        && (dst.buf, dst.stride) == (o.buf, o.stride)
+                        && (*reuse == 0 || **best != Some(3) || self.has_free_slot())
+                }
+                I::Query(q) => match q {
+                    Q::ModeContextAnalyzer(rf) => rf[0] >= 0 && is_ref_pair(*rf),
+                    Q::DrlCtx(rft, i) => {
+                        *rft < REF_TYPES as usize
+                            && (0..USABLE_REF_MV_STACK_SIZE as i32 - 1).contains(i)
+                    }
+                    Q::ForceSkipLowTempVar(_, r, c, bs) => {
+                        *bs == self.block && (*r, *c) == self.pos
+                    }
+                    Q::DeqUv(p) => (1..self.num_planes).contains(p),
+                    _ => true,
+                },
+                I::InitEstimateIntraArgs | I::ReadAboveLeftModes | I::CopyMbmiExt(_) => true,
+            }
+        }
+
+        #[inline(always)]
+        fn cpi_const<F>(&self, f: Field<AV1_COMP, F>) -> *const F {
+            self.cpi.cast_const().at(f)
+        }
+
+        #[inline(always)]
+        fn cpi_ref<T>(&self, f: Field<AV1_COMP, T>) -> &T {
+            // SAFETY: `self.cpi` is valid and its frame state is only read during the search (see
+            // `new`), and `f` names one of its fields of type `T`.
+            unsafe { &*self.cpi.at(f) }
+        }
+
+        #[inline(always)]
+        fn cpi_mut<F>(&self, f: Field<AV1_COMP, F>) -> *mut F {
+            self.cpi.at(f)
         }
 
         #[inline(always)]
@@ -6081,19 +6542,76 @@ mod raw_nonrd {
         }
     }
 
+    #[inline(always)]
+    fn nb_summary(m: Option<&MB_MODE_INFO>) -> Option<core_impl::NeighborSummary> {
+        m.map(|m| core_impl::NeighborSummary {
+            ref_frame0: m.ref_frame[0],
+            interp_filters: m.interp_filters,
+            mv0: m.mv[0],
+        })
+    }
+
     impl core_impl::NonrdOps for RawNonrdOps<'_> {
         #[inline(always)]
+        fn with_x_ref<R>(&self, f: impl FnOnce(&MACROBLOCK) -> R) -> R {
+            // SAFETY: `self.x` is valid and used by this thread only (see `new`); `f` only reads it.
+            f(unsafe { &*self.x })
+        }
+
+        #[inline(always)]
         fn with_x<R>(&mut self, f: impl FnOnce(&mut MACROBLOCK) -> R) -> R {
-            // SAFETY: `self.x` is owned exclusively by this tile thread and no other alias into
-            // `self.x` (or `(*self.cpi).td.mb`) is accessed while `f` runs.
-            f(unsafe { &mut *self.x })
+            // SAFETY: `self.x` is valid and used by this thread only (see `new`), and `f` cannot
+            // reach the adapter, so there is no other access while it runs.
+            let x = unsafe { &mut *self.x };
+            let before = crate::av1::encoder::rdopt::block_layout(x);
+            let res = f(x);
+            assert!(
+                before == crate::av1::encoder::rdopt::block_layout(x),
+                "block layout changed"
+            );
+            res
+        }
+
+        #[inline(always)]
+        fn set_mi(&mut self, v: core_impl::MiField) {
+            use core_impl::MiField as F;
+            let mi = self.mi_mut();
+            let ok = match v {
+                F::Mode(m) => u32::from(m) < MB_MODE_COUNT,
+                F::TxSize(tx) => u32::from(tx) < TX_SIZES_ALL,
+                F::NumProjRef(n) => i32::from(n) <= LEAST_SQUARES_SAMPLES_MAX,
+                F::Mv(_) | F::Filters(_) => true,
+            };
+            assert!(ok, "mode info out of range");
+            match v {
+                F::Mode(m) => mi.mode = m,
+                F::Mv(mv) => mi.mv = mv,
+                F::TxSize(tx) => mi.tx_size = tx,
+                F::Filters(f) => mi.interp_filters = f,
+                F::NumProjRef(n) => mi.num_proj_ref = n,
+            }
         }
 
         #[inline(always)]
         fn with_mi<R>(&mut self, f: impl FnOnce(&mut MB_MODE_INFO) -> R) -> R {
-            // SAFETY: `(*self.x).e_mbd.mi[0]` points to the current block's initialized `MB_MODE_INFO`
-            // owned by this tile thread and disjoint from `self.x` and `self.ctx`.
-            f(unsafe { &mut **(*self.x).e_mbd.mi })
+            let block = self.block;
+            let mi = self.mi_mut();
+            // The encoder may leave an older size here until the search stores the current one.
+            let old = mi.bsize;
+            let res = f(mi);
+            let bs = if mi.bsize == old { old } else { block };
+            assert!(
+                crate::av1::encoder::rdopt::mode_info_in_range(mi, bs),
+                "mode info out of range"
+            );
+            res
+        }
+
+        #[inline(always)]
+        fn mi(&self) -> &MB_MODE_INFO {
+            // SAFETY: `mi[0]` is the initialized mode info of the current block (see `new`), used by
+            // this thread only. The adapter changes it only through `&mut self`.
+            unsafe { &**(*self.x).e_mbd.mi }
         }
 
         #[inline(always)]
@@ -6105,94 +6623,77 @@ mod raw_nonrd {
         #[inline(always)]
         fn with_tx_maps(&mut self, n: usize, f: impl FnOnce(&mut [u8], &mut [u8])) {
             let (xp, cp) = (
-                self.with_x(|x| x.e_mbd.tx_type_map),
+                self.with_x_ref(|x| x.e_mbd.tx_type_map),
                 self.with_ctx(|c| c.tx_type_map),
             );
             assert!(n <= self.tx_map_cap && (n == 0 || (!xp.is_null() && !cp.is_null())));
+            use core::slice::from_raw_parts_mut as sm;
             // SAFETY: `n <= self.tx_map_cap` guarantees `xp[..n]` and `cp[..n]` are disjoint writable slices.
-            let (xm, cm) = unsafe {
-                (
-                    core::slice::from_raw_parts_mut(xp, n),
-                    core::slice::from_raw_parts_mut(cp, n),
-                )
-            };
+            let (xm, cm) = unsafe { (sm(xp, n), sm(cp, n)) };
             f(xm, cm);
         }
 
         #[inline(always)]
         fn read_frame_info(&self, bsize: BLOCK_SIZE) -> core_impl::NonrdFrameInfo {
-            use crate::av1::common::av1_common_int::{num_planes_from_seq, ref_frame_map_idx};
-            // SAFETY: `self.cpi`, `self.x`, and `self.ctx` are valid per the entrypoint contract;
-            // the borrowed sub-structs (`common`, `sf`, `oxcf`, `svc`, `rc`, `rd`, `ppi.rtc_ref`)
-            // are disjoint from `(*self.cpi).td` and immutable during block mode search.
-            let (cm, sf, oxcf, svc, rc, ppi_rtc, rd, seq, cpi_s, flags, nbs, deq_y, seg_id) = unsafe {
-                let (c, x) = (self.cpi, self.x);
-                let (cm, xd, dq) = (
-                    &(*c).common,
-                    &raw const (*x).e_mbd,
-                    (*x).plane[0].dequant_QTX,
-                );
-                let nb_of = |p: *const MB_MODE_INFO| {
-                    p.as_ref().map(|m| core_impl::NeighborSummary {
-                        ref_frame0: m.ref_frame[0],
-                        interp_filters: m.interp_filters,
-                        mv0: m.mv[0],
-                    })
-                };
-                let cs = (
-                    (*c).speed,
-                    (*c).ref_frame_flags,
-                    (*c).mv_search_params.mv_step_param,
-                    (*c).noise_estimate.enabled,
-                    (*(*c).ppi).use_svc,
-                    (*self.ctx).num_4x4_blk,
-                );
-                let fl = (
-                    av1_allow_intrabc(cm) != 0,
-                    is_lossless_requested(&raw const (*c).oxcf.rc_cfg) != 0,
-                    is_one_pass_rt_lag_params(c) != 0,
-                    get_model_rd_flag(c, xd, bsize),
-                );
-                (
-                    cm,
-                    &(*c).sf,
-                    &(*c).oxcf,
-                    &(*c).svc,
-                    &(*c).rc,
-                    &(*(*c).ppi).rtc_ref,
-                    &(*c).rd,
-                    &*cm.seq_params,
-                    cs,
-                    fl,
-                    (nb_of((*xd).above_mbmi), nb_of((*xd).left_mbmi)),
-                    [*dq, *dq.add(1)],
-                    (**(*xd).mi).segment_id() as usize,
-                )
+            use crate::av1::common::av1_common_int::num_planes_from_seq;
+            assert!(bsize == self.block, "not the current block");
+            let (c, x, ctx) = (self.cpi, self.x, self.ctx);
+            let xd = self.x_const::<MACROBLOCKD>(fld!(MACROBLOCK, e_mbd));
+            let width = *self.cpi_ref(fld!(AV1_COMP, common.width));
+            let height = *self.cpi_ref(fld!(AV1_COMP, common.height));
+            let base_qindex = *self.cpi_ref(fld!(AV1_COMP, common.quant_params.base_qindex));
+            let feat = self.cpi_ref(fld!(AV1_COMP, common.features));
+            let cur = self.cpi_ref(fld!(AV1_COMP, common.current_frame));
+            let seg = self.cpi_ref(fld!(AV1_COMP, common.seg));
+            let rmap = self.cpi_ref(fld!(AV1_COMP, common.remapped_ref_idx));
+            let rsf = self.cpi_ref(fld!(AV1_COMP, common.ref_scale_factors));
+            let sf = self.cpi_ref(fld!(AV1_COMP, sf));
+            let oxcf = self.cpi_ref(fld!(AV1_COMP, oxcf));
+            let svc = self.cpi_ref(fld!(AV1_COMP, svc));
+            let rc = self.cpi_ref(fld!(AV1_COMP, rc));
+            let rd = self.cpi_ref(fld!(AV1_COMP, rd));
+            let speed = *self.cpi_ref(fld!(AV1_COMP, speed));
+            let ref_frame_flags = *self.cpi_ref(fld!(AV1_COMP, ref_frame_flags));
+            let mv_step_param = *self.cpi_ref(fld!(AV1_COMP, mv_search_params.mv_step_param));
+            let noise_est = *self.cpi_ref(fld!(AV1_COMP, noise_estimate.enabled));
+            let pp = *self.cpi_ref(fld!(AV1_COMP, ppi));
+            let sq = *self.cpi_ref(fld!(AV1_COMP, common.seq_params));
+            let f_mrd = get_model_rd_flag;
+            // SAFETY: `pp`, `sq`, `x`, `ctx`, and `(*xd).mi`/`above_mbmi`/`left_mbmi` are valid for this block.
+            let (a, b, (ctx_4x4, seg_u8)) = unsafe {
+                let (dq, m) = ((*x).plane[0].dequant_QTX, f_mrd(c, xd, bsize));
+                let ab = ((*xd).above_mbmi.as_ref(), (*xd).left_mbmi.as_ref());
+                let a = (&(*pp).rtc_ref, (*pp).use_svc, &*sq);
+                let b = (m, ab.0, ab.1, [*dq, *dq.add(1)]);
+                (a, b, ((*ctx).num_4x4_blk, (**(*xd).mi).segment_id()))
             };
-            let (speed, ref_frame_flags, mv_step_param, noise_estimate_enabled, use_svc, ctx_4x4) =
-                cpi_s;
-            let (allow_intrabc, is_lossless, is_rt_lag, use_model_large) = flags;
+            let ((ppi_rtc, use_svc, seq), (use_model_large, ab_nb, lf_nb, deq_y)) = (a, b);
+            let seg_id = seg_u8 as usize;
+            let ft = u32::from(cur.frame_type);
+            let allow_intrabc = matches!(ft, KEY_FRAME | INTRA_ONLY_FRAME)
+                && feat.allow_screen_content_tools
+                && feat.allow_intrabc;
+            let is_lossless = oxcf.rc_cfg.best_allowed_q == 0 && oxcf.rc_cfg.worst_allowed_q == 0;
+            let is_rt_lag = oxcf.pass as u32 == AOM_RC_ONE_PASS as u32
+                && oxcf.gf_cfg.lag_in_frames > 0
+                && oxcf.mode as i32 == REALTIME as i32;
             let num_planes = num_planes_from_seq(seq);
             let (li, gi) = (
-                ref_frame_map_idx(cm, LAST_FRAME as i8),
-                ref_frame_map_idx(cm, GOLDEN_FRAME as i8),
+                rmap[(LAST_FRAME - LAST_FRAME) as usize],
+                rmap[(GOLDEN_FRAME - LAST_FRAME) as usize],
             );
             let gf_temporal_ref = i32::from(
                 li != INVALID_IDX
                     && gi != INVALID_IDX
-                    && cm.ref_scale_factors[li as usize].x_scale_fp
-                        == cm.ref_scale_factors[gi as usize].x_scale_fp
-                    && cm.ref_scale_factors[li as usize].y_scale_fp
-                        == cm.ref_scale_factors[gi as usize].y_scale_fp,
+                    && rsf[li as usize].x_scale_fp == rsf[gi as usize].x_scale_fp
+                    && rsf[li as usize].y_scale_fp == rsf[gi as usize].y_scale_fp,
             );
-            let (width, height, base_qindex) = (cm.width, cm.height, cm.quant_params.base_qindex);
-            let (feat, cur) = (&cm.features, &cm.current_frame);
             let seg_active =
-                |lvl: u8| cm.seg.enabled != 0 && (cm.seg.feature_mask[seg_id] & (1 << lvl)) != 0;
+                |lvl: u8| seg.enabled != 0 && (seg.feature_mask[seg_id] & (1 << lvl)) != 0;
             let seg_ref = seg_active(SEG_LVL_REF_FRAME as u8);
             let seg_info = (
                 seg_ref,
-                seg_ref.then(|| i32::from(cm.seg.feature_data[seg_id][SEG_LVL_REF_FRAME as usize])),
+                seg_ref.then(|| i32::from(seg.feature_data[seg_id][SEG_LVL_REF_FRAME as usize])),
                 seg_active(SEG_LVL_SKIP as u8),
             );
             let threshes = rd.threshes[seg_id][bsize as usize];
@@ -6247,7 +6748,7 @@ mod raw_nonrd {
                 percent_blocks_with_motion: rc.percent_blocks_with_motion,
                 frame_source_sad: rc.frame_source_sad,
                 high_motion_content_screen_rtc: rc.high_motion_content_screen_rtc,
-                noise_estimate_enabled,
+                noise_estimate_enabled: noise_est,
                 use_svc,
                 svc_spatial_layer_id,
                 svc_has_lower_quality_layer: svc.has_lower_quality_layer,
@@ -6311,8 +6812,8 @@ mod raw_nonrd {
                 aq_mode: oxcf.q_cfg.aq_mode,
                 rd_threshes_blk: threshes,
                 dequant_y: deq_y,
-                above_nb: nbs.0,
-                left_nb: nbs.1,
+                above_nb: nb_summary(ab_nb),
+                left_nb: nb_summary(lf_nb),
                 ctx_num_4x4_blk: ctx_4x4,
             }
         }
@@ -6328,21 +6829,16 @@ mod raw_nonrd {
             fm: &mut FULLPEL_MV,
             st: &mut FULLPEL_MV_STATS,
         ) -> u32 {
-            let mut fp = MaybeUninit::<FULLPEL_MOTION_SEARCH_PARAMS>::zeroed();
-            let (cpi, x, fpp, clp, z) = (
-                self.cpi,
-                self.x,
-                fp.as_mut_ptr(),
-                cl.as_mut_ptr(),
-                ptr::null_mut(),
+            let mut sad = 0u32;
+            self.raw_motion_pred(
+                None,
+                None,
+                Some(ExtraMotion::Fullpel(
+                    bs, cmv, smv, step, cl, fm, st, &mut sad,
+                )),
+                None,
             );
-            // SAFETY: `cpi`, `x`, and output buffers are valid for fullpel motion search.
-            unsafe {
-                let m = av1_get_default_mv_search_method(x, &raw const (*cpi).sf.mv_sf, bs);
-                let ss = av1_get_search_site_config(cpi, x, m);
-                av1_make_default_fullpel_ms_params(fpp, cpi, x, bs, cmv, smv, ss, m, 0);
-                av1_full_pixel_search(smv, fpp, step, cond_cost_list(cpi, clp), fm, st, z) as u32
-            }
+            sad
         }
 
         #[inline(always)]
@@ -6358,260 +6854,322 @@ mod raw_nonrd {
             ri: usize,
             out: &mut MV,
         ) -> bool {
-            assert!(ri < REF_FRAMES as usize);
-            let mut sp = MaybeUninit::<SUBPEL_MOTION_SEARCH_PARAMS>::zeroed();
-            let (cpi, x, mut dis, spp, clp, st, z) = (
-                self.cpi,
-                self.x,
-                0i32,
-                sp.as_mut_ptr(),
-                cl.map_or(ptr::null(), |a| a.as_ptr()),
-                bst.map_or(ptr::null(), ptr::from_ref),
-                ptr::null_mut(),
-            );
-            let (xd, ps, dp) = (
-                self.x_mut(core::mem::offset_of!(MACROBLOCK, e_mbd)),
-                self.x_mut::<u32>(core::mem::offset_of!(MACROBLOCK, pred_sse))
-                    .wrapping_add(ri),
-                &raw mut dis,
-            );
-            // SAFETY: `cpi`, `x`, `xd`, `ps` (`ri < REF_FRAMES` checked above), `clp`, and `out`
-            // are valid for subpel motion search; `sp` is initialized before use.
-            unsafe {
-                av1_make_default_subpel_ms_params(spp, cpi, x, bs, rmv, clp);
-                let mut p = sp.assume_init();
-                if let Some(fs) = forced_stop {
-                    p.forced_stop = fs;
-                }
-                if av1_is_subpelmv_in_range(&raw const p.mv_limits, smv) == 0 {
-                    return false;
-                }
-                let f = if agg {
-                    av1_find_best_sub_pixel_tree_pruned_more
-                } else {
-                    (*cpi)
-                        .mv_search_params
-                        .find_fractional_mv_step
-                        .expect("non-null")
-                };
-                f(
-                    xd,
-                    &raw const (*cpi).common,
-                    &raw const p,
+            let mut ok = false;
+            self.raw_motion_pred(
+                None,
+                None,
+                Some(ExtraMotion::Subpel(
+                    bs,
+                    rmv,
+                    cl,
+                    forced_stop,
                     smv,
-                    st,
+                    bst,
+                    agg,
+                    ri,
                     out,
-                    dp,
-                    ps,
-                    z,
-                );
-                true
-            }
+                    &mut ok,
+                )),
+                None,
+            );
+            ok
         }
 
         #[inline(always)]
         fn motion_ffi(&mut self, op: core_impl::MotionFfi<'_>) -> core_impl::MotionFfiRes {
-            use core_impl::{MotionFfi as M, MotionFfiRes as R};
-            let (cpi, x, mut yz) = (self.cpi, self.x, 0u32);
-            let (mut p16, mut pr16) = ([0i32; 16], [0i32; 16]);
-            let mut sp = MaybeUninit::<SUBPEL_MOTION_SEARCH_PARAMS>::zeroed();
-            let (xd, me, rms, wt, rmc, gmvs, mc) = (
-                self.x_mut(core::mem::offset_of!(MACROBLOCK, e_mbd)),
-                self.x_mut(core::mem::offset_of!(MACROBLOCK, mbmi_ext)),
-                self.x_mut(core::mem::offset_of!(MACROBLOCK, e_mbd.ref_mv_stack)),
-                self.x_mut(core::mem::offset_of!(MACROBLOCK, e_mbd.weight)),
-                self.x_mut(core::mem::offset_of!(MACROBLOCK, mbmi_ext.ref_mv_count)),
-                self.x_mut(core::mem::offset_of!(MACROBLOCK, mbmi_ext.global_mvs)),
-                self.x_mut(core::mem::offset_of!(MACROBLOCK, mbmi_ext.mode_context)),
-            );
-            let (spp, yzp, p16p, pr16p, z) = (
-                sp.as_mut_ptr(),
-                &raw mut yz,
-                p16.as_mut_ptr(),
-                pr16.as_mut_ptr(),
-                ptr::null_mut(),
-            );
-            // SAFETY: `self.cpi` and `self.x` are valid per the entrypoint contract; all output
-            // references and slice/array pointers satisfy each libaom motion-search helper's bounds
-            // and initialization preconditions.
-            unsafe {
-                let cm = &raw mut (*cpi).common;
-                match op {
-                    M::CheckScaledRef(r) => {
-                        if av1_is_scaled(get_ref_scale_factors_const(cm, r as i8)) == 0 {
-                            return R::ScaledRef(None);
-                        }
-                        let sr = av1_get_scaled_ref_frame(cpi, r);
-                        R::ScaledRef(Some(sr.as_ref().map(|b| {
-                            (
-                                b.c2rust_unnamed_1.c2rust_unnamed.y_crop_width,
-                                b.c2rust_unnamed_2.c2rust_unnamed.y_crop_height,
-                            )
-                        })))
-                    }
-                    M::MvBitCost(mv, rmv, dv) => {
-                        let (j, c) = if dv {
-                            (
-                                (*(*x).dv_costs).joint_mv.as_ptr(),
-                                (*(*x).dv_costs).dv_costs.as_ptr(),
-                            )
-                        } else {
-                            (
-                                (*(*x).mv_costs).nmv_joint_cost.as_ptr(),
-                                (*(*x).mv_costs).mv_cost_stack as *const *mut i32,
-                            )
-                        };
-                        R::I32(av1_mv_bit_cost(&mv, &rmv, j, c, MV_COST_WEIGHT))
-                    }
-                    M::IntProMe(bs, r, c, rmv, cs, rs) => R::I32(av1_int_pro_motion_estimation(
-                        cpi, x, bs, r, c, rmv, yzp, cs, rs, 0, 0,
-                    ) as i32),
-                    M::GetRefMv(idx) => R::Mv(av1_get_ref_mv(x, idx)),
-                    M::FindPredictors(rf, fm, ym, bs, fl, spm, us) => {
-                        find_predictors(
-                            cpi,
-                            x,
-                            rf,
-                            fm.as_mut_ptr(),
-                            ym.as_mut_ptr(),
-                            bs,
-                            fl,
-                            spm,
-                            us,
-                        );
-                        if rf == LAST_FRAME as MV_REFERENCE_FRAME {
-                            self.last_ref_bufs = ym[LAST_FRAME as usize];
-                        }
-                        R::Unit
-                    }
-                    M::SetupCompPred(rf, dst, np) => {
-                        let yv = get_ref_frame_yv12_buf(cm, rf);
-                        if !yv.is_null() {
-                            let sf = get_ref_scale_factors_const(cm, rf);
-                            av1_setup_pred_block(xd, dst.as_mut_ptr(), yv, sf, sf, np);
-                            if rf == LAST_FRAME as MV_REFERENCE_FRAME {
-                                self.last_ref_bufs = *dst;
-                            }
-                        }
-                        R::Unit
-                    }
-                    M::FindMvRefs(rf) => {
-                        av1_find_mv_refs(cm, xd, *(*xd).mi, rf, rmc, rms, wt, z, gmvs, mc);
-                        av1_copy_usable_ref_mv_stack_and_weight(xd, me, rf);
-                        R::Unit
-                    }
-                    M::MotionModeAllowed(a) => R::MotionMode(motion_mode_allowed(
-                        (*xd).global_motion,
-                        xd,
-                        *(*xd).mi,
-                        i32::from(a),
-                    )),
-                    M::FindSamples(rf) => {
-                        let w = &mut (*x).warp_sample_info[rf];
-                        R::I32(
-                            av1_findSamples(cm, xd, w.pts.as_mut_ptr(), w.pts_inref.as_mut_ptr())
-                                as i32,
-                        )
-                    }
-                    M::SelectAndProject(pts, pts_r, bs, r, c, m) => {
-                        let (p, pr, mut npr) =
-                            (pts.as_mut_ptr(), pts_r.as_mut_ptr(), m.num_proj_ref);
-                        if npr > 1 {
-                            npr = av1_selectSamples(&raw mut m.mv[0].as_mv, p, pr, npr as i32, bs);
-                            m.num_proj_ref = npr;
-                        }
-                        let mv = m.mv[0].as_mv;
-                        R::Bool(
-                            av1_find_projection(
-                                npr as i32,
-                                p,
-                                pr,
-                                bs,
-                                mv.row as i32,
-                                mv.col as i32,
-                                &raw mut m.wm_params,
-                                r,
-                                c,
-                            ) == 0,
-                        )
-                    }
-                    M::RefineWarpedMv(rf, total, bs, rmv, m, it) => {
-                        av1_make_default_subpel_ms_params(spp, cpi, x, bs, &rmv, ptr::null());
-                        let sp_v = sp.assume_init();
-                        let w = &mut (*x).warp_sample_info[rf];
-                        av1_refine_warped_mv(
-                            xd,
-                            cm,
-                            &raw const sp_v,
-                            bs,
-                            w.pts.as_mut_ptr(),
-                            w.pts_inref.as_mut_ptr(),
-                            total,
-                            m,
-                            it,
-                        );
-                        R::Unit
-                    }
-                    M::UpdateNumProjRef => R::OptU8(
-                        (warped_motion_update_num_proj_ref(cpi, *(*xd).mi) != 0)
-                            .then(|| av1_findSamples(cm, xd, p16p, pr16p)),
-                    ),
-                }
-            }
+            self.raw_motion_pred(Some(op), None, None, None).0.unwrap()
         }
 
         #[inline(always)]
         fn pred_var_ffi(&mut self, op: core_impl::PredVarFfi<'_>) -> core_impl::PredVarFfiRes {
-            use core_impl::{PredVarFfi as P, PredVarFfiRes as R};
-            match op {
-                P::InitPredPool(bw, pixels_in_block) => {
-                    let orig = self.with_x(|x| x.e_mbd.plane[AOM_PLANE_Y as usize].dst);
-                    let pb = self.pred_buf.as_deref_mut().expect("pred pool");
-                    let tb = self.tmp_buffer.as_deref_mut().expect("pred pool");
-                    assert!(pixels_in_block * 3 <= pb.len());
-                    let base_ptr = pb.as_mut_ptr().cast::<u8>();
-                    for (i, slot) in tb.iter_mut().enumerate().take(3) {
-                        slot.data = base_ptr.wrapping_add(pixels_in_block * i);
-                        slot.stride = bw;
-                        slot.in_use = 0;
+            self.raw_motion_pred(None, Some(op), None, None).1.unwrap()
+        }
+
+        #[inline(always)]
+        fn intra_misc_ffi(
+            &mut self,
+            op: core_impl::IntraMiscFfi<'_>,
+        ) -> core_impl::IntraMiscFfiRes {
+            self.raw_motion_pred(None, None, None, Some(op)).2.unwrap()
+        }
+    }
+
+    enum ExtraMotion<'a> {
+        Fullpel(
+            BLOCK_SIZE,
+            &'a mut MV,
+            FULLPEL_MV,
+            i32,
+            &'a mut [i32; 5],
+            &'a mut FULLPEL_MV,
+            &'a mut FULLPEL_MV_STATS,
+            &'a mut u32,
+        ),
+        Subpel(
+            BLOCK_SIZE,
+            &'a MV,
+            Option<&'a [i32; 5]>,
+            Option<SUBPEL_FORCE_STOP>,
+            MV,
+            Option<&'a FULLPEL_MV_STATS>,
+            bool,
+            usize,
+            &'a mut MV,
+            &'a mut bool,
+        ),
+    }
+
+    impl RawNonrdOps<'_> {
+        #[cfg_attr(not(debug_assertions), inline(always))]
+        #[allow(clippy::type_complexity)]
+        fn raw_motion_pred(
+            &mut self,
+            mut m_opt: Option<core_impl::MotionFfi<'_>>,
+            mut p_opt: Option<core_impl::PredVarFfi<'_>>,
+            ex_opt: Option<ExtraMotion<'_>>,
+            mut in_opt: Option<core_impl::IntraMiscFfi<'_>>,
+        ) -> (
+            Option<core_impl::MotionFfiRes>,
+            Option<core_impl::PredVarFfiRes>,
+            Option<core_impl::IntraMiscFfiRes>,
+        ) {
+            use aom_convolve_copy_c as f_copy;
+            use av1_above_block_mode as f_abm;
+            use av1_block_yrd as f_yrd;
+            use av1_block_yrd_idtx as f_idtx;
+            use av1_copy_usable_ref_mv_stack_and_weight as f_copy_mv;
+            use av1_drl_ctx as f_drl;
+            use av1_enc_build_inter_predictor as f_bip;
+            use av1_enc_build_inter_predictor_y_nonrd as f_bipy;
+            use av1_estimate_intra_mode as f_eim;
+            use av1_findSamples as f_samps;
+            use av1_find_best_ref_mvs_from_stack as f_fbrm;
+            use av1_find_mv_refs as f_find_mvr;
+            use av1_find_projection as f_proj;
+            use av1_find_ref_dv as f_frdv;
+            use av1_foreach_transformed_block_in_plane as f_ftb;
+            use av1_full_pixel_search as f_fps;
+            use av1_get_default_mv_search_method as f_dmv;
+            use av1_get_force_skip_low_temp_var as f_ltv;
+            use av1_get_force_skip_low_temp_var_small_sb as f_ltvs;
+            use av1_get_ref_mv as f_get_rmv;
+            use av1_get_scaled_ref_frame as f_sc_ref;
+            use av1_get_search_site_config as f_ssc;
+            use av1_get_switchable_rate as f_swr;
+            use av1_int_pro_motion_estimation as f_ipme;
+            use av1_intrabc_hash_search as f_ihs;
+            use av1_is_dv_valid as f_dvv;
+            use av1_is_scaled as f_is_sc;
+            use av1_left_block_mode as f_lbm;
+            use av1_make_default_fullpel_ms_params as f_mdfp;
+            use av1_make_default_subpel_ms_params as f_sub_p;
+            use av1_mode_context_analyzer as f_mca;
+            use av1_model_rd_for_sb_uv as f_mruv;
+            use av1_mv_bit_cost as f_mvc;
+            use av1_noise_estimate_extract_level as f_nel;
+            use av1_refine_warped_mv as f_ref_w;
+            use av1_search_palette_mode_luma as f_spl;
+            use av1_selectSamples as f_sel_s;
+            use av1_set_ms_to_intra_mode as f_smi;
+            use av1_setup_pred_block as f_pred_b;
+            use core_impl::{
+                IntraMiscFfi as I, IntraMiscFfiRes as IR, MotionFfi as M, MotionFfiRes as MR,
+                NonrdOps as _, NonrdQuery as Q, PredVarFfi as P, PredVarFfiRes as PR,
+            };
+            use find_predictors as f_pred;
+            use get_ref_frame_yv12_buf as f_yv12;
+            use get_ref_scale_factors_const as f_rsf;
+            use init_estimate_block_intra_args as f_ieia;
+            use init_inter_block_params as f_iibp;
+            use init_subpel_params as f_isp;
+            use model_rd_with_curvfit as f_mrcf;
+            use motion_mode_allowed as f_mma;
+            use prune_palette_testing_inter as f_ppi;
+            use set_ref_ptrs as f_srp;
+            const XD_Q: [unsafe extern "C-unwind" fn(*const MACROBLOCKD) -> i32; 3] = [
+                av1_get_skip_txfm_context,
+                av1_get_intra_inter_context,
+                av1_get_comp_reference_type_context,
+            ];
+            const LTV_FNS: [unsafe extern "C-unwind" fn(*const u8, i32, i32, BLOCK_SIZE) -> i32;
+                2] = [f_ltv, f_ltvs];
+            let ok = if let Some(op) = &m_opt {
+                self.check_motion(op)
+            } else if let Some(op) = &p_opt {
+                self.check_pred(op)
+            } else if let Some(op) = &ex_opt {
+                self.check_search(op)
+            } else if let Some(op) = &in_opt {
+                self.check_intra(op)
+            } else {
+                true
+            };
+            assert!(ok, "operation outside the current block");
+            if let Some(op) = in_opt {
+                match op {
+                    I::CopyMbmiExt(rft) => {
+                        // Only one of the 29 entries of each table is copied.
+                        let mut best = self.with_ctx(|ct| ct.mbmi_ext_best);
+                        self.with_x_ref(|x| {
+                            crate::av1::encoder::rdopt::copy_mbmi_ext_safe(
+                                &mut best,
+                                &x.mbmi_ext,
+                                rft,
+                            )
+                        });
+                        self.with_ctx(|ct| ct.mbmi_ext_best = best);
+                        return (None, None, Some(IR::Unit));
                     }
-                    tb[3] = PRED_BUFFER {
-                        data: orig.buf,
-                        stride: orig.stride,
-                        in_use: 0,
-                    };
-                    return R::Unit;
-                }
-                P::GetPredBuffer => return R::Slot(self.alloc_pred_slot()),
-                P::FreePredBuffer(slot) => {
-                    if let Some(s) = slot {
-                        self.tmp_buffer.as_deref_mut().expect("pred pool")[s as usize].in_use = 0;
+                    I::Query(Q::RefFrameType(rf)) => {
+                        return (
+                            None,
+                            None,
+                            Some(IR::I32(crate::av1::encoder::rdopt::ref_frame_type_safe(rf))),
+                        );
                     }
-                    return R::Unit;
+                    other => in_opt = Some(other),
                 }
-                P::SetXdDstToSlot(s, stride) => {
-                    let slot = self.tmp_buffer.as_deref().expect("pred pool")[s as usize];
-                    self.with_x(|x| {
-                        x.e_mbd.plane[AOM_PLANE_Y as usize].dst.buf = slot.data;
-                        x.e_mbd.plane[AOM_PLANE_Y as usize].dst.stride =
-                            stride.unwrap_or(slot.stride);
-                    });
-                    return R::Unit;
-                }
-                _ => {}
             }
-            let (cpi, x) = (self.cpi, self.x);
-            let (mut sse_u, mut r_c, mut d_c) = (0u32, 0i32, 0i64);
-            let mut ip_u = MaybeUninit::<InterPredParams>::zeroed();
-            let mut sp_u = MaybeUninit::<SubpelParams>::zeroed();
-            let mut sf_u = MaybeUninit::<scale_factors>::zeroed();
-            let (f16, f8) = (
-                aom_get_var_sse_sum_16x16_dual.expect("non-null"),
-                aom_get_var_sse_sum_8x8_quad.expect("non-null"),
+            if let Some(op) = p_opt {
+                match op {
+                    P::InitPredPool(bw, pixels_in_block) => {
+                        let orig = self.with_x_ref(|x| x.e_mbd.plane[AOM_PLANE_Y as usize].dst);
+                        let pb = self.pred_buf.as_deref_mut().expect("pred pool");
+                        let tb = self.tmp_buffer.as_deref_mut().expect("pred pool");
+                        // Every slot can be read from here on, also before a prediction is stored.
+                        pb[..pixels_in_block * 3].fill(MaybeUninit::new(0));
+                        let base_ptr = pb.as_mut_ptr().cast::<u8>();
+                        for (i, slot) in tb.iter_mut().enumerate().take(3) {
+                            slot.data = base_ptr.wrapping_add(pixels_in_block * i);
+                            slot.stride = bw;
+                            slot.in_use = 0;
+                        }
+                        tb[3] = PRED_BUFFER {
+                            data: orig.buf,
+                            stride: orig.stride,
+                            in_use: 0,
+                        };
+                        return (None, Some(PR::Unit), None);
+                    }
+                    P::GetPredBuffer => {
+                        return (None, Some(PR::Slot(self.alloc_pred_slot())), None)
+                    }
+                    P::FreePredBuffer(slot) => {
+                        if let Some(s) = slot {
+                            self.tmp_buffer.as_deref_mut().expect("pred pool")[s as usize].in_use =
+                                0;
+                        }
+                        return (None, Some(PR::Unit), None);
+                    }
+                    P::SetXdDstToSlot(s, stride) => {
+                        let slot = self.tmp_buffer.as_deref().expect("pred pool")[s as usize];
+                        self.with_x(|x| {
+                            x.e_mbd.plane[AOM_PLANE_Y as usize].dst.buf = slot.data;
+                            x.e_mbd.plane[AOM_PLANE_Y as usize].dst.stride =
+                                stride.unwrap_or(slot.stride);
+                        });
+                        return (None, Some(PR::Unit), None);
+                    }
+                    P::SetDefaultInterpFilters(f) => {
+                        let flt = av1_broadcast_interp_filter(av1_unswitchable_filter(f));
+                        self.with_mi(|m| m.interp_filters = flt);
+                        return (None, Some(PR::Unit), None);
+                    }
+                    P::SetupScaleFactorsNoScale(w, h) => {
+                        let mut sf = scale_factors {
+                            x_scale_fp: 0,
+                            y_scale_fp: 0,
+                            x_step_q4: 0,
+                            y_step_q4: 0,
+                        };
+                        crate::av1::common::scale::setup_scale_factors_for_frame(
+                            &mut sf, w, h, w, h,
+                        );
+                        return (None, Some(PR::Scale(sf)), None);
+                    }
+                    other => p_opt = Some(other),
+                }
+            }
+            let (c, x, ctx, mut yz, mut i32_o, mut u32_o, mut i64_o, mut d_c) =
+                (self.cpi, self.x, self.ctx, 0u32, 0i32, 0u32, 0i64, 0i64);
+            let (mut sse_u, mut dis, mut mv_o, mut opt_u8, mut sc_p) = (
+                0u32,
+                0i32,
+                int_mv { as_int: 0 },
+                None,
+                ptr::null::<YV12_BUFFER_CONFIG>(),
             );
-            let xd: *mut MACROBLOCKD = self.x_mut(core::mem::offset_of!(MACROBLOCK, e_mbd));
-            let (sb0, db0, ds0, pw, ph) = self.with_x(|x| {
+            let (mut n0, mut n1, mut b_o, mut i16_o) = (
+                int_mv { as_int: 0 },
+                int_mv { as_int: 0 },
+                false,
+                (0i16, 0i16),
+            );
+            let mut mp_o = (DC_PRED as PREDICTION_MODE, DC_PRED as PREDICTION_MODE);
+            let mut st_u = MaybeUninit::<FULLPEL_MV_STATS>::zeroed();
+            let mut ia_u = MaybeUninit::<estimate_block_intra_args>::zeroed();
+            let ne_p = self.cpi_mut(fld!(AV1_COMP, noise_estimate));
+            let (tile, ih, vl) = (
+                self.x_const(fld!(MACROBLOCK, e_mbd.tile)),
+                self.x_mut(fld!(MACROBLOCK, intrabc_hash_info)),
+                self.x_const(fld!(MACROBLOCK, part_search_info.variance_low)),
+            );
+            let (cb, ab_p, lf_p, wt_len) = self.with_x_ref(|x| {
                 (
+                    x.e_mbd.cur_buf,
+                    x.e_mbd.above_mbmi,
+                    x.e_mbd.left_mbmi,
+                    x.mbmi_ext.weight.len(),
+                )
+            });
+            let (mut deq_p, mut drl_wt, mut rf_p) = (
+                ptr::null::<i16>(),
+                ptr::null::<u16>(),
+                ptr::null::<MV_REFERENCE_FRAME>(),
+            );
+            let (mut est_tp, mut est_tb) = (ptr::null_mut::<PRED_BUFFER>(), ptr::null_mut());
+            let (mut imv_p, mut p_c0, mut p_c2, mut p_c3, mut p_c4) = (
+                ptr::null_mut::<int_mv>(),
+                ptr::null_mut::<::core::ffi::c_void>(),
+                ptr::null_mut::<RD_STATS>(),
+                ptr::null_mut::<BEST_PICKMODE>(),
+                ptr::null_mut::<buf_2d>(),
+            );
+            let (mut s_m, mut f_v, mut b_rd) = (0usize, 0u32, 0i64);
+            let (mut mm_o, mut p16, mut pr16) =
+                (SIMPLE_TRANSLATION as MOTION_MODE, [0i32; 16], [0i32; 16]);
+            let mut sp = MaybeUninit::<SUBPEL_MOTION_SEARCH_PARAMS>::zeroed();
+            let mut fp_u = MaybeUninit::<FULLPEL_MOTION_SEARCH_PARAMS>::zeroed();
+            // Loads the parameters of a handle, pointing at the copy of the reference vector in `mv`.
+            let load = |u: &mut MaybeUninit<FULLPEL_MOTION_SEARCH_PARAMS>,
+                        mv: &mut MV,
+                        p: &IntrabcParamsHandle| {
+                *mv = p.ref_mv;
+                u.write(p.params).mv_cost_params.ref_mv = &raw const *mv;
+            };
+            let mut ip_u = MaybeUninit::<InterPredParams>::zeroed();
+            let mut sub_u = MaybeUninit::<SubpelParams>::zeroed();
+            let cm = self.cpi_mut::<AV1_COMMON>(fld!(AV1_COMP, common));
+            let mvsf = self.cpi_const(fld!(AV1_COMP, sf.mv_sf));
+            let f_ptr = self.cpi_const::<Option<fractional_mv_step_fp>>(fld!(
+                AV1_COMP,
+                mv_search_params.find_fractional_mv_step
+            ));
+            let (xd, me, rms, wt, rmc, gmvs, mc) = (
+                self.x_mut(fld!(MACROBLOCK, e_mbd)),
+                self.x_mut(fld!(MACROBLOCK, mbmi_ext)),
+                self.x_mut(fld!(MACROBLOCK, e_mbd.ref_mv_stack)).elem(0),
+                self.x_mut(fld!(MACROBLOCK, e_mbd.weight)).elem(0),
+                self.x_mut(fld!(MACROBLOCK, mbmi_ext.ref_mv_count)).elem(0),
+                self.x_mut(fld!(MACROBLOCK, mbmi_ext.global_mvs)).elem(0),
+                self.x_mut(fld!(MACROBLOCK, mbmi_ext.mode_context)).elem(0),
+            );
+            let (dvc, mvc, gm, mi_s, sb0, db0, ds0, pw, ph) = self.with_x_ref(|x| {
+                (
+                    x.dv_costs,
+                    x.mv_costs,
+                    x.e_mbd.global_motion,
+                    x.e_mbd.mi,
                     x.plane[0].src.buf,
                     x.e_mbd.plane[0].dst.buf,
                     x.e_mbd.plane[0].dst.stride,
@@ -6619,352 +7177,701 @@ mod raw_nonrd {
                     x.e_mbd.plane[0].pre[0].height,
                 )
             });
-            let copy_slot = match op {
-                P::CopySlotIfOrig(s, ..) => {
-                    let tb = self.tmp_buffer.as_deref().expect("pred pool");
-                    let src = tb[s as usize];
-                    if src.data == tb[3].data {
-                        let dst_s = self.alloc_pred_slot();
-                        let dst = self.tmp_buffer.as_deref().expect("pred pool")[dst_s as usize];
-                        Some((src.data, src.stride, dst.data, dst.stride, Some(dst_s)))
-                    } else {
-                        return R::OptSlot(None);
-                    }
-                }
-                P::CopySlotToXdDstIfNotOrig(s, ..) => {
-                    let tb = self.tmp_buffer.as_deref().expect("pred pool");
-                    let src = tb[s as usize];
-                    if src.data != tb[3].data {
-                        Some((src.data, src.stride, db0, ds0, None))
-                    } else {
-                        return R::Unit;
-                    }
-                }
-                P::BlockYrdIdtx(s, ..) => {
-                    let src = self.tmp_buffer.as_deref().expect("pred pool")[s as usize];
-                    Some((src.data, src.stride, ptr::null_mut(), 0, None))
-                }
-                _ => None,
-            };
-            match &op {
-                P::VarSse16x16DualCell(_, _, _, _, s16, _, _, v16) => {
-                    assert!(s16.len() >= 2 && v16.len() >= 2);
-                }
-                P::VarSse8x8QuadCell(_, _, _, _, s8, m8, _, _, v8) => {
-                    assert!(s8.len() >= 4 && m8.len() >= 4 && v8.len() >= 4);
-                }
-                _ => {}
-            }
-            let (ipp, spp, sfp, ssep, rcp, dcp, z) = (
-                ip_u.as_mut_ptr(),
-                sp_u.as_mut_ptr(),
-                sf_u.as_mut_ptr(),
-                &raw mut sse_u,
-                &raw mut r_c,
-                &raw mut d_c,
-                ptr::null(),
+            let (mut wp, mut wpr, mut a0, mut a1, mut a2, mut a3, mut p4, mut p5, mut p6) = (
+                ptr::null_mut(),
+                ptr::null_mut(),
+                0i32,
+                0i32,
+                0i32,
+                0i32,
+                0i32,
+                0i32,
+                0i32,
             );
-            // SAFETY: `self.cpi`, `self.x`, and adapter-owned prediction/variance buffers are valid
-            // for the current block; all slice outputs are bounds-checked before raw pointer passing.
-            unsafe {
-                let cm = &raw mut (*cpi).common;
+            let (mut bs0, mut rf0, mut r1, mut tx0, mut f0, mut u0) = (
+                BLOCK_4X4,
+                0i8,
+                0i8,
+                TX_4X4 as TX_SIZE,
+                0 as InterpFilter,
+                0u8,
+            );
+            let (mut mv0, mut mv1, mut fmv0, mut sse64) = (
+                MV { row: 0, col: 0 },
+                MV { row: 0, col: 0 },
+                FULLPEL_MV { row: 0, col: 0 },
+                0i64,
+            );
+            let (mut fp_p, mut ym_p, mut dst_p, mut wm_p, mut mvp) = (
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+            );
+            let (mut us_p, mut sm_u, mut sc_s, mut dst_slot, mut fn_bs) =
+                (ptr::null_mut(), 0 as SEARCH_METHODS, false, None, 0usize);
+            let (mut ip_p, mut sp_p, mut rdc_p, mut sk_p) = (
+                ptr::null_mut::<InterPredParams>(),
+                ptr::null::<SubpelParams>(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+            );
+            let (mut b_s, mut b_d, mut s_s, mut s_d) =
+                (ptr::null::<u8>(), ptr::null_mut::<u8>(), 0i32, 0i32);
+            let (mut a_u, mut b_u, mut c_u, mut d_u, mut e_u) = (
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+            );
+            let (mut ex_cl_m, mut ex_cl_r, mut ex_fm, mut ex_st_m, mut ex_st_r) = (
+                ptr::null_mut::<i32>(),
+                ptr::null::<i32>(),
+                ptr::null_mut::<FULLPEL_MV>(),
+                ptr::null_mut::<FULLPEL_MV_STATS>(),
+                ptr::null::<FULLPEL_MV_STATS>(),
+            );
+            let (mut ex_sad, mut ex_ok, mut ex_ps, mut ex_agg, mut ex_fs) = (
+                ptr::null_mut::<u32>(),
+                ptr::null_mut::<bool>(),
+                ptr::null_mut::<u32>(),
+                None::<fractional_mv_step_fp>,
+                None::<SUBPEL_FORCE_STOP>,
+            );
+            let mut is_dv_cost = false;
+            let tag: u8 = if let Some(op) = m_opt.as_mut() {
                 match op {
-                    P::InitPredPool(..)
-                    | P::GetPredBuffer
-                    | P::FreePredBuffer(_)
-                    | P::SetXdDstToSlot(..) => unreachable!(),
-                    P::SetDefaultInterpFilters(f) => {
-                        set_default_interp_filters(*(*xd).mi, f);
-                        R::Unit
+                    M::CheckScaledRef(r) => {
+                        (a0, rf0) = (*r, *r as i8);
+                        0
                     }
-                    P::SetRefPtrs(r0, r1) => {
-                        set_ref_ptrs(cm, xd, r0, r1);
-                        R::Unit
+                    M::MvBitCost(mv, rmv, dv) => {
+                        (mv0, mv1, is_dv_cost) = (*mv, *rmv, *dv);
+                        1
+                    }
+                    M::IntProMe(bs, r, col, rmv, cs, rs) => {
+                        (bs0, a0, a1, mv0, a2, a3) = (*bs, *r, *col, **rmv, *cs, *rs);
+                        3
+                    }
+                    M::GetRefMv(idx) => {
+                        a0 = *idx;
+                        4
+                    }
+                    M::FindPredictors(rf, fm, ym, bs, fl, spm, us) => {
+                        (rf0, fp_p, ym_p, bs0, a0, a1, us_p) = (
+                            *rf,
+                            fm.as_mut_ptr(),
+                            ym.as_mut_ptr(),
+                            *bs,
+                            *fl,
+                            *spm,
+                            *us as *mut _,
+                        );
+                        5
+                    }
+                    M::SetupCompPred(rf, dst, np) => {
+                        (rf0, dst_p, a0) = (*rf, dst.as_mut_ptr(), *np);
+                        6
+                    }
+                    M::FindMvRefs(rf) => {
+                        rf0 = *rf;
+                        7
+                    }
+                    M::MotionModeAllowed(a) => {
+                        a0 = i32::from(*a);
+                        8
+                    }
+                    M::FindSamples(rf) => {
+                        assert!(*rf < REF_FRAMES as usize);
+                        let w: *mut WARP_SAMPLE_INFO =
+                            self.x_mut(fld!(MACROBLOCK, warp_sample_info)).elem(*rf);
+                        wp = w.at(fld!(WARP_SAMPLE_INFO, pts)).elem(0);
+                        wpr = w.at(fld!(WARP_SAMPLE_INFO, pts_inref)).elem(0);
+                        9
+                    }
+                    M::SelectAndProject(pts, pts_r, bs, r, col, m) => {
+                        (wp, wpr, bs0, a0, a1, u0, mv0) = (
+                            pts.as_mut_ptr(),
+                            pts_r.as_mut_ptr(),
+                            *bs,
+                            *r,
+                            *col,
+                            m.num_proj_ref,
+                            mv_bits(m.mv[0]).1,
+                        );
+                        wm_p = &raw mut m.wm_params;
+                        mvp = (&raw mut m.mv[0]).cast::<MV>();
+                        10
+                    }
+                    M::RefineWarpedMv(rf, tot, bs, rmv, m, it) => {
+                        assert!(*rf < REF_FRAMES as usize);
+                        let w: *mut WARP_SAMPLE_INFO =
+                            self.x_mut(fld!(MACROBLOCK, warp_sample_info)).elem(*rf);
+                        wp = w.at(fld!(WARP_SAMPLE_INFO, pts)).elem(0);
+                        wpr = w.at(fld!(WARP_SAMPLE_INFO, pts_inref)).elem(0);
+                        (a0, bs0, mv0, sm_u, a1) = (*tot, *bs, *rmv, *m, *it);
+                        11
+                    }
+                    M::UpdateNumProjRef => {
+                        (wp, wpr) = (p16.as_mut_ptr(), pr16.as_mut_ptr());
+                        13
+                    }
+                }
+            } else if let Some(op) = p_opt.as_mut() {
+                match op {
+                    P::SetRefPtrs(a, b) => {
+                        (rf0, r1) = (*a, *b);
+                        14
                     }
                     P::InitInterBlockParams(w, h, pr, pc, sx, sy, bd) => {
-                        init_inter_block_params(
-                            ipp,
-                            w,
-                            h,
-                            pr,
-                            pc,
-                            sx,
-                            sy,
-                            bd,
-                            is_cur_buf_hbd(xd),
-                            0,
-                        );
-                        R::InterParams(ip_u.assume_init())
+                        (a0, a1, a2, a3, p4, p5, p6) = (*w, *h, *pr, *pc, *sx, *sy, *bd);
+                        15
                     }
                     P::InitSubpelParams(mv, ip) => {
-                        init_subpel_params(mv, ip, spp, pw, ph);
-                        R::Subpel(sp_u.assume_init())
-                    }
-                    P::SetupScaleFactorsNoScale(w, h) => {
-                        av1_setup_scale_factors_for_frame(sfp, w, h, w, h);
-                        R::Scale(sf_u.assume_init())
+                        (mv0, ip_p) = (**mv, *ip as *mut _);
+                        16
                     }
                     P::BuildInterPredYNonrd(ip, sp) => {
-                        av1_enc_build_inter_predictor_y_nonrd(xd, ip, sp);
-                        R::Unit
+                        (ip_p, sp_p) = (*ip as *mut _, *sp as *const _);
+                        17
                     }
-                    P::BuildInterPred(r, c, bs, pf, pt) => {
-                        av1_enc_build_inter_predictor(cm, xd, r, c, z, bs, pf, pt);
-                        R::Unit
+                    P::BuildInterPred(r, col, bs, pf, pt) => {
+                        (a0, a1, bs0, a2, a3) = (*r, *col, *bs, *pf, *pt);
+                        18
                     }
-                    P::VarSse16x16DualCell(so, do_, ss, ds, s16, sse, sum, v16) => {
-                        let (sp, vp) = (s16.as_mut_ptr(), v16.as_mut_ptr());
-                        f16(sb0.offset(so), ss, db0.offset(do_), ds, sp, sse, sum, vp);
-                        R::Unit
-                    }
-                    P::VarSse8x8QuadCell(so, do_, ss, ds, s8, m8, sse, sum, v8) => {
-                        let (sp, mp, vp) = (s8.as_mut_ptr(), m8.as_mut_ptr(), v8.as_mut_ptr());
-                        f8(
-                            sb0.offset(so),
-                            ss,
-                            db0.offset(do_),
-                            ds,
-                            sp,
-                            mp,
-                            sse,
-                            sum,
-                            vp,
+                    P::VarSse16x16DualCell(so, d, ss, ds, s16, sse, sum, v16) => {
+                        assert!(s16.len() >= 2 && v16.len() >= 2);
+                        (b_s, b_d, s_s, s_d) =
+                            (sb0.wrapping_offset(*so), db0.wrapping_offset(*d), *ss, *ds);
+                        (a_u, b_u, c_u, d_u) = (
+                            s16.as_mut_ptr(),
+                            *sse as *mut _,
+                            *sum as *mut _,
+                            v16.as_mut_ptr(),
                         );
-                        R::Unit
+                        19
+                    }
+                    P::VarSse8x8QuadCell(so, d, ss, ds, s8, m8, sse, sum, v8) => {
+                        assert!(s8.len() >= 4 && m8.len() >= 4 && v8.len() >= 4);
+                        (b_s, b_d, s_s, s_d) =
+                            (sb0.wrapping_offset(*so), db0.wrapping_offset(*d), *ss, *ds);
+                        (a_u, e_u, b_u, c_u, d_u) = (
+                            s8.as_mut_ptr(),
+                            m8.as_mut_ptr(),
+                            *sse as *mut _,
+                            *sum as *mut _,
+                            v8.as_mut_ptr(),
+                        );
+                        20
                     }
                     P::VfPlane(pl, bs) => {
-                        let (p, pd) = (&(*x).plane[pl as usize].src, &(*xd).plane[pl as usize].dst);
-                        let vf = (*(*cpi).ppi).fn_ptr[bs as usize].vf.expect("non-null");
-                        R::U32U32(vf(p.buf, p.stride, pd.buf, pd.stride, ssep), sse_u)
+                        assert!((0..3).contains(pl) && (*bs as usize) < BLOCK_SIZES_ALL as usize);
+                        let (ps, pd) = self.with_x_ref(|x| {
+                            (x.plane[*pl as usize].src, x.e_mbd.plane[*pl as usize].dst)
+                        });
+                        (b_s, s_s, b_d, s_d, fn_bs) =
+                            (ps.buf, ps.stride, pd.buf, pd.stride, *bs as usize);
+                        21
                     }
                     P::SdfLastRef(pl, bs) => {
-                        assert!((0..3).contains(&pl));
-                        let mr = self.last_ref_bufs[pl as usize];
+                        assert!((0..3).contains(pl) && (*bs as usize) < BLOCK_SIZES_ALL as usize);
+                        let mr = self.last_ref_bufs[*pl as usize];
                         assert!(!mr.buf.is_null());
-                        let p = &(*x).plane[pl as usize].src;
-                        let sdf = (*(*cpi).ppi).fn_ptr[bs as usize].sdf.expect("non-null");
-                        R::I32(sdf(p.buf, p.stride, mr.buf, mr.stride) as i32)
+                        let ps = self.with_x_ref(|x| x.plane[*pl as usize].src);
+                        (b_s, s_s, b_d, s_d, fn_bs) =
+                            (ps.buf, ps.stride, mr.buf, mr.stride, *bs as usize);
+                        22
                     }
                     P::ModelRdCurvfit(bs, sse, pels) => {
-                        model_rd_with_curvfit(cpi, x, bs, AOM_PLANE_Y, sse, pels, rcp, dcp);
-                        R::I32I64(r_c, d_c)
+                        (bs0, sse64, a0) = (*bs, *sse, *pels);
+                        23
                     }
-                    P::SwitchableRate(f, dual) => R::I32(av1_get_switchable_rate(x, xd, f, dual)),
+                    P::SwitchableRate(f, dual) => {
+                        (f0, a0) = (*f, *dual);
+                        24
+                    }
                     P::BlockYrd(bs, tx, rdc, sk) => {
-                        av1_block_yrd(x, rdc, sk, bs, tx);
-                        R::Unit
+                        (bs0, tx0, rdc_p, sk_p) = (*bs, *tx, *rdc as *mut _, *sk as *mut _);
+                        25
                     }
-                    P::BlockYrdIdtx(_, bs, tx, rdc, sk) => {
-                        let (data, st, ..) = copy_slot.unwrap();
-                        av1_block_yrd_idtx(x, data, st, rdc, sk, bs, tx);
-                        R::Unit
+                    P::BlockYrdIdtx(s, bs, tx, rdc, sk) => {
+                        let src = self.tmp_buffer.as_deref().expect("pred pool")[*s as usize];
+                        (b_d, s_d, bs0, tx0, rdc_p, sk_p) = (
+                            src.data,
+                            src.stride,
+                            *bs,
+                            *tx,
+                            *rdc as *mut _,
+                            *sk as *mut _,
+                        );
+                        26
                     }
                     P::ModelRdUv(bs, rdc, pf, pt) => {
-                        R::I64(av1_model_rd_for_sb_uv(cpi, bs, x, xd, rdc, pf, pt) as i64)
+                        (bs0, rdc_p, a0, a1) = (*bs, *rdc as *mut _, *pf, *pt);
+                        27
                     }
-                    P::CopySlotIfOrig(_, w, h) => {
-                        let (sb, ss, db, ds, dst_s) = copy_slot.unwrap();
-                        aom_convolve_copy_c(sb, ss as isize, db, ds as isize, w, h);
-                        R::OptSlot(dst_s)
+                    P::CopySlotIfOrig(s, w, h) => {
+                        let tb = self.tmp_buffer.as_deref().expect("pred pool");
+                        let src = tb[*s as usize];
+                        if src.data != tb[3].data {
+                            return (None, Some(PR::OptSlot(None)), None);
+                        }
+                        let ds = self.alloc_pred_slot();
+                        let dst = self.tmp_buffer.as_deref().expect("pred pool")[ds as usize];
+                        (b_s, s_s, b_d, s_d, a0, a1, dst_slot) =
+                            (src.data, src.stride, dst.data, dst.stride, *w, *h, Some(ds));
+                        28
                     }
-                    P::CopySlotToXdDstIfNotOrig(_, w, h) => {
-                        let (sb, ss, db, ds, _) = copy_slot.unwrap();
-                        aom_convolve_copy_c(sb, ss as isize, db, ds as isize, w, h);
-                        R::Unit
+                    P::CopySlotToXdDstIfNotOrig(s, w, h) => {
+                        let tb = self.tmp_buffer.as_deref().expect("pred pool");
+                        let src = tb[*s as usize];
+                        if src.data == tb[3].data {
+                            return (None, Some(PR::Unit), None);
+                        }
+                        (b_s, s_s, b_d, s_d, a0, a1) = (src.data, src.stride, db0, ds0, *w, *h);
+                        28
+                    }
+                    _ => unreachable!(),
+                }
+            } else if let Some(ex) = ex_opt {
+                match ex {
+                    ExtraMotion::Fullpel(bs, cmv, smv, step, cl, fm, st, sad) => {
+                        (bs0, mvp, fmv0, a0, ex_cl_m, ex_fm, ex_st_m, ex_sad) = (
+                            bs,
+                            cmv as *mut _,
+                            smv,
+                            step,
+                            cl.as_mut_ptr(),
+                            fm as *mut _,
+                            st as *mut _,
+                            sad as *mut _,
+                        );
+                        29
+                    }
+                    ExtraMotion::Subpel(bs, rmv, cl, fs, smv, bst, agg, ri, out, ok) => {
+                        let afn: fractional_mv_step_fp = av1_find_best_sub_pixel_tree_pruned_more;
+                        (bs0, mv0, mv1, ex_cl_r, ex_fs, ex_st_r, ex_agg, mvp, ex_ok) = (
+                            bs,
+                            *rmv,
+                            smv,
+                            cl.map_or(ptr::null(), |a| a.as_ptr()),
+                            fs,
+                            bst.map_or(ptr::null(), ptr::from_ref),
+                            agg.then_some(afn),
+                            out as *mut _,
+                            ok as *mut _,
+                        );
+                        ex_ps = self.x_mut(fld!(MACROBLOCK, pred_sse)).elem(ri);
+                        30
                     }
                 }
-            }
-        }
-
-        #[inline(always)]
-        fn intra_misc_ffi(
-            &mut self,
-            mut op: core_impl::IntraMiscFfi<'_>,
-        ) -> core_impl::IntraMiscFfiRes {
-            use core_impl::{IntraMiscFfi as I, IntraMiscFfiRes as R, NonrdQuery as Q};
-            const XD_Q: [unsafe extern "C-unwind" fn(*const MACROBLOCKD) -> i32; 3] = [
-                av1_get_skip_txfm_context,
-                av1_get_intra_inter_context,
-                av1_get_comp_reference_type_context,
-            ];
-            let (cpi, x, ctx) = (self.cpi, self.x, self.ctx);
-            let (mut n0, mut n1) = (int_mv { as_int: 0 }, int_mv { as_int: 0 });
-            let mut fp_u = MaybeUninit::<FULLPEL_MOTION_SEARCH_PARAMS>::zeroed();
-            let mut st_u = MaybeUninit::<FULLPEL_MV_STATS>::zeroed();
-            let mut ia_u = MaybeUninit::<estimate_block_intra_args>::zeroed();
-            let (xd, me, tile, ih, vl, mc) = (
-                self.x_mut(core::mem::offset_of!(MACROBLOCK, e_mbd)),
-                self.x_const(core::mem::offset_of!(MACROBLOCK, mbmi_ext)),
-                self.x_const(core::mem::offset_of!(MACROBLOCK, e_mbd.tile)),
-                self.x_mut(core::mem::offset_of!(MACROBLOCK, intrabc_hash_info)),
-                self.x_const(core::mem::offset_of!(
-                    MACROBLOCK,
-                    part_search_info.variance_low
-                )),
-                self.x_const(core::mem::offset_of!(MACROBLOCK, mbmi_ext.mode_context)),
-            );
-            let (dvc, cb) = self.with_x(|x| (x.dv_costs, x.e_mbd.cur_buf));
-            let mut est_tp = ptr::null_mut::<PRED_BUFFER>();
-            let est_tb = match &mut op {
-                I::EstimateIntraMode(.., this_s, best_s, _, bp, _) => {
-                    let tb = self
-                        .tmp_buffer
-                        .as_deref_mut()
-                        .expect("pred pool")
-                        .as_mut_ptr();
-                    est_tp = this_s.map_or(ptr::null_mut(), |s| tb.wrapping_add(s as usize));
-                    bp.best_pred = best_s.map_or(ptr::null_mut(), |s| tb.wrapping_add(s as usize));
-                    tb
+            } else {
+                match in_opt.as_mut().unwrap() {
+                    I::SetupCurPredBlock(yv, np) => {
+                        (dst_p, a0) = (yv.as_mut_ptr(), *np);
+                        31
+                    }
+                    I::FindBestRefMvs(rf) => {
+                        rf0 = *rf;
+                        32
+                    }
+                    I::FindRefDv(dv, mib, r) => {
+                        (imv_p, a0, a1) = (*dv as *mut _, *mib, *r);
+                        33
+                    }
+                    I::InitIntrabcFullpel(bs, dv, smv) => {
+                        (bs0, mvp, fmv0) = (*bs, *dv as *mut MV, *smv);
+                        34
+                    }
+                    I::IntrabcHashSearch(fp, out) => {
+                        load(&mut fp_u, &mut mv0, fp);
+                        ex_fm = *out as *mut _;
+                        35
+                    }
+                    I::IntrabcFullSearch(smv, fp, step, out) => {
+                        load(&mut fp_u, &mut mv0, fp);
+                        (fmv0, a0, ex_fm) = (*smv, *step, *out as *mut _);
+                        36
+                    }
+                    I::IntrabcProbeSad(fp, cand) => {
+                        load(&mut fp_u, &mut mv0, fp);
+                        fmv0 = *cand;
+                        37
+                    }
+                    I::IsDvValid(dv, r, col, bs, l2) => {
+                        (mv0, a0, a1, bs0, a2) = (*dv, *r, *col, *bs, *l2);
+                        38
+                    }
+                    I::InitEstimateIntraArgs => 39,
+                    I::ForeachEstimateIntra(bs, a, rdc) => {
+                        (a.cpi, a.x) = (self.cpi, self.x);
+                        a.rdc = *rdc;
+                        (bs0, p_c0) = (*bs, (*a as *mut estimate_block_intra_args).cast());
+                        40
+                    }
+                    I::SearchPaletteLuma(bs, cost, rdc, best) => {
+                        (bs0, f_v, p_c2, b_rd) = (*bs, *cost, *rdc as *mut _, *best);
+                        41
+                    }
+                    I::EstimateIntraMode(bs, et, rc, rip, od, this_s, best_s, br, bp, sn) => {
+                        assert!(
+                            this_s.is_none_or(|s| (s as usize) < 4)
+                                && best_s.is_none_or(|s| (s as usize) < 4),
+                            "pred pool slot out of bounds"
+                        );
+                        est_tb = self
+                            .tmp_buffer
+                            .as_deref_mut()
+                            .expect("pred pool")
+                            .as_mut_ptr();
+                        est_tp =
+                            this_s.map_or(ptr::null_mut(), |s| est_tb.wrapping_add(s as usize));
+                        bp.best_pred =
+                            best_s.map_or(ptr::null_mut(), |s| est_tb.wrapping_add(s as usize));
+                        (bs0, a0, f_v, a2, p_c4, p_c2, p_c3, ex_ps) = (
+                            *bs,
+                            *et,
+                            *rc,
+                            *rip,
+                            *od as *mut _,
+                            *br as *mut _,
+                            *bp as *mut _,
+                            *sn as *mut _,
+                        );
+                        42
+                    }
+                    I::ReadAboveLeftModes => 43,
+                    I::Query(Q::SkipTxfmCtx) => {
+                        s_m = 0;
+                        44
+                    }
+                    I::Query(Q::IntraInterCtx) => {
+                        s_m = 1;
+                        44
+                    }
+                    I::Query(Q::CompRefTypeCtx) => {
+                        s_m = 2;
+                        44
+                    }
+                    I::Query(Q::ModeContextAnalyzer(rf)) => {
+                        rf_p = rf.as_ptr();
+                        45
+                    }
+                    I::Query(Q::DrlCtx(rft, d)) => {
+                        assert!(*rft < wt_len);
+                        drl_wt = self
+                            .x_const(fld!(MACROBLOCK, mbmi_ext.weight))
+                            .elem(*rft)
+                            .elem(0);
+                        a0 = *d;
+                        46
+                    }
+                    I::Query(Q::ForceSkipLowTempVar(sm, r, col, bs)) => {
+                        (a0, a1, a2, bs0) = (i32::from(*sm), *r, *col, *bs);
+                        47
+                    }
+                    I::Query(Q::NoiseLevel) => 48,
+                    I::Query(Q::PrunePaletteInter(sv)) => {
+                        f_v = *sv;
+                        49
+                    }
+                    I::Query(Q::DeqUv(p)) => {
+                        assert!((0..3).contains(p));
+                        deq_p = self.with_x_ref(|x| x.plane[*p as usize].dequant_QTX);
+                        assert!(!deq_p.is_null());
+                        50
+                    }
+                    _ => unreachable!(),
                 }
-                _ => ptr::null_mut(),
             };
-            let mut post_est: Option<(&mut Option<u8>, &mut Option<u8>, *mut PRED_BUFFER)> = None;
-            let est_tpp = &raw mut est_tp;
-            let (fpp, stp, iap, n0p, n1p, z, zn) = (
-                fp_u.as_mut_ptr(),
+            let (est_tpp, stp, iap, n0p, n1p) = (
+                &raw mut est_tp,
                 st_u.as_mut_ptr(),
                 ia_u.as_mut_ptr(),
                 &raw mut n0,
                 &raw mut n1,
-                ptr::null_mut(),
-                ptr::null(),
             );
-            // SAFETY: `self.cpi`, `self.x`, `self.ctx`, and all passed argument structs are valid for
-            // each intra, intraBC, palette, or context-query call.
-            let res = unsafe {
-                let cm = &raw mut (*cpi).common;
-                match op {
-                    I::SetupCurPredBlock(yv, np) => {
-                        av1_setup_pred_block(xd, yv.as_mut_ptr(), cb, zn, zn, np);
-                        R::Unit
-                    }
-                    I::FindBestRefMvs(rf) => {
-                        av1_find_best_ref_mvs_from_stack(0, me, rf, n0p, n1p, 0);
-                        R::RefMvs(n0, n1)
-                    }
-                    I::FindRefDv(dv, mib, r) => {
-                        av1_find_ref_dv(dv, tile, mib, r);
-                        R::Unit
-                    }
-                    I::InitIntrabcFullpel(bs, dv, smv) => {
-                        let m = av1_get_default_mv_search_method(x, &raw const (*cpi).sf.mv_sf, bs);
-                        let ss = av1_get_search_site_config(cpi, x, m);
-                        av1_make_default_fullpel_ms_params(fpp, cpi, x, bs, dv, smv, ss, m, 0);
-                        av1_set_ms_to_intra_mode(fpp, dvc);
-                        R::FullpelParams(IntrabcParamsHandle(fp_u.assume_init()))
-                    }
-                    I::IntrabcHashSearch(fp, out) => {
-                        R::I32(av1_intrabc_hash_search(cpi, xd, &raw const fp.0, ih, out))
-                    }
-                    I::IntrabcFullSearch(smv, fp, step, out) => R::I32(av1_full_pixel_search(
-                        smv,
-                        &raw mut fp.0,
-                        step,
-                        z,
-                        out,
-                        stp,
-                        z.cast(),
-                    )),
-                    I::IntrabcProbeSad(fp, cand) => {
-                        let (src, rf, f) = (
-                            fp.0.ms_buffers.src,
-                            fp.0.ms_buffers.ref_0,
-                            (*fp.0.vfp).sdf.expect("non-null"),
-                        );
-                        R::U32(f(
-                            (*src).buf,
-                            (*src).stride,
-                            get_buf_from_fullmv(rf, &cand),
-                            (*rf).stride,
-                        ))
-                    }
-                    I::IsDvValid(dv, r, c, bs, l2) => {
-                        R::Bool(av1_is_dv_valid(dv, cm, xd, r, c, bs, l2) != 0)
-                    }
-                    I::InitEstimateIntraArgs => {
-                        init_estimate_block_intra_args(iap, cpi, x);
-                        R::IntraArgs(ia_u.assume_init())
-                    }
-                    I::ForeachEstimateIntra(bs, a, rdc) => {
-                        a.rdc = rdc;
-                        let ap = (a as *mut estimate_block_intra_args).cast();
-                        av1_foreach_transformed_block_in_plane(
-                            xd,
-                            bs,
-                            AOM_PLANE_Y,
-                            Some(av1_estimate_block_intra),
-                            ap,
-                        );
-                        R::Unit
-                    }
-                    I::SearchPaletteLuma(bs, cost, rdc, best) => {
-                        av1_search_palette_mode_luma(cpi, x, bs, cost, ctx, rdc, best);
-                        R::Unit
-                    }
-                    I::EstimateIntraMode(bs, et, rc, rip, od, this_s, best_s, br, bp, sn) => {
-                        av1_estimate_intra_mode(
-                            cpi, x, bs, et, rc, rip, od, est_tb, est_tpp, br, bp, sn,
-                        );
-                        post_est = Some((this_s, best_s, bp.best_pred));
-                        R::Unit
-                    }
-                    I::ReadAboveLeftModes => R::ModePair(
-                        av1_above_block_mode((*xd).above_mbmi),
-                        av1_left_block_mode((*xd).left_mbmi),
-                    ),
-                    I::CopyMbmiExt(rft) => {
-                        av1_copy_mbmi_ext_to_mbmi_ext_frame(&raw mut (*ctx).mbmi_ext_best, me, rft);
-                        R::Unit
-                    }
-                    I::Query(q) => match q {
-                        Q::SkipTxfmCtx => R::I32(XD_Q[0](xd)),
-                        Q::IntraInterCtx => R::I32(XD_Q[1](xd)),
-                        Q::CompRefTypeCtx => R::I32(XD_Q[2](xd)),
-                        Q::ModeContextAnalyzer(rf) => {
-                            R::I32(av1_mode_context_analyzer(mc, rf.as_ptr()) as i32)
-                        }
-                        Q::RefFrameType(rf) => R::I32(av1_ref_frame_type(rf.as_ptr()) as i32),
-                        Q::DrlCtx(rft, d) => {
-                            R::I32(av1_drl_ctx((*me).weight[rft].as_ptr(), d) as i32)
-                        }
-                        Q::ForceSkipLowTempVar(sm, r, c, bs) => R::I32(if sm {
-                            av1_get_force_skip_low_temp_var_small_sb(vl, r, c, bs)
-                        } else {
-                            av1_get_force_skip_low_temp_var(vl, r, c, bs)
-                        }),
-                        Q::NoiseLevel => R::I32(av1_noise_estimate_extract_level(
-                            &raw mut (*cpi).noise_estimate,
-                        ) as i32),
-                        Q::PrunePaletteInter(sv) => {
-                            R::I32(i32::from(prune_palette_testing_inter(cpi, sv)))
-                        }
-                        Q::DeqUv(p) => {
-                            let dq = (*x).plane[p as usize].dequant_QTX;
-                            R::I16Pair(*dq, *dq.add(1))
-                        }
-                    },
-                }
-            };
-            if let Some((this_s, best_s, bp_p)) = post_est {
-                let to_slot = |p: *mut PRED_BUFFER| -> Option<u8> {
-                    if p.is_null() {
-                        None
+            let ebi = Some(av1_estimate_block_intra as _);
+            let ltv_f = LTV_FNS[usize::from(a0 != 0)];
+            let (f_gbf, py, xdq, tb, tp, zsf, zi32) = (
+                get_buf_from_fullmv,
+                AOM_PLANE_Y,
+                XD_Q[s_m],
+                est_tb,
+                est_tpp,
+                ptr::null::<scale_factors>(),
+                ptr::null_mut::<i32>(),
+            );
+            let (mut fp_out, mut ia_out) = (None, None);
+            let (spp, fpp, ipp, subp, yzp, ssep, rcp, dcp, dp) = (
+                sp.as_mut_ptr(),
+                fp_u.as_mut_ptr(),
+                ip_u.as_mut_ptr(),
+                sub_u.as_mut_ptr(),
+                &raw mut yz,
+                &raw mut sse_u,
+                &raw mut i32_o,
+                &raw mut d_c,
+                &raw mut dis,
+            );
+            let (z, zn, z32) = (ptr::null_mut(), ptr::null(), ptr::null::<i32>());
+            let f_hbd = is_cur_buf_hbd;
+            let (mr, mc0, wgt) = (i32::from(mv0.row), i32::from(mv0.col), MV_COST_WEIGHT);
+            let (d_j, d_v) = (
+                dvc.at(fld!(IntraBCMVCosts, joint_mv)).elem(0),
+                dvc.at(fld!(IntraBCMVCosts, dv_costs)).elem(0),
+            );
+            let m_j = mvc.at(fld!(MvCosts, nmv_joint_cost)).elem(0);
+            let mv_j = if is_dv_cost { d_j } else { m_j };
+            if tag == 1 {
+                assert!(
+                    if is_dv_cost {
+                        !dvc.is_null()
                     } else {
-                        let idx =
-                            (p as usize - est_tb as usize) / core::mem::size_of::<PRED_BUFFER>();
-                        assert!(idx < 4);
-                        Some(idx as u8)
-                    }
-                };
-                *this_s = to_slot(est_tp);
-                *best_s = to_slot(bp_p);
+                        !mvc.is_null()
+                    },
+                    "mv/dv costs pointer is null"
+                );
             }
-            res
+            let aw_p =
+                self.cpi_const::<bool>(fld!(AV1_COMP, oxcf.motion_mode_cfg.allow_warped_motion));
+            let f_wnp = crate::av1::encoder::encoder::warped_num_proj_safe;
+            let (smc, smr) = (i32::from(mv1.col), i32::from(mv1.row));
+            let chk_sub = |p: &mut SUBPEL_MOTION_SEARCH_PARAMS| -> bool {
+                p.forced_stop = ex_fs.unwrap_or(p.forced_stop);
+                let l = &p.mv_limits;
+                smc >= l.col_min && smc <= l.col_max && smr >= l.row_min && smr <= l.row_max
+            };
+            let (mut sc_ref, mut ip_out, mut sp_out) = (None, None, None);
+            let (f_ccl, zf, zi) = (cond_cost_list, ptr::null_mut(), ptr::null_mut());
+            let (fy, fp, sr, fm, fc, sp0, rw) = (
+                f_yv12, f_pred_b, f_rsf, f_find_mvr, f_copy_mv, f_sub_p, f_ref_w,
+            );
+            let (r, d, g, p, b0, mv, su) = (rf0, dst_p, gmvs, spp, bs0, &mv0, sm_u);
+            let (dv, vm, m1, j, w) = (is_dv_cost, mvc, &mv1, mv_j, wgt);
+            // SAFETY: `new` guarantees that `cpi` and `x` are set up for the current block, and the
+            // `check_*` functions above hold every argument to that block, to references that have
+            // a buffer, and to the bounds of the tables. The other pointers come from references
+            // that outlive the call.
+            unsafe {
+                match tag {
+                    0 => sc_ref = (f_is_sc(sr(cm, r)) != 0).then(|| f_sc_ref(c, a0).as_ref()),
+                    1 => i32_o = f_mvc(mv, m1, j, if dv { d_v } else { (*vm).mv_cost_stack }, w),
+                    3 => i32_o = f_ipme(c, x, b0, a0, a1, &mv0, yzp, a2, a3, 0, 0) as i32,
+                    4 => mv_o = f_get_rmv(x, a0),
+                    5 => f_pred(c, x, r, fp_p, ym_p, b0, a0, a1, us_p),
+                    6 => {
+                        if let Some(y) = fy(cm, r).as_ref() {
+                            fp(xd, d, y, sr(cm, r), sr(cm, r), a0);
+                        }
+                    }
+                    7 => (fm(cm, xd, *mi_s, r, rmc, rms, wt, z, g, mc), fc(xd, me, r)).0,
+                    8 => mm_o = f_mma(gm, xd, *mi_s, a0),
+                    9 => i32_o = f_samps(cm, xd, wp, wpr) as i32,
+                    10 => {
+                        _ = (u0 > 1).then(|| u0 = f_sel_s(mvp, wp, wpr, u0 as i32, b0));
+                        i32_o = f_proj(u0 as i32, wp, wpr, b0, mr, mc0, wm_p, a0, a1);
+                    }
+                    11 => {
+                        sp0(p, c, x, b0, mv, z32);
+                        rw(xd, cm, p, b0, wp, wpr, a0, su, a1);
+                    }
+                    13 if f_wnp(*aw_p, &**mi_s) != 0 => opt_u8 = Some(f_samps(cm, xd, wp, wpr)),
+                    14 => f_srp(cm, xd, r, r1),
+                    15 => {
+                        f_iibp(ipp, a0, a1, a2, a3, p4, p5, p6, f_hbd(xd), 0);
+                        ip_out = Some(ip_u.assume_init());
+                    }
+                    16 => {
+                        f_isp(&mv0, ip_p, subp, pw, ph);
+                        sp_out = Some(sub_u.assume_init());
+                    }
+                    17 => f_bipy(xd, ip_p, sp_p),
+                    18 => f_bip(cm, xd, a0, a1, zn, b0, a2, a3),
+                    19 => aom_get_var_sse_sum_16x16_dual.expect("non-null")(
+                        b_s, s_s, b_d, s_d, a_u, b_u, c_u, d_u,
+                    ),
+                    20 => aom_get_var_sse_sum_8x8_quad.expect("non-null")(
+                        b_s, s_s, b_d, s_d, a_u, e_u, b_u, c_u, d_u,
+                    ),
+                    21 => u32_o = (*(*c).ppi).fn_ptr[fn_bs].vf.unwrap()(b_s, s_s, b_d, s_d, ssep),
+                    22 => i32_o = (*(*c).ppi).fn_ptr[fn_bs].sdf.unwrap()(b_s, s_s, b_d, s_d) as i32,
+                    23 => f_mrcf(c, x, b0, AOM_PLANE_Y, sse64, a0, rcp, dcp),
+                    24 => i32_o = f_swr(x, xd, f0, a0),
+                    25 => f_yrd(x, rdc_p, sk_p, b0, tx0),
+                    26 => f_idtx(x, b_d, s_d, rdc_p, sk_p, b0, tx0),
+                    27 => i64_o = f_mruv(c, b0, x, xd, rdc_p, a0, a1) as i64,
+                    28 => f_copy(b_s, s_s as isize, b_d, s_d as isize, a0, a1),
+                    29 | 34 => {
+                        let m = f_dmv(x, mvsf, b0);
+                        f_mdfp(fpp, c, x, b0, mvp, fmv0, f_ssc(c, x, m), m, 0);
+                        if tag == 34 {
+                            f_smi(fpp, dvc);
+                            fp_out = Some(IntrabcParamsHandle {
+                                params: fp_u.assume_init(),
+                                ref_mv: *mvp,
+                                origin: self.origin(),
+                            });
+                        } else {
+                            let cl = f_ccl(c, ex_cl_m);
+                            *ex_sad = f_fps(fmv0, fpp, a0, cl, ex_fm, ex_st_m, zf) as u32;
+                        }
+                    }
+                    30 => {
+                        sp0(p, c, x, b0, mv, ex_cl_r);
+                        let (mut q, f) = (sp.assume_init(), ex_agg.unwrap_or((*f_ptr).unwrap()));
+                        *ex_ok = chk_sub(&mut q);
+                        if *ex_ok {
+                            f(xd, cm, &raw const q, mv1, ex_st_r, mvp, dp, ex_ps, zi);
+                        }
+                    }
+                    31 => fp(xd, d, cb, zsf, zsf, a0),
+                    32 => f_fbrm(0, me, r, n0p, n1p, 0),
+                    33 => f_frdv(imv_p, tile, a0, a1),
+                    35 => i32_o = f_ihs(c, xd, fpp, ih, ex_fm),
+                    36 => i32_o = f_fps(fmv0, fpp, a0, zi32, ex_fm, stp, zf),
+                    37 => {
+                        let (s, rb) = ((*fpp).ms_buffers.src, (*fpp).ms_buffers.ref_0);
+                        let f = (*(*fpp).vfp).sdf.unwrap();
+                        u32_o = f((*s).buf, (*s).stride, f_gbf(rb, &fmv0), (*rb).stride);
+                    }
+                    38 => b_o = f_dvv(mv0, cm, xd, a0, a1, b0, a2) != 0,
+                    39 => (f_ieia(iap, c, x), ia_out = Some(ia_u.assume_init())).0,
+                    40 => f_ftb(xd, b0, py, ebi, p_c0),
+                    41 => f_spl(c, x, b0, f_v, ctx, p_c2, b_rd),
+                    42 => f_eim(c, x, b0, a0, f_v, a2, p_c4, tb, tp, p_c2, p_c3, ex_ps),
+                    43 => mp_o = (f_abm(ab_p), f_lbm(lf_p)),
+                    44 => i32_o = xdq(xd),
+                    45 => i32_o = f_mca(mc, rf_p) as i32,
+                    46 => i32_o = f_drl(drl_wt, a0) as i32,
+                    47 => i32_o = ltv_f(vl.cast(), a1, a2, b0),
+                    48 => i32_o = f_nel(ne_p) as i32,
+                    49 => i32_o = i32::from(f_ppi(c, f_v)),
+                    50 => i16_o = (*deq_p, *deq_p.add(1)),
+                    _ => {}
+                }
+            }
+            sc_s = sc_ref.is_some();
+            let sc_ref = sc_ref.flatten();
+            if let Some(op) = m_opt {
+                let mut last_ref_copy: Option<[buf_2d; 3]> = None;
+                let (mut sw, mut sh) = (0i32, 0i32);
+                if let Some(b) = sc_ref {
+                    (sc_p, (sw, sh)) = (b, crate::av1::encoder::encoder::yv12_crop_wh(b));
+                }
+                let res = match op {
+                    M::CheckScaledRef(_) => {
+                        MR::ScaledRef(sc_s.then(|| (!sc_p.is_null()).then_some((sw, sh))))
+                    }
+                    M::MvBitCost(..) | M::IntProMe(..) | M::FindSamples(_) => MR::I32(i32_o),
+                    M::GetRefMv(_) => MR::Mv(mv_o),
+                    M::FindPredictors(rf, _, ym, ..) => {
+                        if rf == LAST_FRAME as MV_REFERENCE_FRAME {
+                            last_ref_copy = Some(ym[LAST_FRAME as usize]);
+                        }
+                        MR::Unit
+                    }
+                    M::SetupCompPred(rf, dst, _) => {
+                        if rf == LAST_FRAME as MV_REFERENCE_FRAME && !dst[0].buf.is_null() {
+                            last_ref_copy = Some(*dst);
+                        }
+                        MR::Unit
+                    }
+                    M::FindMvRefs(_) | M::RefineWarpedMv(..) => MR::Unit,
+                    M::MotionModeAllowed(_) => MR::MotionMode(mm_o),
+                    M::SelectAndProject(.., m) => {
+                        m.num_proj_ref = u0;
+                        MR::Bool(i32_o == 0)
+                    }
+                    M::UpdateNumProjRef => MR::OptU8(opt_u8),
+                };
+                if let Some(bufs) = last_ref_copy {
+                    self.last_ref_bufs = bufs;
+                }
+                return (Some(res), None, None);
+            }
+            if let Some(op) = p_opt {
+                let res = match op {
+                    P::InitInterBlockParams(..) => PR::InterParams(ip_out.unwrap()),
+                    P::InitSubpelParams(mv, ip) => {
+                        let sp = sp_out.unwrap();
+                        let pre = self.with_x_ref(|x| x.e_mbd.plane[0].pre[0].buf);
+                        self.subpel = Some((sp, *mv, pre, ip.scale_factors));
+                        PR::Subpel(sp)
+                    }
+                    P::VfPlane(..) => PR::U32U32(u32_o, sse_u),
+                    P::SdfLastRef(..) | P::SwitchableRate(..) => PR::I32(i32_o),
+                    P::ModelRdCurvfit(..) => PR::I32I64(i32_o, d_c),
+                    P::ModelRdUv(..) => PR::I64(i64_o),
+                    P::CopySlotIfOrig(..) => PR::OptSlot(dst_slot),
+                    _ => PR::Unit,
+                };
+                return (None, Some(res), None);
+            }
+            if let Some(op) = in_opt {
+                let res = match op {
+                    I::FindBestRefMvs(_) => IR::RefMvs(n0, n1),
+                    I::InitIntrabcFullpel(..) => IR::FullpelParams(fp_out.unwrap()),
+                    I::IntrabcHashSearch(..) | I::IntrabcFullSearch(..) => IR::I32(i32_o),
+                    I::IntrabcProbeSad(..) => IR::U32(u32_o),
+                    I::IsDvValid(dv, ..) => {
+                        self.valid_dv = b_o.then_some(dv);
+                        IR::Bool(b_o)
+                    }
+                    I::InitEstimateIntraArgs => IR::IntraArgs(ia_out.unwrap()),
+                    I::EstimateIntraMode(.., this_s, best_s, _, bp, _) => {
+                        let to_slot = |p: *mut PRED_BUFFER| -> Option<u8> {
+                            if p.is_null() {
+                                None
+                            } else {
+                                let diff = (p as usize)
+                                    .checked_sub(est_tb as usize)
+                                    .expect("pred ptr before pool");
+                                let idx = diff / core::mem::size_of::<PRED_BUFFER>();
+                                assert!(idx < 4);
+                                Some(idx as u8)
+                            }
+                        };
+                        *this_s = to_slot(est_tp);
+                        *best_s = to_slot(bp.best_pred);
+                        IR::Unit
+                    }
+                    I::ReadAboveLeftModes => IR::ModePair(mp_o.0, mp_o.1),
+                    I::Query(Q::DeqUv(_)) => IR::I16Pair(i16_o.0, i16_o.1),
+                    I::Query(_) => IR::I32(i32_o),
+                    _ => IR::Unit,
+                };
+                return (None, None, Some(res));
+            }
+            (None, None, None)
         }
     }
 }
 
 use raw_nonrd::RawNonrdOps;
+
+fn run_pick_intra_mode(
+    ops: &mut RawNonrdOps<'_>,
+    mut local_rd: RD_STATS,
+    bsize: BLOCK_SIZE,
+) -> RD_STATS {
+    core_impl::pick_intra_mode(ops, &mut local_rd, bsize);
+    local_rd
+}
+
+fn run_pick_inter_mode_sb(ops: &mut RawNonrdOps<'_>, bsize: BLOCK_SIZE) -> RD_STATS {
+    let mut local_rd = core_impl::invalid_rd_stats();
+    core_impl::pick_inter_mode_sb(ops, &mut local_rd, bsize);
+    local_rd
+}
+
+const ZERO_PRED_BUFFER: PRED_BUFFER = PRED_BUFFER {
+    data: ptr::null_mut(),
+    stride: 0,
+    in_use: 0,
+};
 
 // SAFETY: `cpi`, `x`, `rd_cost`, and `ctx` must be valid pointers with initialized encoder,
 // macroblock, and pick-mode context state for the current block of size `bsize`.
@@ -6975,32 +7882,33 @@ pub unsafe extern "C-unwind" fn av1_nonrd_pick_intra_mode(
     bsize: BLOCK_SIZE,
     ctx: *mut PICK_MODE_CONTEXT,
 ) {
-    let mut ops = RawNonrdOps::new(cpi, x, ctx, None);
-    let mut local_rd = *rd_cost;
-    core_impl::pick_intra_mode(&mut ops, &mut local_rd, bsize);
-    ptr::write(rd_cost, local_rd);
+    let mut ops = RawNonrdOps::new(cpi, x, ctx, bsize, None);
+    ptr::write(rd_cost, run_pick_intra_mode(&mut ops, *rd_cost, bsize));
+}
+
+fn alloc_pred_pool() -> (
+    [PRED_BUFFER; 4],
+    crate::platform::Aligned16<[MaybeUninit<u8>; 49152]>,
+) {
+    (
+        [ZERO_PRED_BUFFER; 4],
+        crate::platform::Aligned16([MaybeUninit::uninit(); 49152]),
+    )
 }
 
 // SAFETY: `cpi`, `tile_data`, `x`, `rd_cost`, and `ctx` must be valid pointers with
 // initialized frame, tile, macroblock, and pick-mode context state for `bsize`.
 pub unsafe extern "C-unwind" fn av1_nonrd_pick_inter_mode_sb(
     cpi: *mut AV1_COMP,
-    _tile_data: *mut TileDataEnc,
+    _td: *mut TileDataEnc,
     x: *mut MACROBLOCK,
-    rd_cost: *mut RD_STATS,
-    bsize: BLOCK_SIZE,
+    rd: *mut RD_STATS,
+    bs: BLOCK_SIZE,
     ctx: *mut PICK_MODE_CONTEXT,
 ) {
-    let mut tb = [PRED_BUFFER {
-        data: ptr::null_mut(),
-        stride: 0,
-        in_use: 0,
-    }; 4];
-    let mut pb = crate::platform::Aligned16([MaybeUninit::<u8>::uninit(); 49152]);
-    let mut ops = RawNonrdOps::new(cpi, x, ctx, Some((&mut tb, &mut pb.0)));
-    let mut local_rd = core_impl::invalid_rd_stats();
-    core_impl::pick_inter_mode_sb(&mut ops, &mut local_rd, bsize);
-    ptr::write(rd_cost, local_rd);
+    let (mut tb, mut pb) = alloc_pred_pool();
+    let mut ops = RawNonrdOps::new(cpi, x, ctx, bs, Some((&mut tb, &mut pb.0)));
+    rd.write(run_pick_inter_mode_sb(&mut ops, bs));
 }
 
 #[cfg(test)]
@@ -7312,5 +8220,84 @@ mod tests {
             free_pred_buffer(best_pred);
             assert_eq!((&raw const (*tmp_buffer_ptr).in_use).read(), 0);
         }
+    }
+
+    #[test]
+    #[should_panic(expected = "pred pool slot out of bounds")]
+    fn nonrd_estimate_intra_mode_rejects_oob_slot_rule_a_miri() {
+        let layout_cpi = std::alloc::Layout::new::<AV1_COMP>();
+        let layout_x = std::alloc::Layout::new::<MACROBLOCK>();
+        let layout_ctx = std::alloc::Layout::new::<PICK_MODE_CONTEXT>();
+        // SAFETY: zero-initialized C POD structs freed before unwind propagates.
+        let cpi = unsafe { std::alloc::alloc_zeroed(layout_cpi).cast::<AV1_COMP>() };
+        let x = unsafe { std::alloc::alloc_zeroed(layout_x).cast::<MACROBLOCK>() };
+        let ctx = unsafe { std::alloc::alloc_zeroed(layout_ctx).cast::<PICK_MODE_CONTEXT>() };
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut pb = vec![MaybeUninit::<u8>::zeroed(); 49152];
+            let pb_arr: &mut [MaybeUninit<u8>; 49152] = pb.as_mut_slice().try_into().unwrap();
+            let mut tb = [ZERO_PRED_BUFFER; 4];
+            let mut orig_dst = buf_2d {
+                buf: ptr::null_mut(),
+                buf0: ptr::null_mut(),
+                width: 0,
+                height: 0,
+                stride: 0,
+            };
+            // SAFETY: zeroed C POD struct; `cpi` was allocated above.
+            let mut seq: SequenceHeader = unsafe { core::mem::zeroed() };
+            unsafe { (*cpi).common.seq_params = &raw mut seq };
+            let mut this_s = Some(99u8);
+            let mut best_s = None;
+            let mut br = core_impl::invalid_rd_stats();
+            let mut bp: BEST_PICKMODE = unsafe { core::mem::zeroed() };
+            let mut sn = 0u32;
+            // SAFETY: `cpi`, `x`, and `ctx` are valid disjoint allocations.
+            let mut ops =
+                unsafe { RawNonrdOps::new(cpi, x, ctx, BLOCK_8X8, Some((&mut tb, pb_arr))) };
+            let _ = core_impl::NonrdOps::intra_misc_ffi(
+                &mut ops,
+                core_impl::IntraMiscFfi::EstimateIntraMode(
+                    BLOCK_8X8,
+                    0,
+                    0,
+                    0,
+                    &mut orig_dst,
+                    &mut this_s,
+                    &mut best_s,
+                    &mut br,
+                    &mut bp,
+                    &mut sn,
+                ),
+            );
+        }));
+        // SAFETY: reclaim all three heap allocations so Miri sees zero leaks.
+        unsafe {
+            std::alloc::dealloc(cpi.cast(), layout_cpi);
+            std::alloc::dealloc(x.cast(), layout_x);
+            std::alloc::dealloc(ctx.cast(), layout_ctx);
+        }
+        if let Err(p) = res {
+            std::panic::resume_unwind(p);
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "operation outside the current block")]
+    fn nonrd_prediction_rejects_another_block_size() {
+        fn zeroed<T>() -> Box<T> {
+            // SAFETY: only used with C structs that are valid when zeroed.
+            unsafe { Box::<T>::new_zeroed().assume_init() }
+        }
+        let (mut cpi, mut seq) = (zeroed::<AV1_COMP>(), zeroed::<SequenceHeader>());
+        let (mut x, mut ctx) = (zeroed::<MACROBLOCK>(), zeroed::<PICK_MODE_CONTEXT>());
+        let mut mi = zeroed::<MB_MODE_INFO>();
+        let mut grid = [mi.as_mut() as *mut MB_MODE_INFO];
+        cpi.common.seq_params = seq.as_mut();
+        x.e_mbd.mi = grid.as_mut_ptr();
+        // SAFETY: all structs outlive `ops` and are used through it only.
+        let mut ops =
+            unsafe { RawNonrdOps::new(cpi.as_mut(), x.as_mut(), ctx.as_mut(), BLOCK_8X8, None) };
+        let op = core_impl::PredVarFfi::BuildInterPred(0, 0, BLOCK_64X64, 0, 0);
+        let _ = core_impl::NonrdOps::pred_var_ffi(&mut ops, op);
     }
 }

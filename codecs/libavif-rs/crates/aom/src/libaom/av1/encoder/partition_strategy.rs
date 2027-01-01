@@ -14,24 +14,22 @@
 use ::core::ffi::CStr;
 
 use crate::aom::aom_codec::aom_internal_error;
-use crate::av1::common::av1_common_int::{av1_num_planes, set_plane_n4};
+use crate::av1::common::av1_common_int::av1_num_planes;
 use crate::av1::common::av1_rtcd::av1_nn_predict;
 use crate::av1::common::common_data::{mi_size_high, mi_size_wide};
-use crate::av1::common::mv::{get_fullmv_from_mv, kZeroFullMv};
+use crate::av1::common::mv::kZeroFullMv;
 use crate::av1::common::mvref_common::av1_find_mv_refs;
 use crate::av1::common::reconinter::av1_setup_dst_planes;
 use crate::av1::encoder::cnn::{
     av1_cnn_predict_img_multi_out, av1_cnn_predict_img_multi_out_highbd,
 };
 use crate::av1::encoder::encodeframe::{av1_get_perpixel_variance_facade, av1_setup_src_planes};
-use crate::av1::encoder::encodeframe_utils::{
-    av1_blk_has_rows_and_cols, av1_is_whole_blk_in_frame,
-};
 use crate::av1::encoder::encoder::set_mode_info_offsets;
 use crate::av1::encoder::mcomp::av1_set_mv_limits;
 use crate::av1::encoder::ml::av1_nn_softmax;
 use crate::av1::encoder::motion_search_facade::av1_simple_motion_search_sse_var;
 use crate::av1::encoder::partition_search::av1_set_offsets_without_segment_id;
+use crate::av1::encoder::partition_search::{set_plane_n4_xd, FrameArea};
 use crate::av1::encoder::types::*;
 use crate::platform::c_assert;
 use crate::types::*;
@@ -43211,16 +43209,14 @@ mod core {
 
     #[allow(clippy::too_many_arguments)]
     pub(super) fn intra_mode_cnn_partition(
+        env: &mut StrategyCtx<'_>,
         sb_size: BLOCK_SIZE,
         cm_width: i32,
         cm_height: i32,
-        quad_tree_idx: i32,
         intra_cnn_based_part_prune_level: i32,
         qindex: i32,
         bit_depth: i32,
-        part_info: &mut PartitionSearchInfo,
         part_state: &mut PartitionSearchState,
-        run_cnn: impl FnOnce(&mut [f32; 1636], &[i32; 4], &[i32; 4]),
     ) {
         c_assert!(
             sb_size >= BLOCK_64X64,
@@ -43234,21 +43230,13 @@ mod core {
         if bsize == BLOCK_128X128 {
             return;
         }
-        if bsize == BLOCK_64X64 && part_info.cnn_output_valid == 0 {
-            let output_dims: [i32; 4] = [1, 2, 4, 8];
-            let out_chs: [i32; 4] = [
-                CNN_BRANCH_0_OUT_CH,
-                CNN_BRANCH_1_OUT_CH,
-                CNN_BRANCH_2_OUT_CH,
-                CNN_BRANCH_3_OUT_CH,
-            ];
-            let dc_q = dc_q_shifted(qindex, bit_depth);
-            part_info.log_q = intra_cnn_log_q(dc_q);
-            run_cnn(&mut part_info.cnn_buffer, &out_chs, &output_dims);
-            part_info.cnn_output_valid = 1;
-        }
-        if part_info.cnn_output_valid == 0 {
-            return;
+        if bsize == BLOCK_64X64 {
+            let mut valid = false;
+            env.with_part_info(&mut |info| valid = info.cnn_output_valid != 0);
+            if !valid {
+                let dc_q = dc_q_shifted(qindex, bit_depth);
+                env.run_intra_cnn(intra_cnn_log_q(dc_q));
+            }
         }
         let dnn_configs: [Option<&'static SyncNnConfig>; 5] = [
             None,
@@ -43260,12 +43248,21 @@ mod core {
         let Some(dnn_config) = dnn_configs[bsize_idx as usize] else {
             return;
         };
-        let dnn_features = build_intra_cnn_dnn_features(
-            bsize,
-            quad_tree_idx,
-            &part_info.cnn_buffer,
-            part_info.log_q,
-        );
+        // Borrowed, not copied: the CNN output alone is 6.5 KB, and this runs for every block.
+        let mut dnn_features = None;
+        env.with_part_info(&mut |info| {
+            dnn_features = (info.cnn_output_valid != 0).then(|| {
+                build_intra_cnn_dnn_features(
+                    bsize,
+                    info.quad_tree_idx,
+                    &info.cnn_buffer,
+                    info.log_q,
+                )
+            });
+        });
+        let Some(dnn_features) = dnn_features else {
+            return;
+        };
         let mut logits = [0.0f32; 4];
         nn_predict(&dnn_features, dnn_config, 1, &mut logits);
         let mut flags = read_partition_flags(part_state);
@@ -44036,6 +44033,16 @@ mod core {
         }
     }
 
+    /// Width and height of the four outputs of the intra partition CNN.
+    pub(super) const CNN_OUT_DIMS: [i32; 4] = [1, 2, 4, 8];
+    /// Channels of the four outputs of the intra partition CNN.
+    pub(super) const CNN_OUT_CHANNELS: [i32; 4] = [
+        CNN_BRANCH_0_OUT_CH,
+        CNN_BRANCH_1_OUT_CH,
+        CNN_BRANCH_2_OUT_CH,
+        CNN_BRANCH_3_OUT_CH,
+    ];
+
     #[inline]
     pub(super) fn cnn_output_offsets(out_chs: &[i32; 4], output_dims: &[i32; 4]) -> [usize; 64] {
         let mut offsets = [0usize; 64];
@@ -44144,7 +44151,6 @@ mod core {
         left_bsize: Option<BLOCK_SIZE>,
         above_bsize: Option<BLOCK_SIZE>,
         whole_in_frame: bool,
-        part_info: &mut PartitionSearchInfo,
         part_state: &mut PartitionSearchState,
     ) {
         let (h, path) = env.header_and_path();
@@ -44184,18 +44190,14 @@ mod core {
             && cfg.whole_in_frame
         {
             intra_mode_cnn_partition(
+                env,
                 cfg.sb_size,
                 cfg.cm_width,
                 cfg.cm_height,
-                part_info.quad_tree_idx,
                 cfg.intra_cnn_based_part_prune_level,
                 cfg.qindex,
                 h.bd,
-                part_info,
                 part_state,
-                |cnn_buf, out_chs, output_dims| {
-                    env.run_intra_cnn(cnn_buf, out_chs, output_dims);
-                },
             );
         }
 
@@ -44482,6 +44484,8 @@ mod core {
 
 mod strategy_ctx {
     use super::*;
+    use crate::av1::common::common_data::{block_size_high, block_size_wide};
+    use crate::av1::encoder::encoder::field::{fld, Element as _, Field, Project as _};
 
     /// Opaque, private-field handle to a node in an owned `SIMPLE_MOTION_DATA_TREE`.
     /// Only minted inside `strategy_ctx` from the validated tree root or its `split` links.
@@ -44501,6 +44505,36 @@ mod strategy_ctx {
         InitMvs(&'a [FULLPEL_MV; 8]),
     }
 
+    enum RawOp<'a> {
+        AuxOff(
+            Option<(i32, i32, BLOCK_SIZE)>,
+            Option<&'a PartitionBlkParams>,
+        ),
+        Sms(
+            i32,
+            i32,
+            BLOCK_SIZE,
+            i32,
+            FULLPEL_MV,
+            i32,
+            &'a mut u32,
+            &'a mut u32,
+            &'a mut MV,
+        ),
+        SrcVar(
+            Option<(i32, i32, BLOCK_SIZE)>,
+            isize,
+            BLOCK_SIZE,
+            &'a mut i32,
+            &'a mut u32,
+        ),
+        /// Runs the intra CNN on `x` and stores this `log_q` with its output.
+        Cnn(f32),
+        /// Lends the output of the intra CNN.
+        Info(&'a mut dyn FnMut(&PartitionSearchInfo)),
+        InitSbMvs(&'a mut usize, &'a mut MV),
+    }
+
     /// Private invariant-carrying boundary handle for `partition_strategy` entry
     /// points. Only constructed via `unsafe fn StrategyCtx::new` after caller
     /// invariants are established.
@@ -44508,6 +44542,13 @@ mod strategy_ctx {
         cpi: *mut AV1_COMP,
         x: *mut MACROBLOCK,
         sms_tree: SmsHandle,
+        /// A mode info position in the superblock this thread works on. Other superblocks may
+        /// belong to other threads, so no request leaves it.
+        at: (i32, i32),
+        /// The tile of that superblock, if the caller wants `x` to be set up for it first.
+        tile: *const TileInfo,
+        /// A request moved `x` away from the block the caller had set up.
+        moved: bool,
         _marker: ::core::marker::PhantomData<&'a mut ()>,
     }
 
@@ -44531,8 +44572,17 @@ mod strategy_ctx {
         //   `common.current_frame.frame_type`, `ref_frame_flags`, `rc.is_src_frame_alt_ref`,
         //   `oxcf`, `sf`) are not concurrently mutated for the lifetime `'a`, and `x` must
         //   point to a valid initialized `MACROBLOCK` exclusively owned by the current thread.
-        // - `cpi` and `x` may be null only when calling the SMS-tree-only methods
-        //   `init_root_sms_mvs` / `collect_root_min_bsize`.
+        //   Its source frame, if any, is a live buffer, and `buffer_alloc_sz` is its allocated size.
+        //   A superblock at the frame edge can reach past the border, which is only 64 wide for
+        //   intra-only encodes, so nothing is promised about that.
+        // - `at` lies in the superblock that the calling thread works on, and no other thread uses
+        //   its mode info and reconstruction. `tile` is null or the tile of that superblock.
+        // - `x` is set up for a block of the current tile: its source and mode info pointers, its
+        //   neighbors (each null or valid) and its tile limits belong together. The encoder has
+        //   allocated what it uses for `cpi`'s frame size, for every tile, and each used entry of
+        //   `ref_frame_map` and `scaled_ref_buf` is null or a live buffer with a border of
+        //   `oxcf.border_in_pixels`.
+        // - `cpi` and `x` may be null; methods that need them then panic.
         // - When `sms_tree` is non-null, it and all reachable non-null `split` descendants
         //   must be valid, disjoint, exclusively owned `SIMPLE_MOTION_DATA_TREE` nodes for `'a`.
         #[inline(always)]
@@ -44540,61 +44590,202 @@ mod strategy_ctx {
             cpi: *mut AV1_COMP,
             x: *mut MACROBLOCK,
             sms_tree: *mut SIMPLE_MOTION_DATA_TREE,
+            tile: *const TileInfo,
+            at: (i32, i32),
         ) -> Self {
             Self {
                 cpi,
                 x,
                 sms_tree: SmsHandle(sms_tree),
+                at,
+                tile,
+                moved: false,
                 _marker: ::core::marker::PhantomData,
             }
         }
 
         #[inline(always)]
-        pub(super) fn header_and_path(&self) -> (core::CpiHeader<'a>, Option<&'a str>) {
-            // SAFETY: `self.cpi` and `self.x` are valid per `StrategyCtx::new`.
-            // Reads only individual immutable per-frame fields through raw pointers (never
-            // forming whole-struct `&AV1_COMP`, `&AV1_COMMON`, or `&MACROBLOCK`, avoiding
-            // concurrent data races with worker mutations to `cpi.td` / `tile_data.row_mt_sync`).
-            unsafe {
-                let cpi = self.cpi;
-                let cm = &raw const (*cpi).common;
-                let sp = (*cm).seq_params;
-                let path = (WRITE_FEATURE_TO_FILE != 0)
-                    .then(|| {
-                        CStr::from_ptr((*cpi).oxcf.partition_info_path)
-                            .to_str()
-                            .ok()
-                    })
-                    .flatten();
-                let sb_size = if sp.is_null() {
-                    BLOCK_INVALID
-                } else {
-                    (*sp).sb_size
-                };
-                let frame_type = u32::from((*cm).current_frame.frame_type);
-                let is_intra_only = matches!(frame_type, KEY_FRAME | INTRA_ONLY_FRAME);
-                let width = (*cm).width;
-                let not_scaled = width == (*cm).superres_upscaled_width;
-                let hdr = core::CpiHeader {
-                    width,
-                    height: (*cm).height,
-                    mi_rows: (*cm).mi_params.mi_rows,
-                    mi_cols: (*cm).mi_params.mi_cols,
-                    sb_size,
-                    is_intra_only,
-                    not_scaled,
-                    ref_frame_flags: (*cpi).ref_frame_flags,
-                    is_src_frame_alt_ref: (*cpi).rc.is_src_frame_alt_ref,
-                    enable_ab_partitions: (*cpi).oxcf.part_cfg.enable_ab_partitions,
-                    part_sf: &*(&raw const (*cpi).sf.part_sf),
-                    qindex: (*self.x).qindex,
-                    bd: (*self.x).e_mbd.bd,
-                    rdmult: (*self.x).rdmult,
-                    source_variance: (*self.x).source_variance,
-                    src_stride: (*self.x).plane[0].src.stride,
-                };
-                (hdr, path)
+        fn cpi_p<F>(&self, f: Field<AV1_COMP, F>) -> *const F {
+            self.cpi.cast_const().at(f)
+        }
+
+        #[inline(always)]
+        fn x_p<F>(&self, f: Field<MACROBLOCK, F>) -> *const F {
+            self.x.cast_const().at(f)
+        }
+
+        /// Checks every caller-supplied value `raw_op` turns into an address or a table index.
+        #[inline(always)]
+        fn check_op(&self, op: &RawOp<'_>) -> bool {
+            if self.cpi.is_null() || self.x.is_null() {
+                return false;
             }
+            let (rows_p, cols_p, src_p, seq_p) = (
+                self.cpi_p(fld!(AV1_COMP, common.mi_params.mi_rows)),
+                self.cpi_p(fld!(AV1_COMP, common.mi_params.mi_cols)),
+                self.cpi_p(fld!(AV1_COMP, source)),
+                self.cpi_p(fld!(AV1_COMP, common.seq_params)),
+            );
+            let now_p = self
+                .x_p(fld!(MACROBLOCK, plane))
+                .elem(0)
+                .at(fld!(macroblock_plane, src));
+            let reads_source = matches!(op, RawOp::SrcVar(None, ..) | RawOp::Cnn(..));
+            let border_p = self.cpi_p(fld!(AV1_COMP, oxcf.border_in_pixels));
+            let (w_p, h_p) = (
+                self.cpi_p(fld!(AV1_COMP, common.width)),
+                self.cpi_p(fld!(AV1_COMP, common.height)),
+            );
+            let (remap_p, map_p, scaled_p) = (
+                self.cpi_p(fld!(AV1_COMP, common.remapped_ref_idx)),
+                self.cpi_p(fld!(AV1_COMP, common.ref_frame_map)),
+                self.cpi_p(fld!(AV1_COMP, scaled_ref_buf)),
+            );
+            let ref_idx = match op {
+                RawOp::Sms(_, _, _, rf, ..) => usize::try_from(i64::from(*rf) - 1).ok(),
+                _ => None,
+            }
+            .filter(|i| *i < INTER_REFS_PER_FRAME as usize);
+            // SAFETY: `cpi` and `x` are non-null and valid per `new`; only leaf fields are read. Every
+            // used reference is null or a live buffer.
+            let (rows, cols, mib, now, area, border, ref_ok) = unsafe {
+                let size = |b: *mut RefCntBuffer| {
+                    (!b.is_null()).then(|| {
+                        let (w, h) = (&(*b).buf.c2rust_unnamed_1, &(*b).buf.c2rust_unnamed_2);
+                        (
+                            w.c2rust_unnamed.y_crop_width,
+                            h.c2rust_unnamed.y_crop_height,
+                        )
+                    })
+                };
+                let found = ref_idx.and_then(|i| {
+                    let m = usize::try_from((*remap_p)[i]).ok()?;
+                    Some((size(*(*map_p).get(m)?)?, size((*scaled_p)[i])))
+                });
+                // A reference of another size is only searched through its scaled copy.
+                let ref_ok = found.is_some_and(|(r, s)| s.unwrap_or(r) == (*w_p, *h_p));
+                (
+                    *rows_p,
+                    *cols_p,
+                    (*seq_p).as_ref().map_or(0, |s| s.mib_size),
+                    *now_p,
+                    reads_source.then(|| FrameArea::of((*src_p).as_ref())),
+                    *border_p,
+                    ref_ok,
+                )
+            };
+            // Whether the block starts inside the frame and lies in the superblock of this thread.
+            let holds = |r: i32, c: i32, bs: BLOCK_SIZE| {
+                (0..rows).contains(&r)
+                    && (0..cols).contains(&c)
+                    && bs < BLOCK_SIZES_ALL as BLOCK_SIZE
+                    && mib > 0
+                    && (r / mib, c / mib) == (self.at.0 / mib, self.at.1 / mib)
+                    && r % mib + i32::from(mi_size_high[bs as usize]) <= mib
+                    && c % mib + i32::from(mi_size_wide[bs as usize]) <= mib
+            };
+            // The prediction is written at the block, so what hangs over the frame must fit the border.
+            let fits = |pos: i32, n_mi: u8, end: i32| {
+                let n = i64::from(n_mi);
+                i64::from(pos) % n == 0
+                    && (i64::from(pos) + n - i64::from(end)) * 4 <= i64::from(border)
+            };
+            match op {
+                RawOp::AuxOff(off, ..) => off.is_none_or(|(r, c, bs)| holds(r, c, bs)),
+                RawOp::Sms(r, c, bs, ..) => {
+                    holds(*r, *c, *bs)
+                        && ref_ok
+                        && fits(*r, mi_size_high[*bs as usize], rows)
+                        && fits(*c, mi_size_wide[*bs as usize], cols)
+                }
+                RawOp::SrcVar(Some((r, c, b)), ..) => holds(*r, *c, *b),
+                RawOp::SrcVar(None, off, bs, ..) => {
+                    *bs < BLOCK_SIZES_ALL as BLOCK_SIZE
+                        && area.is_some_and(|a| {
+                            let size =
+                                (block_size_wide[*bs as usize], block_size_high[*bs as usize]);
+                            let buf = now.buf.wrapping_offset(*off);
+                            a.holds(
+                                &buf_2d { buf, ..now },
+                                (0, 0),
+                                (size.0.into(), size.1.into()),
+                            )
+                        })
+                }
+                // The network reads 65 by 65 samples, from the row above and the column to the left of
+                // `x` on. Its output sizes are fixed.
+                RawOp::Cnn(_) => area.is_some_and(|a| {
+                    let buf = now.buf.wrapping_offset(-(now.stride as isize) - 1);
+                    a.holds(&buf_2d { buf, ..now }, (0, 0), (65, 65))
+                }),
+                RawOp::Info(_) => true,
+                // Without a tile the search starts from the block the caller set up.
+                RawOp::InitSbMvs(..) => {
+                    holds(self.at.0, self.at.1, BLOCK_4X4) && (!self.tile.is_null() || !self.moved)
+                }
+            }
+        }
+
+        #[inline(always)]
+        pub(super) fn header_and_path(&self) -> (core::CpiHeader<'a>, Option<&'a str>) {
+            assert!(!self.cpi.is_null() && !self.x.is_null());
+            let (w_p, h_p, sw_p, mr_p, mc_p, ft_p, sp_p) = (
+                self.cpi_p::<i32>(fld!(AV1_COMP, common.width)),
+                self.cpi_p::<i32>(fld!(AV1_COMP, common.height)),
+                self.cpi_p::<i32>(fld!(AV1_COMP, common.superres_upscaled_width)),
+                self.cpi_p::<i32>(fld!(AV1_COMP, common.mi_params.mi_rows)),
+                self.cpi_p::<i32>(fld!(AV1_COMP, common.mi_params.mi_cols)),
+                self.cpi_p::<FRAME_TYPE>(fld!(AV1_COMP, common.current_frame.frame_type)),
+                self.cpi_p::<*mut SequenceHeader>(fld!(AV1_COMP, common.seq_params)),
+            );
+            let (rf_p, ar_p, ab_p, psf_p, pp_p) = (
+                self.cpi_p::<i32>(fld!(AV1_COMP, ref_frame_flags)),
+                self.cpi_p::<i32>(fld!(AV1_COMP, rc.is_src_frame_alt_ref)),
+                self.cpi_p::<bool>(fld!(AV1_COMP, oxcf.part_cfg.enable_ab_partitions)),
+                self.cpi_p::<PARTITION_SPEED_FEATURES>(fld!(AV1_COMP, sf.part_sf)),
+                self.cpi_p::<*const ::core::ffi::c_char>(fld!(AV1_COMP, oxcf.partition_info_path)),
+            );
+            let (q_p, bd_p, rdm_p, sv_p) = (
+                self.x_p::<i32>(fld!(MACROBLOCK, qindex)),
+                self.x_p::<i32>(fld!(MACROBLOCK, e_mbd.bd)),
+                self.x_p::<i32>(fld!(MACROBLOCK, rdmult)),
+                self.x_p::<u32>(fld!(MACROBLOCK, source_variance)),
+            );
+            let st_p = self
+                .x_p(fld!(MACROBLOCK, plane))
+                .elem(0)
+                .at(fld!(macroblock_plane, src.stride));
+            let want_path = WRITE_FEATURE_TO_FILE != 0;
+            // SAFETY: `self.cpi` and `self.x` are valid per `StrategyCtx::new`; reads only
+            // individual immutable per-frame leaf fields via raw pointers.
+            let (c0, x0, sp, psf, pc) = unsafe {
+                let c0 = (*w_p, *h_p, *sw_p, *mr_p, *mc_p, *ft_p, *rf_p, *ar_p, *ab_p);
+                let x0 = (*q_p, *bd_p, *rdm_p, *sv_p, *st_p);
+                let pc = want_path.then(|| CStr::from_ptr(*pp_p));
+                (c0, x0, (*sp_p).as_ref().map(|s| s.sb_size), &*psf_p, pc)
+            };
+            let (width, height, up_w, mi_rows, mi_cols, ft, rf, ar, ab) = c0;
+            let (qindex, bd, rdmult, source_variance, src_stride) = x0;
+            let is_intra_only = matches!(u32::from(ft), KEY_FRAME | INTRA_ONLY_FRAME);
+            let hdr = core::CpiHeader {
+                width,
+                height,
+                mi_rows,
+                mi_cols,
+                sb_size: sp.unwrap_or(BLOCK_INVALID),
+                is_intra_only,
+                not_scaled: width == up_w,
+                ref_frame_flags: rf,
+                is_src_frame_alt_ref: ar,
+                enable_ab_partitions: ab,
+                part_sf: psf,
+                qindex,
+                bd,
+                rdmult,
+                source_variance,
+                src_stride,
+            };
+            (hdr, pc.and_then(|c| c.to_str().ok()))
         }
 
         #[inline]
@@ -44622,11 +44813,10 @@ mod strategy_ctx {
             } else {
                 self.sms_node_op(n, SmsOp::Read).3[rf as usize]
             };
-            let (cpi, x, sp_p, vp_p) = (self.cpi, self.x, &raw mut sse, &raw mut var);
-            // SAFETY: `self.cpi` and `self.x` are valid for `(r, c, bs, rf)` per `StrategyCtx::new`.
-            let mv = unsafe {
-                av1_simple_motion_search_sse_var(cpi, x, r, c, bs, rf, smv, 1, sp, sp_p, vp_p).as_mv
-            };
+            let mut mv = MV { row: 0, col: 0 };
+            self.raw_op(RawOp::Sms(
+                r, c, bs, rf, smv, sp, &mut sse, &mut var, &mut mv,
+            ));
             if save_mv && !n.is_null() {
                 let s = FULLPEL_MV {
                     row: (i32::from(mv.row) / 8) as i16,
@@ -44643,52 +44833,55 @@ mod strategy_ctx {
         }
 
         #[inline(always)]
+        fn read_sms_fields(
+            r: &SIMPLE_MOTION_DATA_TREE,
+        ) -> (BLOCK_SIZE, u8, [SmsHandle; 4], [FULLPEL_MV; 8]) {
+            (
+                r.block_size,
+                r.partitioning,
+                r.split.map(SmsHandle),
+                r.start_mvs,
+            )
+        }
+
+        #[inline(always)]
+        fn mutate_sms_fields(
+            r: &mut SIMPLE_MOTION_DATA_TREE,
+            op: SmsOp<'_>,
+        ) -> (BLOCK_SIZE, u8, [SmsHandle; 4], [FULLPEL_MV; 8]) {
+            match op {
+                SmsOp::SetStartMv(rf, s) => r.start_mvs[rf] = s,
+                SmsOp::InitMvs(start_mvs) => {
+                    (
+                        r.start_mvs,
+                        r.sms_none_feat,
+                        r.sms_rect_feat,
+                        r.sms_none_valid,
+                        r.sms_rect_valid,
+                    ) = (*start_mvs, [0; 2], [0; 8], 0, 0);
+                }
+                SmsOp::Read => unreachable!(),
+            }
+            Self::read_sms_fields(r)
+        }
+
+        #[inline(always)]
         fn sms_node_op(
             &mut self,
             p: SmsHandle,
             op: SmsOp<'_>,
         ) -> (BLOCK_SIZE, u8, [SmsHandle; 4], [FULLPEL_MV; 8]) {
+            assert!(!p.is_null(), "motion search tree node");
+            let (r, q) = (matches!(op, SmsOp::Read), p.0);
+            let (rd, wr) = (Self::read_sms_fields, Self::mutate_sms_fields);
             // SAFETY: `p` is a non-null `SmsHandle` derived from `self.sms_tree` or its validated
             // `split` links. `SmsOp::Read` takes only a shared `&*p.0` borrow (valid even when
             // `sms_tree` originated from `*const`); mutating ops require exclusive ownership per
             // `StrategyCtx::new`.
             unsafe {
-                match op {
-                    SmsOp::Read => {
-                        let r = &*p.0;
-                        (
-                            r.block_size,
-                            r.partitioning,
-                            r.split.map(SmsHandle),
-                            r.start_mvs,
-                        )
-                    }
-                    SmsOp::SetStartMv(rf, s) => {
-                        let r = &mut *p.0;
-                        r.start_mvs[rf] = s;
-                        (
-                            r.block_size,
-                            r.partitioning,
-                            r.split.map(SmsHandle),
-                            r.start_mvs,
-                        )
-                    }
-                    SmsOp::InitMvs(start_mvs) => {
-                        let r = &mut *p.0;
-                        (
-                            r.start_mvs,
-                            r.sms_none_feat,
-                            r.sms_rect_feat,
-                            r.sms_none_valid,
-                            r.sms_rect_valid,
-                        ) = (*start_mvs, [0; 2], [0; 8], 0, 0);
-                        (
-                            r.block_size,
-                            r.partitioning,
-                            r.split.map(SmsHandle),
-                            r.start_mvs,
-                        )
-                    }
+                match r {
+                    true => rd(&*q),
+                    false => wr(&mut *q, op),
                 }
             }
         }
@@ -44737,28 +44930,31 @@ mod strategy_ctx {
         ) -> (core::SmsNodeSnapshot, [(i32, i32); 4]) {
             let mut min_bwh = [(MAX_SB_SIZE_LOG2, MAX_SB_SIZE_LOG2); 4];
             let root = self.sms_tree;
+            assert!(!root.is_null(), "motion search tree");
             if write.is_none() && collect_min_bwh {
                 let sp = self.sms_node_op(root, SmsOp::Read).2;
                 for (i, sl) in min_bwh.iter_mut().enumerate() {
                     self.collect_min_bsize(sp[i], &mut sl.0, &mut sl.1);
                 }
             }
+            let (r, c) = (root.0, has_split);
+            let (wr, rd) = (
+                |w: &core::SmsNodeSnapshot,
+                 n: &mut SIMPLE_MOTION_DATA_TREE,
+                 ch: Option<[&mut SIMPLE_MOTION_DATA_TREE; 4]>| {
+                    w.write_back(n, ch);
+                    *w
+                },
+                core::SmsNodeSnapshot::from_raw_parts,
+            );
             // SAFETY: `self.sms_tree` (and its 4 disjoint `split` children when `has_split`)
             // are valid exclusively-owned nodes per `StrategyCtx::new`.
             let snap = unsafe {
-                let r = root.0;
-                let s = (*r).split;
-                if let Some(w) = write {
-                    w.write_back(
-                        &mut *r,
-                        has_split.then(|| [&mut *s[0], &mut *s[1], &mut *s[2], &mut *s[3]]),
-                    );
-                    *w
-                } else {
-                    core::SmsNodeSnapshot::from_raw_parts(
-                        &*r,
-                        has_split.then(|| [&*s[0], &*s[1], &*s[2], &*s[3]]),
-                    )
+                let [a, b, d, e] = (*r).split;
+                assert!(!c || [a, b, d, e].iter().all(|p| !p.is_null()));
+                match write {
+                    Some(w) => wr(w, &mut *r, c.then(|| [&mut *a, &mut *b, &mut *d, &mut *e])),
+                    None => rd(&*r, c.then(|| [&*a, &*b, &*d, &*e])),
                 }
             };
             (snap, min_bwh)
@@ -44771,7 +44967,7 @@ mod strategy_ctx {
             c: i32,
             bs: BLOCK_SIZE,
         ) -> (i32, i32, Option<BLOCK_SIZE>, Option<BLOCK_SIZE>) {
-            let (lb, ab, _, _, _, _, q, bd) = self.aux_or_offsets(Some((r, c, bs)), None, None);
+            let (lb, ab, _, _, q, bd) = self.aux_or_offsets(Some((r, c, bs)), None);
             (q, bd, ab, lb)
         }
 
@@ -44782,127 +44978,34 @@ mod strategy_ctx {
             offset: isize,
             bs: BLOCK_SIZE,
         ) -> (i32, u32) {
-            let mut buf = buf_2d {
-                buf: ::core::ptr::null_mut(),
-                buf0: ::core::ptr::null_mut(),
-                width: 0,
-                height: 0,
-                stride: 0,
-            };
-            let (cpi, x, bp) = (self.cpi, self.x, &raw mut buf);
-            // SAFETY: `self.cpi` and `self.x` are valid; `plane[0].src` covers `bs` at `offset`.
-            unsafe {
-                if let Some((r, c, sbs)) = setup_src {
-                    let np = av1_num_planes(&raw const (*cpi).common);
-                    av1_setup_src_planes(x, (*cpi).source, r, c, np, sbs);
-                    return ((*x).plane[0].src.stride, 0);
-                }
-                let (s, xd) = ((*x).plane[0].src, &raw const (*x).e_mbd);
-                ((*bp).buf, (*bp).stride) = (s.buf.wrapping_offset(offset), s.stride);
-                let v = av1_get_perpixel_variance_facade(cpi, xd, bp, bs, AOM_PLANE_Y);
-                (s.stride, v)
-            }
+            let (mut st, mut v) = (0i32, 0u32);
+            self.raw_op(RawOp::SrcVar(setup_src, offset, bs, &mut st, &mut v));
+            (st, v)
         }
 
         #[inline]
-        pub(super) fn run_intra_cnn(
-            &mut self,
-            cnn_buf: &mut [f32; 1636],
-            out_chs: &[i32; 4],
-            output_dims: &[i32; 4],
-        ) {
-            let offsets = core::cnn_output_offsets(out_chs, output_dims);
-            let td = CNN_THREAD_DATA {
-                num_workers: 1,
-                workers: ::core::ptr::null_mut(),
-            };
-            let cfg = av1_intra_mode_cnn_partition_cnn_config.as_ptr();
-            let base = cnn_buf.as_mut_ptr();
-            let mut out_ptrs =
-                ::core::array::from_fn::<_, 64, _>(|i| base.wrapping_add(offsets[i]));
-            let mut out = CNN_MULTI_OUT {
-                num_outputs: 4,
-                output_channels: out_chs.as_ptr(),
-                output_strides: output_dims.as_ptr(),
-                output_buffer: out_ptrs.as_mut_ptr(),
-            };
-            let (tdp, outp, errp) = (&raw const td, &raw mut out, ERR_ALLOC_CNN.as_ptr());
-            // SAFETY: `self.x` has a valid 65x65 Y plane window with 1-pixel above/left border, `out` points into `cnn_buf`, and `error_info->setjmp != 0`. One worker is allowed with every CNN kernel.
-            unsafe {
-                let (xd, s) = (&raw const (*self.x).e_mbd, (*self.x).plane[0].src);
-                let (ei, st, bd, off) = (
-                    (*xd).error_info,
-                    s.stride,
-                    (*xd).bd,
-                    -(s.stride as isize) - 1,
-                );
-                assert_cnn_setjmp((*ei).setjmp);
-                let ok = if (*(*xd).cur_buf).flags & YV12_FLAG_HIGHBITDEPTH != 0 {
-                    let mut im = [(((s.buf as usize) << 1) as *mut u16).wrapping_offset(off)];
-                    av1_cnn_predict_img_multi_out_highbd(
-                        im.as_mut_ptr(),
-                        65,
-                        65,
-                        st,
-                        cfg,
-                        tdp,
-                        bd,
-                        outp,
-                    )
-                } else {
-                    let mut im = [s.buf.wrapping_offset(off)];
-                    av1_cnn_predict_img_multi_out(im.as_mut_ptr(), 65, 65, st, cfg, tdp, outp)
-                };
-                if !ok {
-                    aom_internal_error(ei, AOM_CODEC_MEM_ERROR, errp);
-                }
-            }
+        pub(super) fn run_intra_cnn(&mut self, log_q: f32) {
+            self.raw_op(RawOp::Cnn(log_q));
+        }
+
+        /// Shows `f` what the intra CNN left in `x` for this superblock.
+        #[inline(always)]
+        pub(super) fn with_part_info(&mut self, f: &mut dyn FnMut(&PartitionSearchInfo)) {
+            self.raw_op(RawOp::Info(f));
         }
 
         #[inline]
-        pub(super) fn init_sb_mvs(&mut self, ti: Option<&TileInfo>, r: i32, c: i32) {
+        pub(super) fn init_sb_mvs(&mut self) {
             let mut ref_mvs = [FULLPEL_MV { row: 0, col: 0 }; 8];
-            let ti_p: *const TileInfo = ti.map_or(::core::ptr::null(), |t| t as *const _);
-            let (cpi, x, nl) = (self.cpi, self.x, ::core::ptr::null_mut());
-            // SAFETY: `self.cpi`, `self.x`, and optional `ti` are valid for `(r, c)` per `StrategyCtx::new`.
-            let (rf, fmv) = unsafe {
-                let (cm, xd) = (&raw const (*cpi).common, &raw mut (*x).e_mbd);
-                if !ti_p.is_null() {
-                    av1_set_offsets_without_segment_id(
-                        cpi,
-                        ti_p,
-                        x,
-                        r,
-                        c,
-                        (*(*cm).seq_params).sb_size,
-                    );
-                }
-                let mut me: MB_MODE_INFO_EXT = ::core::mem::zeroed();
-                let rf = if (*cpi).rc.is_src_frame_alt_ref != 0 {
-                    ALTREF_FRAME
-                } else {
-                    LAST_FRAME
-                } as usize;
-                let (mc, rs, wt) = (
-                    me.ref_mv_count.as_mut_ptr(),
-                    (*xd).ref_mv_stack.as_mut_ptr(),
-                    (*xd).weight.as_mut_ptr(),
-                );
-                let (gm, cx, m) = (
-                    me.global_mvs.as_mut_ptr(),
-                    me.mode_context.as_mut_ptr(),
-                    (*xd).mi.read(),
-                );
-                av1_find_mv_refs(cm, xd, m, rf as MV_REFERENCE_FRAME, mc, rs, wt, nl, gm, cx);
-                let p = if me.ref_mv_count[rf] > 0 {
-                    &raw const (*xd).ref_mv_stack[rf][0].this_mv.as_mv
-                } else {
-                    &raw const me.global_mvs[rf].as_mv
-                };
-                (rf, get_fullmv_from_mv(p))
-            };
-            ref_mvs[rf] = fmv;
+            let (mut rf, mut mv) = (0usize, MV { row: 0, col: 0 });
+            self.raw_op(RawOp::InitSbMvs(&mut rf, &mut mv));
+            ref_mvs[rf] = crate::av1::common::mv::core::get_fullmv_from_mv(&mv);
             self.init_sms_tree_mvs(self.sms_tree, &ref_mvs);
+        }
+
+        #[inline(always)]
+        pub(super) fn set_offsets(&mut self, r: i32, c: i32, bs: BLOCK_SIZE) {
+            self.aux_or_offsets(Some((r, c, bs)), None);
         }
 
         #[inline(always)]
@@ -44910,82 +45013,267 @@ mod strategy_ctx {
             &mut self,
             offsets: Option<(i32, i32, BLOCK_SIZE)>,
             part_blk: Option<&PartitionBlkParams>,
-            pc_tree: Option<&PC_TREE>,
-        ) -> (
-            Option<BLOCK_SIZE>,
-            Option<BLOCK_SIZE>,
-            bool,
-            i16,
-            [Option<PARTITION_TYPE>; 4],
-            PartitionSearchInfo,
-            i32,
-            i32,
-        ) {
-            let bp_p: *const PartitionBlkParams =
-                part_blk.map_or(::core::ptr::null(), |b| b as *const _);
-            let (cpi, x, has_off) = (self.cpi, self.x, offsets.is_some());
-            let mut sp = [None; 4];
-            // SAFETY: `self.cpi`, `self.x`, and optional `pc_tree` split pointers are valid.
-            let (lb, ab, whole, dq, pi, q, bd) = unsafe {
-                let (cm, xd) = (&raw const (*cpi).common, &raw const (*x).e_mbd);
-                if let Some((r, c, bs)) = offsets {
-                    set_offsets_for_motion_search(cpi, x, r, c, bs);
+        ) -> (Option<BLOCK_SIZE>, Option<BLOCK_SIZE>, bool, i16, i32, i32) {
+            self.raw_op(RawOp::AuxOff(offsets, part_blk))
+        }
+
+        #[cfg_attr(not(debug_assertions), inline(always))]
+        fn raw_op(
+            &mut self,
+            op: RawOp<'_>,
+        ) -> (Option<BLOCK_SIZE>, Option<BLOCK_SIZE>, bool, i16, i32, i32) {
+            assert!(
+                self.check_op(&op),
+                "block, tile or source range out of bounds"
+            );
+            self.moved |= matches!(&op, RawOp::AuxOff(Some(_), ..) | RawOp::Sms(..));
+            let (cpi, x, nl) = (self.cpi, self.x, ::core::ptr::null_mut());
+            let mut buf = buf_2d {
+                buf: ::core::ptr::null_mut(),
+                buf0: ::core::ptr::null_mut(),
+                width: 0,
+                height: 0,
+                stride: 0,
+            };
+            let mut out_ptrs = [::core::ptr::null_mut::<f32>(); 64];
+            let mut cnn_out = CNN_MULTI_OUT {
+                num_outputs: 4,
+                output_channels: ::core::ptr::null(),
+                output_strides: ::core::ptr::null(),
+                output_buffer: ::core::ptr::null_mut(),
+            };
+            let cnn_td = CNN_THREAD_DATA {
+                num_workers: 1,
+                workers: ::core::ptr::null_mut(),
+            };
+            let mut me = ::core::mem::MaybeUninit::<MB_MODE_INFO_EXT>::zeroed();
+            let mep = me.as_mut_ptr();
+            let (mc_p, gm_p, cx_p) = (
+                mep.at(fld!(MB_MODE_INFO_EXT, ref_mv_count)).elem(0),
+                mep.at(fld!(MB_MODE_INFO_EXT, global_mvs)).elem(0),
+                mep.at(fld!(MB_MODE_INFO_EXT, mode_context)).elem(0),
+            );
+            let (rs_p, wt_p) = (
+                x.at(fld!(MACROBLOCK, e_mbd.ref_mv_stack)).elem(0),
+                x.at(fld!(MACROBLOCK, e_mbd.weight)).elem(0),
+            );
+            let (mut tag, mut offsets, mut part_blk) = (0u8, None, None::<&PartitionBlkParams>);
+            let (mut a0, mut a1, mut a2, mut a3, mut bs0, mut off0) =
+                (0i32, 0i32, 0i32, 0i32, BLOCK_4X4, 0isize);
+            let (mut smv0, mut p_s0, mut p_s1, mut p_mv) = (
+                kZeroFullMv,
+                ::core::ptr::null_mut::<u32>(),
+                ::core::ptr::null_mut::<u32>(),
+                ::core::ptr::null_mut::<MV>(),
+            );
+            let (mut p_st, mut p_rf, mut ti_p) = (
+                ::core::ptr::null_mut::<i32>(),
+                ::core::ptr::null_mut::<usize>(),
+                ::core::ptr::null::<TileInfo>(),
+            );
+            let (mut sv_setup, mut log_q) = (None, 0.0);
+            let mut see_info = None::<&mut dyn FnMut(&PartitionSearchInfo)>;
+            let psi_p = x.at(fld!(MACROBLOCK, part_search_info));
+            match op {
+                RawOp::AuxOff(o, pb) => (tag, offsets, part_blk) = (0, o, pb),
+                RawOp::Sms(r, c, bs, rf, smv, sp_a, sse, var, mv) => {
+                    (tag, a0, a1, bs0, a2, smv0, a3, p_s0, p_s1, p_mv) = (
+                        1,
+                        r,
+                        c,
+                        bs,
+                        rf,
+                        smv,
+                        sp_a,
+                        sse as *mut _,
+                        var as *mut _,
+                        mv as *mut _,
+                    );
                 }
-                let (lm, am) = ((*xd).left_mbmi, (*xd).above_mbmi);
-                let lb = (if has_off {
-                    !lm.is_null()
-                } else {
-                    (*xd).left_available
-                })
-                .then(|| (*lm).bsize);
-                let ab = (if has_off {
-                    !am.is_null()
-                } else {
-                    (*xd).up_available
-                })
-                .then(|| (*am).bsize);
-                let whole =
-                    !bp_p.is_null() && av1_is_whole_blk_in_frame(bp_p, &raw const (*cm).mi_params);
-                if let Some(pc) = pc_tree {
-                    if (*cpi).sf.part_sf.prune_ext_part_using_split_info >= 2 {
-                        for (i, s) in sp.iter_mut().enumerate() {
-                            let ch = pc.split[i];
-                            if !ch.is_null() {
-                                *s = Some((*ch).partitioning);
-                            }
-                        }
+                RawOp::SrcVar(setup, off, bs, st, v) => {
+                    (tag, sv_setup, off0, bs0, p_st, p_s0) =
+                        (2, setup, off, bs, st as *mut _, v as *mut _);
+                }
+                RawOp::Cnn(q) => {
+                    let (ochs, odims) = (&core::CNN_OUT_CHANNELS, &core::CNN_OUT_DIMS);
+                    let offs = core::cnn_output_offsets(ochs, odims);
+                    let base = psi_p.at(fld!(PartitionSearchInfo, cnn_buffer)).elem(0);
+                    log_q = q;
+                    for i in 0..64 {
+                        out_ptrs[i] = base.wrapping_add(offs[i]);
                     }
+                    (
+                        cnn_out.output_channels,
+                        cnn_out.output_strides,
+                        cnn_out.output_buffer,
+                    ) = (ochs.as_ptr(), odims.as_ptr(), out_ptrs.as_mut_ptr());
+                    tag = 3;
                 }
-                let dqp = (*x).plane[0].dequant_QTX;
-                let dq = if dqp.is_null() { 0 } else { dqp.read() };
+                RawOp::Info(f) => (tag, see_info) = (7, Some(f)),
+                RawOp::InitSbMvs(rf, mv) => {
+                    ((a0, a1), ti_p) = (self.at, self.tile);
+                    (tag, p_rf, p_mv) = (4, rf as *mut _, mv as *mut _);
+                }
+            }
+            let has_off = offsets.is_some();
+            let (cm, xd_m, mip, ext, mvl, pl, ow, oh) =
+                compute_offsets_ptrs(cpi, x, offsets.map_or(BLOCK_4X4, |(_, _, b)| b));
+            let xd = xd_m.cast_const();
+            let p0 = self.x_p(fld!(MACROBLOCK, plane)).elem(0);
+            let dqp_p = p0.at(fld!(macroblock_plane, dequant_QTX));
+            let q_p = self.x_p::<i32>(fld!(MACROBLOCK, qindex));
+            let src_p = p0.at(fld!(macroblock_plane, src));
+            let (cf_p, bip_p, si_p) = (
+                self.cpi_p::<*mut RefCntBuffer>(fld!(AV1_COMP, common.cur_frame)),
+                self.cpi_p::<i32>(fld!(AV1_COMP, oxcf.border_in_pixels)),
+                self.cpi_p::<*mut YV12_BUFFER_CONFIG>(fld!(AV1_COMP, source)),
+            );
+            let (f_mi, f_dp, f_ml, f_sp, f_np) = (
+                set_mode_info_offsets,
+                av1_setup_dst_planes,
+                av1_set_mv_limits,
+                av1_setup_src_planes,
+                av1_num_planes,
+            );
+            let (f_sms, f_ppv, f_lbd, f_hbd, f_err, f_off, f_mv) = (
+                av1_simple_motion_search_sse_var,
+                av1_get_perpixel_variance_facade,
+                av1_cnn_predict_img_multi_out,
+                av1_cnn_predict_img_multi_out_highbd,
+                aom_internal_error,
+                av1_set_offsets_without_segment_id,
+                av1_find_mv_refs,
+            );
+            let (bp, tdp, outp, errp, cfg) = (
+                &raw mut buf,
+                &raw const cnn_td,
+                &raw mut cnn_out,
+                ERR_ALLOC_CNN.as_ptr(),
+                av1_intra_mode_cnn_partition_cnn_config.as_ptr(),
+            );
+            let (py, hbd_f, mem_e) = (AOM_PLANE_Y, YV12_FLAG_HIGHBITDEPTH, AOM_CODEC_MEM_ERROR);
+            let apply_edges = |d: &mut MACROBLOCKD, r: i32, c: i32, mr: i32, mc: i32, np: i32| {
+                set_plane_n4_xd(d, ow, oh, np);
+                let (t, b, l, ri) = core::motion_search_edge_bounds(r, c, ow, oh, mr, mc);
                 (
-                    lb,
-                    ab,
-                    whole,
-                    dq,
-                    (*x).part_search_info,
-                    (*x).qindex,
-                    (*xd).bd,
+                    d.mi_row,
+                    d.mi_col,
+                    d.mb_to_top_edge,
+                    d.mb_to_bottom_edge,
+                    d.mb_to_left_edge,
+                    d.mb_to_right_edge,
+                ) = (r, c, t, b, l, ri);
+            };
+            let cnn_ptrs = |s: buf_2d| {
+                let off = -(s.stride as isize) - 1;
+                (
+                    [(((s.buf as usize) << 1) as *mut u16).wrapping_offset(off)],
+                    [s.buf.wrapping_offset(off)],
                 )
             };
-            (lb, ab, whole, dq, sp, pi, q, bd)
+            let nb_b = |d: &MACROBLOCKD, ho: bool| {
+                let l = (ho || d.left_available).then_some(d.left_mbmi);
+                let a = (ho || d.up_available).then_some(d.above_mbmi);
+                (l, a)
+            };
+            let (mut mr, mut mc, mut dq, mut q, mut bd) = (0, 0, 0i16, 0, 0);
+            let (mut lb, mut ab) = (None, None);
+            let first_dequant = |q: Option<&i16>| q.copied().unwrap_or(0);
+            let pick_mv = |i: MB_MODE_INFO_EXT, s: int_mv, r: usize| {
+                if i.ref_mv_count[r] > 0 {
+                    s
+                } else {
+                    i.global_mvs[r]
+                }
+            };
+            let (rf4, sb4) = if tag == 4 {
+                let h = self.header_and_path().0;
+                let rf = if h.is_src_frame_alt_ref != 0 {
+                    ALTREF_FRAME
+                } else {
+                    LAST_FRAME
+                };
+                (rf as usize, h.sb_size)
+            } else {
+                (0, BLOCK_4X4)
+            };
+            let (tag, o_r, o_c, o_b) = match (tag, offsets, sv_setup) {
+                (0, Some((r, c, b)), _) => (5, r, c, b),
+                (2, _, Some((r, c, b))) => (6, r, c, b),
+                _ => (tag, a0, a1, bs0),
+            };
+
+            let (mcp, rsp, wtp, gmp, cxp) = (mc_p, rs_p, wt_p, gm_p, cx_p);
+            // SAFETY: `cpi` and `x` are valid per `new`, `check_op` accepted every other argument, and
+            // the remaining pointers come from references. `cnn_td` has one worker, which every CNN
+            // kernel allows.
+            unsafe {
+                match tag {
+                    0 | 5 => {
+                        let t5 = tag == 5;
+                        if t5 {
+                            assert!(!(*cf_p).is_null() && !(*si_p).is_null());
+                            let np = f_np(cm);
+                            f_mi(mip, ext, x, xd_m, o_r, o_c);
+                            f_dp(pl, o_b, &raw mut (**cf_p).buf, o_r, o_c, 0, np);
+                            f_ml(mip, mvl, o_r, o_c, oh, ow, *bip_p);
+                            apply_edges(&mut *xd_m, o_r, o_c, (*mip).mi_rows, (*mip).mi_cols, np);
+                            f_sp(x, *si_p, o_r, o_c, np, o_b);
+                        }
+                        let (lp, ap) = nb_b(&*xd, t5);
+                        lb = lp.and_then(|p| p.as_ref()).map(|m| m.bsize);
+                        ab = ap.and_then(|p| p.as_ref()).map(|m| m.bsize);
+                        (mr, mc, q, bd) = ((*mip).mi_rows, (*mip).mi_cols, *q_p, (*xd).bd);
+                        dq = first_dequant((*dqp_p).as_ref());
+                    }
+                    7 => _ = see_info.map(|f| f(&*psi_p)),
+                    1 => *p_mv = f_sms(cpi, x, a0, a1, bs0, a2, smv0, 1, a3, p_s0, p_s1).as_mv,
+                    6 => {
+                        assert!(!(*si_p).is_null());
+                        f_sp(x, *si_p, o_r, o_c, f_np(cm), o_b);
+                        *p_st = (*src_p).stride;
+                    }
+                    2 => {
+                        let s = *src_p;
+                        ((*bp).buf, (*bp).stride) = (s.buf.wrapping_offset(off0), s.stride);
+                        (*p_st, *p_s0) = (s.stride, f_ppv(cpi, xd, bp, bs0, py));
+                    }
+                    3 => {
+                        let (s, ei, fl) = (*src_p, (*xd).error_info, (*(*xd).cur_buf).flags);
+                        assert_cnn_setjmp((*ei).setjmp);
+                        assert!(!s.buf.is_null());
+                        let (mut p16, mut p8) = cnn_ptrs(s);
+                        let ok = if fl & hbd_f != 0 {
+                            f_hbd(p16.as_mut_ptr(), 65, 65, s.stride, cfg, tdp, (*xd).bd, outp)
+                        } else {
+                            f_lbd(p8.as_mut_ptr(), 65, 65, s.stride, cfg, tdp, outp)
+                        };
+                        _ = (!ok).then(|| f_err(ei, mem_e, errp));
+                        ((*psi_p).log_q, (*psi_p).cnn_output_valid) = (log_q, 1);
+                    }
+                    _ => {
+                        _ = (!ti_p.is_null()).then(|| f_off(cpi, ti_p, x, a0, a1, sb4));
+                        assert!(!(*xd).mi.is_null() && !(*(*xd).mi).is_null());
+                        f_mv(cm, xd_m, *(*xd).mi, rf4 as i8, mcp, rsp, wtp, nl, gmp, cxp);
+                        let sm = (*xd).ref_mv_stack[rf4][0].this_mv;
+                        (*p_rf, *p_mv) = (rf4, pick_mv(me.assume_init(), sm, rf4).as_mv);
+                    }
+                }
+            }
+            let whole = part_blk.is_some_and(|b| {
+                b.mi_row + i32::from(mi_size_high[b.bsize as usize]) <= mr
+                    && b.mi_col + i32::from(mi_size_wide[b.bsize as usize]) <= mc
+            });
+            (lb, ab, whole, dq, q, bd)
         }
 
         #[inline(always)]
         fn aux_read(
             &mut self,
             part_blk: Option<&PartitionBlkParams>,
-            pc_tree: Option<&PC_TREE>,
-        ) -> (
-            Option<BLOCK_SIZE>,
-            Option<BLOCK_SIZE>,
-            bool,
-            i16,
-            [Option<PARTITION_TYPE>; 4],
-            PartitionSearchInfo,
-        ) {
-            let (lb, ab, w, dq, sp, pi, _, _) = self.aux_or_offsets(None, part_blk, pc_tree);
-            (lb, ab, w, dq, sp, pi)
+        ) -> (Option<BLOCK_SIZE>, Option<BLOCK_SIZE>, bool, i16) {
+            let (lb, ab, w, dq, _, _) = self.aux_or_offsets(None, part_blk);
+            (lb, ab, w, dq)
         }
 
         #[inline(always)]
@@ -45040,38 +45328,35 @@ mod strategy_ctx {
             bd: i32,
             st: &mut PartitionSearchState,
         ) {
-            let dq = self.aux_read(None, None).3;
+            let dq = self.aux_read(None).3;
             core::ml_predict_breakout_env(self, rd, dq, var, bd, st);
         }
 
         #[inline(always)]
-        pub(super) fn prune_before_entry(
-            &mut self,
-            st: &mut PartitionSearchState,
-        ) -> PartitionSearchInfo {
-            let (lb, ab, whole, _, _, mut pi) = self.aux_read(Some(&st.part_blk_params), None);
-            core::prune_partitions_before_search_env(self, lb, ab, whole, &mut pi, st);
-            pi
+        pub(super) fn prune_before_entry(&mut self, st: &mut PartitionSearchState) {
+            let (lb, ab, whole, _) = self.aux_read(Some(&st.part_blk_params));
+            core::prune_partitions_before_search_env(self, lb, ab, whole, st);
         }
 
         #[inline(always)]
         #[allow(clippy::too_many_arguments)]
         pub(super) fn prune_ab_entry(
             &mut self,
-            pc: &PC_TREE,
+            partitioning: PARTITION_TYPE,
+            split: [Option<PARTITION_TYPE>; 4],
             var: i32,
             b: i64,
             win: Option<&RD_RECT_PART_WIN_INFO>,
             ext: bool,
             st: &mut PartitionSearchState,
         ) -> [i32; 4] {
-            let sp = self.aux_read(None, Some(pc)).4;
             let w = win.map(|x| x.rect_part_win);
-            core::prune_ab_partitions_env(self, pc.partitioning, var, b, w, sp, ext, st)
+            core::prune_ab_partitions_env(self, partitioning, var, b, w, split, ext, st)
         }
     }
 }
 
+use crate::av1::encoder::encoder::field::{fld, Element as _, Project as _};
 use strategy_ctx::StrategyCtx;
 
 #[inline]
@@ -45080,10 +45365,9 @@ fn nn_predict(features: &[f32], cfg: &'static SyncNnConfig, reduce_prec: i32, ou
     let n_out = usize::try_from(cfg.0.num_outputs).expect("non-negative num_outputs");
     assert!(features.len() >= n_in && output.len() >= n_out);
     let (fp, cp, op) = (features.as_ptr(), cfg.as_ptr(), output.as_mut_ptr());
+    let f = av1_nn_predict.expect("non-null");
     // SAFETY: `cfg` is `'static`, `features`/`output` cover `n_in`/`n_out`, and `av1_nn_predict` is initialized.
-    unsafe {
-        av1_nn_predict.expect("non-null")(fp, cp, reduce_prec, op);
-    }
+    unsafe { f(fp, cp, reduce_prec, op) };
 }
 
 #[inline]
@@ -45092,12 +45376,44 @@ fn nn_softmax(input: &[f32], output: &mut [f32], n: i32) {
     assert!(input.len() >= n_u && output.len() >= n_u);
     let (ip, op) = (input.as_ptr(), output.as_mut_ptr());
     // SAFETY: `input` and `output` are disjoint slices with at least `n` elements.
-    unsafe {
-        av1_nn_softmax(ip, op, n);
-    }
+    unsafe { av1_nn_softmax(ip, op, n) };
 }
 
-// SAFETY: caller guarantees `cpi` and `x` are valid and `(r, c, bs)` lies within frame bounds.
+#[inline]
+fn compute_offsets_ptrs(
+    cpi: *const AV1_COMP,
+    x: *mut MACROBLOCK,
+    bs: BLOCK_SIZE,
+) -> (
+    *const AV1_COMMON,
+    *mut MACROBLOCKD,
+    *const CommonModeInfoParams,
+    *const MBMIExtFrameBufferInfo,
+    *mut FullMvLimits,
+    *mut macroblockd_plane,
+    i32,
+    i32,
+) {
+    let cm = cpi.at(fld!(AV1_COMP, common));
+    let xd = x.at(fld!(MACROBLOCK, e_mbd));
+    let mip = cpi.at(fld!(AV1_COMP, common.mi_params));
+    let ext = cpi.at(fld!(AV1_COMP, mbmi_ext_info));
+    let mvl = x.at(fld!(MACROBLOCK, mv_limits));
+    let pl = x.at(fld!(MACROBLOCK, e_mbd.plane)).elem(0);
+    (
+        cm,
+        xd,
+        mip,
+        ext,
+        mvl,
+        pl,
+        i32::from(mi_size_wide[bs as usize]),
+        i32::from(mi_size_high[bs as usize]),
+    )
+}
+
+// SAFETY: caller guarantees that `cpi` and `x` are valid and that the block `(r, c, bs)` lies in the
+// frame, in the superblock that the calling thread works on.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn set_offsets_for_motion_search(
     cpi: *const AV1_COMP,
@@ -45106,40 +45422,29 @@ pub(crate) unsafe extern "C-unwind" fn set_offsets_for_motion_search(
     c: i32,
     bs: BLOCK_SIZE,
 ) {
-    let (cm, xd) = (&raw const (*cpi).common, &raw mut (*x).e_mbd);
-    let (mip, np, cb) = (
-        &raw const (*cm).mi_params,
-        av1_num_planes(cm),
-        &raw mut (*(*cm).cur_frame).buf,
-    );
-    let (w, h, bp) = (
-        i32::from(mi_size_wide[bs as usize]),
-        i32::from(mi_size_high[bs as usize]),
-        (*cpi).oxcf.border_in_pixels,
-    );
-    set_mode_info_offsets(mip, &raw const (*cpi).mbmi_ext_info, x, xd, r, c);
-    av1_setup_dst_planes((*xd).plane.as_mut_ptr(), bs, cb, r, c, 0, np);
-    av1_set_mv_limits(mip, &raw mut (*x).mv_limits, r, c, h, w, bp);
-    set_plane_n4(xd, w, h, np);
-    let (t, b, l, ri) = core::motion_search_edge_bounds(r, c, w, h, (*mip).mi_rows, (*mip).mi_cols);
-    (
-        (*xd).mi_row,
-        (*xd).mi_col,
-        (*xd).mb_to_top_edge,
-        (*xd).mb_to_bottom_edge,
-        (*xd).mb_to_left_edge,
-        (*xd).mb_to_right_edge,
-    ) = (r, c, t, b, l, ri);
-    av1_setup_src_planes(x, (*cpi).source, r, c, np, bs);
+    let none = ::core::ptr::null_mut();
+    StrategyCtx::new(cpi.cast_mut(), x, none, ::core::ptr::null(), (r, c)).set_offsets(r, c, bs);
 }
 
-fn prune_max_min_safe(sb: &SuperBlockEnc, st: &mut PartitionSearchState, has_rc: bool) {
+// SAFETY: as for `StrategyCtx::new`, for the superblock that contains the current block of `x`.
+#[inline(always)]
+unsafe fn ctx_at_block<'a>(
+    cpi: *mut AV1_COMP,
+    x: *mut MACROBLOCK,
+    sms: *mut SIMPLE_MOTION_DATA_TREE,
+) -> StrategyCtx<'a> {
+    let at = ((*x).e_mbd.mi_row, (*x).e_mbd.mi_col);
+    StrategyCtx::new(cpi, x, sms, ::core::ptr::null(), at)
+}
+
+fn prune_max_min_safe(sb: &SuperBlockEnc, st: &mut PartitionSearchState) {
+    let bp = &st.part_blk_params;
     let mut fl = core::read_partition_flags(st);
     core::prune_partitions_by_max_min_bsize(
         sb.max_partition_size,
         sb.min_partition_size,
-        st.part_blk_params.bsize,
-        has_rc,
+        bp.bsize,
+        bp.has_rows != 0 && bp.has_cols != 0,
         &mut fl,
     );
     core::write_partition_flags(st, fl);
@@ -45153,10 +45458,11 @@ pub unsafe extern "C-unwind" fn av1_simple_motion_search_early_term_none(
     rdc: *const RD_STATS,
     st: *mut PartitionSearchState,
 ) {
-    StrategyCtx::new(cpi, x, sms).early_term_none_entry(&*rdc, &mut *st);
+    ctx_at_block(cpi, x, sms).early_term_none_entry(&*rdc, &mut *st);
 }
 
-// SAFETY: caller guarantees `cpi` and `x` are valid and `features` points to 13 writable `f32`s.
+// SAFETY: caller guarantees that `cpi` and `x` are valid, that `features` points to 13 writable
+// `f32`s, and that `(r, c)` lies in the superblock that the calling thread works on.
 pub unsafe extern "C-unwind" fn av1_get_max_min_partition_features(
     cpi: *mut AV1_COMP,
     x: *mut MACROBLOCK,
@@ -45164,7 +45470,7 @@ pub unsafe extern "C-unwind" fn av1_get_max_min_partition_features(
     c: i32,
     f: *mut f32,
 ) {
-    let mut env = StrategyCtx::new(cpi, x, ::core::ptr::null_mut());
+    let mut env = StrategyCtx::new(cpi, x, ::core::ptr::null_mut(), ::core::ptr::null(), (r, c));
     f.cast::<[f32; 13]>()
         .write(core::compute_max_min_partition_features_env(&mut env, r, c));
 }
@@ -45175,11 +45481,9 @@ pub unsafe extern "C-unwind" fn av1_predict_max_partition(
     x: *const MACROBLOCK,
     f: *const f32,
 ) -> BLOCK_SIZE {
-    let mut env = StrategyCtx::new(cpi.cast_mut(), x.cast_mut(), ::core::ptr::null_mut());
-    core::predict_max_partition_env(
-        &mut env,
-        ::core::slice::from_raw_parts(f, av1_max_part_pred_nn_config.0.num_inputs as usize),
-    )
+    let mut env = ctx_at_block(cpi.cast_mut(), x.cast_mut(), ::core::ptr::null_mut());
+    let n = av1_max_part_pred_nn_config.0.num_inputs as usize;
+    core::predict_max_partition_env(&mut env, ::core::slice::from_raw_parts(f, n))
 }
 
 // SAFETY: caller guarantees `cpi`, `x`, `sms`, `st`, and `srd` (4 `i64`s) are valid.
@@ -45194,7 +45498,7 @@ pub unsafe extern "C-unwind" fn av1_ml_early_term_after_split(
     srd: *mut i64,
     st: *mut PartitionSearchState,
 ) {
-    StrategyCtx::new(cpi, x, sms).ml_early_term_entry(b, nr, sr, *srd.cast(), &mut *st);
+    ctx_at_block(cpi, x, sms).ml_early_term_entry(b, nr, sr, *srd.cast(), &mut *st);
 }
 
 // SAFETY: caller guarantees `cpi`, `x`, `st`, and `srd` (4 `i64`s) are valid.
@@ -45206,12 +45510,8 @@ pub unsafe extern "C-unwind" fn av1_ml_prune_rect_partition(
     srd: *const i64,
     st: *mut PartitionSearchState,
 ) {
-    StrategyCtx::new(cpi, x.cast_mut(), ::core::ptr::null_mut()).ml_prune_rect_entry(
-        b,
-        nr,
-        *srd.cast(),
-        &mut *st,
-    );
+    let mut env = ctx_at_block(cpi, x.cast_mut(), ::core::ptr::null_mut());
+    env.ml_prune_rect_entry(b, nr, *srd.cast(), &mut *st);
 }
 
 // SAFETY: caller guarantees `cpi`, `x`, `st`, and `al` (2 `i32`s) are valid.
@@ -45224,13 +45524,8 @@ pub unsafe extern "C-unwind" fn av1_ml_prune_4_partition(
     al: *mut i32,
     var: u32,
 ) {
-    StrategyCtx::new(cpi, x, ::core::ptr::null_mut()).ml_prune_4_entry(
-        pc,
-        b,
-        &*st,
-        &mut *al.cast(),
-        var,
-    );
+    let mut env = ctx_at_block(cpi, x, ::core::ptr::null_mut());
+    env.ml_prune_4_entry(pc, b, &*st, &mut *al.cast(), var);
 }
 
 // SAFETY: caller guarantees `cpi`, `x`, `rdc`, and `st` are valid.
@@ -45242,7 +45537,7 @@ pub unsafe extern "C-unwind" fn av1_ml_predict_breakout(
     bd: i32,
     st: *mut PartitionSearchState,
 ) {
-    StrategyCtx::new(cpi, x.cast_mut(), ::core::ptr::null_mut())
+    ctx_at_block(cpi, x.cast_mut(), ::core::ptr::null_mut())
         .ml_predict_breakout_entry(&*rdc, var, bd, &mut *st);
 }
 
@@ -45253,7 +45548,7 @@ pub unsafe extern "C-unwind" fn av1_prune_partitions_before_search(
     sms: *mut SIMPLE_MOTION_DATA_TREE,
     st: *mut PartitionSearchState,
 ) {
-    (*x).part_search_info = StrategyCtx::new(cpi, x, sms).prune_before_entry(&mut *st);
+    ctx_at_block(cpi, x, sms).prune_before_entry(&mut *st);
 }
 
 // SAFETY: caller guarantees `sb` and `st` point to valid initialized structs.
@@ -45261,11 +45556,7 @@ pub unsafe extern "C-unwind" fn av1_prune_partitions_by_max_min_bsize(
     sb: *mut SuperBlockEnc,
     st: *mut PartitionSearchState,
 ) {
-    prune_max_min_safe(
-        &*sb,
-        &mut *st,
-        av1_blk_has_rows_and_cols(&raw const (*st).part_blk_params),
-    );
+    prune_max_min_safe(&*sb, &mut *st);
 }
 
 // SAFETY: caller guarantees `cpi`, `x`, `pc`, `st`, and `al` (4 `i32`s) are valid.
@@ -45281,18 +45572,25 @@ pub unsafe extern "C-unwind" fn av1_prune_ab_partitions(
     st: *mut PartitionSearchState,
     al: *mut i32,
 ) {
-    let mut env = StrategyCtx::new(cpi, x.cast_mut(), ::core::ptr::null_mut());
-    al.cast::<[i32; 4]>().write(env.prune_ab_entry(
-        &*pc,
+    let mut e = ctx_at_block(cpi, x.cast_mut(), ::core::ptr::null_mut());
+    let split = match (*cpi).sf.part_sf.prune_ext_part_using_split_info >= 2 {
+        true => (*pc).split.map(|p| p.as_ref().map(|n| n.partitioning)),
+        false => [None; 4],
+    };
+    let out = e.prune_ab_entry(
+        (*pc).partitioning,
+        split,
         var,
         b,
-        (!win.is_null()).then(|| &*win),
+        win.as_ref(),
         ext,
         &mut *st,
-    ));
+    );
+    al.cast::<[i32; 4]>().write(out);
 }
 
-// SAFETY: caller guarantees `cpi`, `x`, `sms`, and optional `ti` are valid.
+// SAFETY: caller guarantees that `cpi`, `x` and `sms` are valid, that `(r, c)` lies in the superblock
+// that the calling thread works on, and that `ti` is null or the tile of that superblock.
 pub unsafe extern "C-unwind" fn av1_init_simple_motion_search_mvs_for_sb(
     cpi: *const AV1_COMP,
     ti: *const TileInfo,
@@ -45301,7 +45599,7 @@ pub unsafe extern "C-unwind" fn av1_init_simple_motion_search_mvs_for_sb(
     r: i32,
     c: i32,
 ) {
-    StrategyCtx::new(cpi.cast_mut(), x, sms).init_sb_mvs((!ti.is_null()).then(|| &*ti), r, c);
+    StrategyCtx::new(cpi.cast_mut(), x, sms, ti, (r, c)).init_sb_mvs();
 }
 
 #[cfg(test)]
@@ -45313,8 +45611,14 @@ mod tests {
         sms_tree: *mut SIMPLE_MOTION_DATA_TREE,
         start_mvs: &[FULLPEL_MV; 8],
     ) {
-        StrategyCtx::new(::core::ptr::null_mut(), ::core::ptr::null_mut(), sms_tree)
-            .init_root_sms_mvs(start_mvs);
+        StrategyCtx::new(
+            ::core::ptr::null_mut(),
+            ::core::ptr::null_mut(),
+            sms_tree,
+            ::core::ptr::null(),
+            (0, 0),
+        )
+        .init_root_sms_mvs(start_mvs);
     }
 
     unsafe fn get_min_bsize(
@@ -45326,6 +45630,8 @@ mod tests {
             ::core::ptr::null_mut(),
             ::core::ptr::null_mut(),
             sms_tree.cast_mut(),
+            ::core::ptr::null(),
+            (0, 0),
         )
         .collect_root_min_bsize(min_bw, min_bh);
     }
@@ -45774,8 +46080,13 @@ mod tests {
                     // SAFETY: `cpi_ptr` points to a valid `AV1_COMP` whose immutable per-frame
                     // fields are disjoint from `cpi.td`; `x_ptr` is exclusively owned by this thread.
                     let (hdr, path) = unsafe {
-                        let ctx =
-                            StrategyCtx::new(cpi_ptr.get(), x_ptr.get(), ::core::ptr::null_mut());
+                        let ctx = StrategyCtx::new(
+                            cpi_ptr.get(),
+                            x_ptr.get(),
+                            ::core::ptr::null_mut(),
+                            ::core::ptr::null(),
+                            (0, 0),
+                        );
                         ctx.header_and_path()
                     };
                     assert_eq!(hdr.width, 640);
@@ -45801,5 +46112,24 @@ mod tests {
             }
             worker.join().expect("worker panicked");
         });
+    }
+
+    #[test]
+    #[should_panic(expected = "block, tile or source range out of bounds")]
+    fn partition_strategy_rejects_a_search_outside_the_frame() {
+        let (mut cpi, mut x) = (boxed_zeroed::<AV1_COMP>(), boxed_zeroed::<MACROBLOCK>());
+        (cpi.common.mi_params.mi_rows, cpi.common.mi_params.mi_cols) = (16, 16);
+        let none = ::core::ptr::null_mut();
+        // SAFETY: `cpi` and `x` outlive `ctx`, which has no tree.
+        let mut ctx = unsafe {
+            StrategyCtx::new(
+                &raw mut *cpi,
+                &raw mut *x,
+                none,
+                ::core::ptr::null(),
+                (0, 0),
+            )
+        };
+        ctx.sms_search(None, 1000, 0, BLOCK_8X8, LAST_FRAME as i32, 0, false);
     }
 }
