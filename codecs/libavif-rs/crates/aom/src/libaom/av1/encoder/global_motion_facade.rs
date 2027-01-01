@@ -29,7 +29,6 @@ use crate::av1::encoder::global_motion::{
 };
 use crate::av1::encoder::rdopt::{av1_encoder_get_relative_dist, prune_ref_by_selective_ref_frame};
 use crate::av1::encoder::types::*;
-use crate::platform::c_assert;
 use crate::types::*;
 
 const DEFAULT_GLOBAL_MOTION_METHOD: GlobalMotionMethod = GLOBAL_MOTION_METHOD_DISFLOW;
@@ -195,106 +194,330 @@ mod core {
             }
         }
     }
+
+    pub(super) const GM_ALLOC_FILE: &[u8] = b"upstream/aom/av1/encoder/global_motion_facade.h\0";
+    const SEG_DBG: &[u8] = b"Failed to allocate gm_data->segment_map at %s:%d\0";
+    const SEG_REL: &[u8] = b"Failed to allocate gm_data->segment_map\0";
+    const INL_DBG: &[u8] = b"Failed to allocate gm_data->motion_models[m].inliers at %s:%d\0";
+    const INL_REL: &[u8] = b"Failed to allocate gm_data->motion_models[m].inliers\0";
+
+    pub(super) enum GmAllocOp {
+        Clear,
+        AllocSeg(usize),
+        AllocInliers(usize, usize),
+        Fail(&'static [u8], &'static [u8], i32),
+    }
+
+    pub(super) fn alloc_gm_data_safe(
+        seg_w: i32,
+        seg_h: i32,
+        setjmp: bool,
+        mut run: impl FnMut(GmAllocOp) -> bool,
+    ) {
+        crate::platform::c_assert!(
+            setjmp,
+            c"((cm)->error)->setjmp",
+            c"upstream/aom/av1/encoder/global_motion_facade.h",
+            28,
+            c"gm_alloc_data"
+        );
+        run(GmAllocOp::Clear);
+        let seg_bytes = (seg_w as usize).wrapping_mul(seg_h as usize);
+        if !run(GmAllocOp::AllocSeg(seg_bytes)) {
+            run(GmAllocOp::Fail(SEG_DBG, SEG_REL, 28));
+        }
+        let inlier_bytes = core::mem::size_of::<i32>()
+            .wrapping_mul(2)
+            .wrapping_mul(4096);
+        for m in 0..RANSAC_NUM_MOTIONS as usize {
+            crate::platform::c_assert!(
+                setjmp,
+                c"((cm)->error)->setjmp",
+                c"upstream/aom/av1/encoder/global_motion_facade.h",
+                34,
+                c"gm_alloc_data"
+            );
+            if !run(GmAllocOp::AllocInliers(m, inlier_bytes)) {
+                run(GmAllocOp::Fail(INL_DBG, INL_REL, 34));
+            }
+        }
+    }
+
+    pub(super) enum GmRefOp<'a> {
+        Compute(TransformationType, &'a mut bool),
+        MemErr,
+        EvalModel(usize, &'a mut WarpedMotionParams, f64),
+        WriteBest(WarpedMotionParams),
+    }
+
+    pub(super) enum GmRefOut {
+        None,
+        Bool(bool),
+        Eval(Option<(i64, i64)>),
+    }
+
+    pub(super) fn compute_gm_for_ref_frame_safe(
+        ref_buf_non_null: bool,
+        tr_level: i32,
+        allow_hp: i32,
+        ref_params: &WarpedMotionParams,
+        mut run: impl FnMut(GmRefOp<'_>) -> GmRefOut,
+    ) {
+        crate::platform::c_assert!(
+            ref_buf_non_null,
+            c"ref_buf[frame] != NULL",
+            c"upstream/aom/av1/encoder/global_motion_facade.c",
+            89,
+            c"compute_global_motion_for_ref_frame"
+        );
+        crate::platform::c_assert!(
+            tr_level < 3,
+            c"gm_erroradv_tr_level < 3",
+            c"upstream/aom/av1/encoder/global_motion_facade.c",
+            97,
+            c"compute_global_motion_for_ref_frame"
+        );
+        let tr = super::ERRORADV_TR[tr_level as usize];
+        let mut best_erroradv = tr;
+        let mut mem_alloc_failed = false;
+        let mut model = ROTZOOM as TransformationType;
+        while u32::from(model) <= ROTZOOM {
+            let ok = matches!(
+                run(GmRefOp::Compute(model, &mut mem_alloc_failed)),
+                GmRefOut::Bool(true)
+            );
+            if !ok {
+                if mem_alloc_failed {
+                    run(GmRefOp::MemErr);
+                }
+            } else {
+                for i in 0..RANSAC_NUM_MOTIONS as usize {
+                    let mut wm = WarpedMotionParams {
+                        wmmat: [0; 6],
+                        alpha: 0,
+                        beta: 0,
+                        gamma: 0,
+                        delta: 0,
+                        wmtype: 0,
+                        invalid: 0,
+                    };
+                    let GmRefOut::Eval(Some((ref_err, warp_err))) =
+                        run(GmRefOp::EvalModel(i, &mut wm, tr))
+                    else {
+                        continue;
+                    };
+                    if u32::from(wm.wmtype) <= TRANSLATION {
+                        continue;
+                    }
+                    let erroradvantage = (warp_err as f64) / (ref_err as f64);
+                    let params_cost = gm_get_params_cost(&wm, ref_params, allow_hp);
+                    if super::av1_is_enough_erroradvantage(erroradvantage, params_cost, tr) == 0 {
+                        continue;
+                    }
+                    if erroradvantage < best_erroradv {
+                        best_erroradv = erroradvantage;
+                        run(GmRefOp::WriteBest(wm));
+                    }
+                }
+            }
+            model = model.wrapping_add(1);
+        }
+    }
+
+    pub(super) struct GmFacadeSnap {
+        pub(super) enable_gm: bool,
+        pub(super) gf_frame_index: i32,
+        pub(super) frame_type: FRAME_TYPE,
+        pub(super) has_source: bool,
+        pub(super) search_done: bool,
+        pub(super) gm_search_type: GM_SEARCH_TYPE,
+        pub(super) src_w: i32,
+        pub(super) src_h: i32,
+        pub(super) ref_pruning_enabled: bool,
+        pub(super) disable_gm_on_stats: bool,
+        pub(super) arf_index: i32,
+        pub(super) valid_gm_model_found: [i32; 7],
+        pub(super) pyr_lvl: u32,
+        pub(super) ref_frame_flags: i32,
+        pub(super) recode_loop: RECODE_LOOP_TYPE,
+        pub(super) cur_doh: u32,
+        pub(super) num_workers: i32,
+        pub(super) prune_ref: bool,
+    }
+
+    pub(super) enum GmFacadeOp<'a> {
+        ResetValidModels,
+        SetSegDims(i32, i32),
+        InspectRef(i32, bool),
+        AllocData(&'a [[FrameDistPair; 7]; 2], &'a [i32; 2]),
+        RunMt,
+        RunStRef(i32, i32, i32),
+        DeallocAndMarkDone,
+        CopyToCurFrame(&'a [[FrameDistPair; 7]; 2], &'a [i32; 2]),
+    }
+
+    pub(super) enum GmFacadeOut {
+        None,
+        RefInfo(Option<(i32, i32, u32, u32, bool)>),
+        WmType(TransformationType),
+    }
+
+    pub(super) fn build_gm_facade_snap(
+        ox: &AV1EncoderConfig,
+        sf: &SPEED_FEATURES,
+        gf: &GF_GROUP,
+        vgm: &[i32; 7],
+        cf: &CurrentFrame,
+        vals: (i32, bool, bool, i32, i32, bool, u32, i32, u32, i32),
+    ) -> GmFacadeSnap {
+        let (gf_idx, has_src, done, sw, sh, rp_en, pyr, flags, doh, nw) = vals;
+        GmFacadeSnap {
+            enable_gm: ox.tool_cfg.enable_global_motion,
+            gf_frame_index: gf_idx,
+            frame_type: cf.frame_type,
+            has_source: has_src,
+            search_done: done,
+            gm_search_type: sf.gm_sf.gm_search_type,
+            src_w: sw,
+            src_h: sh,
+            ref_pruning_enabled: rp_en,
+            disable_gm_on_stats: sf.gm_sf.disable_gm_search_based_on_stats != 0,
+            arf_index: gf.arf_index,
+            valid_gm_model_found: *vgm,
+            pyr_lvl: pyr,
+            ref_frame_flags: flags,
+            recode_loop: sf.hl_sf.recode_loop,
+            cur_doh: doh,
+            num_workers: nw,
+            prune_ref: sf.gm_sf.prune_ref_frame_for_gm_search != 0,
+        }
+    }
+
+    pub(super) fn compute_global_motion_facade_safe(
+        s: &GmFacadeSnap,
+        reference_frames: &mut [[FrameDistPair; 7]; 2],
+        num_ref_frames: &mut [i32; 2],
+        mut run: impl FnMut(GmFacadeOp<'_>) -> GmFacadeOut,
+    ) {
+        if s.enable_gm && s.gf_frame_index == 0 {
+            run(GmFacadeOp::ResetValidModels);
+        }
+        if u32::from(s.frame_type) == INTER_FRAME
+            && s.has_source
+            && s.enable_gm
+            && !s.search_done
+            && u32::from(s.gm_search_type) != GM_DISABLE_SEARCH
+        {
+            let (seg_w, seg_h) = compute_segment_map_dims(s.src_w, s.src_h);
+            run(GmFacadeOp::SetSegDims(seg_w, seg_h));
+            reset_reference_frames(reference_frames, num_ref_frames);
+            let cur_frame_gm_disabled = s.disable_gm_on_stats
+                && disable_gm_search_based_on_stats(s.arf_index, &s.valid_gm_model_found);
+            for frame in (LAST_FRAME..=ALTREF_FRAME).rev() {
+                let ref_disabled = (s.ref_frame_flags
+                    & (super::av1_ref_frame_flag_list[frame as usize] as i32))
+                    == 0;
+                let skip_disabled = ref_disabled && u32::from(s.recode_loop) != DISALLOW_RECODE;
+                let GmFacadeOut::RefInfo(Some((bw, bh, ref_pyr_lvl, ref_doh, pruned))) =
+                    run(GmFacadeOp::InspectRef(frame, skip_disabled))
+                else {
+                    continue;
+                };
+                if bw == s.src_w
+                    && bh == s.src_h
+                    && do_gm_search_logic(s.gm_search_type, frame)
+                    && !pruned
+                    && ref_pyr_lvl <= s.pyr_lvl
+                    && !cur_frame_gm_disabled
+                {
+                    let rel_dist =
+                        super::av1_encoder_get_relative_dist(ref_doh as i32, s.cur_doh as i32);
+                    record_reference_frame(
+                        rel_dist,
+                        frame as MV_REFERENCE_FRAME,
+                        reference_frames,
+                        num_ref_frames,
+                    );
+                }
+            }
+            finalize_reference_frames(s.gm_search_type, reference_frames, num_ref_frames);
+            if num_ref_frames[0] != 0 || num_ref_frames[1] != 0 {
+                run(GmFacadeOp::AllocData(reference_frames, num_ref_frames));
+                if s.num_workers > 1 {
+                    run(GmFacadeOp::RunMt);
+                } else {
+                    for dir in 0..MAX_DIRECTIONS as usize {
+                        let count = num_ref_frames[dir] as usize;
+                        for idx in 0..count {
+                            let ref_frame = reference_frames[dir][idx].frame as i32;
+                            let GmFacadeOut::WmType(wmtype) =
+                                run(GmFacadeOp::RunStRef(ref_frame, seg_w, seg_h))
+                            else {
+                                unreachable!()
+                            };
+                            if s.prune_ref && u32::from(wmtype) <= TRANSLATION {
+                                break;
+                            }
+                        }
+                    }
+                }
+                run(GmFacadeOp::DeallocAndMarkDone);
+            }
+        }
+        run(GmFacadeOp::CopyToCurFrame(reference_frames, num_ref_frames));
+    }
 }
 
 // SAFETY: caller guarantees `cpi` and `gm_data` are valid and `(*cm).error` has
 // an active `setjmp` handler for allocation failures.
 #[inline]
-pub(crate) unsafe extern "C-unwind" fn gm_alloc_data(
-    cpi: *mut AV1_COMP,
-    gm_data: *mut GlobalMotionData,
-) {
-    let cm = &raw mut (*cpi).common;
-    let gm_info = &raw const (*cpi).gm_info;
-    c_assert!(
-        (*(*cm).error).setjmp != 0,
-        c"((cm)->error)->setjmp",
-        c"upstream/aom/av1/encoder/global_motion_facade.h",
-        28,
-        c"gm_alloc_data"
-    );
-    // Clear pointers first so OOM unwind teardown cannot double-free stale handles.
-    (*gm_data).segment_map = ptr::null_mut();
-    (&raw mut (*gm_data).motion_models)
-        .cast::<MotionModel>()
-        .write_bytes(0, RANSAC_NUM_MOTIONS as usize);
-
-    (*gm_data).segment_map = aom_malloc(
-        ::core::mem::size_of::<u8>()
-            .wrapping_mul((*gm_info).segment_map_w as usize)
-            .wrapping_mul((*gm_info).segment_map_h as usize),
-    ) as *mut u8;
-    if (*gm_data).segment_map.is_null() {
-        if cfg!(debug_assertions) {
-            aom_internal_error(
-                (*cm).error,
-                AOM_CODEC_MEM_ERROR,
-                b"Failed to allocate gm_data->segment_map at %s:%d\0"
-                    .as_ptr()
-                    .cast::<::core::ffi::c_char>(),
-                b"upstream/aom/av1/encoder/global_motion_facade.h\0"
-                    .as_ptr()
-                    .cast::<::core::ffi::c_char>(),
-                28,
-            );
-        } else {
-            aom_internal_error(
-                (*cm).error,
-                AOM_CODEC_MEM_ERROR,
-                b"Failed to allocate gm_data->segment_map\0".as_ptr().cast(),
-            );
+pub(crate) unsafe extern "C-unwind" fn gm_alloc_data(c: *mut AV1_COMP, gd: *mut GlobalMotionData) {
+    use aom_internal_error as ie;
+    use core::GmAllocOp as O;
+    let (e, g) = ((*c).common.error, &raw const (*c).gm_info);
+    let f = |op| match op {
+        O::Clear => {
+            (*gd).segment_map = ptr::null_mut();
+            (&raw mut (*gd).motion_models)
+                .cast::<MotionModel>()
+                .write_bytes(0, 1);
+            true
         }
-    }
-
-    for m in 0..RANSAC_NUM_MOTIONS as usize {
-        c_assert!(
-            (*(*cm).error).setjmp != 0,
-            c"((cm)->error)->setjmp",
-            c"upstream/aom/av1/encoder/global_motion_facade.h",
-            34,
-            c"gm_alloc_data"
-        );
-        let inliers = aom_malloc(
-            ::core::mem::size_of::<i32>()
-                .wrapping_mul(2)
-                .wrapping_mul(4096),
-        ) as *mut i32;
-        (*gm_data).motion_models[m].inliers = inliers;
-        if inliers.is_null() {
+        O::AllocSeg(b) => {
+            (*gd).segment_map = aom_malloc(b).cast();
+            !(*gd).segment_map.is_null()
+        }
+        O::AllocInliers(m, b) => {
+            (*gd).motion_models[m].inliers = aom_malloc(b).cast();
+            !(*gd).motion_models[m].inliers.is_null()
+        }
+        O::Fail(d, r, l) => {
             if cfg!(debug_assertions) {
-                aom_internal_error(
-                    (*cm).error,
+                ie(
+                    e,
                     AOM_CODEC_MEM_ERROR,
-                    b"Failed to allocate gm_data->motion_models[m].inliers at %s:%d\0"
-                        .as_ptr()
-                        .cast::<::core::ffi::c_char>(),
-                    b"upstream/aom/av1/encoder/global_motion_facade.h\0"
-                        .as_ptr()
-                        .cast::<::core::ffi::c_char>(),
-                    34,
+                    d.as_ptr().cast(),
+                    core::GM_ALLOC_FILE.as_ptr().cast::<::core::ffi::c_char>(),
+                    l,
                 );
             } else {
-                aom_internal_error(
-                    (*cm).error,
-                    AOM_CODEC_MEM_ERROR,
-                    b"Failed to allocate gm_data->motion_models[m].inliers\0"
-                        .as_ptr()
-                        .cast(),
-                );
+                ie(e, AOM_CODEC_MEM_ERROR, r.as_ptr().cast());
             }
+            false
         }
-    }
+    };
+    core::alloc_gm_data_safe((*g).segment_map_w, (*g).segment_map_h, (*e).setjmp != 0, f);
 }
 
 // SAFETY: caller guarantees `gm_data` points to an initialized `GlobalMotionData`
 // whose buffers were allocated by `gm_alloc_data` or zeroed/already freed.
 #[inline]
-pub(crate) unsafe extern "C-unwind" fn gm_dealloc_data(gm_data: *mut GlobalMotionData) {
-    aom_free((*gm_data).segment_map as *mut c_void);
-    (*gm_data).segment_map = ptr::null_mut();
-    for m in 0..RANSAC_NUM_MOTIONS as usize {
-        aom_free((*gm_data).motion_models[m].inliers as *mut c_void);
-        (*gm_data).motion_models[m].inliers = ptr::null_mut();
+pub(crate) unsafe extern "C-unwind" fn gm_dealloc_data(gd: *mut GlobalMotionData) {
+    aom_free((*gd).segment_map.cast());
+    (*gd).segment_map = ptr::null_mut();
+    for m in &mut (*gd).motion_models {
+        aom_free(m.inliers.cast());
+        m.inliers = ptr::null_mut();
     }
 }
 
@@ -304,319 +527,231 @@ pub(crate) unsafe extern "C-unwind" fn gm_dealloc_data(gm_data: *mut GlobalMotio
 // form overlapping `&mut` references to shared arrays. `motion_models`,
 // `segment_map`, and `error_info` belong exclusively to the calling worker.
 pub unsafe extern "C-unwind" fn av1_compute_gm_for_valid_ref_frames(
-    cpi: *mut AV1_COMP,
-    error_info: *mut aom_internal_error_info,
-    ref_buf: *mut *mut YV12_BUFFER_CONFIG,
-    frame: i32,
-    motion_models: *mut MotionModel,
-    segment_map: *mut u8,
-    segment_map_w: i32,
-    segment_map_h: i32,
+    c: *mut AV1_COMP,
+    err: *mut aom_internal_error_info,
+    rb: *mut *mut YV12_BUFFER_CONFIG,
+    fr: i32,
+    mms: *mut MotionModel,
+    sm: *mut u8,
+    smw: i32,
+    smh: i32,
 ) {
-    let cm = &raw mut (*cpi).common;
-    let prev_frame = (*cm).prev_frame;
-    let ref_params_val = if !prev_frame.is_null() {
-        (&raw const (*prev_frame).global_motion)
+    use aom_compute_global_motion as cgm;
+    use av1_compute_feature_segmentation_map as fsm;
+    use av1_convert_model_to_params as cmp;
+    use av1_get_shear_params as gsp;
+    use av1_refine_integerized_param as rip;
+    use av1_segmented_frame_error as sfe;
+    use core::{GmRefOp as O, GmRefOut as R};
+    let (m, xd, s, rf) = (
+        &raw mut (*c).common,
+        &raw const (*c).td.mb.e_mbd,
+        (*c).source,
+        *rb.offset(fr as isize),
+    );
+    let pv = (*m).prev_frame;
+    let rp = if !pv.is_null() {
+        (&raw const (*pv).global_motion)
             .cast::<WarpedMotionParams>()
-            .offset(frame as isize)
+            .offset(fr as isize)
             .read()
     } else {
         default_warp_params
     };
-
-    let xd = &raw const (*cpi).td.mb.e_mbd;
-    let source = (*cpi).source;
-    let src_width = (*source).c2rust_unnamed_1.c2rust_unnamed.y_crop_width;
-    let src_height = (*source).c2rust_unnamed_2.c2rust_unnamed.y_crop_height;
-    let src_stride = (*source).c2rust_unnamed_3.c2rust_unnamed.y_stride;
-    let src_y = (*source).c2rust_unnamed_4.c2rust_unnamed.y_buffer;
-    let ref_frame_buf = *ref_buf.offset(frame as isize);
-    c_assert!(
-        !ref_frame_buf.is_null(),
-        c"ref_buf[frame] != NULL",
-        c"upstream/aom/av1/encoder/global_motion_facade.c",
-        89,
-        c"compute_global_motion_for_ref_frame"
+    let (sw, sh, ss, sy) = (
+        (*s).c2rust_unnamed_1.c2rust_unnamed.y_crop_width,
+        (*s).c2rust_unnamed_2.c2rust_unnamed.y_crop_height,
+        (*s).c2rust_unnamed_3.c2rust_unnamed.y_stride,
+        (*s).c2rust_unnamed_4.c2rust_unnamed.y_buffer,
     );
-
-    let bit_depth = (*(*cm).seq_params).bit_depth as i32;
-    let downsample_level = (*cpi).sf.gm_sf.downsample_level;
-    let num_refinements = (*cpi).sf.gm_sf.num_refinement_steps;
-    let gm_erroradv_tr_level = (*cpi).sf.gm_sf.gm_erroradv_tr_level;
-    let mut mem_alloc_failed = false;
-    c_assert!(
-        gm_erroradv_tr_level < 3,
-        c"gm_erroradv_tr_level < 3",
-        c"upstream/aom/av1/encoder/global_motion_facade.c",
-        97,
-        c"compute_global_motion_for_ref_frame"
+    let (b_d, ds, nr, hb, bd) = (
+        (*(*m).seq_params).bit_depth as i32,
+        (*c).sf.gm_sf.downsample_level,
+        (*c).sf.gm_sf.num_refinement_steps,
+        is_cur_buf_hbd(xd),
+        (*xd).bd,
     );
-    let tr = ERRORADV_TR[gm_erroradv_tr_level as usize];
-    let mut best_erroradv = tr;
-    let use_hbd = is_cur_buf_hbd(xd);
-    let bd = (*xd).bd;
-    let allow_hp = i32::from((*cm).features.allow_high_precision_mv);
-    let ref_y = (*ref_frame_buf).c2rust_unnamed_4.c2rust_unnamed.y_buffer;
-    let ref_w = (*ref_frame_buf)
-        .c2rust_unnamed_1
-        .c2rust_unnamed
-        .y_crop_width;
-    let ref_h = (*ref_frame_buf)
-        .c2rust_unnamed_2
-        .c2rust_unnamed
-        .y_crop_height;
-    let ref_stride = (*ref_frame_buf).c2rust_unnamed_3.c2rust_unnamed.y_stride;
-
-    let mut model = ROTZOOM as TransformationType;
-    while u32::from(model) <= ROTZOOM {
-        if !aom_compute_global_motion(
-            model,
-            source,
-            ref_frame_buf,
-            bit_depth,
+    let gm_fn = |op| match op {
+        O::Compute(md, fl) => R::Bool(cgm(
+            md,
+            s,
+            rf,
+            b_d,
             DEFAULT_GLOBAL_MOTION_METHOD,
-            downsample_level,
-            motion_models,
-            RANSAC_NUM_MOTIONS,
-            &raw mut mem_alloc_failed,
-        ) {
-            if mem_alloc_failed {
-                aom_internal_error(
-                    error_info,
-                    AOM_CODEC_MEM_ERROR,
-                    b"Failed to allocate global motion buffers\0"
-                        .as_ptr()
-                        .cast(),
-                );
-            }
-        } else {
-            for i in 0..RANSAC_NUM_MOTIONS as isize {
-                let mm = motion_models.offset(i);
-                if (*mm).num_inliers == 0 {
-                    continue;
-                }
-                let mut tmp_wm_params = WarpedMotionParams {
-                    wmmat: [0; 6],
-                    alpha: 0,
-                    beta: 0,
-                    gamma: 0,
-                    delta: 0,
-                    wmtype: 0,
-                    invalid: 0,
-                };
-                av1_convert_model_to_params(
-                    (&raw const (*mm).params).cast::<f64>(),
-                    &raw mut tmp_wm_params,
-                );
-                if av1_get_shear_params(&raw mut tmp_wm_params) == 0 {
-                    continue;
-                }
-                if u32::from(tmp_wm_params.wmtype) <= TRANSLATION {
-                    continue;
-                }
-                av1_compute_feature_segmentation_map(
-                    segment_map,
-                    segment_map_w,
-                    segment_map_h,
-                    (*mm).inliers,
-                    (*mm).num_inliers,
-                );
-                let ref_frame_error = av1_segmented_frame_error(
-                    use_hbd,
-                    bd,
-                    ref_y,
-                    ref_stride,
-                    src_y,
-                    src_stride,
-                    src_width,
-                    src_height,
-                    segment_map,
-                    segment_map_w,
-                );
-                if ref_frame_error == 0 {
-                    continue;
-                }
-                let warp_error = av1_refine_integerized_param(
-                    &raw mut tmp_wm_params,
-                    tmp_wm_params.wmtype,
-                    use_hbd,
-                    bd,
-                    ref_y,
-                    ref_w,
-                    ref_h,
-                    ref_stride,
-                    src_y,
-                    src_width,
-                    src_height,
-                    src_stride,
-                    num_refinements,
-                    ref_frame_error,
-                    segment_map,
-                    segment_map_w,
-                    tr,
-                );
-                if u32::from(tmp_wm_params.wmtype) <= TRANSLATION {
-                    continue;
-                }
-                let erroradvantage = (warp_error as f64) / (ref_frame_error as f64);
-                let params_cost =
-                    core::gm_get_params_cost(&tmp_wm_params, &ref_params_val, allow_hp);
-                if av1_is_enough_erroradvantage(erroradvantage, params_cost, tr) == 0 {
-                    continue;
-                }
-                if erroradvantage < best_erroradv {
-                    best_erroradv = erroradvantage;
-                    (&raw mut (*cm).global_motion)
-                        .cast::<WarpedMotionParams>()
-                        .offset(frame as isize)
-                        .write(tmp_wm_params);
-                }
-            }
+            ds,
+            mms,
+            1,
+            fl,
+        )),
+        O::MemErr => {
+            aom_internal_error(
+                err,
+                AOM_CODEC_MEM_ERROR,
+                c"Failed to allocate global motion buffers".as_ptr(),
+            );
+            R::None
         }
-        model = model.wrapping_add(1);
-    }
+        O::EvalModel(i, wm, tr) => {
+            let mm = mms.add(i);
+            if (*mm).num_inliers == 0 {
+                return R::Eval(None);
+            }
+            cmp((&raw const (*mm).params).cast::<f64>(), wm);
+            if gsp(wm) == 0 || u32::from(wm.wmtype) <= TRANSLATION {
+                return R::Eval(None);
+            }
+            fsm(sm, smw, smh, (*mm).inliers, (*mm).num_inliers);
+            let (ry, rw, rh, rs) = (
+                (*rf).c2rust_unnamed_4.c2rust_unnamed.y_buffer,
+                (*rf).c2rust_unnamed_1.c2rust_unnamed.y_crop_width,
+                (*rf).c2rust_unnamed_2.c2rust_unnamed.y_crop_height,
+                (*rf).c2rust_unnamed_3.c2rust_unnamed.y_stride,
+            );
+            let re = sfe(hb, bd, ry, rs, sy, ss, sw, sh, sm, smw);
+            if re == 0 {
+                return R::Eval(None);
+            }
+            R::Eval(Some((
+                re,
+                rip(
+                    wm, wm.wmtype, hb, bd, ry, rw, rh, rs, sy, sw, sh, ss, nr, re, sm, smw, tr,
+                ),
+            )))
+        }
+        O::WriteBest(wm) => {
+            (&raw mut (*m).global_motion)
+                .cast::<WarpedMotionParams>()
+                .offset(fr as isize)
+                .write(wm);
+            R::None
+        }
+    };
+    core::compute_gm_for_ref_frame_safe(
+        !rf.is_null(),
+        (*c).sf.gm_sf.gm_erroradv_tr_level,
+        i32::from((*m).features.allow_high_precision_mv),
+        &rp,
+        gm_fn,
+    );
 }
 
 // SAFETY: caller guarantees `cpi` is an initialized encoder context on the main
 // thread with valid `common`, `ppi`, `source`, `gm_info`, and `td`.
-pub unsafe extern "C-unwind" fn av1_compute_global_motion_facade(cpi: *mut AV1_COMP) {
-    let cm = &raw mut (*cpi).common;
-    let gm_info = &raw mut (*cpi).gm_info;
-
-    if (*cpi).oxcf.tool_cfg.enable_global_motion && (*cpi).gf_frame_index == 0 {
-        (*(*cpi).ppi).valid_gm_model_found = [i32::MAX; FRAME_UPDATE_TYPES as usize];
-    }
-
-    if u32::from((*cm).current_frame.frame_type) == INTER_FRAME
-        && !(*cpi).source.is_null()
-        && (*cpi).oxcf.tool_cfg.enable_global_motion
-        && !(*gm_info).search_done
-        && u32::from((*cpi).sf.gm_sf.gm_search_type) != GM_DISABLE_SEARCH
-    {
-        let source = (*cpi).source;
-        let src_w = (*source).c2rust_unnamed_1.c2rust_unnamed.y_crop_width;
-        let src_h = (*source).c2rust_unnamed_2.c2rust_unnamed.y_crop_height;
-        let (seg_w, seg_h) = core::compute_segment_map_dims(src_w, src_h);
-        (*gm_info).segment_map_w = seg_w;
-        (*gm_info).segment_map_h = seg_h;
-
-        core::reset_reference_frames(
-            &mut (*gm_info).reference_frames,
-            &mut (*gm_info).num_ref_frames,
-        );
-
-        let gf_group = &raw const (*(*cpi).ppi).gf_group;
-        let ref_pruning_enabled = is_frame_eligible_for_ref_pruning(
-            gf_group,
-            (*cpi).sf.inter_sf.selective_ref_frame,
-            1,
-            i32::from((*cpi).gf_frame_index),
-        ) != 0;
-        let cur_frame_gm_disabled = if (*cpi).sf.gm_sf.disable_gm_search_based_on_stats != 0 {
-            core::disable_gm_search_based_on_stats(
-                (*gf_group).arf_index,
-                &(*(*cpi).ppi).valid_gm_model_found,
-            )
-        } else {
-            false
-        };
-        let pyr_lvl = (*(*cm).cur_frame).pyramid_level;
-        let gm_search_type = (*cpi).sf.gm_sf.gm_search_type;
-
-        for frame in (LAST_FRAME..=ALTREF_FRAME).rev() {
-            let ref_frame = [
-                frame as MV_REFERENCE_FRAME,
-                NONE_FRAME as MV_REFERENCE_FRAME,
-            ];
-            let buf = get_ref_frame_buf(cm, frame as MV_REFERENCE_FRAME);
-            let ref_disabled =
-                ((*cpi).ref_frame_flags & (av1_ref_frame_flag_list[frame as usize] as i32)) == 0;
-            (*gm_info).ref_buf[frame as usize] = ptr::null_mut();
-            (*cm).global_motion[frame as usize] = default_warp_params;
-
-            if buf.is_null()
-                || (ref_disabled && u32::from((*cpi).sf.hl_sf.recode_loop) != DISALLOW_RECODE)
-            {
-                continue;
+pub unsafe extern "C-unwind" fn av1_compute_global_motion_facade(c: *mut AV1_COMP) {
+    use core::{GmFacadeOp as O, GmFacadeOut as R};
+    let (m, g, p, s) = (
+        &raw mut (*c).common,
+        &raw mut (*c).gm_info,
+        (*c).ppi,
+        (*c).source,
+    );
+    let (sw, sh) = if !s.is_null() {
+        (
+            (*s).c2rust_unnamed_1.c2rust_unnamed.y_crop_width,
+            (*s).c2rust_unnamed_2.c2rust_unnamed.y_crop_height,
+        )
+    } else {
+        (0, 0)
+    };
+    let rp = is_frame_eligible_for_ref_pruning(
+        &raw const (*p).gf_group,
+        (*c).sf.inter_sf.selective_ref_frame,
+        1,
+        i32::from((*c).gf_frame_index),
+    ) != 0;
+    let cf = (*m).cur_frame;
+    let snap = core::build_gm_facade_snap(
+        &(*c).oxcf,
+        &(*c).sf,
+        &(*p).gf_group,
+        &(*p).valid_gm_model_found,
+        &(*m).current_frame,
+        (
+            i32::from((*c).gf_frame_index),
+            !s.is_null(),
+            (*g).search_done,
+            sw,
+            sh,
+            rp,
+            (*cf).pyramid_level,
+            (*c).ref_frame_flags,
+            (*cf).display_order_hint,
+            (*c).mt_info.num_workers,
+        ),
+    );
+    let (mut refs, mut cnts) = ((*g).reference_frames, (*g).num_ref_frames);
+    let run = |op| match op {
+        O::ResetValidModels => {
+            (*p).valid_gm_model_found = [i32::MAX; 7];
+            R::None
+        }
+        O::SetSegDims(w, h) => {
+            ((*g).segment_map_w, (*g).segment_map_h) = (w, h);
+            R::None
+        }
+        O::InspectRef(fr, sk) => {
+            let b = get_ref_frame_buf(m, fr as MV_REFERENCE_FRAME);
+            ((*g).ref_buf[fr as usize], (*m).global_motion[fr as usize]) =
+                (ptr::null_mut(), default_warp_params);
+            if b.is_null() || sk {
+                return R::RefInfo(None);
             }
-            let buf_yuv = &raw mut (*buf).buf;
-            (*gm_info).ref_buf[frame as usize] = buf_yuv;
-            let prune_ref_frames = ref_pruning_enabled
+            let by = &raw mut (*b).buf;
+            (*g).ref_buf[fr as usize] = by;
+            let rf = [fr as MV_REFERENCE_FRAME, NONE_FRAME as MV_REFERENCE_FRAME];
+            let pr = rp
                 && prune_ref_by_selective_ref_frame(
-                    cpi,
+                    c,
                     ptr::null(),
-                    ref_frame.as_ptr(),
-                    (&raw mut (*(*cm).cur_frame).ref_display_order_hint).cast(),
+                    rf.as_ptr(),
+                    (&raw mut (*cf).ref_display_order_hint).cast(),
                 ) != 0;
-            let ref_pyr_lvl = (*buf).pyramid_level;
-
-            if (*buf_yuv).c2rust_unnamed_1.c2rust_unnamed.y_crop_width == src_w
-                && (*buf_yuv).c2rust_unnamed_2.c2rust_unnamed.y_crop_height == src_h
-                && core::do_gm_search_logic(gm_search_type, frame)
-                && !prune_ref_frames
-                && ref_pyr_lvl <= pyr_lvl
-                && !cur_frame_gm_disabled
-            {
-                let relative_frame_dist = av1_encoder_get_relative_dist(
-                    (*buf).display_order_hint as i32,
-                    (*(*cm).cur_frame).display_order_hint as i32,
-                );
-                core::record_reference_frame(
-                    relative_frame_dist,
-                    frame as MV_REFERENCE_FRAME,
-                    &mut (*gm_info).reference_frames,
-                    &mut (*gm_info).num_ref_frames,
-                );
-            }
+            R::RefInfo(Some((
+                (*by).c2rust_unnamed_1.c2rust_unnamed.y_crop_width,
+                (*by).c2rust_unnamed_2.c2rust_unnamed.y_crop_height,
+                (*b).pyramid_level,
+                (*b).display_order_hint,
+                pr,
+            )))
         }
-
-        core::finalize_reference_frames(
-            gm_search_type,
-            &mut (*gm_info).reference_frames,
-            &mut (*gm_info).num_ref_frames,
-        );
-
-        if (*gm_info).num_ref_frames[0] != 0 || (*gm_info).num_ref_frames[1] != 0 {
-            gm_alloc_data(cpi, &raw mut (*cpi).td.gm_data);
-            if (*cpi).mt_info.num_workers > 1 {
-                av1_global_motion_estimation_mt(cpi);
-            } else {
-                let error_info = (*cpi).td.mb.e_mbd.error_info;
-                let gm_data = &raw mut (*cpi).td.gm_data;
-                let ref_buf_ptr = (&raw mut (*gm_info).ref_buf).cast::<*mut YV12_BUFFER_CONFIG>();
-                let mm_ptr = (&raw mut (*gm_data).motion_models).cast::<MotionModel>();
-                let seg_map = (*gm_data).segment_map;
-                let prune = (*cpi).sf.gm_sf.prune_ref_frame_for_gm_search != 0;
-
-                for dir in 0..MAX_DIRECTIONS as usize {
-                    let count = (*gm_info).num_ref_frames[dir] as usize;
-                    for idx in 0..count {
-                        let ref_frame = (*gm_info).reference_frames[dir][idx].frame as i32;
-                        av1_compute_gm_for_valid_ref_frames(
-                            cpi,
-                            error_info,
-                            ref_buf_ptr,
-                            ref_frame,
-                            mm_ptr,
-                            seg_map,
-                            seg_w,
-                            seg_h,
-                        );
-                        if prune
-                            && u32::from((*cm).global_motion[ref_frame as usize].wmtype)
-                                <= TRANSLATION
-                        {
-                            break;
-                        }
-                    }
-                }
-            }
-            gm_dealloc_data(&raw mut (*cpi).td.gm_data);
-            (*gm_info).search_done = true;
+        O::AllocData(r, n) => {
+            ((*g).reference_frames, (*g).num_ref_frames) = (*r, *n);
+            gm_alloc_data(c, &raw mut (*c).td.gm_data);
+            R::None
         }
-    }
-
-    (*(*cm).cur_frame).global_motion = (*cm).global_motion;
+        O::RunMt => {
+            av1_global_motion_estimation_mt(c);
+            R::None
+        }
+        O::RunStRef(rf, w, h) => {
+            let d = &raw mut (*c).td.gm_data;
+            av1_compute_gm_for_valid_ref_frames(
+                c,
+                (*c).td.mb.e_mbd.error_info,
+                (&raw mut (*g).ref_buf).cast(),
+                rf,
+                (&raw mut (*d).motion_models).cast(),
+                (*d).segment_map,
+                w,
+                h,
+            );
+            R::WmType((*m).global_motion[rf as usize].wmtype)
+        }
+        O::DeallocAndMarkDone => {
+            gm_dealloc_data(&raw mut (*c).td.gm_data);
+            (*g).search_done = true;
+            R::None
+        }
+        O::CopyToCurFrame(r, n) => {
+            (
+                (*g).reference_frames,
+                (*g).num_ref_frames,
+                (*cf).global_motion,
+            ) = (*r, *n, (*m).global_motion);
+            R::None
+        }
+    };
+    core::compute_global_motion_facade_safe(&snap, &mut refs, &mut cnts, run);
 }
 
 #[cfg(test)]

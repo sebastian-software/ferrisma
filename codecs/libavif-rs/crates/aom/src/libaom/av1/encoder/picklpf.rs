@@ -485,166 +485,162 @@ fn assert_yv12_plane_ready(
     );
 }
 
+fn lpf_raw(e: &mut env::LpfEnv<'_>, op: env::RawOp<'_>) -> env::RawOut {
+    use aom_get_sse_plane as sse;
+    use aom_internal_error as ie;
+    use aom_realloc_frame_buffer as rfb;
+    use av1_cyclic_refresh_disable_lf_cdef as crd;
+    use av1_loop_filter_frame_mt as lfmt;
+    use core::ptr::null_mut as nm;
+    use env::{RawOp as O, RawOut as R};
+    use get_ref_frame_buf as grb;
+    use is_inter_tx_size_search_level_one as itx;
+    use select_yv12_copy_plane as cp;
+    match &op {
+        O::GetSse(p) => assert!((0..=2).contains(p), "plane OOB"),
+        O::CopyCurToLast(p) => {
+            assert!((0..=2).contains(p), "plane OOB");
+            assert!(e.last_uf_ready, "LpfEnv: last_frame_uf not allocated");
+        }
+        O::TryFilter(_, _, plane, dir) => {
+            assert!((0..=2).contains(plane), "plane OOB");
+            assert!((0..=2).contains(dir), "dir OOB");
+            assert!(e.last_uf_ready, "LpfEnv: last_frame_uf not allocated");
+        }
+        O::RefFilterLevel(r) => assert!((LAST_FRAME..=ALTREF_FRAME).contains(r), "ref frame OOB"),
+        _ => {}
+    }
+    let (sd, c) = (e.sd, e.cpi);
+    let mut out = R::None;
+    let err_msg = c"Failed to allocate last frame buffer".as_ptr();
+    // SAFETY: `sd` and `c` satisfy `LpfEnv::new` preconditions; plane/dir/ref
+    // bounds and `last_uf_ready` are verified above; all `cpi`/`cm` accesses use
+    // disjoint per-field raw pointers (never borrowing whole `AV1_COMP`/`AV1_PRIMARY`).
+    unsafe {
+        let (m, q) = (&raw mut (*c).common, (*c).ppi);
+        let (lf, sp, uf) = (
+            &raw mut (*m).lf,
+            (*m).seq_params,
+            &raw mut (*c).last_frame_uf,
+        );
+        let (hbd, cb) = (
+            (*sp).use_highbitdepth as i32,
+            &raw mut (**(&raw const (*m).cur_frame)).buf,
+        );
+        match op {
+            O::Snap => {
+                let fl = [
+                    (*q).filter_level[0],
+                    (*q).filter_level[1],
+                    (*q).filter_level_u,
+                    (*q).filter_level_v,
+                ];
+                let d = [
+                    (*m).width,
+                    (*m).height,
+                    av1_num_planes(m),
+                    (*c).td.rd_counts.newmv_or_intra_blocks,
+                ];
+                let a = (&(*c).oxcf, &(*c).sf, &(*c).rc, &(*c).svc);
+                let b = (
+                    &(*q).rtc_ref,
+                    &(*q).twopass,
+                    &(*m).quant_params,
+                    &(*m).current_frame,
+                    &(*m).features,
+                );
+                let uv = [(*lf).filter_level_u, (*lf).filter_level_v];
+                out = R::Snap(build_lpf_snap(
+                    a,
+                    b,
+                    d,
+                    (*sp).bit_depth,
+                    fl,
+                    uv,
+                    frame_is_intra_only(m) != 0,
+                ));
+            }
+            O::DisableLfScreen => out = R::I32(crd(c)),
+            O::SetSharpness(s) => (*lf).sharpness_level = s,
+            O::SetY(y) => (*lf).filter_level = y,
+            O::SetAllLevels(v) => apply_all_levels(&mut *lf, v),
+            O::ReallocLastUf => {
+                let (w, h, sx, sy) = (
+                    (*m).width,
+                    (*m).height,
+                    (*sp).subsampling_x,
+                    (*sp).subsampling_y,
+                );
+                let (bp, ba) = ((*c).oxcf.border_in_pixels, (*m).features.byte_alignment);
+                if rfb(uf, w, h, sx, sy, hbd, bp, ba, nm(), None, nm(), false, 0) != 0 {
+                    ie((*m).error, AOM_CODEC_MEM_ERROR, err_msg);
+                }
+            }
+            O::GetSse(p) => out = R::I64(sse(sd, cb, p, hbd)),
+            O::PlaneMeta(f) => f(&*cb, &*uf),
+            O::CopyCurToLast(p) => cp(p)(cb, uf, 0),
+            O::TryFilter(fl, pt, pl, dir) => {
+                apply_trial_filter_level(&mut *lf, pl, dir, fl);
+                let (mt, xd, o) = (
+                    &raw mut (*c).mt_info,
+                    &raw mut (*c).td.mb.e_mbd,
+                    itx(&raw mut (*c).sf.tx_sf),
+                );
+                let (wk, nw, rs) = (
+                    (*mt).workers,
+                    (*mt).num_mod_workers[MOD_LPF as usize],
+                    &raw mut (*mt).lf_row_sync,
+                );
+                lfmt(cb, m, xd, pl, pl + 1, pt, wk, nw, rs, o);
+                out = R::I64(sse(sd, cb, pl, hbd));
+                cp(pl)(uf, cb, 0);
+            }
+            O::Finalize(lv, bk) => {
+                apply_final_lpf(&mut *lf, lv, bk);
+                (**(&raw const (*m).cur_frame)).filter_level = [lv[0], lv[1]];
+            }
+            O::RefFilterLevel(r) => {
+                let b = grb(m, r as MV_REFERENCE_FRAME);
+                out = R::OptFl((!b.is_null()).then(|| (*b).filter_level));
+            }
+        }
+    }
+    out
+}
+
 mod env {
     use core::marker::PhantomData;
 
     use super::*;
 
     pub(super) struct LpfEnv<'a> {
-        sd: *const YV12_BUFFER_CONFIG,
-        cpi: *mut AV1_COMP,
-        last_uf_ready: bool,
+        pub(super) sd: *const YV12_BUFFER_CONFIG,
+        pub(super) cpi: *mut AV1_COMP,
+        pub(super) last_uf_ready: bool,
         _marker: PhantomData<&'a mut AV1_COMP>,
     }
 
-    // SAFETY: `sd` and `cpi` satisfy `LpfEnv::new` preconditions; plane/dir
-    // indices are bounds-checked by `LpfEnv::exec`; all `cpi`/`cm` accesses
-    // use disjoint per-field raw pointers.
-    unsafe fn exec_raw(sd: *const YV12_BUFFER_CONFIG, cpi: *mut AV1_COMP, op: LpfOp) -> LpfOut {
-        let (cm, ppi) = (&raw mut (*cpi).common, *(&raw const (*cpi).ppi));
-        let (lf, sp) = (&raw mut (*cm).lf, *(&raw const (*cm).seq_params));
-        let hbd = *(&raw const (*sp).use_highbitdepth) as i32;
-        match op {
-            LpfOp::Snap => {
-                let p = *(&raw const (*ppi).filter_level);
-                let fl = [
-                    p[0],
-                    p[1],
-                    *(&raw const (*ppi).filter_level_u),
-                    *(&raw const (*ppi).filter_level_v),
-                ];
-                let uv = [
-                    *(&raw const (*lf).filter_level_u),
-                    *(&raw const (*lf).filter_level_v),
-                ];
-                let w = *(&raw const (*cm).width);
-                let h = *(&raw const (*cm).height);
-                let nmi = *(&raw const (*cpi).td.rd_counts.newmv_or_intra_blocks);
-                let dims = [w, h, av1_num_planes(cm), nmi];
-                let (bd, io) = (*(&raw const (*sp).bit_depth), frame_is_intra_only(cm) != 0);
-                let a = (
-                    &*(&raw const (*cpi).oxcf),
-                    &*(&raw const (*cpi).sf),
-                    &*(&raw const (*cpi).rc),
-                    &*(&raw const (*cpi).svc),
-                );
-                let b = (
-                    &*(&raw const (*ppi).rtc_ref),
-                    &*(&raw const (*ppi).twopass),
-                    &*(&raw const (*cm).quant_params),
-                    &*(&raw const (*cm).current_frame),
-                    &*(&raw const (*cm).features),
-                );
-                LpfOut::Snap(build_lpf_snap(a, b, dims, bd, fl, uv, io))
-            }
-            LpfOp::DisableLfScreen => LpfOut::I32(av1_cyclic_refresh_disable_lf_cdef(cpi)),
-            LpfOp::SetSharpness(s) => {
-                *(&raw mut (*lf).sharpness_level) = s;
-                LpfOut::None
-            }
-            LpfOp::SetY(y) => {
-                *(&raw mut (*lf).filter_level) = y;
-                LpfOut::None
-            }
-            LpfOp::SetAllLevels(v) => {
-                apply_all_levels(&mut *lf, v);
-                LpfOut::None
-            }
-            LpfOp::ReallocLastUf => {
-                let (w, h) = (*(&raw const (*cm).width), *(&raw const (*cm).height));
-                let sx = *(&raw const (*sp).subsampling_x);
-                let sy = *(&raw const (*sp).subsampling_y);
-                let bp = *(&raw const (*cpi).oxcf.border_in_pixels);
-                let ba = *(&raw const (*cm).features.byte_alignment);
-                let (n0, n1) = (core::ptr::null_mut(), core::ptr::null_mut());
-                let uf = &raw mut (*cpi).last_frame_uf;
-                if aom_realloc_frame_buffer(uf, w, h, sx, sy, hbd, bp, ba, n0, None, n1, false, 0)
-                    != 0
-                {
-                    let msg = b"Failed to allocate last frame buffer\0".as_ptr().cast();
-                    aom_internal_error(*(&raw const (*cm).error), AOM_CODEC_MEM_ERROR, msg);
-                }
-                LpfOut::None
-            }
-            LpfOp::GetSse(p) => {
-                let cb = &raw mut (**(&raw const (*cm).cur_frame)).buf;
-                LpfOut::I64(aom_get_sse_plane(sd, cb, p, hbd))
-            }
-            LpfOp::CopyCurToLast(p) => {
-                let (cb, uf) = (
-                    &raw const (**(&raw const (*cm).cur_frame)).buf,
-                    &raw mut (*cpi).last_frame_uf,
-                );
-                let (pi, uv) = (p as usize, usize::from(p > 0));
-                assert_yv12_plane_ready(
-                    !(*(&raw const (*cb).c2rust_unnamed_4.buffers[pi])).is_null(),
-                    !(*(&raw const (*uf).c2rust_unnamed_4.buffers[pi])).is_null(),
-                    (
-                        *(&raw const (*cb).c2rust_unnamed.widths[uv]),
-                        *(&raw const (*cb).c2rust_unnamed_0.heights[uv]),
-                    ),
-                    (
-                        *(&raw const (*uf).c2rust_unnamed.widths[uv]),
-                        *(&raw const (*uf).c2rust_unnamed_0.heights[uv]),
-                    ),
-                    *(&raw const (*cb).flags) & YV12_FLAG_HIGHBITDEPTH,
-                    *(&raw const (*uf).flags) & YV12_FLAG_HIGHBITDEPTH,
-                );
-                select_yv12_copy_plane(p)(cb, uf, 0);
-                LpfOut::None
-            }
-            LpfOp::TryFilter {
-                filt_level,
-                partial,
-                plane,
-                dir,
-            } => {
-                let (cb, uf) = (
-                    &raw mut (**(&raw const (*cm).cur_frame)).buf,
-                    &raw const (*cpi).last_frame_uf,
-                );
-                let (pi, uv) = (plane as usize, usize::from(plane > 0));
-                assert_yv12_plane_ready(
-                    !(*(&raw const (*uf).c2rust_unnamed_4.buffers[pi])).is_null(),
-                    !(*(&raw const (*cb).c2rust_unnamed_4.buffers[pi])).is_null(),
-                    (
-                        *(&raw const (*uf).c2rust_unnamed.widths[uv]),
-                        *(&raw const (*uf).c2rust_unnamed_0.heights[uv]),
-                    ),
-                    (
-                        *(&raw const (*cb).c2rust_unnamed.widths[uv]),
-                        *(&raw const (*cb).c2rust_unnamed_0.heights[uv]),
-                    ),
-                    *(&raw const (*uf).flags) & YV12_FLAG_HIGHBITDEPTH,
-                    *(&raw const (*cb).flags) & YV12_FLAG_HIGHBITDEPTH,
-                );
-                apply_trial_filter_level(&mut *lf, plane, dir, filt_level);
-                let (mt, xd) = (&raw mut (*cpi).mt_info, &raw mut (*cpi).td.mb.e_mbd);
-                let opt = is_inter_tx_size_search_level_one(&raw mut (*cpi).sf.tx_sf);
-                let wk = *(&raw const (*mt).workers);
-                let nw = *(&raw const (*mt).num_mod_workers[MOD_LPF as usize]);
-                let rs = &raw mut (*mt).lf_row_sync;
-                av1_loop_filter_frame_mt(cb, cm, xd, plane, plane + 1, partial, wk, nw, rs, opt);
-                let err = aom_get_sse_plane(sd, cb, plane, hbd);
-                select_yv12_copy_plane(plane)(uf, cb, 0);
-                LpfOut::I64(err)
-            }
-            LpfOp::Finalize { levels, backup } => {
-                apply_final_lpf(&mut *lf, levels, backup);
-                *(&raw mut (**(&raw const (*cm).cur_frame)).filter_level) = [levels[0], levels[1]];
-                LpfOut::None
-            }
-            LpfOp::MinRefLevels => {
-                let mut m = [MAX_LOOP_FILTER; 2];
-                for r in LAST_FRAME..=ALTREF_FRAME {
-                    let b = get_ref_frame_buf(cm, r as MV_REFERENCE_FRAME);
-                    if !b.is_null() {
-                        update_min_ref_levels(&mut m, *(&raw const (*b).filter_level));
-                    }
-                }
-                LpfOut::RefLevels(m)
-            }
-        }
+    pub(super) enum RawOp<'b> {
+        Snap,
+        DisableLfScreen,
+        SetSharpness(i32),
+        SetY([i32; 2]),
+        SetAllLevels(i32),
+        ReallocLastUf,
+        GetSse(i32),
+        PlaneMeta(&'b mut dyn FnMut(&YV12_BUFFER_CONFIG, &YV12_BUFFER_CONFIG)),
+        CopyCurToLast(i32),
+        TryFilter(i32, i32, i32, i32),
+        Finalize([i32; 4], [i32; 4]),
+        RefFilterLevel(i32),
+    }
+
+    pub(super) enum RawOut {
+        None,
+        Snap(LpfInitSnap),
+        I32(i32),
+        I64(i64),
+        OptFl(Option<[i32; 2]>),
     }
 
     impl<'a> LpfEnv<'a> {
@@ -663,28 +659,107 @@ mod env {
             }
         }
 
+        fn raw(&mut self, op: RawOp<'_>) -> RawOut {
+            lpf_raw(self, op)
+        }
+
+        fn check_planes(&mut self, plane: i32, cur_to_uf: bool) {
+            let (pi, uv) = (plane as usize, usize::from(plane > 0));
+            let mut check = |cb: &YV12_BUFFER_CONFIG, uf: &YV12_BUFFER_CONFIG| {
+                let (src, dst) = if cur_to_uf { (cb, uf) } else { (uf, cb) };
+                // SAFETY-FREE: `src`/`dst` are safe `&YV12_BUFFER_CONFIG` references;
+                // checking `.is_null()` on raw pointer fields is safe.
+                let (sn, dn) = (
+                    !src.c2rust_unnamed_4.buffers[pi].is_null(),
+                    !dst.c2rust_unnamed_4.buffers[pi].is_null(),
+                );
+                let sd = (
+                    src.c2rust_unnamed.widths[uv],
+                    src.c2rust_unnamed_0.heights[uv],
+                );
+                let dd = (
+                    dst.c2rust_unnamed.widths[uv],
+                    dst.c2rust_unnamed_0.heights[uv],
+                );
+                assert_yv12_plane_ready(
+                    sn,
+                    dn,
+                    sd,
+                    dd,
+                    src.flags & YV12_FLAG_HIGHBITDEPTH,
+                    dst.flags & YV12_FLAG_HIGHBITDEPTH,
+                );
+            };
+            let _ = self.raw(RawOp::PlaneMeta(&mut check));
+        }
+
         pub(super) fn exec(&mut self, op: LpfOp) -> LpfOut {
-            let is_realloc = matches!(op, LpfOp::ReallocLastUf);
-            match &op {
-                LpfOp::GetSse(p) => assert!((0..=2).contains(p), "plane OOB"),
+            match op {
+                LpfOp::Snap => match self.raw(RawOp::Snap) {
+                    RawOut::Snap(s) => LpfOut::Snap(s),
+                    _ => unreachable!(),
+                },
+                LpfOp::DisableLfScreen => match self.raw(RawOp::DisableLfScreen) {
+                    RawOut::I32(v) => LpfOut::I32(v),
+                    _ => unreachable!(),
+                },
+                LpfOp::SetSharpness(s) => {
+                    let _ = self.raw(RawOp::SetSharpness(s));
+                    LpfOut::None
+                }
+                LpfOp::SetY(y) => {
+                    let _ = self.raw(RawOp::SetY(y));
+                    LpfOut::None
+                }
+                LpfOp::SetAllLevels(v) => {
+                    let _ = self.raw(RawOp::SetAllLevels(v));
+                    LpfOut::None
+                }
+                LpfOp::ReallocLastUf => {
+                    let _ = self.raw(RawOp::ReallocLastUf);
+                    self.last_uf_ready = true;
+                    LpfOut::None
+                }
+                LpfOp::GetSse(p) => match self.raw(RawOp::GetSse(p)) {
+                    RawOut::I64(v) => LpfOut::I64(v),
+                    _ => unreachable!(),
+                },
                 LpfOp::CopyCurToLast(p) => {
-                    assert!((0..=2).contains(p), "plane OOB");
+                    assert!((0..=2).contains(&p), "plane OOB");
                     assert!(self.last_uf_ready, "LpfEnv: last_frame_uf not allocated");
+                    self.check_planes(p, true);
+                    let _ = self.raw(RawOp::CopyCurToLast(p));
+                    LpfOut::None
                 }
-                LpfOp::TryFilter { plane, dir, .. } => {
-                    assert!((0..=2).contains(plane), "plane OOB");
-                    assert!((0..=2).contains(dir), "dir OOB");
+                LpfOp::TryFilter {
+                    filt_level,
+                    partial,
+                    plane,
+                    dir,
+                } => {
+                    assert!((0..=2).contains(&plane), "plane OOB");
+                    assert!((0..=2).contains(&dir), "dir OOB");
                     assert!(self.last_uf_ready, "LpfEnv: last_frame_uf not allocated");
+                    self.check_planes(plane, false);
+                    match self.raw(RawOp::TryFilter(filt_level, partial, plane, dir)) {
+                        RawOut::I64(v) => LpfOut::I64(v),
+                        _ => unreachable!(),
+                    }
                 }
-                _ => {}
+                LpfOp::Finalize { levels, backup } => {
+                    let _ = self.raw(RawOp::Finalize(levels, backup));
+                    LpfOut::None
+                }
+                LpfOp::MinRefLevels => {
+                    let mut m = [MAX_LOOP_FILTER; 2];
+                    for r in LAST_FRAME..=ALTREF_FRAME {
+                        if let RawOut::OptFl(Some(fl)) = self.raw(RawOp::RefFilterLevel(r)) {
+                            update_min_ref_levels(&mut m, fl);
+                        }
+                    }
+                    LpfOut::RefLevels(m)
+                }
             }
-            // SAFETY: `self.sd`/`self.cpi` satisfy `new` preconditions; plane/dir
-            // and `last_uf_ready` preconditions are checked above.
-            let out = unsafe { exec_raw(self.sd, self.cpi, op) };
-            if is_realloc {
-                self.last_uf_ready = true;
-            }
-            out
         }
     }
 }
