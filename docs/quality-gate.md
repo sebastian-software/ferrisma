@@ -273,9 +273,10 @@ compared the same way. **Since 2026-11-16 the encoder selects its SIMD
 path by default** on AArch64 (NEON) and x86-64 (AVX2 by run-time detection),
 as the decoder does; whole encodes with the encoder's SIMD target match the
 original's NEON build natively and its AVX2 build under Rosetta 2, and the
-scalar path is selected explicitly by the scalar-reference tests. What
-remains open for the encoder is a run on x86-64 hardware (port ADR 0004,
-"Encoder selection", condition (e)). Before 2026-11-16 the encoder met only
+scalar path is selected explicitly by the scalar-reference tests. The
+encoder's SIMD tests also passed on x86-64 hardware in the hosted nightly run
+[44890912987](https://github.com/sebastian-software/ferrisma/actions/runs/44890912987)
+(port ADR 0004, addendum of 2026-11-23). Before 2026-11-16 the encoder met only
 the scalar half (#231, #243; port
 [ADR 0004](../codecs/libjxl-rs/docs/adr/0004-simd-paths.md),
 [contributing](../codecs/libjxl-rs/CONTRIBUTING.md), "Which decoder path a
@@ -399,10 +400,8 @@ python3 tools/check.py --stage test --target x86_64-apple-darwin
   The lossy path was then profiled on hosted x86-64 and ARM64 and tightened
   in form only (port ADR 0004, 2026-11-16: blocked DCT transposes,
   checked-once loops, row access), with every output unchanged.
-- **Open:** the encoder on x86-64 hardware (port ADR 0004, condition (e));
-  the lossless encoder kernels and the color-management kernel have no SIMD
-  translation yet (#243, #231); `ToLinear` and `ToneMapping` in a whole
-  decode (no HDR input in the gate set).
+- **Open:** `ToLinear` and `ToneMapping` in a whole decode (no HDR input in
+  the gate set).
 
 ### libavif-rs with libaom (`codecs/libavif-rs`)
 

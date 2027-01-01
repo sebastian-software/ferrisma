@@ -1,5 +1,5 @@
 /*
- * The pipeline as a cross-section: four formats enter, one channel carries
+ * The pipeline as a cross-section: five formats enter, one channel carries
  * the picture through five stations under one memory budget, and the image
  * and its report leave side by side. Stages and their order follow
  * docs/status.md ("What works through the engine"); depths follow
@@ -9,14 +9,14 @@
  */
 import { Box, Drawing, Markers, Note, Tile, Wire, useMarker } from "./parts";
 
-const FORMATS = ["JPEG", "WebP", "JPEG XL", "AVIF"];
+const FORMATS = ["JPEG", "WebP", "PNG", "JPEG XL", "AVIF"];
 
 const STATIONS = [
-  { title: "Decode", lines: ["the original's", "decoder, ported"], icon: "decode" },
+  { title: "Decode", lines: ["ported originals,", "our own for PNG"], icon: "decode" },
   { title: "Linear light", lines: ["color made", "explicit, in f32"], icon: "linear" },
   { title: "Geometry", lines: ["orient, then crop,", "then resize"], icon: "geometry" },
   { title: "Quantize", lines: ["at the output", "depth, 8 to 16 bit"], icon: "quantize" },
-  { title: "Encode", lines: ["AVIF, WebP", "or JPEG XL"], icon: "encode" },
+  { title: "Encode", lines: ["AVIF, WebP, PNG,", "JPEG or JPEG XL"], icon: "encode" },
 ] as const;
 
 type Icon = (typeof STATIONS)[number]["icon"];
@@ -99,7 +99,7 @@ function Wide() {
     <>
       <Markers id={marker} />
       {FORMATS.map((format, index) => {
-        const y = 128 + index * 40;
+        const y = 116 + index * 40;
         return (
           <g key={format}>
             <Tile x={0} y={y} w={112} h={32} label={format} />
@@ -107,7 +107,7 @@ function Wide() {
           </g>
         );
       })}
-      <Note x={0} y={112} kind="mark">
+      <Note x={0} y={100} kind="mark">
         Read
       </Note>
 
@@ -170,11 +170,12 @@ function Narrow() {
     <>
       <Markers id={marker} />
       {FORMATS.map((format, index) => {
-        const x = index % 2 === 0 ? 8 : 184;
-        const y = 8 + Math.floor(index / 2) * 46;
+        // Three tiles, then two: the height stays that of two rows.
+        const x = index < 3 ? 8 + index * 118 : 8 + (index - 3) * 176;
+        const y = index < 3 ? 8 : 54;
         return (
           <g key={format}>
-            <Tile x={x} y={y} w={168} h={36} label={format} />
+            <Tile x={x} y={y} w={index < 3 ? 108 : 168} h={36} label={format} />
           </g>
         );
       })}
@@ -238,7 +239,7 @@ const LAST_NARROW = 136 + 4 * 104 + 92;
 export function PipelineDrawing() {
   return (
     <Drawing
-      label="The pipeline in cross-section. A JPEG, WebP, JPEG XL or AVIF file enters one channel with five stations: decode with the original's decoder, ported to Rust; move into linear light with explicit color; orient, then crop, then resize; quantize at the output depth, 8 to 16 bits; encode as AVIF, WebP or JPEG XL. One managed memory budget spans every station. The image leaves together with a processing report that names kernels, threads, stage timings, the peak of managed memory and what was discarded."
+      label="The pipeline in cross-section. A JPEG, WebP, PNG, JPEG XL or AVIF file enters one channel with five stations: decode with the original's decoder, ported to Rust, or for PNG with our own; move into linear light with explicit color; orient, then crop, then resize; quantize at the output depth, 8 to 16 bits; encode as AVIF, WebP, PNG, JPEG or JPEG XL. One managed memory budget spans every station. The image leaves together with a processing report that names kernels, threads, stage timings, the peak of managed memory and what was discarded."
       caption={
         <>
           One pass, whatever the format. The report travels with the image: it names the work
