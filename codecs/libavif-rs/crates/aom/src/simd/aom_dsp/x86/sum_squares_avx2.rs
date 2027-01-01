@@ -454,7 +454,7 @@ pub unsafe extern "C-unwind" fn aom_var_2d_u16_avx2(
     height: i32,
 ) -> u64 {
     // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`) are valid for the region and alignment accessed by `aom_var_2d_u16_avx2`.
-    let _b_1 = ((src as usize) << 1) as *mut u16;
+    let _b_1 = (src.addr() << 1) as *mut u16;
     return aom_var_2d_u16_avx2_body(
         (_rdu_b(_b_1.cast_const()), _rd(_b_1.cast_const())),
         (src_stride, height, width),

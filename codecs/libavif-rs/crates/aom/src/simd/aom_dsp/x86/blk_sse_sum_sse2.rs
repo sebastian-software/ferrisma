@@ -46,7 +46,7 @@ use core::arch::x86_64::*;
 fn sse_sum_wd4_sse2_ref_body(
     (stride, bh, x_sum): (i32, i32, &mut i32),
     _op0: impl Fn(isize) -> i64,
-    _op1: impl Fn(isize, i64),
+    mut _op1: impl FnMut(isize, i64),
 ) {
     let mut data_tmp: isize = 0_isize;
     let mut temp_buffer1: __m128i;
@@ -84,7 +84,7 @@ fn sse_sum_wd4_sse2_ref_body(
 fn sse_sum_wd8_sse2_ref_body(
     (stride, bh, x_sum, loop_cycles): (i32, i32, &mut i32, i32),
     _op0: impl Fn(isize) -> __m128i,
-    _op1: impl Fn(isize, i64),
+    mut _op1: impl FnMut(isize, i64),
 ) {
     let mut data_tmp: isize = 0;
     let mut temp_buffer1: __m128i;
@@ -122,14 +122,14 @@ fn sse_sum_wd8_sse2_ref_body(
 #[target_feature(enable = "sse2")]
 fn aom_get_blk_sse_sum_sse2_body<
     _F0: Fn(isize) -> i32,
-    _F1: Fn(isize) -> i64,
-    _F2: Fn(isize) -> __m128i,
-    _F3: Fn(isize, i64),
-    _F4: Fn(isize, i32),
+    _F1: Fn(isize, i64),
+    _F2: Fn(isize) -> i64,
+    _F3: Fn(isize) -> __m128i,
+    _F4: Fn(isize, i64),
+    _F5: Fn(isize, i32),
 >(
-    (_op4, _op2, _op5): (_F0, _F1, _F2),
-    (_op1, _op0, stride, bw, bh): (_F3, _F4, i32, i32, i32),
-    _op3: impl Fn(isize, i64),
+    (_op4, _op3, _op2): (_F0, _F1, _F2),
+    (_op5, _op1, _op0, stride, bw, bh): (_F3, _F4, _F5, i32, i32, i32),
     _op6: impl Fn(i32, i32, i32),
 ) {
     _op0(0_isize, 0);
@@ -217,9 +217,8 @@ pub unsafe extern "C-unwind" fn aom_get_blk_sse_sum_sse2(
 ) {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`data`, `x_sum`, `x2_sum`) are valid for the region and alignment accessed by `aom_get_blk_sse_sum_sse2`.
     aom_get_blk_sse_sum_sse2_body(
-        (_rd(x_sum.cast_const()), _rdu_b(data), _rdu_b(data)),
-        (_wr(x2_sum), _wr(x_sum), stride, bw, bh),
-        |o, v| unsafe { *x2_sum.offset(o) += v },
+        (_rd(x_sum.cast_const()), _wr_add(x2_sum), _rdu_b(data)),
+        (_rdu_b(data), _wr(x2_sum), _wr(x_sum), stride, bw, bh),
         |a1, a2, a3| unsafe { aom_get_blk_sse_sum_c(data, a1, a2, a3, x_sum, x2_sum) },
     );
 }
