@@ -25,8 +25,8 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 | Measure | Value |
 | --- | ---: |
 | Safe share of function-body lines | 85.25 % |
-| Function-body lines | 274,460 |
-| Safe function-body lines | 233,992 |
+| Function-body lines | 274,461 |
+| Safe function-body lines | 233,993 |
 | `unsafe` function-body lines | 40,468 |
 | `unsafe` regions | 3,251 |
 | Regions without a `SAFETY:` comment | 0 |
@@ -1333,7 +1333,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/resize.rs` | `fn av1_resize_plane` | translated C | caller guarantees `input` and `output` cover `height x width` readable and `height2 x width2` writable `u8` samples at `in_stride`/`out_stride` without aliasing. |
 | `libaom/av1/common/resize.rs` | `fn av1_resize_and_extend_frame_c` | translated C | caller guarantees `src` and `dst` point to valid initialized `YV12_BUFFER_CONFIG` buffers with sufficient borders for `aom_scaled_2d_c` and `aom_extend_frame_borders_c`, and `filter` is `BILINEAR`, `EIGHTTAP_SMOOTH`, or `EIGHTTAP_REGULAR`. |
 | `libaom/av1/common/resize.rs` | `fn av1_resize_and_extend_frame_nonnormative` | translated C | caller guarantees `src` and `dst` point to valid initialized `YV12_BUFFER_CONFIG` buffers matching bit depth `bd` and `num_planes`. |
-| `libaom/av1/common/resize.rs` | `fn av1_upscale_normative_rows` | translated C | caller guarantees `cm` and `(*cm).seq_params` are valid, `src` covers `rows` readable downscaled rows for `plane` at `src_stride` (including at least `UPSCALE_NORMATIVE_TAPS / 2 + 1` readable right-border samples beyond `cm.mi_params.mi_cols << (MI_SIZE_LOG2 - ss_x)` when multiple tile columns exist), and `dst` covers `rows` writable upscaled rows at `dst_stride` not aliasing `src`. |
+| `libaom/av1/common/resize.rs` | `fn av1_upscale_normative_rows` | translated C | caller guarantees `cm` and `(*cm).seq_params` are valid, `src` covers `rows` readable downscaled rows for `plane` at `src_stride` (including at least `UPSCALE_NORMATIVE_TAPS / 2 + 1` readable right-border samples beyond `cm.mi_params.mi_cols << (MI_SIZE_LOG2 - ss_x)` when multiple tile columns exist), and `dst` covers `rows` writable upscaled rows at `dst_stride` not aliasing `src`. The rows can be longer than `dst_stride`; the last one has to end inside `dst`. |
 | `libaom/av1/common/resize.rs` | `fn av1_realloc_and_scale_if_required` | translated C | caller guarantees `cm`, `unscaled`, and `scaled` are valid pointers with `cm.error` initialized for error reporting. |
 | `libaom/av1/common/resize.rs` | `fn av1_calculate_scaled_size` | translated C | caller guarantees `width` and `height` are valid writable `i32` pointers. |
 | `libaom/av1/common/resize.rs` | `fn av1_calculate_scaled_superres_size` | translated C | caller guarantees `width` is a valid writable `i32` pointer. |
@@ -3380,7 +3380,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/quant_common.rs` | 5 | 0 | 92 | 25 | translated C |
 | `libaom/av1/common/reconinter.rs` | 37 | 0 | 932 | 484 | translated C |
 | `libaom/av1/common/reconintra.rs` | 26 | 0 | 2,626 | 160 | translated C |
-| `libaom/av1/common/resize.rs` | 17 | 0 | 1,354 | 225 | translated C |
+| `libaom/av1/common/resize.rs` | 17 | 0 | 1,355 | 225 | translated C |
 | `libaom/av1/common/restoration.rs` | 26 | 0 | 1,618 | 380 | translated C |
 | `libaom/av1/common/scale.rs` | 6 | 0 | 41 | 20 | translated C |
 | `libaom/av1/common/seg_common.rs` | 8 | 0 | 48 | 20 | translated C |

@@ -3461,6 +3461,49 @@ mod tests {
         read_boundary_rows_longer_than_stride(1);
     }
 
+    /// The buffers of a 64x128 frame have six rows with a stride of 96, so 576 bytes in the
+    /// original. The last row of a wider frame can also use the padding behind them.
+    #[test]
+    fn stripe_boundaries_fit_up_to_the_end_of_the_padding() {
+        use crate::av1::common::alloccommon::{
+            av1_alloc_restoration_buffers, av1_free_restoration_buffers,
+        };
+
+        // SAFETY: zeroed POD structs; the buffers are allocated for `cm` and freed once.
+        unsafe {
+            let mut cm: Box<AV1_COMMON> = Box::new_zeroed().assume_init();
+            let mut seq: SequenceHeader = MaybeUninit::zeroed().assume_init();
+            let mut error: aom_internal_error_info = MaybeUninit::zeroed().assume_init();
+            let mut frame: YV12_BUFFER_CONFIG = MaybeUninit::zeroed().assume_init();
+            (seq.monochrome, error.setjmp) = (1, 1);
+            (cm.seq_params, cm.error) = (&raw mut seq, &raw mut error);
+            (cm.width, cm.superres_upscaled_width) = (64, 64);
+            (cm.height, cm.superres_upscaled_height) = (128, 128);
+            cm.mi_params.mi_rows = 32;
+            av1_alloc_restoration_buffers(&raw mut *cm, false);
+            let b = &cm.rst_info[0].boundaries;
+            assert_eq!(
+                (b.stripe_boundary_stride, b.stripe_boundary_size),
+                (96, 576 + 32)
+            );
+            for (width, fits) in [
+                (64, true),
+                (88, true),
+                (89, true),
+                (120, true),
+                (121, false),
+            ] {
+                (cm.width, cm.superres_upscaled_width) = (width, width);
+                frame.c2rust_unnamed_1.crop_widths = [width; 2];
+                frame.c2rust_unnamed_2.crop_heights = [128; 2];
+                let mut env =
+                    raw_rst::FrameEnv::new(&raw mut frame, &raw mut *cm, core::ptr::null_mut());
+                assert_eq!(boundaries_fit(&mut env), fits, "{width}");
+            }
+            av1_free_restoration_buffers(&raw mut *cm);
+        }
+    }
+
     #[test]
     fn selfguided_restoration_scalar_8bit_dual_and_single_radius_and_negative_stride() {
         const W: usize = 8;

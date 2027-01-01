@@ -1177,7 +1177,8 @@ mod raw_resize {
                 (
                     src_mi_w.min(rows.1).max(0),
                     src_mi_w.saturating_add(bdr).min(rows.1).max(0),
-                    dst_up_w.min(rows.3).max(0),
+                    // Not limited to the stride: rows of the stripe boundaries can overlap.
+                    dst_up_w.max(0),
                 )
             } else {
                 (0, 0, 0)
@@ -2471,6 +2472,7 @@ pub unsafe extern "C-unwind" fn av1_resize_and_extend_frame_nonnormative(
 // `UPSCALE_NORMATIVE_TAPS / 2 + 1` readable right-border samples beyond
 // `cm.mi_params.mi_cols << (MI_SIZE_LOG2 - ss_x)` when multiple tile columns exist),
 // and `dst` covers `rows` writable upscaled rows at `dst_stride` not aliasing `src`.
+// The rows can be longer than `dst_stride`; the last one has to end inside `dst`.
 pub unsafe extern "C-unwind" fn av1_upscale_normative_rows(
     cm: *const AV1_COMMON,
     s: *const u8,
@@ -3027,6 +3029,38 @@ mod tests {
                 },
                 BILINEAR,
             ));
+        }
+    }
+
+    /// The stripe boundaries keep their stride when a frame gets wider. Each row then overwrites
+    /// the end of the one before it.
+    #[test]
+    fn upscaled_rows_can_be_longer_than_the_stride() {
+        // SAFETY: zeroed POD `AV1_COMMON`/`SequenceHeader`; both rows of `src` and `dst` end inside
+        // their buffers.
+        unsafe {
+            let mut cm: Box<AV1_COMMON> = Box::new_zeroed().assume_init();
+            let mut seq: SequenceHeader = core::mem::zeroed();
+            seq.bit_depth = AOM_BITS_8;
+            seq.mib_size_log2 = 5;
+            cm.seq_params = &raw mut seq;
+            cm.width = 32;
+            cm.mi_params.mi_cols = 8;
+            cm.superres_scale_denominator = 16;
+            cm.superres_upscaled_width = 64;
+            cm.tiles.cols = 1;
+            cm.tiles.col_start_sb[1] = 1;
+            cm.tiles.log2_cols = 0;
+            let src: Vec<u8> = (0..2 * 48).map(|v| (v * 5 % 251) as u8).collect();
+            let upscale = |stride: usize| {
+                let mut dst = vec![0u8; stride + 64];
+                let (s, d) = (src.as_ptr().add(8), dst.as_mut_ptr());
+                av1_upscale_normative_rows(&raw const *cm, s, 48, d, stride as i32, 0, 2);
+                dst
+            };
+            let (apart, overlapping) = (upscale(64), upscale(40));
+            assert_eq!(overlapping[..40], apart[..40]);
+            assert_eq!(overlapping[40..], apart[64..]);
         }
     }
 
