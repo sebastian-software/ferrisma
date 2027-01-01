@@ -33,8 +33,9 @@ mod core {
     use crate::aom_dsp::aom_dsp_common::{clamp, fclamp};
     use crate::platform::c_assert;
     use crate::types::{
-        Correspondence, DISFLOW_DERIV_SCALE_LOG2, DISFLOW_INTERP_BITS, DISFLOW_MAX_ITR,
-        DISFLOW_PATCH_CENTER, DISFLOW_PATCH_SIZE, DISFLOW_STEP_SIZE, DISFLOW_STEP_SIZE_THRESOLD,
+        Correspondence, PyramidLayer, DISFLOW_DERIV_SCALE_LOG2, DISFLOW_INTERP_BITS,
+        DISFLOW_MAX_ITR, DISFLOW_PATCH_CENTER, DISFLOW_PATCH_SIZE, DISFLOW_STEP_SIZE,
+        DISFLOW_STEP_SIZE_THRESOLD,
     };
 
     use super::{
@@ -284,6 +285,8 @@ mod core {
         b
     }
 
+    /// Refines the flow `(u, v)` of a patch. Returns `false` if `read_ref_patch` cannot read one of
+    /// the patches of the reference.
     pub(super) fn compute_flow_at_point_with_reader<F>(
         src_patch: &[u8; 100],
         x: i32,
@@ -293,8 +296,9 @@ mod core {
         u: &mut f64,
         v: &mut f64,
         mut read_ref_patch: F,
-    ) where
-        F: FnMut(i32, i32) -> [u8; 121],
+    ) -> bool
+    where
+        F: FnMut(i32, i32) -> Option<[u8; 121]>,
     {
         let mut dx = [0i16; 64];
         let mut dy = [0i16; 64];
@@ -312,7 +316,9 @@ mod core {
             let v_frac = *v - v_floor;
             let x0 = clamp(x + u_int, -9, width);
             let y0 = clamp(y + v_int, -9, height);
-            let ref_patch = read_ref_patch(x0, y0);
+            let Some(ref_patch) = read_ref_patch(x0, y0) else {
+                return false;
+            };
             let b =
                 compute_flow_vector_from_patches(src_patch, &ref_patch, u_frac, v_frac, &dx, &dy);
             let step_u = m_inv[0] * b[0] as f64 + m_inv[1] * b[1] as f64;
@@ -323,6 +329,7 @@ mod core {
                 break;
             }
         }
+        true
     }
 
     fn fill_flow_field_borders(flow: &mut [f64], width: usize, height: usize, stride: usize) {
@@ -629,9 +636,48 @@ mod core {
         out
     }
 
+    /// Whether the flow of every layer, scaled up by two, fits into the flow field of layer 0.
+    pub(super) fn flow_fits(src_layers: &[PyramidLayer]) -> bool {
+        let outer = FLOW_BORDER_OUTER as usize;
+        let dims = |l: &PyramidLayer| {
+            let shift = |v: i32| (v >> DOWNSAMPLE_SHIFT).max(0) as usize;
+            (shift(l.width), shift(l.height))
+        };
+        let Some((layer0, coarse)) = src_layers.split_first() else {
+            return false;
+        };
+        let (width, height) = dims(layer0);
+        let stride = width + 2 * outer;
+        let len = stride * (height + 2 * outer);
+        coarse.iter().map(dims).all(|(w, h)| {
+            let row_len = (2 * w).max(w + 2 * outer);
+            let upscaled_end = (2 * h + outer - 1) * stride + outer + 2 * w;
+            let border_end = (h + 2 * outer - 1) * stride + w + 2 * outer;
+            row_len <= stride && upscaled_end.max(border_end) <= len
+        })
+    }
+
+    /// Reads the patch of 11x11 samples that starts one before `(x, y)`, or returns `None` if it is
+    /// not inside `memory`. `origin` is the index of the sample `(0, 0)`.
+    pub(super) fn read_ref_patch(
+        memory: &[u8],
+        origin: usize,
+        x: i32,
+        y: i32,
+        stride: i32,
+    ) -> Option<[u8; 121]> {
+        let first = origin.checked_add_signed(patch_offset(x, y, stride))?;
+        let samples = memory.get(first..)?;
+        let mut out = [0u8; 121];
+        for (index, row) in out.chunks_exact_mut(11).enumerate() {
+            let start = index * usize::try_from(stride).ok()?;
+            row.copy_from_slice(samples.get(start..start + 11)?);
+        }
+        Some(out)
+    }
+
     pub(super) fn run_disflow_pipeline<F>(
-        src_layers: &[crate::types::PyramidLayer],
-        ref_layers: &[crate::types::PyramidLayer],
+        src_layers: &[PyramidLayer],
         corners_xy: &[i32],
         num_corners: usize,
         mem_alloc_failed: &mut bool,
@@ -640,29 +686,8 @@ mod core {
     where
         F: FnMut(usize, i32, i32, &mut f64, &mut f64),
     {
-        c_assert!(
-            src_layers.len() == ref_layers.len(),
-            c"src_layers == ref_layers",
-            c"upstream/aom/aom_dsp/flow_estimation/disflow.c",
-            788,
-            c"av1_compute_global_motion_disflow"
-        );
         let src_width = src_layers[0].width;
         let src_height = src_layers[0].height;
-        c_assert!(
-            ref_layers[0].width == src_width,
-            c"ref_pyramid->layers[0].width == src_width",
-            c"upstream/aom/aom_dsp/flow_estimation/disflow.c",
-            792,
-            c"av1_compute_global_motion_disflow"
-        );
-        c_assert!(
-            ref_layers[0].height == src_height,
-            c"ref_pyramid->layers[0].height == src_height",
-            c"upstream/aom/aom_dsp/flow_estimation/disflow.c",
-            793,
-            c"av1_compute_global_motion_disflow"
-        );
         let Some(mut flow) = SafeFlowField::try_new(src_width, src_height) else {
             *mem_alloc_failed = true;
             return None;
@@ -691,7 +716,7 @@ mod core {
     }
     #[inline]
     pub(super) fn patch_offset(x: i32, y: i32, stride: i32) -> isize {
-        ((y - 1) * stride + (x - 1)) as isize
+        (y as isize - 1) * stride as isize + (x as isize - 1)
     }
 }
 
@@ -716,7 +741,7 @@ pub unsafe extern "C-unwind" fn aom_compute_flow_at_point_c(
     let patch = core::read_patch_10x10(sp);
     let read_ref = |a, b| {
         let rp = Plane2D::from_raw(ref_0.offset(core::patch_offset(a, b, s)), s as _, 11, 11);
-        core::read_patch_11x11(rp)
+        Some(core::read_patch_11x11(rp))
     };
     core::compute_flow_at_point_with_reader(&patch, x, y, w, h, &mut *u, &mut *v, read_ref);
 }
@@ -724,8 +749,10 @@ pub unsafe extern "C-unwind" fn aom_compute_flow_at_point_c(
 // SAFETY: caller guarantees `src` and `ref_0` point to valid
 // `YV12_BUFFER_CONFIG` buffers with allocated `y_pyramid` (and `src.corners`),
 // `motion_models` points to `num_motion_models` writable `MotionModel` entries,
-// and `mem_alloc_failed` is valid for writes. Shared reads of `src`/`ref_0`
-// pyramids and corners never take `&mut` references to shared structs.
+// and `mem_alloc_failed` is valid for writes. `ref_0` owns the initialized
+// `buffer_alloc_sz` bytes at its `buffer_alloc`, which nobody writes to during
+// the call. Shared reads of `src`/`ref_0` pyramids and corners never take
+// `&mut` references to shared structs.
 pub unsafe extern "C-unwind" fn av1_compute_global_motion_disflow(
     ty: TransformationType,
     src: *mut YV12_BUFFER_CONFIG,
@@ -744,15 +771,43 @@ pub unsafe extern "C-unwind" fn av1_compute_global_motion_disflow(
         return false;
     }
     let (s_ls, r_ls) = (sl((*sp).layers, slv as _), sl((*rp).layers, rlv as _));
+    // After a change to a smaller frame size the source stays in its larger buffer and keeps the
+    // layers of the old size (`av1_lookahead_push`), but the reference has the new size. The
+    // original asserts equal sizes, and without asserts it uses the size and the stride of the
+    // source for both. The results are the same here as long as it stays inside the flow field and
+    // the memory of the reference. Where it does not, the reference gets no global motion.
+    if s_ls.len() > r_ls.len() || !core::flow_fits(s_ls) {
+        return false;
+    }
+    let memory = |start: *const u8, len| if start.is_null() { &[] } else { sl(start, len) };
+    let pyramid = memory((*rp).buffer_alloc, (*rp).buffer_size);
+    let layer0 = if (*ref_0).flags & YV12_FLAG_HIGHBITDEPTH != 0 {
+        pyramid
+    } else {
+        memory((*ref_0).buffer_alloc, (*ref_0).buffer_alloc_sz)
+    };
+    let mut is_outside = false;
     let nc = (*sc).num_corners.max(0) as usize;
     let c_xy = sl((&raw const (*sc).corners).cast(), 2 * nc);
     let flow = |l: usize, x, y, u: &mut f64, v: &mut f64| {
-        let (a, b) = (&s_ls[l], &r_ls[l]);
-        aom_compute_flow_at_point_c(a.buffer, b.buffer, x, y, a.width, a.height, a.stride, u, v);
+        if is_outside {
+            return;
+        }
+        let (a, b, s) = (&s_ls[l], &r_ls[l], s_ls[l].stride);
+        let sp = Plane2D::from_raw(a.buffer.offset(core::patch_offset(x, y, s)), s as _, 10, 10);
+        let patch = core::read_patch_10x10(sp);
+        let memory = if l == 0 { layer0 } else { pyramid };
+        let origin = b.buffer.addr().wrapping_sub(memory.as_ptr().addr());
+        let read_ref = |x, y| core::read_ref_patch(memory, origin, x, y, s);
+        let (w, h) = (a.width, a.height);
+        is_outside = !core::compute_flow_at_point_with_reader(&patch, x, y, w, h, u, v, read_ref);
     };
-    let Some(c) = core::run_disflow_pipeline(s_ls, r_ls, c_xy, nc, &mut *oom, flow) else {
+    let Some(c) = core::run_disflow_pipeline(s_ls, c_xy, nc, &mut *oom, flow) else {
         return false;
     };
+    if is_outside {
+        return false;
+    }
     ransac(c.as_ptr(), c.len() as i32, ty, mm, nm, oom)
 }
 
@@ -801,5 +856,52 @@ mod tests {
         }
         assert!((u - 1.0).abs() < 0.2, "expected u ~ 1.0, got {u}");
         assert!((v - 1.0).abs() < 0.2, "expected v ~ 1.0, got {v}");
+    }
+
+    #[test]
+    fn flow_fits_only_if_it_stays_in_the_field_of_layer_0() {
+        let fits = |sizes: &[(i32, i32)]| {
+            let layer = |&(width, height)| PyramidLayer {
+                buffer: ::core::ptr::null_mut(),
+                width,
+                height,
+                stride: width,
+            };
+            core::flow_fits(&sizes.iter().map(layer).collect::<Vec<_>>())
+        };
+        assert!(fits(&[(176, 144), (88, 72), (44, 36)]));
+        assert!(!fits(&[]));
+        // With 8-bit samples, layer 0 already has the new size and the other ones the old size.
+        assert!(fits(&[(174, 142), (88, 72), (44, 36)]));
+        assert!(!fits(&[(132, 144), (88, 72), (44, 36)]));
+        assert!(!fits(&[(176, 108), (88, 72), (44, 36)]));
+    }
+
+    #[test]
+    fn reference_patches_are_only_read_from_its_memory() {
+        // 20 rows of 16 samples, and the sample (0, 0) is in the fourth column of the third row.
+        let memory = (0..320).map(|i| (i % 251) as u8).collect::<Vec<_>>();
+        let read = |x, y| core::read_ref_patch(&memory, 2 * 16 + 3, x, y, 16);
+        for (x, y, first) in [(0, 0, 18), (-2, -1, 0), (3, 8, 149)] {
+            let patch = read(x, y).expect("inside");
+            for (index, sample) in patch.into_iter().enumerate() {
+                assert_eq!(sample, memory[first + index / 11 * 16 + index % 11]);
+            }
+        }
+        assert_eq!(read(-3, -1), None);
+        assert_eq!(read(4, 8), None);
+        assert_eq!(read(3, 9), None);
+
+        let extremes = [i32::MIN, -1, 0, 1, i32::MAX];
+        for x in extremes {
+            for y in extremes {
+                for stride in extremes {
+                    for origin in [0, 35, 319, 320, usize::MAX] {
+                        core::read_ref_patch(&memory, origin, x, y, stride);
+                        assert_eq!(core::read_ref_patch(&[], origin, x, y, stride), None);
+                    }
+                }
+            }
+        }
     }
 }

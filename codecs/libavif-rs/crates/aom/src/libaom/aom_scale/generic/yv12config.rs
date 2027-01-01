@@ -12,6 +12,7 @@
 // Ported from upstream/aom/aom_scale/generic/yv12config.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use ::core::ops::Range;
 use ::core::ptr::null_mut;
 
 use crate::aom::aom_image::{
@@ -585,6 +586,56 @@ pub(crate) extern "C-unwind" fn aom_calc_y_stride(aligned_width: i32, border: i3
     core::calc_y_stride(aligned_width, border)
 }
 
+/// The columns right of and the rows below the first sample of a plane that the encoder may use, as
+/// `[columns, rows]`.
+///
+/// This is more than the size and the border say if the frame is smaller than the one its buffer was
+/// allocated for: after a change to a smaller size, `av1_lookahead_push` keeps the buffer with its
+/// stride and border. In realtime mode that border only completes the superblocks of the first size.
+///
+/// Reads the fields of `*$frame`, so it needs an `unsafe` context in which they are valid to read.
+macro_rules! plane_extent {
+    ($frame:expr, $plane:expr) => {{
+        let (frame, plane): (*const $crate::types::YV12_BUFFER_CONFIG, usize) = ($frame, $plane);
+        let uv = usize::from(plane > 0);
+        let high = u32::from((*frame).flags & $crate::types::YV12_FLAG_HIGHBITDEPTH != 0);
+        let shift = [(*frame).subsampling_x, (*frame).subsampling_y].map(|s| s * uv as i32);
+        let start = (*frame).buffer_alloc.addr();
+        $crate::aom_scale::generic::yv12config::extent_in_buffer(
+            [
+                (*frame).c2rust_unnamed.widths[uv],
+                (*frame).c2rust_unnamed_0.heights[uv],
+            ],
+            shift.map(|s| (*frame).border >> s),
+            (*frame).c2rust_unnamed_3.strides[uv],
+            // The address of 16-bit samples is stored divided by two.
+            (*frame).c2rust_unnamed_4.buffers[plane].addr() << high,
+            1 << high,
+            start..start + (*frame).buffer_alloc_sz,
+        )
+    }};
+}
+pub(crate) use plane_extent;
+
+/// Does the calculation for [`plane_extent!`]. A plane outside the buffer `alloc` only has its size
+/// and border.
+pub(crate) fn extent_in_buffer(
+    size: [i32; 2],
+    border: [i32; 2],
+    stride: i32,
+    first_sample: usize,
+    sample_size: usize,
+    alloc: Range<usize>,
+) -> [i32; 2] {
+    if !alloc.contains(&first_sample) || stride <= border[0].max(0) {
+        return [0, 1].map(|i| size[i].saturating_add(border[i]));
+    }
+    // The left border belongs to the next row, and the last row has no next one.
+    let samples = (alloc.end - first_sample) / sample_size + border[0].max(0) as usize;
+    let rows = samples / stride as usize;
+    [stride - border[0], i32::try_from(rows).unwrap_or(i32::MAX)]
+}
+
 // SAFETY: caller guarantees `ybf` is either null or points to a valid
 // `YV12_BUFFER_CONFIG` whose owned `buffer_alloc` (when `buffer_alloc_sz > 0`),
 // `y_pyramid`, `corners`, and `metadata` pointers were allocated by their
@@ -776,6 +827,61 @@ mod tests {
         assert!(
             core::compute_frame_buffer_layout(64, 64, 0, 0, 0, 32, 0, false, u64::MAX).is_none()
         );
+    }
+
+    #[test]
+    fn extent_ends_with_the_buffer() {
+        // Rows of 100 samples, of which the last 20 are the left border of the next row.
+        let extent = |first, sample_size, alloc| {
+            extent_in_buffer([50, 40], [20, 10], 100, first, sample_size, alloc)
+        };
+        assert_eq!(extent(1000, 1, 0..6980), [80, 60]);
+        assert_eq!(extent(1000, 1, 0..6979), [80, 59]);
+        assert_eq!(extent(1000, 2, 0..6960), [80, 30]);
+        assert_eq!(extent(1000, 2, 0..6959), [80, 29]);
+        // Without a buffer to look at there are only the size and the border.
+        assert_eq!(extent(7000, 1, 0..7000), [70, 50]);
+        assert_eq!(extent(1000, 1, 0..0), [70, 50]);
+        assert_eq!(
+            extent_in_buffer([50, 40], [20, 10], 20, 1000, 1, 0..7000),
+            [70, 50]
+        );
+        assert_eq!(
+            extent_in_buffer([i32::MAX, 40], [20, 10], -1, 1000, 1, 0..7000),
+            [i32::MAX, 50]
+        );
+    }
+
+    #[test]
+    fn plane_extent_keeps_the_size_of_the_allocation() {
+        for is_16_bit in [false, true] {
+            let mut ybf = zeroed_ybf();
+            // SAFETY: `ybf` is zeroed or allocated, and only samples of its planes are read.
+            unsafe {
+                let hbd = i32::from(is_16_bit);
+                let r = aom_alloc_frame_buffer(&raw mut ybf, 64, 48, 1, 1, hbd, 32, 0, false, 0);
+                assert_eq!(r, 0);
+                let allocated = [0, 1, 2].map(|plane| plane_extent!(&raw const ybf, plane));
+                for (plane, [columns, rows]) in allocated.into_iter().enumerate() {
+                    let uv = usize::from(plane > 0);
+                    assert!(columns >= (64 + 32) >> uv && rows >= (48 + 32) >> uv);
+                    let last = (rows - 1) as usize * ybf.c2rust_unnamed_3.strides[uv] as usize
+                        + (columns - 1) as usize;
+                    let buffer = ybf.c2rust_unnamed_4.buffers[plane];
+                    if is_16_bit {
+                        assert_eq!(*CONVERT_TO_SHORTPTR(buffer).add(last), 0);
+                    } else {
+                        assert_eq!(*buffer.add(last), 0);
+                    }
+                }
+                // As `av1_lookahead_push` does for a smaller frame.
+                ybf.c2rust_unnamed.widths = [35, 18];
+                ybf.c2rust_unnamed_0.heights = [21, 11];
+                let kept = [0, 1, 2].map(|plane| plane_extent!(&raw const ybf, plane));
+                assert_eq!(kept, allocated);
+                aom_free_frame_buffer(&raw mut ybf);
+            }
+        }
     }
 
     #[test]
