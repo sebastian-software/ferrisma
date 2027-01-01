@@ -1375,6 +1375,9 @@ mod original {
     }
 }
 
+/// The port alone, for input with which the original reads outside its buffers.
+pub use port::Encoder as PortEncoder;
+
 mod port {
     use super::*;
 
@@ -1832,11 +1835,25 @@ impl EncoderPair {
     }
 
     pub fn set_option(&mut self, name: &str, value: &str) -> Result<(), c_int> {
+        self.set_options(name, value, value)
+    }
+
+    /// Sets an option to another value in the port. This is for a value with which the original
+    /// writes outside its buffers, but which means the same as one with which it does not.
+    pub fn set_options(
+        &mut self,
+        name: &str,
+        original_value: &str,
+        port_value: &str,
+    ) -> Result<(), c_int> {
         let name_c = CString::new(name).unwrap();
-        let value_c = CString::new(value).unwrap();
-        let orig = self.original.set_option(&name_c, &value_c);
-        let port = self.port.set_option(&name_c, &value_c);
-        assert_eq!(orig, port, "aom_codec_set_option({name:?}, {value:?})");
+        let [orig_c, port_c] = [original_value, port_value].map(|v| CString::new(v).unwrap());
+        let orig = self.original.set_option(&name_c, &orig_c);
+        let port = self.port.set_option(&name_c, &port_c);
+        assert_eq!(
+            orig, port,
+            "aom_codec_set_option({name:?}, {original_value:?}, {port_value:?})"
+        );
         if orig.is_err() {
             assert_eq!(self.original.error(), self.port.error(), "set_option error");
             assert_eq!(

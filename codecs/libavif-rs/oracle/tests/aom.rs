@@ -7,14 +7,14 @@
 use std::cell::Cell;
 use std::ffi::{c_int, c_uint};
 use std::num::NonZero;
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
 use std::thread;
 
 use ::aom::{EncodeFlags, RateControlMode, SuperblockSize, TuneMetric, Usage};
 use oracle::aom::{
     check_declarations, compare_stream_info, default_enc_config, link, Control, DecodeConfig,
-    DecodeCount, DecoderPair, EncodeConfig, EncoderPair, FrameInput, PixelFormat,
+    DecodeCount, DecoderPair, EncodeConfig, EncoderPair, FrameInput, PixelFormat, PortEncoder,
 };
 
 const AOM_VBR: u32 = RateControlMode::Vbr as u32;
@@ -255,6 +255,352 @@ fn encode_still_and_decode() {
     });
     assert_often("encoded stills", &encoded, 200);
     assert_often("decoded stills", &decoded, 200);
+}
+
+/// A textured frame of a sequence that pans, with a bright disc that moves by itself. For screen
+/// content it is a scrolling pattern with four colors.
+fn moving_frame(
+    size: (u32, u32),
+    depth: u32,
+    format: PixelFormat,
+    screen_content: bool,
+    time: u32,
+) -> FrameInput {
+    let sample = |x: u32, y: u32, plane: u32| {
+        if screen_content {
+            let glyph = (x / 2) ^ ((y + 8 * time) / 3);
+            return [240, 16, 90, 200][(glyph % 7 % 4) as usize] - 5 * plane;
+        }
+        let (pan_x, pan_y) = (x + 3 * time, y + time);
+        let texture = ((pan_x * 3 + pan_y * 2) % 160) / 2 + (((pan_x / 9) ^ (pan_y / 7)) & 31);
+        let noise = (pan_x.wrapping_mul(374_761_393) ^ pan_y.wrapping_mul(668_265_263)) >> 13;
+        let (dx, dy) = (x.abs_diff(30 + 5 * time), y.abs_diff(40 + 2 * time));
+        let disc = if dx * dx + dy * dy < 500 { 60 } else { 0 };
+        (110 + texture + disc + noise % 9 - plane * 25).min(255)
+    };
+    let (shift_x, shift_y) = format.chroma_shift();
+    let plane = |index: u32| {
+        let (step_x, step_y) = match index {
+            0 => (1, 1),
+            _ => (1 << shift_x, 1 << shift_y),
+        };
+        let columns = (0..size.0).step_by(step_x);
+        let rows = (0..size.1).step_by(step_y);
+        let row = |y| columns.clone().map(move |x| sample(x, y, index));
+        rows.flat_map(row).collect::<Vec<u32>>()
+    };
+    let width = size.0 as usize;
+    let chroma_width = width.div_ceil(1 << shift_x);
+    let strides = [width, chroma_width, chroma_width];
+    let planes = match format {
+        PixelFormat::Mono => [plane(0), Vec::new(), Vec::new()],
+        _ => [plane(0), plane(1), plane(2)],
+    };
+    if depth == 8 {
+        let planes = planes.map(|p| p.into_iter().map(|v| v as u8).collect());
+        FrameInput::from_u8(size.0, size.1, format, planes, strides).unwrap()
+    } else {
+        let planes = planes.map(|p| p.into_iter().map(|v| (v << (depth - 8)) as u16).collect());
+        FrameInput::from_u16(size.0, size.1, depth, format, planes, strides).unwrap()
+    }
+}
+
+/// A sequence of [`moving_frame`]s and its settings.
+#[derive(Clone, Copy, Debug)]
+struct Sequence {
+    usage: u32,
+    end_usage: u32,
+    speed: c_int,
+    size: (u32, u32),
+    /// The size of the second half of the frames.
+    new_size: Option<(u32, u32)>,
+    depth: u32,
+    format: PixelFormat,
+    /// More than one thread also means 2x2 tiles.
+    threads: u32,
+    row_mt: bool,
+    lag_in_frames: u32,
+    screen_content: bool,
+    options: &'static [(&'static str, &'static str)],
+}
+
+const GOOD_QUALITY: Sequence = Sequence {
+    usage: AOM_USAGE_GOOD_QUALITY,
+    end_usage: AOM_Q,
+    speed: 5,
+    size: (178, 146),
+    new_size: None,
+    depth: 8,
+    format: PixelFormat::I420,
+    threads: 1,
+    row_mt: true,
+    lag_in_frames: 0,
+    screen_content: false,
+    options: &[],
+};
+
+const REALTIME: Sequence = Sequence {
+    usage: AOM_USAGE_REALTIME,
+    end_usage: AOM_CBR,
+    speed: 7,
+    ..GOOD_QUALITY
+};
+
+/// With another size, the original reads outside the layers of an image pyramid in the search for
+/// global motion (libavif-rs ADR 0059, 2027-01-01).
+const NO_GLOBAL_MOTION: &[(&str, &str)] = &[("enable-global-motion", "0")];
+
+impl Sequence {
+    const FRAMES: u32 = 8;
+
+    fn config(&self, size: (u32, u32)) -> EncodeConfig {
+        EncodeConfig {
+            usage: self.usage,
+            width: size.0,
+            height: size.1,
+            depth: self.depth,
+            format: self.format,
+            threads: self.threads,
+            end_usage: self.end_usage,
+            target_bitrate: 300,
+            min_quantizer: 0,
+            max_quantizer: 63,
+            lag_in_frames: self.lag_in_frames,
+            limit: 0,
+            kf_max_dist: 9999,
+            use_fixed_qp_offsets: 0,
+        }
+    }
+
+    fn controls(&self) -> Vec<Control> {
+        let mut controls = vec![Control::CpuUsed(self.speed), Control::CqLevel(30)];
+        if self.threads > 1 {
+            controls.push(Control::RowMt(self.row_mt));
+            controls.extend([Control::TileColumns(1), Control::TileRows(1)]);
+        }
+        if self.usage == AOM_USAGE_REALTIME {
+            controls.push(Control::AqMode(3));
+        }
+        if self.screen_content {
+            controls.extend([Control::TuneContent(1), Control::EnablePalette(true)]);
+        }
+        controls
+    }
+
+    /// Calls `encode` with every frame, and before that `set_config` where the size changes.
+    fn for_each_frame<T>(
+        &self,
+        encoder: &mut T,
+        set_config: impl Fn(&mut T, &::aom::EncodeConfig) -> Result<(), c_int>,
+        mut encode: impl FnMut(&mut T, &FrameInput, i64),
+    ) {
+        let mut size = self.size;
+        for time in 0..Self::FRAMES {
+            if let Some(new_size) = self.new_size.filter(|_| time == Self::FRAMES / 2) {
+                size = new_size;
+                let mut config = default_enc_config(self.usage).unwrap();
+                self.config(size).apply(&mut config);
+                set_config(encoder, &config).unwrap();
+            }
+            let frame = moving_frame(size, self.depth, self.format, self.screen_content, time);
+            encode(encoder, &frame, time.into());
+        }
+    }
+
+    /// Encodes with both libraries, which must return the same packets, and decodes the result.
+    fn compare(&self, prepare: impl Fn(&mut EncoderPair)) {
+        let mut pair = EncoderPair::open(&self.config(self.size)).unwrap();
+        for control in self.controls() {
+            pair.control(control).unwrap();
+        }
+        for (name, value) in self.options {
+            pair.set_option(name, value).unwrap();
+        }
+        prepare(&mut pair);
+        let mut packets = Vec::new();
+        self.for_each_frame(&mut pair, EncoderPair::set_config, |pair, frame, time| {
+            packets.extend(pair.encode(Some(frame), time, 1, 0).unwrap());
+        });
+        packets.extend(pair.flush(Self::FRAMES.into()).unwrap());
+        Self::decode(packets.into_iter().map(|packet| packet.data).collect());
+    }
+
+    /// Encodes with the port alone.
+    fn encode_with_port(&self) -> Vec<Vec<u8>> {
+        let mut config = default_enc_config(self.usage).unwrap();
+        self.config(self.size).apply(&mut config);
+        let mut encoder = PortEncoder::open(&config, self.depth > 8).unwrap();
+        for control in self.controls() {
+            encoder.control(control).unwrap();
+        }
+        let mut packets = Vec::new();
+        self.for_each_frame(
+            &mut encoder,
+            PortEncoder::set_config,
+            |encoder, frame, time| {
+                packets.extend(encoder.encode(Some(frame), time, 1, 0).unwrap());
+            },
+        );
+        loop {
+            let tail = encoder.encode(None, Self::FRAMES.into(), 1, 0).unwrap();
+            if tail.is_empty() {
+                return packets.into_iter().map(|packet| packet.data).collect();
+            }
+            packets.extend(tail);
+        }
+    }
+
+    fn decode(packets: Vec<Vec<u8>>) {
+        let count = decode_packets(&packets, &DecodeConfig::default());
+        assert_eq!((count.frames, count.errors), (Self::FRAMES, 0));
+    }
+}
+
+fn for_each_sequence(sequences: &[Sequence], test: impl Fn(&Sequence)) {
+    link();
+    for sequence in sequences {
+        if let Err(panic) = catch_unwind(AssertUnwindSafe(|| test(sequence))) {
+            eprintln!("This was {sequence:?}.");
+            resume_unwind(panic);
+        }
+    }
+}
+
+/// Longer sequences in larger frames than the random ones of [`encode_sequences_and_layers`].
+#[test]
+fn encode_sequences_with_tiles_and_threads() {
+    let (good, realtime) = (GOOD_QUALITY, REALTIME);
+    let sequences = [good, realtime].into_iter().flat_map(|sequence| {
+        [PixelFormat::I420, PixelFormat::Mono]
+            .into_iter()
+            .flat_map(move |format| {
+                [(1, (178, 146)), (4, (322, 200))].map(move |(threads, size)| Sequence {
+                    format,
+                    threads,
+                    size,
+                    lag_in_frames: if sequence.usage == AOM_USAGE_REALTIME {
+                        0
+                    } else {
+                        6
+                    },
+                    ..sequence
+                })
+            })
+    });
+    for_each_sequence(&sequences.collect::<Vec<_>>(), |sequence| {
+        sequence.compare(|_| ())
+    });
+}
+
+/// Four tiles in three groups are two groups with two tiles each and one without tiles, and with
+/// more groups than tiles every tile gets its own. The original writes headers for the groups
+/// without tiles past the end of its buffer, so it gets the number of groups that have tiles.
+#[test]
+fn encode_more_tile_groups_than_used() {
+    for (threads, used, groups) in [(1, "2", "3"), (4, "2", "3"), (4, "4", "9")] {
+        let sequence = Sequence {
+            threads,
+            lag_in_frames: 6,
+            ..GOOD_QUALITY
+        };
+        for_each_sequence(&[sequence], |sequence| {
+            sequence.compare(|pair| {
+                pair.control(Control::TileColumns(1)).unwrap();
+                pair.control(Control::TileRows(1)).unwrap();
+                pair.set_options("num-tile-groups", used, groups).unwrap();
+            });
+        });
+    }
+}
+
+/// After a change to a smaller size, the encoder keeps its larger source buffers, and the new size
+/// need not be a multiple of 8.
+#[test]
+fn encode_sequences_with_new_size() {
+    let good = Sequence {
+        new_size: Some((132, 108)),
+        options: NO_GLOBAL_MOTION,
+        ..GOOD_QUALITY
+    };
+    let realtime = Sequence {
+        new_size: good.new_size,
+        ..REALTIME
+    };
+    let threads = |sequence| Sequence {
+        threads: 4,
+        size: (322, 200),
+        new_size: Some((240, 150)),
+        ..sequence
+    };
+    for_each_sequence(
+        &[
+            good,
+            threads(good),
+            Sequence {
+                format: PixelFormat::Mono,
+                ..good
+            },
+            Sequence { depth: 10, ..good },
+            // Here even the original can search for global motion.
+            Sequence {
+                new_size: Some((176, 146)),
+                options: &[],
+                ..good
+            },
+            // Blocks with a palette that are larger than the frame.
+            Sequence {
+                size: (71, 246),
+                new_size: Some((52, 184)),
+                screen_content: true,
+                ..good
+            },
+            realtime,
+            threads(realtime),
+            // A height for which the source has the smallest border.
+            Sequence {
+                size: (111, 298),
+                new_size: Some((82, 222)),
+                ..realtime
+            },
+            Sequence {
+                size: (34, 236),
+                new_size: Some((24, 176)),
+                threads: 4,
+                row_mt: false,
+                speed: 9,
+                ..realtime
+            },
+        ],
+        |sequence| sequence.compare(|_| ()),
+    );
+}
+
+/// The original reads outside its buffers here, so there is nothing to compare with. The port
+/// leaves out the global motion for references of another size and must return the same each time.
+#[test]
+fn encode_sequences_with_new_size_and_global_motion() {
+    let sequence = Sequence {
+        new_size: Some((132, 108)),
+        ..GOOD_QUALITY
+    };
+    let sequences = [
+        sequence,
+        Sequence {
+            depth: 10,
+            ..sequence
+        },
+        Sequence {
+            threads: 4,
+            size: (322, 200),
+            new_size: Some((240, 150)),
+            ..sequence
+        },
+    ];
+    for_each_sequence(&sequences, |sequence| {
+        let packets = sequence.encode_with_port();
+        assert_eq!(packets, sequence.encode_with_port());
+        Sequence::decode(packets);
+    });
 }
 
 #[test]
