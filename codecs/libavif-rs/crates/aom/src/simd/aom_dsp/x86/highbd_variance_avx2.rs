@@ -67,8 +67,8 @@ fn highbd_calc8x8var_avx2_body(
     (src_stride, ref_stride): (i32, i32),
     _op0: impl Fn(isize) -> __m128i,
     _op1: impl Fn(isize) -> __m128i,
-    _op2: impl Fn(isize, i32),
-    _op3: impl Fn(isize, u32),
+    mut _op2: impl FnMut(isize, i32),
+    mut _op3: impl FnMut(isize, u32),
 ) {
     let mut src: isize = 0;
     let mut ref_: isize = 0;
@@ -104,25 +104,30 @@ fn highbd_calc8x8var_avx2_body(
     _op3(0_isize, _mm_extract_epi32::<1>(v_d) as u32);
 }
 
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn highbd_calc8x8var_avx2(
-    mut src: *const u16,
-    src_stride: i32,
-    mut ref_: *const u16,
-    ref_stride: i32,
-    sse: *mut u32,
-    sum: *mut i32,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`, `ref_`, `sse`, `sum`) are valid for the region and alignment accessed by `highbd_calc8x8var_avx2`.
-    highbd_calc8x8var_avx2_body(
-        (src_stride, ref_stride),
-        _rdu_b(src),
-        _rdu_b(ref_),
-        _wr(sum),
-        _wr(sse),
-    );
+macro_rules! _w_highbd_variance_avx2_mse_0 {
+    ($name:ident, $a0:ident) => {
+        #[inline]
+        #[target_feature(enable = "avx2")]
+        unsafe fn $name(
+            mut src: *const u16,
+            src_stride: i32,
+            mut ref_: *const u16,
+            ref_stride: i32,
+            sse: *mut u32,
+            sum: *mut i32,
+        ) {
+            // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            $a0(
+                (src_stride, ref_stride),
+                _rdu_b(src),
+                _rdu_b(ref_),
+                _wr(sum),
+                _wr(sse),
+            );
+        }
+    };
 }
+_w_highbd_variance_avx2_mse_0!(highbd_calc8x8var_avx2, highbd_calc8x8var_avx2_body);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -130,8 +135,8 @@ fn highbd_calc16x16var_avx2_body(
     (src_stride, ref_stride): (i32, i32),
     _op0: impl Fn(isize) -> __m256i,
     _op1: impl Fn(isize) -> __m256i,
-    _op2: impl Fn(isize, i32),
-    _op3: impl Fn(isize, u32),
+    mut _op2: impl FnMut(isize, i32),
+    mut _op3: impl FnMut(isize, u32),
 ) {
     let mut src: isize = 0;
     let mut ref_: isize = 0;
@@ -160,25 +165,7 @@ fn highbd_calc16x16var_avx2_body(
     _op3(0_isize, _mm_extract_epi32::<1>(v_d) as u32);
 }
 
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn highbd_calc16x16var_avx2(
-    mut src: *const u16,
-    src_stride: i32,
-    mut ref_: *const u16,
-    ref_stride: i32,
-    sse: *mut u32,
-    sum: *mut i32,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`, `ref_`, `sse`, `sum`) are valid for the region and alignment accessed by `highbd_calc16x16var_avx2`.
-    highbd_calc16x16var_avx2_body(
-        (src_stride, ref_stride),
-        _rdu_b(src),
-        _rdu_b(ref_),
-        _wr(sum),
-        _wr(sse),
-    );
-}
+_w_highbd_variance_avx2_mse_0!(highbd_calc16x16var_avx2, highbd_calc16x16var_avx2_body);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -260,23 +247,31 @@ fn aom_highbd_10_variance128x128_avx2_body<_F0: Fn(isize) -> u32>(
     return if var >= 0 { var as u32 } else { 0 };
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_highbd_10_variance128x128_avx2(
-    src8: *const u8,
-    src_stride: i32,
-    ref8: *const u8,
-    ref_stride: i32,
-    sse: *mut u32,
-) -> u32 {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src8`, `ref8`, `sse`) are valid for the region and alignment accessed by `aom_highbd_10_variance128x128_avx2`.
-    let _b_3 = ((src8 as usize) << 1) as *mut u16;
-    let _b_4 = ((ref8 as usize) << 1) as *mut u16;
-    return aom_highbd_10_variance128x128_avx2_body(
-        _fn_var(_b_3.cast_const(), _b_4.cast_const()),
-        (_rd(sse.cast_const()), src_stride, ref_stride),
-        _wr(sse),
-    );
+macro_rules! _w_highbd_variance_avx2_mse_1 {
+    ($name:ident, $a0:ident) => {
+        #[target_feature(enable = "avx2")]
+        pub unsafe extern "C-unwind" fn $name(
+            src8: *const u8,
+            src_stride: i32,
+            ref8: *const u8,
+            ref_stride: i32,
+            sse: *mut u32,
+        ) -> u32 {
+            // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            let _b_3 = (src8.addr() << 1) as *mut u16;
+            let _b_4 = (ref8.addr() << 1) as *mut u16;
+            return $a0(
+                _fn_var(_b_3.cast_const(), _b_4.cast_const()),
+                (_rd(sse.cast_const()), src_stride, ref_stride),
+                _wr(sse),
+            );
+        }
+    };
 }
+_w_highbd_variance_avx2_mse_1!(
+    aom_highbd_10_variance128x128_avx2,
+    aom_highbd_10_variance128x128_avx2_body
+);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -310,23 +305,10 @@ fn aom_highbd_10_variance128x64_avx2_body<_F0: Fn(isize) -> u32>(
     return if var >= 0 { var as u32 } else { 0 };
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_highbd_10_variance128x64_avx2(
-    src8: *const u8,
-    src_stride: i32,
-    ref8: *const u8,
-    ref_stride: i32,
-    sse: *mut u32,
-) -> u32 {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src8`, `ref8`, `sse`) are valid for the region and alignment accessed by `aom_highbd_10_variance128x64_avx2`.
-    let _b_3 = ((src8 as usize) << 1) as *mut u16;
-    let _b_4 = ((ref8 as usize) << 1) as *mut u16;
-    return aom_highbd_10_variance128x64_avx2_body(
-        _fn_var(_b_3.cast_const(), _b_4.cast_const()),
-        (_rd(sse.cast_const()), src_stride, ref_stride),
-        _wr(sse),
-    );
-}
+_w_highbd_variance_avx2_mse_1!(
+    aom_highbd_10_variance128x64_avx2,
+    aom_highbd_10_variance128x64_avx2_body
+);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -360,23 +342,10 @@ fn aom_highbd_10_variance64x128_avx2_body<_F0: Fn(isize) -> u32>(
     return if var >= 0 { var as u32 } else { 0 };
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_highbd_10_variance64x128_avx2(
-    src8: *const u8,
-    src_stride: i32,
-    ref8: *const u8,
-    ref_stride: i32,
-    sse: *mut u32,
-) -> u32 {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src8`, `ref8`, `sse`) are valid for the region and alignment accessed by `aom_highbd_10_variance64x128_avx2`.
-    let _b_3 = ((src8 as usize) << 1) as *mut u16;
-    let _b_4 = ((ref8 as usize) << 1) as *mut u16;
-    return aom_highbd_10_variance64x128_avx2_body(
-        _fn_var(_b_3.cast_const(), _b_4.cast_const()),
-        (_rd(sse.cast_const()), src_stride, ref_stride),
-        _wr(sse),
-    );
-}
+_w_highbd_variance_avx2_mse_1!(
+    aom_highbd_10_variance64x128_avx2,
+    aom_highbd_10_variance64x128_avx2_body
+);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -410,23 +379,10 @@ fn aom_highbd_10_variance64x64_avx2_body<_F0: Fn(isize) -> u32>(
     return if var >= 0 { var as u32 } else { 0 };
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_highbd_10_variance64x64_avx2(
-    src8: *const u8,
-    src_stride: i32,
-    ref8: *const u8,
-    ref_stride: i32,
-    sse: *mut u32,
-) -> u32 {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src8`, `ref8`, `sse`) are valid for the region and alignment accessed by `aom_highbd_10_variance64x64_avx2`.
-    let _b_3 = ((src8 as usize) << 1) as *mut u16;
-    let _b_4 = ((ref8 as usize) << 1) as *mut u16;
-    return aom_highbd_10_variance64x64_avx2_body(
-        _fn_var(_b_3.cast_const(), _b_4.cast_const()),
-        (_rd(sse.cast_const()), src_stride, ref_stride),
-        _wr(sse),
-    );
-}
+_w_highbd_variance_avx2_mse_1!(
+    aom_highbd_10_variance64x64_avx2,
+    aom_highbd_10_variance64x64_avx2_body
+);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -460,23 +416,10 @@ fn aom_highbd_10_variance64x32_avx2_body<_F0: Fn(isize) -> u32>(
     return if var >= 0 { var as u32 } else { 0 };
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_highbd_10_variance64x32_avx2(
-    src8: *const u8,
-    src_stride: i32,
-    ref8: *const u8,
-    ref_stride: i32,
-    sse: *mut u32,
-) -> u32 {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src8`, `ref8`, `sse`) are valid for the region and alignment accessed by `aom_highbd_10_variance64x32_avx2`.
-    let _b_3 = ((src8 as usize) << 1) as *mut u16;
-    let _b_4 = ((ref8 as usize) << 1) as *mut u16;
-    return aom_highbd_10_variance64x32_avx2_body(
-        _fn_var(_b_3.cast_const(), _b_4.cast_const()),
-        (_rd(sse.cast_const()), src_stride, ref_stride),
-        _wr(sse),
-    );
-}
+_w_highbd_variance_avx2_mse_1!(
+    aom_highbd_10_variance64x32_avx2,
+    aom_highbd_10_variance64x32_avx2_body
+);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -510,23 +453,10 @@ fn aom_highbd_10_variance32x64_avx2_body<_F0: Fn(isize) -> u32>(
     return if var >= 0 { var as u32 } else { 0 };
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_highbd_10_variance32x64_avx2(
-    src8: *const u8,
-    src_stride: i32,
-    ref8: *const u8,
-    ref_stride: i32,
-    sse: *mut u32,
-) -> u32 {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src8`, `ref8`, `sse`) are valid for the region and alignment accessed by `aom_highbd_10_variance32x64_avx2`.
-    let _b_3 = ((src8 as usize) << 1) as *mut u16;
-    let _b_4 = ((ref8 as usize) << 1) as *mut u16;
-    return aom_highbd_10_variance32x64_avx2_body(
-        _fn_var(_b_3.cast_const(), _b_4.cast_const()),
-        (_rd(sse.cast_const()), src_stride, ref_stride),
-        _wr(sse),
-    );
-}
+_w_highbd_variance_avx2_mse_1!(
+    aom_highbd_10_variance32x64_avx2,
+    aom_highbd_10_variance32x64_avx2_body
+);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -560,23 +490,10 @@ fn aom_highbd_10_variance32x32_avx2_body<_F0: Fn(isize) -> u32>(
     return if var >= 0 { var as u32 } else { 0 };
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_highbd_10_variance32x32_avx2(
-    src8: *const u8,
-    src_stride: i32,
-    ref8: *const u8,
-    ref_stride: i32,
-    sse: *mut u32,
-) -> u32 {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src8`, `ref8`, `sse`) are valid for the region and alignment accessed by `aom_highbd_10_variance32x32_avx2`.
-    let _b_3 = ((src8 as usize) << 1) as *mut u16;
-    let _b_4 = ((ref8 as usize) << 1) as *mut u16;
-    return aom_highbd_10_variance32x32_avx2_body(
-        _fn_var(_b_3.cast_const(), _b_4.cast_const()),
-        (_rd(sse.cast_const()), src_stride, ref_stride),
-        _wr(sse),
-    );
-}
+_w_highbd_variance_avx2_mse_1!(
+    aom_highbd_10_variance32x32_avx2,
+    aom_highbd_10_variance32x32_avx2_body
+);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -610,23 +527,10 @@ fn aom_highbd_10_variance32x16_avx2_body<_F0: Fn(isize) -> u32>(
     return if var >= 0 { var as u32 } else { 0 };
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_highbd_10_variance32x16_avx2(
-    src8: *const u8,
-    src_stride: i32,
-    ref8: *const u8,
-    ref_stride: i32,
-    sse: *mut u32,
-) -> u32 {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src8`, `ref8`, `sse`) are valid for the region and alignment accessed by `aom_highbd_10_variance32x16_avx2`.
-    let _b_3 = ((src8 as usize) << 1) as *mut u16;
-    let _b_4 = ((ref8 as usize) << 1) as *mut u16;
-    return aom_highbd_10_variance32x16_avx2_body(
-        _fn_var(_b_3.cast_const(), _b_4.cast_const()),
-        (_rd(sse.cast_const()), src_stride, ref_stride),
-        _wr(sse),
-    );
-}
+_w_highbd_variance_avx2_mse_1!(
+    aom_highbd_10_variance32x16_avx2,
+    aom_highbd_10_variance32x16_avx2_body
+);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -660,23 +564,10 @@ fn aom_highbd_10_variance16x32_avx2_body<_F0: Fn(isize) -> u32>(
     return if var >= 0 { var as u32 } else { 0 };
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_highbd_10_variance16x32_avx2(
-    src8: *const u8,
-    src_stride: i32,
-    ref8: *const u8,
-    ref_stride: i32,
-    sse: *mut u32,
-) -> u32 {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src8`, `ref8`, `sse`) are valid for the region and alignment accessed by `aom_highbd_10_variance16x32_avx2`.
-    let _b_3 = ((src8 as usize) << 1) as *mut u16;
-    let _b_4 = ((ref8 as usize) << 1) as *mut u16;
-    return aom_highbd_10_variance16x32_avx2_body(
-        _fn_var(_b_3.cast_const(), _b_4.cast_const()),
-        (_rd(sse.cast_const()), src_stride, ref_stride),
-        _wr(sse),
-    );
-}
+_w_highbd_variance_avx2_mse_1!(
+    aom_highbd_10_variance16x32_avx2,
+    aom_highbd_10_variance16x32_avx2_body
+);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -710,23 +601,10 @@ fn aom_highbd_10_variance16x16_avx2_body<_F0: Fn(isize) -> u32>(
     return if var >= 0 { var as u32 } else { 0 };
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_highbd_10_variance16x16_avx2(
-    src8: *const u8,
-    src_stride: i32,
-    ref8: *const u8,
-    ref_stride: i32,
-    sse: *mut u32,
-) -> u32 {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src8`, `ref8`, `sse`) are valid for the region and alignment accessed by `aom_highbd_10_variance16x16_avx2`.
-    let _b_3 = ((src8 as usize) << 1) as *mut u16;
-    let _b_4 = ((ref8 as usize) << 1) as *mut u16;
-    return aom_highbd_10_variance16x16_avx2_body(
-        _fn_var(_b_3.cast_const(), _b_4.cast_const()),
-        (_rd(sse.cast_const()), src_stride, ref_stride),
-        _wr(sse),
-    );
-}
+_w_highbd_variance_avx2_mse_1!(
+    aom_highbd_10_variance16x16_avx2,
+    aom_highbd_10_variance16x16_avx2_body
+);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -760,23 +638,10 @@ fn aom_highbd_10_variance16x8_avx2_body<_F0: Fn(isize) -> u32>(
     return if var >= 0 { var as u32 } else { 0 };
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_highbd_10_variance16x8_avx2(
-    src8: *const u8,
-    src_stride: i32,
-    ref8: *const u8,
-    ref_stride: i32,
-    sse: *mut u32,
-) -> u32 {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src8`, `ref8`, `sse`) are valid for the region and alignment accessed by `aom_highbd_10_variance16x8_avx2`.
-    let _b_3 = ((src8 as usize) << 1) as *mut u16;
-    let _b_4 = ((ref8 as usize) << 1) as *mut u16;
-    return aom_highbd_10_variance16x8_avx2_body(
-        _fn_var(_b_3.cast_const(), _b_4.cast_const()),
-        (_rd(sse.cast_const()), src_stride, ref_stride),
-        _wr(sse),
-    );
-}
+_w_highbd_variance_avx2_mse_1!(
+    aom_highbd_10_variance16x8_avx2,
+    aom_highbd_10_variance16x8_avx2_body
+);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -810,23 +675,10 @@ fn aom_highbd_10_variance8x16_avx2_body<_F0: Fn(isize) -> u32>(
     return if var >= 0 { var as u32 } else { 0 };
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_highbd_10_variance8x16_avx2(
-    src8: *const u8,
-    src_stride: i32,
-    ref8: *const u8,
-    ref_stride: i32,
-    sse: *mut u32,
-) -> u32 {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src8`, `ref8`, `sse`) are valid for the region and alignment accessed by `aom_highbd_10_variance8x16_avx2`.
-    let _b_3 = ((src8 as usize) << 1) as *mut u16;
-    let _b_4 = ((ref8 as usize) << 1) as *mut u16;
-    return aom_highbd_10_variance8x16_avx2_body(
-        _fn_var(_b_3.cast_const(), _b_4.cast_const()),
-        (_rd(sse.cast_const()), src_stride, ref_stride),
-        _wr(sse),
-    );
-}
+_w_highbd_variance_avx2_mse_1!(
+    aom_highbd_10_variance8x16_avx2,
+    aom_highbd_10_variance8x16_avx2_body
+);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -860,23 +712,10 @@ fn aom_highbd_10_variance8x8_avx2_body<_F0: Fn(isize) -> u32>(
     return if var >= 0 { var as u32 } else { 0 };
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_highbd_10_variance8x8_avx2(
-    src8: *const u8,
-    src_stride: i32,
-    ref8: *const u8,
-    ref_stride: i32,
-    sse: *mut u32,
-) -> u32 {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src8`, `ref8`, `sse`) are valid for the region and alignment accessed by `aom_highbd_10_variance8x8_avx2`.
-    let _b_3 = ((src8 as usize) << 1) as *mut u16;
-    let _b_4 = ((ref8 as usize) << 1) as *mut u16;
-    return aom_highbd_10_variance8x8_avx2_body(
-        _fn_var(_b_3.cast_const(), _b_4.cast_const()),
-        (_rd(sse.cast_const()), src_stride, ref_stride),
-        _wr(sse),
-    );
-}
+_w_highbd_variance_avx2_mse_1!(
+    aom_highbd_10_variance8x8_avx2,
+    aom_highbd_10_variance8x8_avx2_body
+);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -910,23 +749,10 @@ fn aom_highbd_10_variance16x64_avx2_body<_F0: Fn(isize) -> u32>(
     return if var >= 0 { var as u32 } else { 0 };
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_highbd_10_variance16x64_avx2(
-    src8: *const u8,
-    src_stride: i32,
-    ref8: *const u8,
-    ref_stride: i32,
-    sse: *mut u32,
-) -> u32 {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src8`, `ref8`, `sse`) are valid for the region and alignment accessed by `aom_highbd_10_variance16x64_avx2`.
-    let _b_3 = ((src8 as usize) << 1) as *mut u16;
-    let _b_4 = ((ref8 as usize) << 1) as *mut u16;
-    return aom_highbd_10_variance16x64_avx2_body(
-        _fn_var(_b_3.cast_const(), _b_4.cast_const()),
-        (_rd(sse.cast_const()), src_stride, ref_stride),
-        _wr(sse),
-    );
-}
+_w_highbd_variance_avx2_mse_1!(
+    aom_highbd_10_variance16x64_avx2,
+    aom_highbd_10_variance16x64_avx2_body
+);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -960,23 +786,10 @@ fn aom_highbd_10_variance32x8_avx2_body<_F0: Fn(isize) -> u32>(
     return if var >= 0 { var as u32 } else { 0 };
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_highbd_10_variance32x8_avx2(
-    src8: *const u8,
-    src_stride: i32,
-    ref8: *const u8,
-    ref_stride: i32,
-    sse: *mut u32,
-) -> u32 {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src8`, `ref8`, `sse`) are valid for the region and alignment accessed by `aom_highbd_10_variance32x8_avx2`.
-    let _b_3 = ((src8 as usize) << 1) as *mut u16;
-    let _b_4 = ((ref8 as usize) << 1) as *mut u16;
-    return aom_highbd_10_variance32x8_avx2_body(
-        _fn_var(_b_3.cast_const(), _b_4.cast_const()),
-        (_rd(sse.cast_const()), src_stride, ref_stride),
-        _wr(sse),
-    );
-}
+_w_highbd_variance_avx2_mse_1!(
+    aom_highbd_10_variance32x8_avx2,
+    aom_highbd_10_variance32x8_avx2_body
+);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -1010,23 +823,10 @@ fn aom_highbd_10_variance64x16_avx2_body<_F0: Fn(isize) -> u32>(
     return if var >= 0 { var as u32 } else { 0 };
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_highbd_10_variance64x16_avx2(
-    src8: *const u8,
-    src_stride: i32,
-    ref8: *const u8,
-    ref_stride: i32,
-    sse: *mut u32,
-) -> u32 {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src8`, `ref8`, `sse`) are valid for the region and alignment accessed by `aom_highbd_10_variance64x16_avx2`.
-    let _b_3 = ((src8 as usize) << 1) as *mut u16;
-    let _b_4 = ((ref8 as usize) << 1) as *mut u16;
-    return aom_highbd_10_variance64x16_avx2_body(
-        _fn_var(_b_3.cast_const(), _b_4.cast_const()),
-        (_rd(sse.cast_const()), src_stride, ref_stride),
-        _wr(sse),
-    );
-}
+_w_highbd_variance_avx2_mse_1!(
+    aom_highbd_10_variance64x16_avx2,
+    aom_highbd_10_variance64x16_avx2_body
+);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -1060,23 +860,10 @@ fn aom_highbd_10_variance8x32_avx2_body<_F0: Fn(isize) -> u32>(
     return if var >= 0 { var as u32 } else { 0 };
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_highbd_10_variance8x32_avx2(
-    src8: *const u8,
-    src_stride: i32,
-    ref8: *const u8,
-    ref_stride: i32,
-    sse: *mut u32,
-) -> u32 {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src8`, `ref8`, `sse`) are valid for the region and alignment accessed by `aom_highbd_10_variance8x32_avx2`.
-    let _b_3 = ((src8 as usize) << 1) as *mut u16;
-    let _b_4 = ((ref8 as usize) << 1) as *mut u16;
-    return aom_highbd_10_variance8x32_avx2_body(
-        _fn_var(_b_3.cast_const(), _b_4.cast_const()),
-        (_rd(sse.cast_const()), src_stride, ref_stride),
-        _wr(sse),
-    );
-}
+_w_highbd_variance_avx2_mse_1!(
+    aom_highbd_10_variance8x32_avx2,
+    aom_highbd_10_variance8x32_avx2_body
+);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -1108,23 +895,10 @@ fn aom_highbd_10_mse16x16_avx2_body<_F0: Fn(isize) -> u32>(
     return _op2(0_isize);
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_highbd_10_mse16x16_avx2(
-    src8: *const u8,
-    src_stride: i32,
-    ref8: *const u8,
-    ref_stride: i32,
-    sse: *mut u32,
-) -> u32 {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src8`, `ref8`, `sse`) are valid for the region and alignment accessed by `aom_highbd_10_mse16x16_avx2`.
-    let _b_3 = ((src8 as usize) << 1) as *mut u16;
-    let _b_4 = ((ref8 as usize) << 1) as *mut u16;
-    return aom_highbd_10_mse16x16_avx2_body(
-        _fn_var(_b_3.cast_const(), _b_4.cast_const()),
-        (_rd(sse.cast_const()), src_stride, ref_stride),
-        _wr(sse),
-    );
-}
+_w_highbd_variance_avx2_mse_1!(
+    aom_highbd_10_mse16x16_avx2,
+    aom_highbd_10_mse16x16_avx2_body
+);
 
 #[inline]
 #[target_feature(enable = "avx2")]

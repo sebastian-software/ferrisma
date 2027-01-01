@@ -28,6 +28,7 @@ SIMD = ROOT / 'crates/aom/src/simd'
 U = str(ROOT / 'upstream/aom') + '/'
 OUT = None
 WORK = None
+WRITTEN = []
 
 
 LIC = lambda year: f'''/*
@@ -71,17 +72,21 @@ struct Aligned32<T>(T);
 MACROS = '''
 // From aom_dsp/x86/lpf_common_sse2.h: `memcpy` of the low or high 8 bytes of a
 // vector.
+#[allow(unused_macros)]
 macro_rules! mm_storelu {
     ($dst:expr, $v:expr) => {
         core::ptr::copy_nonoverlapping((&raw const $v).cast::<u8>(), ($dst).cast::<u8>(), 8)
     };
 }
+#[allow(unused_imports)]
 pub(crate) use mm_storelu;
+#[allow(unused_macros)]
 macro_rules! mm_storehu {
     ($dst:expr, $v:expr) => {
         core::ptr::copy_nonoverlapping((&raw const $v).cast::<u8>().add(8), ($dst).cast::<u8>(), 8)
     };
 }
+#[allow(unused_imports)]
 pub(crate) use mm_storehu;
 '''
 
@@ -89,7 +94,7 @@ def run(cfg):
     return c2r.translate(HERE / 'configs' / cfg, WORK)
 
 
-PTR_OPS_RE = re.compile(r'\b_(?:(?:rd|rdm|wr|rdu|wru|rda|wra)(?:_n|_b|_bn)?|rd_tab|wbytes|fn_var|fn_tx[23](?:_n)?|tr(?:4x4|8x8|4x8|8x4))\(')
+PTR_OPS_RE = re.compile(r'\b_(?:(?:rd|rdm|wr|rdu|wru|rda|wra)(?:_n|_b|_bn)?|wr_add|ldh_pd|drdu?|dwru?|rdu?_tab|wbytes|fn_var|fn_tx[23](?:_n)?|tr(?:4x4|8x8|4x8|8x4)|c2m?|c2c?a2?|c1a2|c3|c[01]p2|c0p2_a[34]|c2a3|c1s1[ar]|cs1p|cnm?_a[23]|cn_o1a2|c1_r|c1v|c1b_a3|c1a1p1b_a1|c1a1_rm(?:_a1)?|c1rm_a2|c2p1a2|c_a2p2|c_a2p1s|c_qphase2|c_psel_a1|c_sel_a2|c_ss|c_drz1|c_tr|c_drz2[ab]|c_sel2p|c_cnn(?:8|10)|[rw]_sel|wru_sel|rdu_sel3|tx[23]_sel)\(')
 
 
 def write(rel, text):
@@ -100,6 +105,7 @@ def write(rel, text):
             text = text.replace('use core::arch::x86_64::*;',
                                 f'use core::arch::x86_64::*;\n{imp}', 1)
     path = OUT / rel
+    WRITTEN.append(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text)
     # The port's crates are outside the workspace's rustfmt (rustfmt.toml ignores
@@ -641,6 +647,79 @@ def highbd_quantize_fp_sse4():
                 note='// ROUND_POWER_OF_TWO (aom_ports/mem.h) is written out through the config\'s `replace`.\n')
 
 
+def prune_dead_pub_unsafe():
+    """Remove non-extern `pub unsafe fn` shims in WRITTEN (the 60 x86_c2r files) that have zero callers anywhere in `crates/aom`."""
+    from collections import Counter
+    out_files = sorted(set(WRITTEN))
+    out_rels = {p.relative_to(OUT) for p in out_files}
+    ext_toks = Counter()
+    strip_cmt = re.compile(r'//[^\n]*')
+    for p in (ROOT / 'crates/aom').rglob('*.rs'):
+        try:
+            rel = p.relative_to(SIMD)
+            if rel in out_rels:
+                continue
+        except ValueError:
+            pass
+        ext_toks.update(re.findall(r'\b[A-Za-z_]\w*\b', strip_cmt.sub('', p.read_text())))
+
+    pub_fn_re = re.compile(r'^pub\s+unsafe\s+fn\s+([A-Za-z_]\w*)\b')
+    modified = set()
+    changed = True
+    while changed:
+        changed = False
+        out_toks = Counter()
+        for p in out_files:
+            out_toks.update(re.findall(r'\b[A-Za-z_]\w*\b', strip_cmt.sub('', p.read_text())))
+        for p in out_files:
+            lines = p.read_text().splitlines()
+            spans = []
+            i = 0
+            n = len(lines)
+            while i < n:
+                m = pub_fn_re.match(lines[i])
+                if m:
+                    nm = m.group(1)
+                    if ext_toks[nm] == 0 and out_toks[nm] <= 1:
+                        s = i
+                        while s > 0 and lines[s - 1].startswith('#['):
+                            s -= 1
+                        d = 0
+                        e = i
+                        seen = False
+                        while e < n:
+                            for ch in lines[e]:
+                                if ch == '{':
+                                    d += 1
+                                    seen = True
+                                elif ch == '}':
+                                    d -= 1
+                            e += 1
+                            if seen and d == 0:
+                                break
+                        while e < n and lines[e] == '':
+                            e += 1
+                        spans.append((s, e))
+                        i = e
+                        continue
+                i += 1
+            if spans:
+                for s, e in reversed(spans):
+                    del lines[s:e]
+                p.write_text('\n'.join(lines).rstrip() + '\n')
+                modified.add(p)
+                changed = True
+    if modified:
+        empty = WORK / 'rustfmt.toml'
+        empty.write_text('')
+        toolchain = os.environ.get('X86_C2R_RUSTFMT_TOOLCHAIN', 'stable')
+        for p in sorted(modified):
+            r = subprocess.run(['rustup', 'run', toolchain, 'rustfmt', '--edition', '2021', '--config-path', str(empty),
+                                str(p)], capture_output=True, text=True)
+            if r.returncode:
+                raise SystemExit(f'rustfmt failed on {p}: {r.stderr}')
+
+
 def main():
     global OUT, WORK
     parser = argparse.ArgumentParser(description=__doc__)
@@ -648,6 +727,7 @@ def main():
     parser.add_argument('--check', action='store_true')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
+        WRITTEN.clear()
         WORK = Path(tmp) / 'work'
         OUT = args.out or (Path(tmp) / 'simd' if args.check else SIMD)
         inverse_transform()
@@ -667,6 +747,7 @@ def main():
         nn()
         highbd_quantize_fp_sse4()
         c2r.check_shared()
+        prune_dead_pub_unsafe()
         if args.check:
             bad = []
             for path in sorted(OUT.rglob('*.rs')):

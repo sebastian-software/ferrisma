@@ -78,11 +78,15 @@ fn sum_squares_i16_4x4_sse2_body(
 
 #[inline]
 #[target_feature(enable = "sse2")]
-unsafe fn sum_squares_i16_4x4_sse2(src: *const i16, stride: i32) -> __m128i {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`src`) are valid for the region and alignment accessed by `sum_squares_i16_4x4_sse2`.
-    return sum_squares_i16_4x4_sse2_body(stride, _rdu(src), |a0, o1| unsafe {
-        _mm_loadh_pd(a0, src.byte_offset(o1) as *const _)
-    });
+fn aom_sum_squares_2d_i16_4x4_sse2_body(
+    stride: i32,
+    _op0: impl Fn(isize) -> i64,
+    _op1: impl Fn(__m128d, isize) -> __m128d,
+) -> u64 {
+    let v_sum_0123_d: __m128i = sum_squares_i16_4x4_sse2_body(stride, &_op0, &_op1);
+    let mut v_sum_d: __m128i = _mm_add_epi32(v_sum_0123_d, _mm_srli_epi64::<{ 32 }>(v_sum_0123_d));
+    v_sum_d = _mm_add_epi32(v_sum_d, _mm_srli_si128::<8>(v_sum_d));
+    return _mm_cvtsi128_si32(v_sum_d) as u64;
 }
 
 #[target_feature(enable = "sse2")]
@@ -91,17 +95,16 @@ pub unsafe extern "C-unwind" fn aom_sum_squares_2d_i16_4x4_sse2(
     stride: i32,
 ) -> u64 {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`src`) are valid for the region and alignment accessed by `aom_sum_squares_2d_i16_4x4_sse2`.
-    let v_sum_0123_d: __m128i = sum_squares_i16_4x4_sse2(src, stride);
-    let mut v_sum_d: __m128i = _mm_add_epi32(v_sum_0123_d, _mm_srli_epi64::<{ 32 }>(v_sum_0123_d));
-    v_sum_d = _mm_add_epi32(v_sum_d, _mm_srli_si128::<8>(v_sum_d));
-    return _mm_cvtsi128_si32(v_sum_d) as u64;
+    return aom_sum_squares_2d_i16_4x4_sse2_body(stride, _rdu(src), _ldh_pd(src));
 }
 
 #[inline]
 #[target_feature(enable = "sse2")]
-fn aom_sum_sse_2d_i16_4x4_sse2_body<_F0: Fn(isize) -> i64, _F1: Fn(isize, i32)>(
-    (_op0, _op2, stride): (_F0, _F1, i32),
+fn aom_sum_sse_2d_i16_4x4_sse2_body(
+    stride: i32,
+    _op0: impl Fn(isize) -> i64,
     _op1: impl Fn(__m128d, isize) -> __m128d,
+    _op2: impl Fn(isize, i32),
 ) -> u64 {
     let one_reg: __m128i = _mm_set1_epi16(1);
     let v_val_0_w: __m128i = _mm_cvtsi64_si128(_op0((0 * stride) as isize));
@@ -132,15 +135,14 @@ pub unsafe extern "C-unwind" fn aom_sum_sse_2d_i16_4x4_sse2(
     sum: *mut i32,
 ) -> u64 {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`src`, `sum`) are valid for the region and alignment accessed by `aom_sum_sse_2d_i16_4x4_sse2`.
-    return aom_sum_sse_2d_i16_4x4_sse2_body((_rdu(src), _wr(sum), stride), |a0, o1| unsafe {
-        _mm_loadh_pd(a0, src.byte_offset(o1) as *const _)
-    });
+    return aom_sum_sse_2d_i16_4x4_sse2_body(stride, _rdu(src), _ldh_pd(src), _wr(sum));
 }
 
 #[inline]
 #[target_feature(enable = "sse2")]
-fn aom_sum_squares_2d_i16_4xn_sse2_body<_F0: Fn(isize) -> i64>(
-    (_op0, stride, height): (_F0, i32, i32),
+fn aom_sum_squares_2d_i16_4xn_sse2_body(
+    (stride, height): (i32, i32),
+    _op0: impl Fn(isize) -> i64,
     _op1: impl Fn(__m128d, isize) -> __m128d,
 ) -> u64 {
     let mut src: isize = 0;
@@ -175,17 +177,14 @@ pub unsafe extern "C-unwind" fn aom_sum_squares_2d_i16_4xn_sse2(
     height: i32,
 ) -> u64 {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`src`) are valid for the region and alignment accessed by `aom_sum_squares_2d_i16_4xn_sse2`.
-    return aom_sum_squares_2d_i16_4xn_sse2_body((_rdu(src), stride, height), |a0, o1| unsafe {
-        _mm_loadh_pd(a0, src.byte_offset(o1) as *const _)
-    });
+    return aom_sum_squares_2d_i16_4xn_sse2_body((stride, height), _rdu(src), _ldh_pd(src));
 }
 
 #[inline]
 #[target_feature(enable = "sse2")]
-fn aom_sum_sse_2d_i16_4xn_sse2_body(
-    (stride, height): (i32, i32),
+fn aom_sum_sse_2d_i16_4xn_sse2_body<_F0: Fn(isize, i32)>(
+    (_op1, stride, height): (_F0, i32, i32),
     _op0: impl Fn(isize, i32, &mut i32) -> u64,
-    _op1: impl Fn(isize, i32),
 ) -> u64 {
     let mut src: isize = 0;
     let mut r: i32 = 0;
@@ -211,11 +210,9 @@ pub unsafe extern "C-unwind" fn aom_sum_sse_2d_i16_4xn_sse2(
     sum: *mut i32,
 ) -> u64 {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`src`, `sum`) are valid for the region and alignment accessed by `aom_sum_sse_2d_i16_4xn_sse2`.
-    return aom_sum_sse_2d_i16_4xn_sse2_body(
-        (stride, height),
-        |o0, a1, a2| unsafe { aom_sum_sse_2d_i16_4x4_sse2(src.offset(o0), a1, a2 as *mut _) },
-        |o, v| unsafe { *sum.offset(o) += v },
-    );
+    return aom_sum_sse_2d_i16_4xn_sse2_body((_wr_add(sum), stride, height), |o0, a1, a2| unsafe {
+        aom_sum_sse_2d_i16_4x4_sse2(src.offset(o0), a1, a2 as *mut _)
+    });
 }
 
 // This prevents GCC/Clang from inlining this function into
@@ -284,7 +281,7 @@ pub unsafe fn aom_sum_squares_2d_i16_nxn_sse2(
 fn aom_sum_sse_2d_i16_nxn_sse2_body(
     (stride, width, height): (i32, i32, i32),
     _op0: impl Fn(isize) -> __m128i,
-    _op1: impl Fn(isize, i32),
+    mut _op1: impl FnMut(isize, i32),
 ) -> u64 {
     let mut src: isize = 0;
     let mut r: i32 = 0;
@@ -349,9 +346,7 @@ pub unsafe fn aom_sum_sse_2d_i16_nxn_sse2(
     sum: *mut i32,
 ) -> u64 {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`src`, `sum`) are valid for the region and alignment accessed by `aom_sum_sse_2d_i16_nxn_sse2`.
-    return aom_sum_sse_2d_i16_nxn_sse2_body((stride, width, height), _rda(src), |o, v| unsafe {
-        *sum.offset(o) += v
-    });
+    return aom_sum_sse_2d_i16_nxn_sse2_body((stride, width, height), _rda(src), _wr_add(sum));
 }
 
 #[inline]
@@ -393,6 +388,26 @@ pub unsafe extern "C-unwind" fn aom_sum_squares_2d_i16_sse2(
     );
 }
 
+#[inline]
+#[target_feature(enable = "sse2")]
+fn aom_sum_sse_2d_i16_sse2_body<_F0: Fn(isize, i32), _F1: Fn(isize) -> __m128i>(
+    (_op3, src_stride, _op2, height, width): (_F0, i32, _F1, i32, i32),
+    _op0: impl Fn(isize, i32, isize) -> u64,
+    _op1: impl Fn(i32, i32) -> u64,
+    _op4: impl Fn(i32, i32, i32) -> u64,
+) -> u64 {
+    if width == 4 && height == 4 {
+        return _op0(0_isize, src_stride, 0_isize);
+    } else if width == 4 && height & 3 == 0 {
+        return _op1(src_stride, height);
+    } else if width & 7 == 0 && height & 3 == 0 {
+        // Generic case
+        return aom_sum_sse_2d_i16_nxn_sse2_body((src_stride, width, height), &_op2, &_op3);
+    } else {
+        return _op4(src_stride, width, height);
+    }
+}
+
 #[target_feature(enable = "sse2")]
 pub unsafe extern "C-unwind" fn aom_sum_sse_2d_i16_sse2(
     src: *const i16,
@@ -402,16 +417,12 @@ pub unsafe extern "C-unwind" fn aom_sum_sse_2d_i16_sse2(
     sum: *mut i32,
 ) -> u64 {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`src`, `sum`) are valid for the region and alignment accessed by `aom_sum_sse_2d_i16_sse2`.
-    if width == 4 && height == 4 {
-        return aom_sum_sse_2d_i16_4x4_sse2(src, src_stride, sum);
-    } else if width == 4 && height & 3 == 0 {
-        return aom_sum_sse_2d_i16_4xn_sse2(src, src_stride, height, sum);
-    } else if width & 7 == 0 && height & 3 == 0 {
-        // Generic case
-        return aom_sum_sse_2d_i16_nxn_sse2(src, src_stride, width, height, sum);
-    } else {
-        return aom_sum_sse_2d_i16_c(src, src_stride, width, height, sum);
-    }
+    return aom_sum_sse_2d_i16_sse2_body(
+        (_wr_add(sum), src_stride, _rda(src), height, width),
+        |o0, a1, o2| unsafe { aom_sum_sse_2d_i16_4x4_sse2(src.offset(o0), a1, sum.offset(o2)) },
+        |a1, a2| unsafe { aom_sum_sse_2d_i16_4xn_sse2(src, a1, a2, sum) },
+        |a1, a2, a3| unsafe { aom_sum_sse_2d_i16_c(src, a1, a2, a3, sum) },
+    );
 }
 
 //////////////////////////////////////////////////////////////////////////////
@@ -692,7 +703,7 @@ pub unsafe extern "C-unwind" fn aom_var_2d_u16_sse2(
     height: i32,
 ) -> u64 {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`src`) are valid for the region and alignment accessed by `aom_var_2d_u16_sse2`.
-    let _b_1 = ((src as usize) << 1) as *mut u16;
+    let _b_1 = (src.addr() << 1) as *mut u16;
     return aom_var_2d_u16_sse2_body(
         (_rdu_b(_b_1.cast_const()), _rd(_b_1.cast_const())),
         (src_stride, height, width),
