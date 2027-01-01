@@ -351,6 +351,46 @@ impl FrameInput {
         }
     }
 
+    /// The PSNR in dB of the worst plane of `frame`, which must have the same size and format.
+    pub fn psnr(&self, frame: &DecodedFrame) -> f64 {
+        let max = f64::from((1u32 << self.depth) - 1);
+        let (shift_x, _) = self.format.chroma_shift();
+        let psnr = |index: usize| {
+            let width = match index {
+                0 => self.width,
+                _ => self.width.div_ceil(1 << shift_x),
+            };
+            let (stride, width) = (self.strides[index], width as usize);
+            let rows = |samples: Vec<u16>| -> Vec<u16> {
+                let rows = samples.chunks(stride).map(|row| &row[..width]);
+                rows.flatten().copied().collect()
+            };
+            let input = match &self.planes {
+                PlaneStorage::U8(planes) => rows(planes[index].iter().map(|&v| v.into()).collect()),
+                PlaneStorage::U16(planes) => rows(planes[index].clone()),
+            };
+            let decoded = &frame.planes[index];
+            let decoded: Vec<u16> = if decoded.len() == input.len() {
+                decoded.iter().map(|&v| v.into()).collect()
+            } else {
+                let (samples, _) = decoded.as_chunks::<2>();
+                samples.iter().map(|&v| u16::from_ne_bytes(v)).collect()
+            };
+            assert_eq!(decoded.len(), input.len(), "samples of plane {index}");
+            let squares = input.iter().zip(&decoded).map(|(&a, &b)| {
+                let difference = f64::from(a) - f64::from(b);
+                difference * difference
+            });
+            10.0 * (max * max * input.len() as f64 / squares.sum::<f64>()).log10()
+        };
+        let planes = if self.format == PixelFormat::Mono {
+            1
+        } else {
+            3
+        };
+        (0..planes).map(psnr).fold(f64::INFINITY, f64::min)
+    }
+
     /// Shifts each plane slightly to produce a related next frame in a sequence.
     pub fn perturb(&mut self, random: &mut Random) {
         let shift = random.below(5) as usize;

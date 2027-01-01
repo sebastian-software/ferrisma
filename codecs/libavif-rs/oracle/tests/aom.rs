@@ -257,26 +257,53 @@ fn encode_still_and_decode() {
     assert_often("decoded stills", &decoded, 200);
 }
 
-/// A textured frame of a sequence that pans, with a bright disc that moves by itself. For screen
-/// content it is a scrolling pattern with four colors.
+/// What [`moving_frame`] shows.
+#[derive(Clone, Copy, Debug)]
+enum Content {
+    /// A texture that pans, with a bright disc that moves by itself.
+    Pan,
+    /// Blocks of different gray with soft edges, which turn and grow.
+    Zoom,
+    /// A scrolling pattern with four colors.
+    Screen,
+}
+
 fn moving_frame(
     size: (u32, u32),
     depth: u32,
     format: PixelFormat,
-    screen_content: bool,
+    content: Content,
     time: u32,
 ) -> FrameInput {
-    let sample = |x: u32, y: u32, plane: u32| {
-        if screen_content {
-            let glyph = (x / 2) ^ ((y + 8 * time) / 3);
-            return [240, 16, 90, 200][(glyph % 7 % 4) as usize] - 5 * plane;
+    let noise = |x: u32, y: u32| (x.wrapping_mul(374_761_393) ^ y.wrapping_mul(668_265_263)) >> 13;
+    let sample = |x: u32, y: u32, plane: u32| match content {
+        Content::Pan => {
+            let (pan_x, pan_y) = (x + 3 * time, y + time);
+            let texture = ((pan_x * 3 + pan_y * 2) % 160) / 2 + (((pan_x / 9) ^ (pan_y / 7)) & 31);
+            let (dx, dy) = (x.abs_diff(30 + 5 * time), y.abs_diff(40 + 2 * time));
+            let disc = if dx * dx + dy * dy < 500 { 60 } else { 0 };
+            (110 + texture + disc + noise(pan_x, pan_y) % 9 - plane * 25).min(255)
         }
-        let (pan_x, pan_y) = (x + 3 * time, y + time);
-        let texture = ((pan_x * 3 + pan_y * 2) % 160) / 2 + (((pan_x / 9) ^ (pan_y / 7)) & 31);
-        let noise = (pan_x.wrapping_mul(374_761_393) ^ pan_y.wrapping_mul(668_265_263)) >> 13;
-        let (dx, dy) = (x.abs_diff(30 + 5 * time), y.abs_diff(40 + 2 * time));
-        let disc = if dx * dx + dy * dy < 500 { 60 } else { 0 };
-        (110 + texture + disc + noise % 9 - plane * 25).min(255)
+        Content::Zoom => {
+            // In 1/1000 of a sample.
+            let (scale, turn) = (1000 + 6 * time, 4 * time);
+            let source_x = 1_000_000 + x * scale - y * turn;
+            let source_y = 1_000_000 + x * turn + y * scale;
+            let (column, row) = (source_x / 7000, source_y / 7000);
+            let mix = |a: u32, b: u32, position: u32| {
+                let b_part = (position % 7000).saturating_sub(6300);
+                (a * (700 - b_part) + b * b_part) / 700
+            };
+            let gray = |row| {
+                let gray = |column| noise(column, row) % 200;
+                mix(gray(column), gray(column + 1), source_x)
+            };
+            20 + mix(gray(row), gray(row + 1), source_y) - 8 * plane
+        }
+        Content::Screen => {
+            let glyph = (x / 2) ^ ((y + 8 * time) / 3);
+            [240, 16, 90, 200][(glyph % 7 % 4) as usize] - 5 * plane
+        }
     };
     let (shift_x, shift_y) = format.chroma_shift();
     let plane = |index: u32| {
@@ -320,7 +347,7 @@ struct Sequence {
     threads: u32,
     row_mt: bool,
     lag_in_frames: u32,
-    screen_content: bool,
+    content: Content,
     options: &'static [(&'static str, &'static str)],
 }
 
@@ -335,7 +362,7 @@ const GOOD_QUALITY: Sequence = Sequence {
     threads: 1,
     row_mt: true,
     lag_in_frames: 0,
-    screen_content: false,
+    content: Content::Pan,
     options: &[],
 };
 
@@ -346,7 +373,7 @@ const REALTIME: Sequence = Sequence {
     ..GOOD_QUALITY
 };
 
-/// With another size, the original reads outside the layers of an image pyramid in the search for
+/// With another size, the original can read outside the layers of an image pyramid in the search for
 /// global motion (libavif-rs ADR 0059, 2027-01-01).
 const NO_GLOBAL_MOTION: &[(&str, &str)] = &[("enable-global-motion", "0")];
 
@@ -381,10 +408,18 @@ impl Sequence {
         if self.usage == AOM_USAGE_REALTIME {
             controls.push(Control::AqMode(3));
         }
-        if self.screen_content {
+        if matches!(self.content, Content::Screen) {
             controls.extend([Control::TuneContent(1), Control::EnablePalette(true)]);
         }
         controls
+    }
+
+    fn frame(&self, time: u32) -> FrameInput {
+        let size = match self.new_size {
+            Some(new_size) if time >= Self::FRAMES / 2 => new_size,
+            _ => self.size,
+        };
+        moving_frame(size, self.depth, self.format, self.content, time)
     }
 
     /// Calls `encode` with every frame, and before that `set_config` where the size changes.
@@ -394,16 +429,13 @@ impl Sequence {
         set_config: impl Fn(&mut T, &::aom::EncodeConfig) -> Result<(), c_int>,
         mut encode: impl FnMut(&mut T, &FrameInput, i64),
     ) {
-        let mut size = self.size;
         for time in 0..Self::FRAMES {
             if let Some(new_size) = self.new_size.filter(|_| time == Self::FRAMES / 2) {
-                size = new_size;
                 let mut config = default_enc_config(self.usage).unwrap();
-                self.config(size).apply(&mut config);
+                self.config(new_size).apply(&mut config);
                 set_config(encoder, &config).unwrap();
             }
-            let frame = moving_frame(size, self.depth, self.format, self.screen_content, time);
-            encode(encoder, &frame, time.into());
+            encode(encoder, &self.frame(time), time.into());
         }
     }
 
@@ -422,7 +454,7 @@ impl Sequence {
             packets.extend(pair.encode(Some(frame), time, 1, 0).unwrap());
         });
         packets.extend(pair.flush(Self::FRAMES.into()).unwrap());
-        Self::decode(packets.into_iter().map(|packet| packet.data).collect());
+        self.check_picture(packets.into_iter().map(|packet| packet.data));
     }
 
     /// Encodes with the port alone.
@@ -450,9 +482,21 @@ impl Sequence {
         }
     }
 
-    fn decode(packets: Vec<Vec<u8>>) {
-        let count = decode_packets(&packets, &DecodeConfig::default());
-        assert_eq!((count.frames, count.errors), (Self::FRAMES, 0));
+    /// Decodes with both libraries. Every frame must look like its input.
+    fn check_picture(&self, packets: impl IntoIterator<Item = Vec<u8>>) {
+        let mut pair = DecoderPair::open(&DecodeConfig::default()).unwrap();
+        let mut frames = Vec::new();
+        for packet in packets {
+            frames.extend(pair.decode(Some(&packet)).unwrap());
+        }
+        frames.extend(pair.decode(None).unwrap());
+        assert_eq!(frames.len(), Self::FRAMES as usize);
+        for (time, frame) in (0..).zip(&frames) {
+            let input = self.frame(time);
+            assert_eq!(frame.size, (input.width(), input.height()));
+            let psnr = input.psnr(frame);
+            assert!(psnr >= 28.0, "frame {time} has a PSNR of {psnr:.1} dB");
+        }
     }
 }
 
@@ -522,6 +566,13 @@ fn encode_sequences_with_new_size() {
         options: NO_GLOBAL_MOTION,
         ..GOOD_QUALITY
     };
+    let global_motion = |size, new_size| Sequence {
+        size,
+        new_size: Some(new_size),
+        speed: 3,
+        options: &[],
+        ..good
+    };
     let realtime = Sequence {
         new_size: good.new_size,
         ..REALTIME
@@ -541,17 +592,26 @@ fn encode_sequences_with_new_size() {
                 ..good
             },
             Sequence { depth: 10, ..good },
-            // Here even the original can search for global motion.
+            // Here the search for global motion stays inside the buffers of the original. The
+            // corners of 10-bit frames are still those of the old size.
+            global_motion((178, 146), (176, 146)),
             Sequence {
-                new_size: Some((176, 146)),
-                options: &[],
-                ..good
+                depth: 10,
+                ..global_motion((256, 144), (256, 128))
+            },
+            Sequence {
+                depth: 10,
+                ..global_motion((256, 86), (256, 64))
+            },
+            Sequence {
+                content: Content::Zoom,
+                ..global_motion((46, 266), (46, 243))
             },
             // Blocks with a palette that are larger than the frame.
             Sequence {
                 size: (71, 246),
                 new_size: Some((52, 184)),
-                screen_content: true,
+                content: Content::Screen,
                 ..good
             },
             realtime,
@@ -575,8 +635,8 @@ fn encode_sequences_with_new_size() {
     );
 }
 
-/// The original reads outside its buffers here, so there is nothing to compare with. The port
-/// leaves out the global motion for references of another size and must return the same each time.
+/// The original reads or writes outside its buffers here, so there is nothing to compare with. The
+/// port leaves out the global motion for these references and must return the same each time.
 #[test]
 fn encode_sequences_with_new_size_and_global_motion() {
     let sequence = Sequence {
@@ -599,7 +659,7 @@ fn encode_sequences_with_new_size_and_global_motion() {
     for_each_sequence(&sequences, |sequence| {
         let packets = sequence.encode_with_port();
         assert_eq!(packets, sequence.encode_with_port());
-        Sequence::decode(packets);
+        sequence.check_picture(packets);
     });
 }
 
