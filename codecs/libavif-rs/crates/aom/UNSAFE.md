@@ -24,11 +24,11 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 
 | Measure | Value |
 | --- | ---: |
-| Safe share of function-body lines | 87.66 % |
+| Safe share of function-body lines | 87.65 % |
 | Function-body lines | 283,580 |
-| Safe function-body lines | 248,592 |
-| `unsafe` function-body lines | 34,988 |
-| `unsafe` regions | 3,235 |
+| Safe function-body lines | 248,581 |
+| `unsafe` function-body lines | 34,999 |
+| `unsafe` regions | 3,237 |
 | Regions without a `SAFETY:` comment | 0 |
 | Modules | 324 |
 | Modules without an `unsafe` region | 47 |
@@ -47,7 +47,7 @@ No region is a measured exception so far.
 | foreign call | 5 | 0 | A region in a handwritten module that names a function or static of an `extern` block, or a `libc::` item. |
 | CPU feature dispatch | 0 | 0 | A region in a translated RTCD unit (`libaom/**/*_rtcd.rs`) or in the CPU detection (`simd/aom_ports/`). |
 | SIMD kernel | 632 | 0 | Any other region below `simd/`: the intrinsics kernels, which keep the raw-pointer signatures of the original. Not reviewed. |
-| translated C | 2,598 | 0 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
+| translated C | 2,600 | 0 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
 | unclassified | 0 | 0 | A region in a handwritten module that names nothing foreign. It needs a reviewed reason. |
 
 ## Regions with a `SAFETY:` comment
@@ -2243,10 +2243,10 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/nonrd_pickmode.rs` | `unsafe` block in `mv_bits` | translated C | `int_mv` is a C union of plain integer/MV fields (`as_int: u32`, `as_mv: MV`, `as_fullmv: FULLPEL_MV`), all valid for any initialized bit pattern. |
 | `libaom/av1/encoder/nonrd_pickmode.rs` | `unsafe` block in `read_filter_x` | translated C | `int_interpfilters` is a C union of `as_int: u32` and `as_filters: InterpFilters`, both valid for any initialized bit pattern. |
 | `libaom/av1/encoder/nonrd_pickmode.rs` | `fn new` | translated C | for as long as the adapter lives, the caller guarantees that - `cpi` is valid and set up for the current frame; other threads may read it, and nothing writes the fields that the search reads. - `x` and `ctx` are valid, disjoint from each other and from `cpi` outside its `td.mb`, and used by this thread only. - `x` is set up for a block of size `bsize` in the current tile, as the encoder leaves it before the mode search: `mi`, neighbor and context pointers, segment, quantizer, cost tables and scratch buffers. Source, reconstruction and reference planes are readable for a whole superblock from the block, and the reconstruction of the block is writable. - when `tx_type_map` is non-null, the maps of `x` and `ctx` hold `(*ctx).num_4x4_blk` initialized bytes each. - the closures given to `with_x`, `with_mi` and `with_ctx` keep it that way: they store only pointers and buffer descriptions that came from these structures or the adapter. |
-| `libaom/av1/encoder/nonrd_pickmode.rs` | `unsafe` block in `with_x_ref` | translated C | `self.x` is valid and used by this thread only (see `new`); `f` only reads it. |
 | `libaom/av1/encoder/nonrd_pickmode.rs` | `unsafe` block in `mi_mut` | translated C | `(*self.x).e_mbd.mi[0]` points to the current block's initialized `MB_MODE_INFO` owned by this tile thread and disjoint from `self.x` and `self.ctx`. |
 | `libaom/av1/encoder/nonrd_pickmode.rs` | `unsafe` block in `can_predict` | translated C | `cpi` is valid (see `new`), and the scale factors were checked. |
 | `libaom/av1/encoder/nonrd_pickmode.rs` | `unsafe` block in `cpi_ref` | translated C | `self.cpi` is valid and its frame state is only read during the search (see `new`), and `f` names one of its fields of type `T`. |
+| `libaom/av1/encoder/nonrd_pickmode.rs` | `unsafe` block in `with_x_ref` | translated C | `self.x` is valid and used by this thread only (see `new`); `f` only reads it. |
 | `libaom/av1/encoder/nonrd_pickmode.rs` | `unsafe` block in `with_x` | translated C | `self.x` is valid and used by this thread only (see `new`), and `f` cannot reach the adapter, so there is no other access while it runs. |
 | `libaom/av1/encoder/nonrd_pickmode.rs` | `unsafe` block in `mi` | translated C | `mi[0]` is the initialized mode info of the current block (see `new`), used by this thread only. The adapter changes it only through `&mut self`. |
 | `libaom/av1/encoder/nonrd_pickmode.rs` | `unsafe` block in `with_ctx` | translated C | `self.ctx` is owned exclusively by this tile thread and disjoint from `self.x`. |
@@ -2610,11 +2610,13 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/tx_search.rs` | `fn nn_fast_softmax_16` | translated C | Caller guarantees `scores` holds 16 initialized, 32-byte-aligned `f32` values. |
 | `libaom/av1/encoder/tx_search.rs` | `fn nn_fast_softmax_16` | translated C | Caller guarantees `scores` holds 16 initialized, 32-byte-aligned `f32` values meeting `av1_nn_fast_softmax_16` SIMD alignment preconditions. |
 | `libaom/av1/encoder/tx_search.rs` | `fn av1_pixel_diff_dist` | translated C | Caller guarantees `x` points to a valid `MACROBLOCK` whose `plane[plane].src_diff` has at least the visible block dimensions at stride `block_size_wide[plane_bsize]` meeting `aom_sum_squares_2d_i16` SIMD alignment/padding preconditions, and `block_mse_q8` is either null or valid for a single `u32` write. |
-| `libaom/av1/encoder/tx_search.rs` | `fn new` | translated C | caller guarantees `cpi` (when non-null) is valid for concurrent read access across tile threads, `x` is exclusively owned by this tile thread and disjoint from `(*cpi).common`/`sf`/`oxcf`, `(*x).e_mbd.tx_type_map` (when non-null) has at least `(mi_size_high[b] - 1) * tx_type_map_stride + mi_size_wide[b]` writable bytes for `bs` and for the size `b` of the current block `*(*x).e_mbd.mi` (when non-null). `bs` is that block, a part of it, or one of its planes. For each plane the sequence has, `(*x).plane[p].eobs` / `txb_entropy_ctx` have an entry for every 4x4 unit of the block in that plane, `src_diff` / `coeff` / `qcoeff` / `dqcoeff` 16 samples for each of them, and the source and destination buffers contain the block, and stored end-of-block positions can have any value. `above_entropy_context` / `left_entropy_context` of these planes cover the block too, and `above_txfm_context` / `left_txfm_context` cover `mi_size_wide[bs]` / `mi_size_high[bs]`. `mb_rd_record` is null or a record whose `num` and `index_start` describe its written slots. Nobody changes a pointer, stride or subsampling in `*x` so that this breaks while the returned value is used. |
+| `libaom/av1/encoder/tx_search.rs` | `fn new` | translated C | caller guarantees `cpi` (when non-null) is valid for concurrent read access across tile threads, `x` is exclusively owned by this tile thread and disjoint from `(*cpi).common`/`sf`/`oxcf`, `(*x).e_mbd.tx_type_map` (when non-null) has at least `(mi_size_high[b] - 1) * tx_type_map_stride + mi_size_wide[b]` writable bytes for `bs` and for the size `b` of the current block `*(*x).e_mbd.mi` (when non-null). `bs` is that block, a part of it, or one of its planes. For each plane the sequence has, `(*x).plane[p].eobs` / `txb_entropy_ctx` have an entry for every 4x4 unit of the block in that plane, `src_diff` / `coeff` / `qcoeff` / `dqcoeff` 16 samples for each of them, and the source and destination buffers contain the block, and stored end-of-block positions can have any value. `(*x).dqcoeff_buf` is null or as large as the largest `dqcoeff`. `above_entropy_context` / `left_entropy_context` of these planes cover the block too, and `above_txfm_context` / `left_txfm_context` cover `mi_size_wide[bs]` / `mi_size_high[bs]`. `mb_rd_record` is null or a record whose `num` and `index_start` describe its written slots. Nobody changes a pointer, stride or subsampling in `*x` so that this breaks while the returned value is used. |
 | `libaom/av1/encoder/tx_search.rs` | `unsafe` block in `is_hbd` | translated C | `self.x` is a valid `MACROBLOCK` with a valid `e_mbd.cur_buf` per `new`. |
 | `libaom/av1/encoder/tx_search.rs` | `unsafe` block in `rd_cpi` | translated C | `self.cpi` is valid for concurrent leaf-field reads; `f` names a field of `AV1_COMP`. |
 | `libaom/av1/encoder/tx_search.rs` | `unsafe` block in `pixel_diff_dist` | translated C | the transform block lies inside the plane block (checked above) and `(vc, vr)` is its visible part, so `sd` covers it at stride `st` from `o`. |
-| `libaom/av1/encoder/tx_search.rs` | `unsafe` block in `with_x` | translated C | `self.x` is owned exclusively by this tile thread and no other alias into `self.x` (or `(*self.cpi).td.mb`) is accessed while `f` runs. |
+| `libaom/av1/encoder/tx_search.rs` | `unsafe` block in `with_x_ref` | translated C | `self.x` is valid and used by this tile thread only (see `new`). `f` cannot reach the adapter, so nothing writes while it runs. |
+| `libaom/av1/encoder/tx_search.rs` | `unsafe` block in `search_state` | translated C | as for `with_x_ref`, and the adapter stays borrowed while the parts are in use. |
+| `libaom/av1/encoder/tx_search.rs` | `unsafe` block in `use_spare_dqcoeff` | translated C | `x` is valid, and both buffers are large enough for the plane (see `new`). |
 | `libaom/av1/encoder/tx_search.rs` | `unsafe` block in `with_mi` | translated C | `(*self.x).e_mbd.mi` is null or points to the slot of the current block's initialized `MB_MODE_INFO`, which this tile thread owns and is disjoint from `self.x`. |
 | `libaom/av1/encoder/tx_search.rs` | `unsafe` block in `with_tx_type_map` | translated C | `len <= self.tx_type_map_cap` guarantees `tx_type_map[..len]` is writable. |
 | `libaom/av1/encoder/tx_search.rs` | `unsafe` block in `with_eob_ctx` | translated C | the current transform block has an entry in `eobs` and `txb_entropy_ctx`, which are disjoint arrays per plane. |
@@ -3423,7 +3425,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/motion_search_facade.rs` | 9 | 0 | 1,456 | 347 | translated C |
 | `libaom/av1/encoder/mv_prec.rs` | 6 | 0 | 433 | 109 | translated C |
 | `libaom/av1/encoder/nonrd_opt.rs` | 10 | 0 | 741 | 524 | translated C |
-| `libaom/av1/encoder/nonrd_pickmode.rs` | 15 | 0 | 5,503 | 150 | translated C |
+| `libaom/av1/encoder/nonrd_pickmode.rs` | 15 | 0 | 5,505 | 150 | translated C |
 | `libaom/av1/encoder/palette.rs` | 14 | 0 | 1,495 | 573 | translated C |
 | `libaom/av1/encoder/partition_search.rs` | 36 | 0 | 5,719 | 490 | translated C |
 | `libaom/av1/encoder/partition_strategy.rs` | 23 | 0 | 2,524 | 145 | translated C |
@@ -3445,7 +3447,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/temporal_filter.rs` | 20 | 0 | 1,401 | 562 | translated C |
 | `libaom/av1/encoder/tokenize.rs` | 5 | 0 | 315 | 104 | translated C |
 | `libaom/av1/encoder/tpl_model.rs` | 23 | 0 | 2,452 | 1,182 | translated C |
-| `libaom/av1/encoder/tx_search.rs` | 27 | 0 | 4,127 | 327 | translated C |
+| `libaom/av1/encoder/tx_search.rs` | 29 | 0 | 4,114 | 338 | translated C |
 | `libaom/av1/encoder/txb_rdopt.rs` | 5 | 0 | 1,275 | 192 | translated C |
 | `libaom/av1/encoder/txb_rdopt_utils.rs` | 1 | 0 | 9 | 3 | translated C |
 | `libaom/av1/encoder/var_based_part.rs` | 4 | 0 | 1,847 | 207 | translated C |

@@ -8,7 +8,7 @@
 #   [forbid]: the file is under #![forbid(unsafe_code)].
 # copies <n>: the functions and statics that stand identically in more than one
 #   place, counted without the first of each; copy <kind> <name> <n> lists them.
-lines 248592 34988
+lines 248581 34999
 module api.rs 0 0 forbid
 module fast_paths.rs 0 0 forbid
 module jump.rs 0 0 forbid
@@ -186,7 +186,7 @@ module libaom/av1/encoder/svc_layercontext.rs 18 0
 module libaom/av1/encoder/temporal_filter.rs 20 0
 module libaom/av1/encoder/tokenize.rs 5 0
 module libaom/av1/encoder/tpl_model.rs 23 0
-module libaom/av1/encoder/tx_search.rs 27 0
+module libaom/av1/encoder/tx_search.rs 29 0
 module libaom/av1/encoder/txb_rdopt.rs 5 0
 module libaom/av1/encoder/txb_rdopt_utils.rs 1 0
 module libaom/av1/encoder/types.rs 0 0 forbid
