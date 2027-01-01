@@ -59,7 +59,7 @@ fn nn_propagate_8to1_body(
     _op0: impl Fn(isize) -> f32,
     _op1: impl Fn(isize) -> __m256,
     _op2: impl Fn(isize) -> __m256,
-    _op3: impl Fn(isize, f32),
+    mut _op3: impl FnMut(isize, f32),
 ) {
     // Process one output row at a time.
     for out in 0..num_outputs {
@@ -96,7 +96,7 @@ fn nn_propagate_8to4_body(
     _op0: impl Fn(isize) -> __m128,
     _op1: impl Fn(isize) -> __m256,
     _op2: impl Fn(isize) -> __m256,
-    _op3: impl Fn(isize, __m128),
+    mut _op3: impl FnMut(isize, __m128),
 ) {
     let mut hadd: [__m256; 2] = [_mm256_setzero_ps(); 2];
     for out in (0..num_outputs).step_by(4) {
@@ -135,7 +135,7 @@ fn nn_propagate_8to8_body(
     _op0: impl Fn(isize) -> __m256,
     _op1: impl Fn(isize) -> __m256,
     _op2: impl Fn(isize) -> __m256,
-    _op3: impl Fn(isize, __m256),
+    mut _op3: impl FnMut(isize, __m256),
 ) {
     let mut hadd: [__m256; 4] = [_mm256_setzero_ps(); 4];
     for out in (0..num_outputs).step_by(8) {
@@ -229,61 +229,323 @@ fn nn_propagate_input_multiple_of_8_body(
 
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn nn_propagate_input_multiple_of_8(
-    inputs: *const f32,
-    weights: *const f32,
-    bias: *const f32,
-    num_inputs_to_process: i32,
-    tot_num_inputs: i32,
-    is_output_layer: bool,
-    num_outputs: i32,
-    output_nodes: *mut f32,
+fn av1_nn_predict_avx2_body<
+    _F0: Fn(usize, isize) -> __m256,
+    _F1: Fn(usize, isize) -> __m128,
+    _F2: Fn((bool, isize), __m128),
+    _F3: Fn(usize, isize, __m256),
+    _F4: Fn(usize, isize, __m128),
+    _F5: Fn((bool, isize), f32),
+>(
+    (_op2, nn_config): (_F0, &NN_CONFIG),
+    (_op13, reduce_prec): (_F1, i32),
+    _op0: impl Fn(usize, isize) -> __m256,
+    _op5: impl Fn(usize, isize) -> __m128,
+    _op8: impl Fn(usize, isize) -> f32,
+    (_op14, _op3): (_F2, _F3),
+    (_op6, _op16): (_F4, _F5),
+    _op9: impl Fn(usize, isize, f32),
+    _op1: impl Fn((u8, isize)) -> __m256,
+    _op11: impl Fn((u8, isize), usize) -> __m128,
+    _op12: impl Fn((u8, isize)) -> __m128,
+    _op15: impl Fn((u8, isize), usize) -> __m128,
+    _op17: impl Fn((u8, isize)) -> __m128,
+    _op18: impl Fn(usize, isize) -> __m128,
+    _op19: impl Fn(isize, i32),
 ) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`inputs`, `weights`, `bias`, `output_nodes`) are valid for the region and alignment accessed by `nn_propagate_input_multiple_of_8`.
-    nn_propagate_input_multiple_of_8_body(
-        (
-            num_inputs_to_process,
-            tot_num_inputs,
-            is_output_layer,
-            num_outputs,
-        ),
-        _rdu(bias),
-        _rdu(inputs),
-        _rdu(weights),
-        _wru(output_nodes),
-        _rdu(bias),
-        _wru(output_nodes),
-        _rd(bias),
-        _wr(output_nodes),
-    );
-}
-
-#[inline]
-#[target_feature(enable = "avx2")]
-fn av1_nn_predict_avx2_simd_1(
-    is_output_layer: bool,
-    out_h_out: &mut __m128,
-    out_l_out: &mut __m128,
-) {
-    let mut out_h: __m128 = *out_h_out;
-    let mut out_l: __m128 = *out_l_out;
-    if !is_output_layer {
-        let zero: __m128 = _mm_setzero_ps();
-        out_h = _mm_max_ps(out_h, zero);
-        out_l = _mm_max_ps(out_l, zero);
+    let mut input_nodes: (u8, isize) = (0, 0);
+    let mut buf_index: i32 = 0;
+    let mut num_inputs: i32 = nn_config.num_inputs;
+    debug_assert!(num_inputs > 0 && num_inputs <= NN_MAX_NODES_PER_LAYER);
+    for layer in 0..=nn_config.num_hidden_layers {
+        let _layer_weights_si: usize = layer as usize;
+        let mut layer_weights: isize = 0_isize;
+        let _layer_bias_si: usize = layer as usize;
+        let mut layer_bias: isize = 0_isize;
+        let mut is_output_layer: bool = layer == nn_config.num_hidden_layers;
+        let mut output_nodes: (bool, isize) = if is_output_layer {
+            (false, 0_isize)
+        } else {
+            (
+                true,
+                (buf_index as isize) * (((NN_MAX_NODES_PER_LAYER) as usize) as isize),
+            )
+        };
+        let num_outputs: i32 = if is_output_layer {
+            nn_config.num_outputs
+        } else {
+            nn_config.num_hidden_nodes[layer as usize]
+        };
+        debug_assert!(num_outputs > 0 && num_outputs <= NN_MAX_NODES_PER_LAYER);
+        // Process input multiple of 8 using AVX2 intrinsic.
+        if num_inputs % 8 == 0 {
+            nn_propagate_input_multiple_of_8_body(
+                (
+                    num_inputs,
+                    num_inputs,
+                    is_output_layer as i32 != 0,
+                    num_outputs,
+                ),
+                |o| _op0(_layer_bias_si, (layer_bias) + o),
+                |o| {
+                    let _p = input_nodes;
+                    _op1((_p.0, _p.1 + o))
+                },
+                |o| _op2(_layer_weights_si, (layer_weights) + o),
+                |o, v| {
+                    if output_nodes.0 {
+                        _op3(1, (output_nodes.1) + o, v)
+                    } else {
+                        _op3(0, (output_nodes.1) + o, v)
+                    }
+                },
+                |o| _op5(_layer_bias_si, (layer_bias) + o),
+                |o, v| {
+                    if output_nodes.0 {
+                        _op6(1, (output_nodes.1) + o, v)
+                    } else {
+                        _op6(0, (output_nodes.1) + o, v)
+                    }
+                },
+                |o| _op8(_layer_bias_si, (layer_bias) + o),
+                |o, v| {
+                    if output_nodes.0 {
+                        _op9(1, (output_nodes.1) + o, v)
+                    } else {
+                        _op9(0, (output_nodes.1) + o, v)
+                    }
+                },
+            );
+        } else {
+            // When number of inputs is not multiple of 8, use hybrid approach of AVX2
+            // and SSE3 based on the need.
+            let in_mul_8: i32 = num_inputs / 8;
+            let num_inputs_to_process: i32 = in_mul_8 * 8;
+            let mut bias_is_considered: i32 = 0;
+            if in_mul_8 != 0 {
+                nn_propagate_input_multiple_of_8_body(
+                    (
+                        num_inputs_to_process,
+                        num_inputs,
+                        is_output_layer as i32 != 0,
+                        num_outputs,
+                    ),
+                    |o| _op0(_layer_bias_si, (layer_bias) + o),
+                    |o| {
+                        let _p = input_nodes;
+                        _op1((_p.0, _p.1 + o))
+                    },
+                    |o| _op2(_layer_weights_si, (layer_weights) + o),
+                    |o, v| {
+                        if output_nodes.0 {
+                            _op3(1, (output_nodes.1) + o, v)
+                        } else {
+                            _op3(0, (output_nodes.1) + o, v)
+                        }
+                    },
+                    |o| _op5(_layer_bias_si, (layer_bias) + o),
+                    |o, v| {
+                        if output_nodes.0 {
+                            _op6(1, (output_nodes.1) + o, v)
+                        } else {
+                            _op6(0, (output_nodes.1) + o, v)
+                        }
+                    },
+                    |o| _op8(_layer_bias_si, (layer_bias) + o),
+                    |o, v| {
+                        if output_nodes.0 {
+                            _op9(1, (output_nodes.1) + o, v)
+                        } else {
+                            _op9(0, (output_nodes.1) + o, v)
+                        }
+                    },
+                );
+                bias_is_considered = 1;
+            }
+            let mut out_temp: (u8, isize) = if bias_is_considered != 0 {
+                let _p = output_nodes;
+                (if _p.0 { 1_u8 } else { 0_u8 }, _p.1)
+            } else {
+                (2_u8, layer_bias)
+            };
+            let input_remaining: i32 = num_inputs % 8;
+            if input_remaining % 4 == 0 && num_outputs % 8 == 0 {
+                for out in (0..num_outputs).step_by(8) {
+                    let mut out_h: __m128 = _op11(
+                        {
+                            let _p = out_temp;
+                            (_p.0, _p.1 + ((out + 4) as isize))
+                        },
+                        _layer_bias_si,
+                    );
+                    let mut out_l: __m128 = _op11(
+                        {
+                            let _p = out_temp;
+                            (_p.0, _p.1 + (out as isize))
+                        },
+                        _layer_bias_si,
+                    );
+                    for in_ in (in_mul_8 * 8..num_inputs).step_by(4) {
+                        crate::simd::av1__encoder__x86__ml_sse3::av1_nn_propagate_4to8_sse3_body(
+                            (&mut out_h, &mut out_l, num_inputs),
+                            |o| {
+                                let _p = {
+                                    let _p = input_nodes;
+                                    (_p.0, _p.1 + (in_ as isize))
+                                };
+                                _op12((_p.0, _p.1 + o))
+                            },
+                            |o| {
+                                _op13(
+                                    _layer_weights_si,
+                                    (layer_weights + ((out * num_inputs + in_) as isize)) + o,
+                                )
+                            },
+                        );
+                    }
+                    if !is_output_layer {
+                        let zero: __m128 = _mm_setzero_ps();
+                        out_h = _mm_max_ps(out_h, zero);
+                        out_l = _mm_max_ps(out_l, zero);
+                    }
+                    _op14(
+                        {
+                            let _p = output_nodes;
+                            (_p.0, _p.1 + ((out + 4) as isize))
+                        },
+                        out_h,
+                    );
+                    _op14(
+                        {
+                            let _p = output_nodes;
+                            (_p.0, _p.1 + (out as isize))
+                        },
+                        out_l,
+                    );
+                }
+            } else if input_remaining % 4 == 0 && num_outputs % 4 == 0 {
+                for out in (0..num_outputs).step_by(4) {
+                    let mut outputs: __m128 = _op11(
+                        {
+                            let _p = out_temp;
+                            (_p.0, _p.1 + (out as isize))
+                        },
+                        _layer_bias_si,
+                    );
+                    for in_ in (in_mul_8 * 8..num_inputs).step_by(4) {
+                        crate::simd::av1__encoder__x86__ml_sse3::av1_nn_propagate_4to4_sse3_body(
+                            (&mut outputs, num_inputs),
+                            |o| {
+                                let _p = {
+                                    let _p = input_nodes;
+                                    (_p.0, _p.1 + (in_ as isize))
+                                };
+                                _op12((_p.0, _p.1 + o))
+                            },
+                            |o| {
+                                _op13(
+                                    _layer_weights_si,
+                                    (layer_weights + ((out * num_inputs + in_) as isize)) + o,
+                                )
+                            },
+                        );
+                    }
+                    if !is_output_layer {
+                        outputs = _mm_max_ps(outputs, _mm_setzero_ps());
+                    }
+                    _op14(
+                        {
+                            let _p = output_nodes;
+                            (_p.0, _p.1 + (out as isize))
+                        },
+                        outputs,
+                    );
+                }
+            } else if input_remaining % 4 == 0 {
+                for out in 0..num_outputs {
+                    let mut outputs: __m128 = _op15(
+                        {
+                            let _p = out_temp;
+                            (_p.0, _p.1 + (out as isize))
+                        },
+                        _layer_bias_si,
+                    );
+                    for in_ in (in_mul_8 * 8..num_inputs).step_by(4) {
+                        crate::simd::av1__encoder__x86__ml_sse3::av1_nn_propagate_4to1_sse3_body(
+                            &mut outputs,
+                            |o| {
+                                let _p = {
+                                    let _p = input_nodes;
+                                    (_p.0, _p.1 + (in_ as isize))
+                                };
+                                _op12((_p.0, _p.1 + o))
+                            },
+                            |o| {
+                                _op13(
+                                    _layer_weights_si,
+                                    (layer_weights + ((out * num_inputs + in_) as isize)) + o,
+                                )
+                            },
+                        );
+                    }
+                    if !is_output_layer {
+                        outputs = _mm_max_ps(outputs, _mm_setzero_ps());
+                    }
+                    _op16(
+                        {
+                            let _p = output_nodes;
+                            (_p.0, _p.1 + (out as isize))
+                        },
+                        _mm_cvtss_f32(outputs),
+                    );
+                }
+            } else {
+                // Use SSE instructions for scalar operations to avoid the latency
+                // of swapping between SIMD and FPU modes.
+                for out in 0..num_outputs {
+                    let mut outputs: __m128 = _op15(
+                        {
+                            let _p = out_temp;
+                            (_p.0, _p.1 + (out as isize))
+                        },
+                        _layer_bias_si,
+                    );
+                    for in_node in in_mul_8 * 8..num_inputs {
+                        let mut input: __m128 = _op17({
+                            let _p = input_nodes;
+                            (_p.0, _p.1 + (in_node as isize))
+                        });
+                        let mut weight: __m128 = _op18(
+                            _layer_weights_si,
+                            layer_weights + ((num_inputs * out + in_node) as isize),
+                        );
+                        outputs = _mm_add_ps(outputs, _mm_mul_ps(input, weight));
+                    }
+                    if !is_output_layer {
+                        outputs = _mm_max_ps(outputs, _mm_setzero_ps());
+                    }
+                    _op16(
+                        {
+                            let _p = output_nodes;
+                            (_p.0, _p.1 + (out as isize))
+                        },
+                        _mm_cvtss_f32(outputs),
+                    );
+                }
+            }
+        }
+        // Before processing the next layer, treat the output of current layer as
+        // input to next layer.
+        input_nodes = {
+            let _p = output_nodes;
+            (if _p.0 { 2_u8 } else { 1_u8 }, _p.1)
+        };
+        num_inputs = num_outputs;
+        buf_index = 1 - buf_index;
     }
-    *out_h_out = out_h;
-    *out_l_out = out_l;
-}
-
-#[inline]
-#[target_feature(enable = "avx2")]
-fn av1_nn_predict_avx2_simd_2(is_output_layer: bool, outputs_out: &mut __m128) {
-    let mut outputs: __m128 = *outputs_out;
-    if !is_output_layer {
-        outputs = _mm_max_ps(outputs, _mm_setzero_ps());
+    if reduce_prec != 0 {
+        _op19(0_isize, nn_config.num_outputs);
     }
-    *outputs_out = outputs;
 }
 
 #[target_feature(enable = "avx2")]
@@ -294,131 +556,33 @@ pub unsafe extern "C-unwind" fn av1_nn_predict_avx2(
     output: *mut f32,
 ) {
     // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`input_nodes`, `nn_config`, `output`) are valid for the region and alignment accessed by `av1_nn_predict_avx2`.
-    let mut buf: [[f32; (NN_MAX_NODES_PER_LAYER) as usize]; 2] =
-        [[0.0; (NN_MAX_NODES_PER_LAYER) as usize]; 2];
-    let mut buf_index: i32 = 0;
-    let mut num_inputs: i32 = (*nn_config).num_inputs;
-    debug_assert!(num_inputs > 0 && num_inputs <= NN_MAX_NODES_PER_LAYER);
-    for layer in 0..=(*nn_config).num_hidden_layers {
-        let mut layer_weights: *const f32 = (*nn_config).weights[layer as usize];
-        let mut layer_bias: *const f32 = (*nn_config).bias[layer as usize];
-        let mut is_output_layer: bool = layer == (*nn_config).num_hidden_layers;
-        let mut output_nodes: *mut f32 = if is_output_layer {
-            output
-        } else {
-            buf[buf_index as usize].as_mut_ptr()
-        };
-        let num_outputs: i32 = if is_output_layer {
-            (*nn_config).num_outputs
-        } else {
-            (*nn_config).num_hidden_nodes[layer as usize]
-        };
-        debug_assert!(num_outputs > 0 && num_outputs <= NN_MAX_NODES_PER_LAYER);
-        // Process input multiple of 8 using AVX2 intrinsic.
-        if num_inputs % 8 == 0 {
-            nn_propagate_input_multiple_of_8(
-                input_nodes,
-                layer_weights,
-                layer_bias,
-                num_inputs,
-                num_inputs,
-                is_output_layer as i32 != 0,
-                num_outputs,
-                output_nodes,
-            );
-        } else {
-            // When number of inputs is not multiple of 8, use hybrid approach of AVX2
-            // and SSE3 based on the need.
-            let in_mul_8: i32 = num_inputs / 8;
-            let num_inputs_to_process: i32 = in_mul_8 * 8;
-            let mut bias_is_considered: i32 = 0;
-            if in_mul_8 != 0 {
-                nn_propagate_input_multiple_of_8(
-                    input_nodes,
-                    layer_weights,
-                    layer_bias,
-                    num_inputs_to_process,
-                    num_inputs,
-                    is_output_layer as i32 != 0,
-                    num_outputs,
-                    output_nodes,
-                );
-                bias_is_considered = 1;
-            }
-            let mut out_temp: *const f32 = (if bias_is_considered != 0 {
-                output_nodes
-            } else {
-                layer_bias as *mut f32
-            }) as *const f32;
-            let input_remaining: i32 = num_inputs % 8;
-            if input_remaining % 4 == 0 && num_outputs % 8 == 0 {
-                for out in (0..num_outputs).step_by(8) {
-                    let mut out_h: __m128 = _mm_loadu_ps(out_temp.offset((out + 4) as isize));
-                    let mut out_l: __m128 = _mm_loadu_ps(out_temp.offset(out as isize));
-                    for in_ in (in_mul_8 * 8..num_inputs).step_by(4) {
-                        av1_nn_propagate_4to8_sse3(
-                            input_nodes.offset(in_ as isize),
-                            layer_weights.offset((out * num_inputs + in_) as isize),
-                            &raw mut out_h,
-                            &raw mut out_l,
-                            num_inputs,
-                        );
-                    }
-                    av1_nn_predict_avx2_simd_1(is_output_layer, &mut out_h, &mut out_l);
-                    _mm_storeu_ps(output_nodes.offset((out + 4) as isize), out_h);
-                    _mm_storeu_ps(output_nodes.offset(out as isize), out_l);
-                }
-            } else if input_remaining % 4 == 0 && num_outputs % 4 == 0 {
-                for out in (0..num_outputs).step_by(4) {
-                    let mut outputs: __m128 = _mm_loadu_ps(out_temp.offset(out as isize));
-                    for in_ in (in_mul_8 * 8..num_inputs).step_by(4) {
-                        av1_nn_propagate_4to4_sse3(
-                            input_nodes.offset(in_ as isize),
-                            layer_weights.offset((out * num_inputs + in_) as isize),
-                            &raw mut outputs,
-                            num_inputs,
-                        );
-                    }
-                    av1_nn_predict_avx2_simd_2(is_output_layer, &mut outputs);
-                    _mm_storeu_ps(output_nodes.offset(out as isize), outputs);
-                }
-            } else if input_remaining % 4 == 0 {
-                for out in 0..num_outputs {
-                    let mut outputs: __m128 = _mm_load1_ps(out_temp.offset(out as isize));
-                    for in_ in (in_mul_8 * 8..num_inputs).step_by(4) {
-                        av1_nn_propagate_4to1_sse3(
-                            input_nodes.offset(in_ as isize),
-                            layer_weights.offset((out * num_inputs + in_) as isize),
-                            &raw mut outputs,
-                        );
-                    }
-                    av1_nn_predict_avx2_simd_2(is_output_layer, &mut outputs);
-                    *output_nodes.offset(out as isize) = _mm_cvtss_f32(outputs);
-                }
-            } else {
-                // Use SSE instructions for scalar operations to avoid the latency
-                // of swapping between SIMD and FPU modes.
-                for out in 0..num_outputs {
-                    let mut outputs: __m128 = _mm_load1_ps(out_temp.offset(out as isize));
-                    for in_node in in_mul_8 * 8..num_inputs {
-                        let mut input: __m128 = _mm_load1_ps(input_nodes.offset(in_node as isize));
-                        let mut weight: __m128 = _mm_load1_ps(
-                            layer_weights.offset((num_inputs * out + in_node) as isize),
-                        );
-                        outputs = _mm_add_ps(outputs, _mm_mul_ps(input, weight));
-                    }
-                    av1_nn_predict_avx2_simd_2(is_output_layer, &mut outputs);
-                    *output_nodes.offset(out as isize) = _mm_cvtss_f32(outputs);
-                }
-            }
+    let mut buf = [[0.0; (NN_MAX_NODES_PER_LAYER) as usize]; 2];
+    let _p_buf = buf.as_mut_ptr() as *mut f32;
+    let _s0 = |(t, o): (u8, isize), si: usize| unsafe {
+        match t {
+            0 => output.offset(o) as *const f32,
+            1 => _p_buf.offset(o) as *const f32,
+            _ => (*nn_config.offset(0)).bias[si].offset(o) as *const f32,
         }
-        // Before processing the next layer, treat the output of current layer as
-        // input to next layer.
-        input_nodes = output_nodes as *const f32;
-        num_inputs = num_outputs;
-        buf_index = 1 - buf_index;
-    }
-    if reduce_prec != 0 {
-        av1_nn_output_prec_reduce(output, (*nn_config).num_outputs);
-    }
+    };
+    let _s1 = |(t, o): (u8, isize)| unsafe {
+        [input_nodes, output as *const f32, _p_buf as *const f32][t as usize].offset(o)
+    };
+    av1_nn_predict_avx2_body(
+        (_rdu_tab(&raw const (*nn_config).weights), &*nn_config),
+        (_rdu_tab(&raw const (*nn_config).weights), reduce_prec),
+        _rdu_tab(&raw const (*nn_config).bias),
+        _rdu_tab(&raw const (*nn_config).bias),
+        _rd_tab(&raw const (*nn_config).bias),
+        (_wru_sel([output, _p_buf]), _wru_n([output, _p_buf])),
+        (_wru_n([output, _p_buf]), _w_sel([output, _p_buf])),
+        _wr_n([output, _p_buf]),
+        _rdu_sel3([input_nodes, output.cast_const(), _p_buf.cast_const()]),
+        |p0, si0| unsafe { _mm_loadu_ps(_s0(p0, si0)) },
+        _rdu_sel3([input_nodes, output.cast_const(), _p_buf.cast_const()]),
+        |p0, si0| unsafe { _mm_load1_ps(_s0(p0, si0)) },
+        |p0| unsafe { _mm_load1_ps(_s1(p0)) },
+        |si0, o0| unsafe { _mm_load1_ps((*nn_config.offset(0)).weights[si0].offset(o0)) },
+        |o0, a1| unsafe { av1_nn_output_prec_reduce(output.offset(o0), a1) },
+    );
 }

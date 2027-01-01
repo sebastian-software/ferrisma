@@ -288,22 +288,30 @@ fn aom_lpf_horizontal_6_quad_avx2_body<_F0: Fn(usize, isize) -> u8, _F1: Fn(isiz
     }
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_lpf_horizontal_6_quad_avx2(
-    s: *mut u8,
-    p: i32,
-    _blimit0: *const u8,
-    _limit0: *const u8,
-    _thresh0: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`s`, `_blimit0`, `_limit0`, `_thresh0`) are valid for the region and alignment accessed by `aom_lpf_horizontal_6_quad_avx2`.
-    aom_lpf_horizontal_6_quad_avx2_body(
-        (_rd_n([_thresh0, _limit0, _blimit0]), _wru(s), p),
-        |o0| unsafe {
-            _mm256_broadcast_pd(&core::ptr::read_unaligned(s.offset(o0) as *mut __m128d))
-        },
-    );
+macro_rules! _w_loopfilter_avx2_0 {
+    ($name:ident, $a0:ident) => {
+        #[target_feature(enable = "avx2")]
+        pub unsafe extern "C-unwind" fn $name(
+            s: *mut u8,
+            p: i32,
+            _blimit0: *const u8,
+            _limit0: *const u8,
+            _thresh0: *const u8,
+        ) {
+            // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            $a0(
+                (_rd_n([_thresh0, _limit0, _blimit0]), _wru(s), p),
+                |o0| unsafe {
+                    _mm256_broadcast_pd(&core::ptr::read_unaligned(s.offset(o0) as *mut __m128d))
+                },
+            );
+        }
+    };
 }
+_w_loopfilter_avx2_0!(
+    aom_lpf_horizontal_6_quad_avx2,
+    aom_lpf_horizontal_6_quad_avx2_body
+);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -575,30 +583,18 @@ fn aom_lpf_horizontal_8_quad_avx2_body<_F0: Fn(usize, isize) -> u8, _F1: Fn(isiz
     }
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_lpf_horizontal_8_quad_avx2(
-    s: *mut u8,
-    p: i32,
-    _blimit0: *const u8,
-    _limit0: *const u8,
-    _thresh0: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`s`, `_blimit0`, `_limit0`, `_thresh0`) are valid for the region and alignment accessed by `aom_lpf_horizontal_8_quad_avx2`.
-    aom_lpf_horizontal_8_quad_avx2_body(
-        (_rd_n([_thresh0, _limit0, _blimit0]), _wru(s), p),
-        |o0| unsafe {
-            _mm256_broadcast_pd(&core::ptr::read_unaligned(s.offset(o0) as *mut __m128d))
-        },
-    );
-}
+_w_loopfilter_avx2_0!(
+    aom_lpf_horizontal_8_quad_avx2,
+    aom_lpf_horizontal_8_quad_avx2_body
+);
 
 #[inline]
 #[target_feature(enable = "avx2")]
 fn trans_store_16x16_lpf_vert14_body(
     (in_p, out_p, is_store_avx2): (i32, i32, i32),
     _op0: impl Fn(isize) -> __m128i,
-    _op1: impl Fn(isize, __m256i),
-    _op2: impl Fn(isize, __m128i),
+    mut _op1: impl FnMut(isize, __m256i),
+    mut _op2: impl FnMut(isize, __m128i),
 ) {
     let x0: __m128i = _op0(0_isize);
     let x1: __m128i = _op0((in_p * 1) as isize);

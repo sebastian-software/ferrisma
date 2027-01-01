@@ -1423,15 +1423,17 @@ pub unsafe extern "C-unwind" fn av1_highbd_dr_prediction_z1_avx2(
     _dy: i32,
     bd: i32,
 ) {
-    // SAFETY: Caller guarantees AVX2 is available, `dst` has `bh` writable rows of `bw` `u16`s at `stride`, and `above` covers the directional reference extent.
+    // SAFETY: Caller guarantees AVX2 is available, `dst` has `bh` writable rows of `bw` `u16`s at `stride`, and `above` covers the directional extent.
+    let w64 = _wru::<u16, i64>(dst);
+    let s64 = move |o, v| w64(o, _mm_cvtsi128_si64(v));
     av1_highbd_dr_prediction_z1_body(
         (stride, bw, bh, upsample_above, dx, bd),
-        |o| unsafe { *above.offset(o) },
-        |o| unsafe { _mm_loadu_si128(above.offset(o) as *const __m128i) },
-        |o| unsafe { _mm256_loadu_si256(above.offset(o) as *const __m256i) },
-        |o, v| unsafe { _mm_storel_epi64(dst.offset(o) as *mut __m128i, v) },
-        |o, v| unsafe { _mm_storeu_si128(dst.offset(o) as *mut __m128i, v) },
-        |o, v| unsafe { _mm256_storeu_si256(dst.offset(o) as *mut __m256i, v) },
+        _rd(above),
+        _rdu(above),
+        _rdu(above),
+        s64,
+        _wru(dst),
+        _wru(dst),
     );
 }
 
@@ -2777,14 +2779,16 @@ pub unsafe extern "C-unwind" fn av1_highbd_dr_prediction_z2_avx2(
     dy: i32,
     bd: i32,
 ) {
-    // SAFETY: Caller guarantees AVX2 is available, `dst` has `bh` writable rows of `bw` `u16`s at `stride`, and `above`/`left` cover the directional reference extents.
+    // SAFETY: Caller guarantees AVX2 is available, `dst` has `bh` writable rows of `bw` `u16`s at `stride`, and `above`/`left` cover the directional extent.
+    let w64 = _wru::<u16, i64>(dst);
+    let s64 = move |o, v| w64(o, _mm_cvtsi128_si64(v));
     av1_highbd_dr_prediction_z2_body(
         (stride, bw, bh, upsample_above, upsample_left, dx, dy, bd),
-        |o| unsafe { _mm_loadu_si128(above.offset(o) as *const __m128i) },
-        |o| unsafe { *left.offset(o) },
-        |o, v| unsafe { _mm_storel_epi64(dst.offset(o) as *mut __m128i, v) },
-        |o, v| unsafe { _mm_storeu_si128(dst.offset(o) as *mut __m128i, v) },
-        |o, v| unsafe { _mm256_storeu_si256(dst.offset(o) as *mut __m256i, v) },
+        _rdu(above),
+        _rd(left),
+        s64,
+        _wru(dst),
+        _wru(dst),
     );
 }
 
@@ -3788,15 +3792,17 @@ pub unsafe extern "C-unwind" fn av1_highbd_dr_prediction_z3_avx2(
     dy: i32,
     bd: i32,
 ) {
-    // SAFETY: Caller guarantees AVX2 is available, `dst` has `bh` writable rows of `bw` `u16`s at `stride`, and `left` covers the directional reference extent.
+    // SAFETY: Caller guarantees AVX2 is available, `dst` has `bh` writable rows of `bw` `u16`s at `stride`, and `left` covers the directional extent.
+    let w64 = _wru::<u16, i64>(dst);
+    let s64 = move |o, v| w64(o, _mm_cvtsi128_si64(v));
     av1_highbd_dr_prediction_z3_body(
         (stride, bw, bh, upsample_left, dx, dy, bd),
-        |o| unsafe { *left.offset(o) },
-        |o| unsafe { _mm_loadu_si128(left.offset(o) as *const __m128i) },
-        |o| unsafe { _mm256_loadu_si256(left.offset(o) as *const __m256i) },
-        |o, v| unsafe { _mm_storel_epi64(dst.offset(o) as *mut __m128i, v) },
-        |o, v| unsafe { _mm_storeu_si128(dst.offset(o) as *mut __m128i, v) },
-        |o, v| unsafe { _mm256_storeu_si256(dst.offset(o) as *mut __m256i, v) },
+        _rd(left),
+        _rdu(left),
+        _rdu(left),
+        s64,
+        _wru(dst),
+        _wru(dst),
     );
 }
 
@@ -3805,133 +3811,95 @@ pub(crate) mod ptr_ops {
     //! Unsafe pointer-closure factories shared by `x86_c2r`-generated SIMD shims.
     //! Every factory is `unsafe fn` so safe `*_body` kernels never touch raw pointers (Rule A).
 
-    #[inline]
-    pub(crate) unsafe fn _rd<T: Copy>(p: *const T) -> impl Fn(isize) -> T {
-        // SAFETY: Caller guarantees every offset `o` passed to the closure is readable and in-bounds for `p`.
-        move |o| unsafe { *p.offset(o) }
+    macro_rules! _rd_pair {
+        ($s:ident, $n:ident, $off:ident, $op:ident) => {
+            #[inline]
+            pub(crate) unsafe fn $s<P, T: Copy>(p: *const P) -> impl Fn(isize) -> T {
+                // SAFETY: Caller guarantees `p.$off(o)` is readable as `T` for every offset `o`.
+                move |o| unsafe { core::ptr::$op(p.$off(o).cast::<T>()) }
+            }
+            #[inline]
+            pub(crate) unsafe fn $n<const N: usize, P, T: Copy>(
+                ps: [*const P; N],
+            ) -> impl Fn(usize, isize) -> T {
+                // SAFETY: Caller guarantees `ps[i].$off(o)` is readable as `T` for every `(i, o)`.
+                move |i, o| unsafe { core::ptr::$op(ps[i].$off(o).cast::<T>()) }
+            }
+        };
     }
-    #[inline]
-    pub(crate) unsafe fn _rd_n<const N: usize, T: Copy>(
-        ps: [*const T; N],
-    ) -> impl Fn(usize, isize) -> T {
-        // SAFETY: Caller guarantees every `(i, o)` selects a valid pointer `ps[i]` and readable in-bounds offset `o`.
-        move |i, o| unsafe { *ps[i].offset(o) }
+    macro_rules! _wr_pair {
+        ($s:ident, $n:ident, $off:ident, $op:ident) => {
+            #[inline]
+            pub(crate) unsafe fn $s<P, T: Copy>(p: *mut P) -> impl Fn(isize, T) {
+                // SAFETY: Caller guarantees `p.$off(o)` is writable as `T` for every offset `o`.
+                move |o, v| unsafe { core::ptr::$op(p.$off(o).cast::<T>(), v) }
+            }
+            #[inline]
+            pub(crate) unsafe fn $n<const N: usize, P, T: Copy>(
+                ps: [*mut P; N],
+            ) -> impl Fn(usize, isize, T) {
+                // SAFETY: Caller guarantees `ps[i].$off(o)` is writable as `T` for every `(i, o)`.
+                move |i, o, v| unsafe { core::ptr::$op(ps[i].$off(o).cast::<T>(), v) }
+            }
+        };
     }
-    #[inline]
-    pub(crate) unsafe fn _rdm_n<const N: usize, T: Copy>(
-        ps: [*mut T; N],
-    ) -> impl Fn(usize, isize) -> T {
-        // SAFETY: Caller guarantees every `(i, o)` selects a valid pointer `ps[i]` and readable in-bounds offset `o`.
-        move |i, o| unsafe { *ps[i].offset(o) }
-    }
-    #[inline]
-    pub(crate) unsafe fn _wr<T: Copy>(p: *mut T) -> impl Fn(isize, T) {
-        // SAFETY: Caller guarantees every offset `o` passed to the closure is writable and in-bounds for `p`.
-        move |o, v| unsafe { *p.offset(o) = v }
-    }
-    #[inline]
-    pub(crate) unsafe fn _wr_n<const N: usize, T: Copy>(
-        ps: [*mut T; N],
-    ) -> impl Fn(usize, isize, T) {
-        // SAFETY: Caller guarantees every `(i, o)` selects a valid pointer `ps[i]` and writable in-bounds offset `o`.
-        move |i, o, v| unsafe { *ps[i].offset(o) = v }
-    }
-    #[inline]
-    pub(crate) unsafe fn _rdu<P, T: Copy>(p: *const P) -> impl Fn(isize) -> T {
-        // SAFETY: Caller guarantees `p.offset(o)` is readable for `size_of::<T>()` bytes for every offset `o`.
-        move |o| unsafe { core::ptr::read_unaligned(p.offset(o).cast::<T>()) }
-    }
-    #[inline]
-    pub(crate) unsafe fn _rdu_n<const N: usize, P, T: Copy>(
-        ps: [*const P; N],
-    ) -> impl Fn(usize, isize) -> T {
-        // SAFETY: Caller guarantees `ps[i].offset(o)` is readable for `size_of::<T>()` bytes for every `(i, o)`.
-        move |i, o| unsafe { core::ptr::read_unaligned(ps[i].offset(o).cast::<T>()) }
-    }
-    #[inline]
-    pub(crate) unsafe fn _wru<P, T: Copy>(p: *mut P) -> impl Fn(isize, T) {
-        // SAFETY: Caller guarantees `p.offset(o)` is writable for `size_of::<T>()` bytes for every offset `o`.
-        move |o, v| unsafe { core::ptr::write_unaligned(p.offset(o).cast::<T>(), v) }
-    }
-    #[inline]
-    pub(crate) unsafe fn _wru_n<const N: usize, P, T: Copy>(
-        ps: [*mut P; N],
-    ) -> impl Fn(usize, isize, T) {
-        // SAFETY: Caller guarantees `ps[i].offset(o)` is writable for `size_of::<T>()` bytes for every `(i, o)`.
-        move |i, o, v| unsafe { core::ptr::write_unaligned(ps[i].offset(o).cast::<T>(), v) }
-    }
-    #[inline]
-    pub(crate) unsafe fn _rda<P, T: Copy>(p: *const P) -> impl Fn(isize) -> T {
-        // SAFETY: Caller guarantees `p.offset(o)` is properly aligned and readable as `T` for every offset `o`.
-        move |o| unsafe { core::ptr::read(p.offset(o).cast::<T>()) }
-    }
-    #[inline]
-    pub(crate) unsafe fn _rda_n<const N: usize, P, T: Copy>(
-        ps: [*const P; N],
-    ) -> impl Fn(usize, isize) -> T {
-        // SAFETY: Caller guarantees `ps[i].offset(o)` is properly aligned and readable as `T` for every `(i, o)`.
-        move |i, o| unsafe { core::ptr::read(ps[i].offset(o).cast::<T>()) }
-    }
+    _rd_pair!(_rdu, _rdu_n, offset, read_unaligned);
+    _rd_pair!(_rdu_b, _rdu_bn, byte_offset, read_unaligned);
+    _rd_pair!(_rda, _rda_n, offset, read);
+    _rd_pair!(_rda_b, _rda_bn, byte_offset, read);
+    _wr_pair!(_wru, _wru_n, offset, write_unaligned);
+    _wr_pair!(_wru_b, _wru_bn, byte_offset, write_unaligned);
+    _wr_pair!(_wra_b, _wra_bn, byte_offset, write);
     #[inline]
     pub(crate) unsafe fn _wra<P, T: Copy>(p: *mut P) -> impl Fn(isize, T) {
-        // SAFETY: Caller guarantees `p.offset(o)` is properly aligned and writable as `T` for every offset `o`.
+        // SAFETY: Caller guarantees `p.offset(o)` is writable and aligned as `T`.
         move |o, v| unsafe { core::ptr::write(p.offset(o).cast::<T>(), v) }
     }
-    #[inline]
-    pub(crate) unsafe fn _wra_n<const N: usize, P, T: Copy>(
-        ps: [*mut P; N],
-    ) -> impl Fn(usize, isize, T) {
-        // SAFETY: Caller guarantees `ps[i].offset(o)` is properly aligned and writable as `T` for every `(i, o)`.
-        move |i, o, v| unsafe { core::ptr::write(ps[i].offset(o).cast::<T>(), v) }
+
+    macro_rules! _rw_plain {
+        ($rd:ident, $rdn:ident, $rdmn:ident, $wr:ident, $wrn:ident, $wra:ident) => {
+            #[inline]
+            pub(crate) unsafe fn $rd<T: Copy>(p: *const T) -> impl Fn(isize) -> T {
+                // SAFETY: Caller guarantees every offset `o` passed to the closure is readable and in-bounds for `p`.
+                move |o| unsafe { *p.offset(o) }
+            }
+            #[inline]
+            pub(crate) unsafe fn $rdn<const N: usize, T: Copy>(
+                ps: [*const T; N],
+            ) -> impl Fn(usize, isize) -> T {
+                // SAFETY: Caller guarantees every `(i, o)` selects a valid pointer `ps[i]` and readable in-bounds offset `o`.
+                move |i, o| unsafe { *ps[i].offset(o) }
+            }
+            #[inline]
+            pub(crate) unsafe fn $rdmn<const N: usize, T: Copy>(
+                ps: [*mut T; N],
+            ) -> impl Fn(usize, isize) -> T {
+                // SAFETY: Caller guarantees every `(i, o)` selects a valid pointer `ps[i]` and readable in-bounds offset `o`.
+                move |i, o| unsafe { *ps[i].offset(o) }
+            }
+            #[inline]
+            pub(crate) unsafe fn $wr<T: Copy>(p: *mut T) -> impl Fn(isize, T) {
+                // SAFETY: Caller guarantees every offset `o` passed to the closure is writable and in-bounds for `p`.
+                move |o, v| unsafe { *p.offset(o) = v }
+            }
+            #[inline]
+            pub(crate) unsafe fn $wrn<const N: usize, T: Copy>(
+                ps: [*mut T; N],
+            ) -> impl Fn(usize, isize, T) {
+                // SAFETY: Caller guarantees every `(i, o)` selects a valid pointer `ps[i]` and writable in-bounds offset `o`.
+                move |i, o, v| unsafe { *ps[i].offset(o) = v }
+            }
+            #[inline]
+            pub(crate) unsafe fn $wra<T: Copy + core::ops::AddAssign>(
+                p: *mut T,
+            ) -> impl Fn(isize, T) {
+                // SAFETY: Caller guarantees every offset `o` is readable/writable and in-bounds for `p`.
+                move |o, v| unsafe { *p.offset(o) += v }
+            }
+        };
     }
-    #[inline]
-    pub(crate) unsafe fn _rdu_b<P, T: Copy>(p: *const P) -> impl Fn(isize) -> T {
-        // SAFETY: Caller guarantees `p.byte_offset(o)` is readable for `size_of::<T>()` bytes for every offset `o`.
-        move |o| unsafe { core::ptr::read_unaligned(p.byte_offset(o).cast::<T>()) }
-    }
-    #[inline]
-    pub(crate) unsafe fn _rdu_bn<const N: usize, P, T: Copy>(
-        ps: [*const P; N],
-    ) -> impl Fn(usize, isize) -> T {
-        // SAFETY: Caller guarantees `ps[i].byte_offset(o)` is readable for `size_of::<T>()` bytes for every `(i, o)`.
-        move |i, o| unsafe { core::ptr::read_unaligned(ps[i].byte_offset(o).cast::<T>()) }
-    }
-    #[inline]
-    pub(crate) unsafe fn _wru_b<P, T: Copy>(p: *mut P) -> impl Fn(isize, T) {
-        // SAFETY: Caller guarantees `p.byte_offset(o)` is writable for `size_of::<T>()` bytes for every offset `o`.
-        move |o, v| unsafe { core::ptr::write_unaligned(p.byte_offset(o).cast::<T>(), v) }
-    }
-    #[inline]
-    pub(crate) unsafe fn _wru_bn<const N: usize, P, T: Copy>(
-        ps: [*mut P; N],
-    ) -> impl Fn(usize, isize, T) {
-        // SAFETY: Caller guarantees `ps[i].byte_offset(o)` is writable for `size_of::<T>()` bytes for every `(i, o)`.
-        move |i, o, v| unsafe { core::ptr::write_unaligned(ps[i].byte_offset(o).cast::<T>(), v) }
-    }
-    #[inline]
-    pub(crate) unsafe fn _rda_b<P, T: Copy>(p: *const P) -> impl Fn(isize) -> T {
-        // SAFETY: Caller guarantees `p.byte_offset(o)` is properly aligned and readable as `T` for every offset `o`.
-        move |o| unsafe { core::ptr::read(p.byte_offset(o).cast::<T>()) }
-    }
-    #[inline]
-    pub(crate) unsafe fn _rda_bn<const N: usize, P, T: Copy>(
-        ps: [*const P; N],
-    ) -> impl Fn(usize, isize) -> T {
-        // SAFETY: Caller guarantees `ps[i].byte_offset(o)` is properly aligned and readable as `T` for every `(i, o)`.
-        move |i, o| unsafe { core::ptr::read(ps[i].byte_offset(o).cast::<T>()) }
-    }
-    #[inline]
-    pub(crate) unsafe fn _wra_b<P, T: Copy>(p: *mut P) -> impl Fn(isize, T) {
-        // SAFETY: Caller guarantees `p.byte_offset(o)` is properly aligned and writable as `T` for every offset `o`.
-        move |o, v| unsafe { core::ptr::write(p.byte_offset(o).cast::<T>(), v) }
-    }
-    #[inline]
-    pub(crate) unsafe fn _wra_bn<const N: usize, P, T: Copy>(
-        ps: [*mut P; N],
-    ) -> impl Fn(usize, isize, T) {
-        // SAFETY: Caller guarantees `ps[i].byte_offset(o)` is properly aligned and writable as `T` for every `(i, o)`.
-        move |i, o, v| unsafe { core::ptr::write(ps[i].byte_offset(o).cast::<T>(), v) }
-    }
+    _rw_plain!(_rd, _rd_n, _rdm_n, _wr, _wr_n, _wr_add);
+
     #[inline]
     pub(crate) unsafe fn _rd_tab<const N: usize, T: Copy>(
         tab: *const [*const T; N],
@@ -3939,6 +3907,14 @@ pub(crate) mod ptr_ops {
         // SAFETY: Caller guarantees `(*tab)[ti].offset(o)` is readable and in-bounds for every `(ti, o)`.
         let p = tab.cast::<*const T>();
         move |ti, o| unsafe { *(*p.add(ti)).offset(o) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _rdu_tab<const N: usize, P, T: Copy>(
+        tab: *const [*const P; N],
+    ) -> impl Fn(usize, isize) -> T {
+        // SAFETY: Caller guarantees `(*tab)[ti].offset(o)` is readable as `T` for every `(ti, o)`.
+        let p = tab.cast::<*const P>();
+        move |ti, o| unsafe { core::ptr::read_unaligned((*p.add(ti)).offset(o).cast::<T>()) }
     }
     #[inline]
     pub(crate) unsafe fn _wbytes<P>(p: *mut P) -> impl Fn(isize, u8, usize) {
@@ -3960,100 +3936,473 @@ pub(crate) mod ptr_ops {
     ) {
         // SAFETY: Caller guarantees `f` is `Some` and `a.offset(o0)` / `b.offset(o2)` satisfy `f`'s preconditions.
         move |f, o0, s0, o2, s2, sse, sum| unsafe {
-            f.unwrap()(
-                a.offset(o0).cast::<F>(),
-                s0,
-                b.offset(o2).cast::<F>(),
-                s2,
-                sse as *mut _,
-                sum as *mut _,
+            f.unwrap()(a.offset(o0).cast(), s0, b.offset(o2).cast(), s2, sse, sum)
+        }
+    }
+    macro_rules! _fn_tx_pair {
+        ($s:ident, $n:ident, ($($at:ident),*), ($($av:ident),*)) => {
+            #[inline]
+            pub(crate) unsafe fn $s<P, $($at),*>(p: *mut P) -> impl Fn(Option<unsafe fn(*const P, *mut P $(, $at)*)>, isize, isize $(, $at)*) {
+                // SAFETY: Caller guarantees `f` is `Some` and `p.offset(o0)` / `p.offset(o1)` satisfy `f`'s preconditions.
+                move |f, a, b $(, $av)*| unsafe { f.unwrap()(p.offset(a).cast_const(), p.offset(b) $(, $av)*) }
+            }
+            #[inline]
+            pub(crate) unsafe fn $n<const N: usize, P, $($at),*>(ps: [*mut P; N]) -> impl Fn(usize, Option<unsafe fn(*const P, *mut P $(, $at)*)>, isize, isize $(, $at)*) {
+                // SAFETY: Caller guarantees `f` is `Some` and `ps[i].offset(o0)` / `ps[i].offset(o1)` satisfy `f`'s preconditions.
+                move |i, f, a, b $(, $av)*| unsafe { f.unwrap()(ps[i].offset(a).cast_const(), ps[i].offset(b) $(, $av)*) }
+            }
+        };
+    }
+    _fn_tx_pair!(_fn_tx2, _fn_tx2_n, (), ());
+    _fn_tx_pair!(_fn_tx3, _fn_tx3_n, (A), (a));
+
+    #[inline]
+    pub(crate) unsafe fn _ldh_pd<P>(
+        p: *const P,
+    ) -> impl Fn(core::arch::x86_64::__m128d, isize) -> core::arch::x86_64::__m128d {
+        // SAFETY: Caller guarantees `p.byte_offset(o)` is readable for 8 bytes for every offset `o`.
+        move |a, o| unsafe { core::arch::x86_64::_mm_loadh_pd(a, p.byte_offset(o).cast()) }
+    }
+    macro_rules! _dptr_ops {
+        ($drd:ident, $drdu:ident, $dwr:ident, $dwru:ident) => {
+            #[inline]
+            pub(crate) unsafe fn $drd<P, T: Copy>(
+                p: *const *const P,
+            ) -> impl Fn(isize, isize) -> T {
+                // SAFETY: Caller guarantees `(*p.offset(di)).offset(o)` is readable as `T` for every `(di, o)`.
+                move |d, o| unsafe { *(*p.offset(d)).offset(o).cast::<T>() }
+            }
+            #[inline]
+            pub(crate) unsafe fn $drdu<P, T: Copy>(
+                p: *const *const P,
+            ) -> impl Fn(isize, isize) -> T {
+                // SAFETY: Caller guarantees `(*p.offset(di)).offset(o)` is readable for `size_of::<T>()` bytes.
+                move |d, o| unsafe {
+                    core::ptr::read_unaligned((*p.offset(d)).offset(o).cast::<T>())
+                }
+            }
+            #[inline]
+            pub(crate) unsafe fn $dwr<P, T: Copy>(p: *const *mut P) -> impl Fn(isize, isize, T) {
+                // SAFETY: Caller guarantees `(*p.offset(di)).offset(o)` is writable as `T` for every `(di, o)`.
+                move |d, o, v| unsafe { *(*p.offset(d)).offset(o).cast::<T>() = v }
+            }
+            #[inline]
+            pub(crate) unsafe fn $dwru<P, T: Copy>(p: *const *mut P) -> impl Fn(isize, isize, T) {
+                // SAFETY: Caller guarantees `(*p.offset(di)).offset(o)` is writable for `size_of::<T>()` bytes.
+                move |d, o, v| unsafe {
+                    core::ptr::write_unaligned((*p.offset(d)).offset(o).cast::<T>(), v)
+                }
+            }
+        };
+    }
+    _dptr_ops!(_drd, _drdu, _dwr, _dwru);
+
+    macro_rules! _c0p2_n {
+        ($n:ident, ($($at:ident),*), ($($av:ident),*)) => {
+            #[inline]
+            pub(crate) unsafe fn $n<P0, Q0, P1, Q1, $($at,)* R>(
+                p0: *const P0, p1: *mut P1, f: unsafe fn(*const Q0, *mut Q1 $(, $at)*) -> R,
+            ) -> impl Fn($($at),*) -> R {
+                // SAFETY: Caller guarantees `p0`/`p1` and all call arguments satisfy `f`'s preconditions.
+                move |$($av),*| unsafe { f(p0.cast(), p1.cast() $(, $av)*) }
+            }
+        };
+    }
+    _c0p2_n!(_c0p2_a3, (A, B, C), (a, b, c));
+    _c0p2_n!(_c0p2_a4, (A, B, C, D), (a, b, c, d));
+
+    #[inline]
+    pub(crate) unsafe fn _c_ss<U0, Q0, U1, Q1, R>(
+        f: unsafe fn(*mut Q0, *mut Q1) -> R,
+    ) -> impl Fn(&mut [U0], isize, &mut [U1], isize) -> R {
+        // SAFETY: Caller guarantees slice offsets satisfy `f`'s pointer and alignment preconditions.
+        move |s0, o0, s1, o1| unsafe {
+            f(
+                s0.as_mut_ptr().offset(o0).cast(),
+                s1.as_mut_ptr().offset(o1).cast(),
             )
         }
     }
     #[inline]
-    pub(crate) unsafe fn _fn_tx2<P>(
+    pub(crate) unsafe fn _c_drz1<A, U, Q1, B, P, Q3, C, D, R>(
+        p: *const P,
+        f: unsafe fn(A, *mut Q1, B, *const Q3, C, D) -> R,
+    ) -> impl Fn(A, &mut [U], isize, B, isize, C, D) -> R {
+        // SAFETY: Caller guarantees `p.offset(o3)` and slice offsets satisfy `f`'s preconditions.
+        move |a, s, o1, b, o3, c, d| unsafe {
+            f(
+                a,
+                s.as_mut_ptr().offset(o1).cast(),
+                b,
+                p.offset(o3).cast(),
+                c,
+                d,
+            )
+        }
+    }
+    #[inline]
+    pub(crate) unsafe fn _c_tr<U, Q0, A, P, Q2, B, C, D, R>(
         p: *mut P,
-    ) -> impl Fn(Option<unsafe fn(*const P, *mut P)>, isize, isize) {
-        // SAFETY: Caller guarantees `f` is `Some` and `p.offset(o0)` / `p.offset(o1)` satisfy `f`'s preconditions.
-        move |f, o0, o1| unsafe { f.unwrap()(p.offset(o0).cast_const(), p.offset(o1)) }
+        f: unsafe fn(*const Q0, A, *mut Q2, B, C, D) -> R,
+    ) -> impl Fn(&[U], isize, A, isize, B, C, D) -> R {
+        // SAFETY: Caller guarantees `p.offset(o2)` and slice offsets satisfy `f`'s preconditions.
+        move |s, o0, a, o2, b, c, d| unsafe {
+            f(
+                s.as_ptr().offset(o0).cast(),
+                a,
+                p.offset(o2).cast(),
+                b,
+                c,
+                d,
+            )
+        }
     }
     #[inline]
-    pub(crate) unsafe fn _fn_tx2_n<const N: usize, P>(
+    pub(crate) unsafe fn _c_drz2a<A, P0, Q0, B, P1, Q1, P2, Q2, C, D, E, F, R>(
+        p0: *mut P0,
+        p1: *const P1,
+        p2: *const P2,
+        f: unsafe fn(A, *mut Q0, B, *const Q1, *const Q2, C, D, E, F) -> R,
+    ) -> impl Fn(A, B, C, D, E, F) -> R {
+        // SAFETY: Caller guarantees `p0`/`p1`/`p2` satisfy `f`'s pointer preconditions.
+        move |a, b, c, d, e, g| unsafe { f(a, p0.cast(), b, p1.cast(), p2.cast(), c, d, e, g) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _c_drz2b<A, B, P0, Q0, C, P1, Q1, P2, Q2, D, E, F, G, R>(
+        p0: *mut P0,
+        p1: *const P1,
+        p2: *const P2,
+        f: unsafe fn(A, B, *mut Q0, C, *const Q1, *const Q2, D, E, F, G) -> R,
+    ) -> impl Fn(A, B, C, D, E, F, G) -> R {
+        // SAFETY: Caller guarantees `p0`/`p1`/`p2` satisfy `f`'s pointer preconditions.
+        move |a, b, c, d, e, g, h| unsafe {
+            f(a, b, p0.cast(), c, p1.cast(), p2.cast(), d, e, g, h)
+        }
+    }
+    #[inline]
+    pub(crate) unsafe fn _c_sel2p<P, Q, P2, Q2, R>(
+        ps: [*mut P; 2],
+        p2: *mut P2,
+        f: unsafe fn(*const Q, *const Q, *mut Q2) -> R,
+    ) -> impl Fn((bool, isize), (bool, isize), isize) -> R {
+        // SAFETY: Caller guarantees selected offsets in `ps` and `p2` satisfy `f`'s preconditions.
+        move |(a, x), (b, y), z| unsafe {
+            f(
+                ps[a as usize].offset(x).cast(),
+                ps[b as usize].offset(y).cast(),
+                p2.offset(z).cast(),
+            )
+        }
+    }
+    #[inline]
+    pub(crate) unsafe fn _c1a1p1b_a1<P0, Q0, A, P1, Q1, B, R>(
+        p0: *const P0,
+        p1: *mut P1,
+        f: unsafe fn(*const Q0, A, *mut Q1, B) -> R,
+    ) -> impl Fn(isize, A, isize, B) -> R {
+        // SAFETY: Caller guarantees `p0.offset(x)` and `p1.byte_offset(y)` satisfy `f`'s preconditions.
+        move |x, a, y, b| unsafe { f(p0.offset(x).cast(), a, p1.byte_offset(y).cast(), b) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _c1a1_rm<const N: usize, P0, Q0, A, P1, Q1, R>(
+        p0: *const P0,
+        p1: *mut P1,
+        f: unsafe fn(*const Q0, A, &mut [Q1; N]) -> R,
+    ) -> impl Fn(isize, A, isize) -> R {
+        // SAFETY: Caller guarantees `p0.offset(x)` and `p1.offset(y)` as `&mut [Q1; N]` satisfy `f`'s preconditions.
+        move |x, a, y| unsafe { f(p0.offset(x).cast(), a, &mut *(p1.offset(y) as *mut [Q1; N])) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _c1rm_a2<const N: usize, P0, Q0, P1, Q1, A, B, R>(
+        p0: *const P0,
+        p1: *mut P1,
+        f: unsafe fn(*const Q0, &mut [Q1; N], A, B) -> R,
+    ) -> impl Fn(isize, isize, A, B) -> R {
+        // SAFETY: Caller guarantees `p0.offset(x)` and `p1.offset(y)` as `&mut [Q1; N]` satisfy `f`'s preconditions.
+        move |x, y, a, b| unsafe {
+            f(
+                p0.offset(x).cast(),
+                &mut *(p1.offset(y) as *mut [Q1; N]),
+                a,
+                b,
+            )
+        }
+    }
+    #[inline]
+    pub(crate) unsafe fn _c_cnn10<P0, P1, P2>(
+        p0: *mut *const P0,
+        p1: *const P1,
+        p2: *mut *mut P2,
+        f: unsafe fn(*mut *const P0, i32, i32, i32, *const P1, *mut *mut P2, i32, i32, i32, i32),
+    ) -> impl Fn(i32, i32, i32, &P1, i32, i32, i32, i32) {
+        // SAFETY: Caller guarantees `p0`/`p1`/`p2` satisfy `f`'s pointer preconditions.
+        move |a, b, c, _, d, e, g, h| unsafe { f(p0, a, b, c, p1, p2, d, e, g, h) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _c_cnn8<P0, P1, P2>(
+        p0: *mut *const P0,
+        p1: *const P1,
+        p2: *mut *mut P2,
+        f: unsafe fn(*mut *const P0, i32, *const P1, *mut *mut P2, i32, i32, i32, i32),
+    ) -> impl Fn(i32, &P1, i32, i32, i32, i32) {
+        // SAFETY: Caller guarantees `p0`/`p1`/`p2` satisfy `f`'s pointer preconditions.
+        move |a, _, b, c, d, e| unsafe { f(p0, a, p1, p2, b, c, d, e) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _c1a1_rm_a1<const N: usize, P0, Q0, A, P1, Q1, B, R>(
+        p0: *const P0,
+        p1: *mut P1,
+        f: unsafe fn(*const Q0, A, &mut [Q1; N], B) -> R,
+    ) -> impl Fn(isize, A, isize, B) -> R {
+        // SAFETY: Caller guarantees `p0.offset(x)` and `p1.offset(y)` as `&mut [Q1; N]` satisfy `f`'s preconditions.
+        move |x, a, y, b| unsafe {
+            f(
+                p0.offset(x).cast(),
+                a,
+                &mut *(p1.offset(y) as *mut [Q1; N]),
+                b,
+            )
+        }
+    }
+    #[inline]
+    pub(crate) unsafe fn _c_a2p2<A, B, P0, Q0, P1, Q1, R>(
+        p0: *mut P0,
+        p1: *mut P1,
+        f: unsafe fn(A, B, *mut Q0, *mut Q1) -> R,
+    ) -> impl Fn(A, B, isize, isize) -> R {
+        // SAFETY: Caller guarantees `p0.offset(x)` and `p1.offset(y)` satisfy `f`'s preconditions.
+        move |a, b, x, y| unsafe { f(a, b, p0.offset(x).cast(), p1.offset(y).cast()) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _c_a2p1s<A, B, P0, Q0, U, Q1, R>(
+        p0: *mut P0,
+        f: unsafe fn(A, B, *mut Q0, *mut Q1) -> R,
+    ) -> impl Fn(A, B, isize, &mut [U], isize) -> R {
+        // SAFETY: Caller guarantees `p0.offset(x)` and `s` at offset `y` satisfy `f`'s preconditions.
+        move |a, b, x, s, y| unsafe {
+            f(a, b, p0.offset(x).cast(), s.as_mut_ptr().offset(y).cast())
+        }
+    }
+    #[inline]
+    pub(crate) unsafe fn _c0p2<P0, Q0, A, P1, Q1, B, R>(
+        p0: *const P0,
+        p1: *mut P1,
+        f: unsafe fn(*const Q0, A, *mut Q1, B) -> R,
+    ) -> impl Fn(A, B) -> R {
+        // SAFETY: Caller guarantees `p0`/`p1` satisfy `f`'s preconditions.
+        move |a, b| unsafe { f(p0.cast(), a, p1.cast(), b) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _c_psel_a1<P0, Q0, P1, Q1, A, R>(
+        p0: *mut P0,
+        ps: [*mut P1; 2],
+        f: unsafe fn(*mut Q0, *mut Q1, A) -> R,
+    ) -> impl Fn(isize, (bool, isize), A) -> R {
+        // SAFETY: Caller guarantees `p0.offset(x)` and `ps[s].offset(y)` satisfy `f`'s preconditions.
+        move |x, (s, y), a| unsafe { f(p0.offset(x).cast(), ps[s as usize].offset(y).cast(), a) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _c_sel_a2<P, Q, A, B, R>(
+        ps: [*mut P; 2],
+        f: unsafe fn(*mut Q, A, B) -> R,
+    ) -> impl Fn((bool, isize), A, B) -> R {
+        // SAFETY: Caller guarantees `ps[s].offset(x)` satisfies `f`'s preconditions.
+        move |(s, x), a, b| unsafe { f(ps[s as usize].offset(x).cast(), a, b) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _c_qphase2<U0, Q0, U1, Q1, S, Q2, U3, Q3, A, B, P6, Q6, P7, Q7, R>(
+        p6: *mut P6,
+        p7: *mut P7,
+        f: unsafe fn(*mut Q0, *mut Q1, *const Q2, *const Q3, A, B, *mut Q6, *mut Q7) -> R,
+    ) -> impl Fn(&mut [U0], isize, &mut [U1], isize, &S, &[U3], isize, A, B, isize, isize) -> R
+    {
+        // SAFETY: Caller guarantees slice offsets and `p6`/`p7` offsets satisfy `f`'s preconditions.
+        move |a0, o0, a1, o1, a2, a3, o3, a4, a5, o6, o7| unsafe {
+            f(
+                a0.as_mut_ptr().offset(o0).cast(),
+                a1.as_mut_ptr().offset(o1).cast(),
+                (a2 as *const S).cast(),
+                a3.as_ptr().offset(o3).cast(),
+                a4,
+                a5,
+                p6.offset(o6).cast(),
+                p7.offset(o7).cast(),
+            )
+        }
+    }
+    #[inline]
+    pub(crate) unsafe fn _c1s1r<P0, Q0, U, Q1, S, R>(
+        p0: *const P0,
+        f: unsafe extern "C-unwind" fn(*const Q0, *mut Q1, *const S) -> R,
+    ) -> impl Fn(isize, &mut [U], isize, &S) -> R {
+        // SAFETY: Caller guarantees every `(o0, s, o1, r)` satisfies `f`'s pointer, alignment, and target-feature preconditions.
+        move |o, s, d, r| unsafe { f(p0.offset(o).cast(), s.as_mut_ptr().offset(d).cast(), r) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _c2p1a2<P0, Q0, A, P1, Q1, B, R>(
+        p0: *mut P0,
+        p1: *mut P1,
+        f: unsafe fn(*mut Q0, *mut Q0, A, *mut Q1, B) -> R,
+    ) -> impl Fn(isize, isize, A, isize, B) -> R {
+        // SAFETY: Caller guarantees every `(o0, o1, a, o3, b)` satisfies `f`'s pointer and target-feature preconditions.
+        move |x, y, a, z, b| unsafe {
+            f(
+                p0.offset(x).cast(),
+                p0.offset(y).cast(),
+                a,
+                p1.offset(z).cast(),
+                b,
+            )
+        }
+    }
+    #[inline]
+    pub(crate) unsafe fn _c2<P0, Q0, P1, Q1, R>(
+        p0: *const P0,
+        p1: *mut P1,
+        f: unsafe fn(*const Q0, *mut Q1) -> R,
+    ) -> impl Fn(isize, isize) -> R {
+        // SAFETY: Caller guarantees every `(o0, o1)` satisfies `f`'s pointer, alignment, and target-feature preconditions.
+        move |x, y| unsafe { f(p0.offset(x).cast(), p1.offset(y).cast()) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _c2ca<P0, Q0, P1, Q1, A, R>(
+        p0: *const P0,
+        p1: *mut P1,
+        f: unsafe fn(*const Q0, *mut Q1, A) -> R,
+    ) -> impl Fn(isize, isize, A) -> R {
+        // SAFETY: Caller guarantees every `(o0, o1, a)` satisfies `f`'s pointer, alignment, and target-feature preconditions.
+        move |x, y, a| unsafe { f(p0.offset(x).cast(), p1.offset(y).cast(), a) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _c1a2<P0, Q0, A, B, R>(
+        p0: *mut P0,
+        f: unsafe fn(*mut Q0, A, B) -> R,
+    ) -> impl Fn(isize, A, B) -> R {
+        // SAFETY: Caller guarantees every `(o0, a, b)` satisfies `f`'s pointer, alignment, and target-feature preconditions.
+        move |o, a, b| unsafe { f(p0.offset(o).cast(), a, b) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _c3<P0, Q0, P1, Q1, P2, Q2, R>(
+        p0: *const P0,
+        p1: *const P1,
+        p2: *mut P2,
+        f: unsafe fn(*const Q0, *const Q1, *mut Q2) -> R,
+    ) -> impl Fn(isize, isize, isize) -> R {
+        // SAFETY: Caller guarantees every `(o0, o1, o2)` satisfies `f`'s pointer, alignment, and target-feature preconditions.
+        move |a, b, c| unsafe {
+            f(
+                p0.offset(a).cast(),
+                p1.offset(b).cast(),
+                p2.offset(c).cast(),
+            )
+        }
+    }
+    #[inline]
+    pub(crate) unsafe fn _c1p2<P0, Q0, A, P1, Q1, B, R>(
+        p0: *const P0,
+        p1: *mut P1,
+        f: unsafe fn(*const Q0, A, *mut Q1, B) -> R,
+    ) -> impl Fn(isize, A, B) -> R {
+        // SAFETY: Caller guarantees every `(o0, a, b)` satisfies `f`'s pointer, alignment, and target-feature preconditions.
+        move |o, a, b| unsafe { f(p0.offset(o).cast(), a, p1.cast(), b) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _c2a3<P0, Q0, P1, Q1, A, B, C, R>(
+        p0: *mut P0,
+        p1: *mut P1,
+        f: unsafe fn(*mut Q0, *mut Q1, A, B, C) -> R,
+    ) -> impl Fn(isize, isize, A, B, C) -> R {
+        // SAFETY: Caller guarantees every `(o0, o1, a, b, c)` satisfies `f`'s pointer, alignment, and target-feature preconditions.
+        move |x, y, a, b, c| unsafe { f(p0.offset(x).cast(), p1.offset(y).cast(), a, b, c) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _c1s1a<P0, Q0, U, Q1, A, R>(
+        p0: *mut P0,
+        f: unsafe fn(*mut Q0, *mut Q1, A) -> R,
+    ) -> impl Fn(isize, &mut [U], isize, A) -> R {
+        // SAFETY: Caller guarantees every `(o0, s, o1, a)` satisfies `f`'s pointer, alignment, and target-feature preconditions.
+        move |o, s, d, a| unsafe { f(p0.offset(o).cast(), s.as_mut_ptr().offset(d).cast(), a) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _cs1p<U, Q0, P1, Q1, R>(
+        p1: *mut P1,
+        f: unsafe fn(*const Q0, *mut Q1) -> R,
+    ) -> impl Fn(&[U], isize, isize) -> R {
+        // SAFETY: Caller guarantees every `(s, o0, o1)` satisfies `f`'s pointer, alignment, and target-feature preconditions.
+        move |s, a, b| unsafe { f(s.as_ptr().offset(a).cast(), p1.offset(b).cast()) }
+    }
+    macro_rules! _cn_pair {
+        ($n2:ident, $n3:ident, $q:tt) => {
+            #[inline]
+            pub(crate) unsafe fn $n2<const N: usize, P, Q, A, B, R>(ps: [*mut P; N], f: unsafe fn(*$q Q, *mut Q, A, B) -> R) -> impl Fn(usize, A, B) -> R {
+                // SAFETY: Caller guarantees every `(i, a, b)` satisfies `f`'s pointer, alignment, and target-feature preconditions.
+                move |i, a, b| unsafe { f(ps[i].cast(), ps[i].cast(), a, b) }
+            }
+            #[inline]
+            pub(crate) unsafe fn $n3<const N: usize, P, Q, A, B, C, R>(ps: [*mut P; N], f: unsafe fn(*$q Q, *mut Q, A, B, C) -> R) -> impl Fn(usize, A, B, C) -> R {
+                // SAFETY: Caller guarantees every `(i, a, b, c)` satisfies `f`'s pointer, alignment, and target-feature preconditions.
+                move |i, a, b, c| unsafe { f(ps[i].cast(), ps[i].cast(), a, b, c) }
+            }
+        };
+    }
+    _cn_pair!(_cn_a2, _cn_a3, const);
+    _cn_pair!(_cnm_a2, _cnm_a3, mut);
+    #[inline]
+    pub(crate) unsafe fn _cn_o1a2<const N: usize, P, Q, A, B, R>(
         ps: [*mut P; N],
-    ) -> impl Fn(usize, Option<unsafe fn(*const P, *mut P)>, isize, isize) {
-        // SAFETY: Caller guarantees `f` is `Some` and `ps[i].offset(o0)` / `ps[i].offset(o1)` satisfy `f`'s preconditions.
-        move |i, f, o0, o1| unsafe { f.unwrap()(ps[i].offset(o0).cast_const(), ps[i].offset(o1)) }
+        f: unsafe fn(*mut Q, A, B) -> R,
+    ) -> impl Fn(usize, isize, A, B) -> R {
+        // SAFETY: Caller guarantees every `(i, o, a, b)` satisfies `f`'s pointer, alignment, and target-feature preconditions.
+        move |i, o, a, b| unsafe { f(ps[i].offset(o).cast(), a, b) }
     }
     #[inline]
-    pub(crate) unsafe fn _fn_tx3<P, A>(
+    pub(crate) unsafe fn _c1_r<P, Q, R>(
+        p: *const P,
+        f: unsafe fn(*const Q) -> R,
+    ) -> impl Fn(isize) -> R {
+        // SAFETY: Caller guarantees every `o` satisfies `f`'s pointer, alignment, and target-feature preconditions.
+        move |o| unsafe { f(p.offset(o).cast()) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _c1v<A, P, Q, R>(
         p: *mut P,
-    ) -> impl Fn(Option<unsafe fn(*const P, *mut P, A)>, isize, isize, A) {
-        // SAFETY: Caller guarantees `f` is `Some` and `p.offset(o0)` / `p.offset(o1)` satisfy `f`'s preconditions.
-        move |f, o0, o1, a| unsafe { f.unwrap()(p.offset(o0).cast_const(), p.offset(o1), a) }
+        f: unsafe fn(A, *mut Q) -> R,
+    ) -> impl Fn(A, isize) -> R {
+        // SAFETY: Caller guarantees every `(a, o)` satisfies `f`'s pointer, alignment, and target-feature preconditions.
+        move |a, o| unsafe { f(a, p.offset(o).cast()) }
     }
     #[inline]
-    pub(crate) unsafe fn _fn_tx3_n<const N: usize, P, A>(
-        ps: [*mut P; N],
-    ) -> impl Fn(usize, Option<unsafe fn(*const P, *mut P, A)>, isize, isize, A) {
-        // SAFETY: Caller guarantees `f` is `Some` and `ps[i].offset(o0)` / `ps[i].offset(o1)` satisfy `f`'s preconditions.
-        move |i, f, o0, o1, a| unsafe {
-            f.unwrap()(ps[i].offset(o0).cast_const(), ps[i].offset(o1), a)
+    pub(crate) unsafe fn _c1b_a3<P, Q, A, B, C, R>(
+        p: *const P,
+        f: unsafe fn(*const Q, A, B, C) -> R,
+    ) -> impl Fn(isize, A, B, C) -> R {
+        // SAFETY: Caller guarantees every `(o, a, b, c)` satisfies `f`'s pointer, alignment, and target-feature preconditions.
+        move |o, a, b, c| unsafe { f(p.byte_offset(o).cast(), a, b, c) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _w_sel<T: Copy>(ps: [*mut T; 2]) -> impl Fn((bool, isize), T) {
+        // SAFETY: Caller guarantees every `(s, o)` selects a writable, aligned element of `ps[s as usize]`.
+        move |(s, o), v| unsafe { *ps[s as usize].offset(o) = v }
+    }
+    #[inline]
+    pub(crate) unsafe fn _wru_sel<P, T: Copy>(ps: [*mut P; 2]) -> impl Fn((bool, isize), T) {
+        // SAFETY: Caller guarantees every `(s, o)` selects a writable region of `ps[s as usize]` for `T`.
+        move |(s, o), v| unsafe {
+            core::ptr::write_unaligned(ps[s as usize].offset(o).cast::<T>(), v)
         }
     }
     #[inline]
-    #[target_feature(enable = "sse2")]
-    pub(crate) unsafe fn _tr4x4(
-        a: *const core::arch::x86_64::__m128i,
-        b: *mut core::arch::x86_64::__m128i,
-    ) -> impl Fn(isize, isize) {
-        // SAFETY: Caller guarantees SSE2 is available and `a.offset(o0)` / `b.offset(o1)` point to valid 4-vector buffers.
-        move |o0, o1| unsafe {
-            crate::simd::aom_dsp__x86__transpose_sse2::transpose_16bit_4x4(
-                a.offset(o0),
-                b.offset(o1),
-            )
-        }
+    pub(crate) unsafe fn _rdu_sel3<P, T: Copy>(ps: [*const P; 3]) -> impl Fn((u8, isize)) -> T {
+        // SAFETY: Caller guarantees every `(t, o)` selects a readable region of `ps[t as usize]` for `T`.
+        move |(t, o)| unsafe { core::ptr::read_unaligned(ps[t as usize].offset(o).cast::<T>()) }
     }
     #[inline]
-    #[target_feature(enable = "sse2")]
-    pub(crate) unsafe fn _tr8x8(
-        a: *const core::arch::x86_64::__m128i,
-        b: *mut core::arch::x86_64::__m128i,
-    ) -> impl Fn(isize, isize) {
-        // SAFETY: Caller guarantees SSE2 is available and `a.offset(o0)` / `b.offset(o1)` point to valid 8-vector buffers.
-        move |o0, o1| unsafe {
-            crate::simd::aom_dsp__x86__transpose_sse2::transpose_16bit_8x8(
-                a.offset(o0),
-                b.offset(o1),
-            )
-        }
-    }
-    #[inline]
-    #[target_feature(enable = "sse2")]
-    pub(crate) unsafe fn _tr4x8(
-        a: *const core::arch::x86_64::__m128i,
-        b: *mut core::arch::x86_64::__m128i,
-    ) -> impl Fn(isize, isize) {
-        // SAFETY: Caller guarantees SSE2 is available and `a.offset(o0)` / `b.offset(o1)` point to valid 4x8-vector buffers.
-        move |o0, o1| unsafe {
-            crate::simd::aom_dsp__x86__transpose_sse2::transpose_16bit_4x8(
-                a.offset(o0),
-                b.offset(o1),
-            )
-        }
-    }
-    #[inline]
-    #[target_feature(enable = "sse2")]
-    pub(crate) unsafe fn _tr8x4(
-        a: *const core::arch::x86_64::__m128i,
-        b: *mut core::arch::x86_64::__m128i,
-    ) -> impl Fn(isize, isize) {
-        // SAFETY: Caller guarantees SSE2 is available and `a.offset(o0)` / `b.offset(o1)` point to valid 8x4-vector buffers.
-        move |o0, o1| unsafe {
-            crate::simd::aom_dsp__x86__transpose_sse2::transpose_16bit_8x4(
-                a.offset(o0),
-                b.offset(o1),
-            )
+    pub(crate) unsafe fn _tx3_sel<P, A>(
+        ps: [*mut P; 2],
+    ) -> impl Fn(Option<unsafe fn(*const P, *mut P, A)>, (bool, isize), (bool, isize), A) {
+        // SAFETY: Caller guarantees `f` is `Some` and the selected pointers satisfy `f`'s preconditions.
+        move |f, (a, x), (b, y), c| unsafe {
+            f.unwrap()(ps[a as usize].offset(x), ps[b as usize].offset(y), c)
         }
     }
 }
@@ -4134,7 +4483,7 @@ fn dc_sum_32_body(_op0: impl Fn(isize) -> __m256i) -> __m256i {
 #[target_feature(enable = "avx2")]
 fn row_store_32xh_ref_body(
     (r, height, stride): (__m256i, i32, isize),
-    _op0: impl Fn(isize, __m256i),
+    mut _op0: impl FnMut(isize, __m256i),
 ) {
     let mut dst: isize = 0;
     for i in 0..height {
@@ -4154,7 +4503,7 @@ unsafe fn row_store_32xh_ref(r: __m256i, height: i32, mut dst: *mut u8, stride: 
 #[target_feature(enable = "avx2")]
 fn row_store_32x2xh_ref_body(
     (r0, r1, height, stride): (__m256i, __m256i, i32, isize),
-    _op0: impl Fn(isize, __m256i),
+    mut _op0: impl FnMut(isize, __m256i),
 ) {
     let mut dst: isize = 0;
     for i in 0..height {
@@ -4168,7 +4517,7 @@ fn row_store_32x2xh_ref_body(
 #[target_feature(enable = "avx2")]
 fn row_store_64xh_ref_body(
     (r, height, stride): (__m256i, i32, isize),
-    _op0: impl Fn(isize, __m256i),
+    mut _op0: impl FnMut(isize, __m256i),
 ) {
     let mut dst: isize = 0;
     for i in 0..height {
@@ -4205,16 +4554,25 @@ fn aom_dc_predictor_32x32_avx2_body(
     row_store_32xh_ref_body((row, 32, stride), &_op2);
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_dc_predictor_32x32_avx2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_predictor_32x32_avx2`.
-    aom_dc_predictor_32x32_avx2_body(stride, _rdu_n([above, left]), _wru(dst));
+macro_rules! _w_intrapred_avx2_0 {
+    ($name:ident, $a0:ident, $a1:ident) => {
+        #[target_feature(enable = "avx2")]
+        pub unsafe extern "C-unwind" fn $name(
+            dst: *mut u8,
+            stride: isize,
+            above: *const u8,
+            left: *const u8,
+        ) {
+            // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            $a0(stride, $a1([above, left]), _wru(dst));
+        }
+    };
 }
+_w_intrapred_avx2_0!(
+    aom_dc_predictor_32x32_avx2,
+    aom_dc_predictor_32x32_avx2_body,
+    _rdu_n
+);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -4233,16 +4591,24 @@ fn aom_dc_top_predictor_32x32_avx2_body(
     row_store_32xh_ref_body((row, 32, stride), &_op1);
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_dc_top_predictor_32x32_avx2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_top_predictor_32x32_avx2`.
-    aom_dc_top_predictor_32x32_avx2_body(stride, _rdu(above), _wru(dst));
+macro_rules! _w_intrapred_avx2_1 {
+    ($name:ident, $a0:ident) => {
+        #[target_feature(enable = "avx2")]
+        pub unsafe extern "C-unwind" fn $name(
+            dst: *mut u8,
+            stride: isize,
+            above: *const u8,
+            left: *const u8,
+        ) {
+            // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            $a0(stride, _rdu(above), _wru(dst));
+        }
+    };
 }
+_w_intrapred_avx2_1!(
+    aom_dc_top_predictor_32x32_avx2,
+    aom_dc_top_predictor_32x32_avx2_body
+);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -4261,16 +4627,25 @@ fn aom_dc_left_predictor_32x32_avx2_body(
     row_store_32xh_ref_body((row, 32, stride), &_op1);
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_dc_left_predictor_32x32_avx2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_left_predictor_32x32_avx2`.
-    aom_dc_left_predictor_32x32_avx2_body(stride, _rdu(left), _wru(dst));
+macro_rules! _w_intrapred_avx2_2 {
+    ($name:ident, $a0:ident, $a1:ident) => {
+        #[target_feature(enable = "avx2")]
+        pub unsafe extern "C-unwind" fn $name(
+            mut dst: *mut u8,
+            stride: isize,
+            above: *const u8,
+            left: *const u8,
+        ) {
+            // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            $a0(stride, $a1(left), _wru(dst));
+        }
+    };
 }
+_w_intrapred_avx2_2!(
+    aom_dc_left_predictor_32x32_avx2,
+    aom_dc_left_predictor_32x32_avx2_body,
+    _rdu
+);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -4281,29 +4656,42 @@ fn aom_dc_128_predictor_32x32_avx2_body(stride: isize, _op0: impl Fn(isize, __m2
     row_store_32xh_ref_body((row, 32, stride), &_op0);
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_dc_128_predictor_32x32_avx2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_128_predictor_32x32_avx2`.
-    aom_dc_128_predictor_32x32_avx2_body(stride, _wru(dst));
+macro_rules! _w_intrapred_avx2_3 {
+    ($name:ident, $a0:ident) => {
+        #[target_feature(enable = "avx2")]
+        pub unsafe extern "C-unwind" fn $name(
+            dst: *mut u8,
+            stride: isize,
+            above: *const u8,
+            left: *const u8,
+        ) {
+            // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            $a0(stride, _wru(dst));
+        }
+    };
 }
+_w_intrapred_avx2_3!(
+    aom_dc_128_predictor_32x32_avx2,
+    aom_dc_128_predictor_32x32_avx2_body
+);
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_v_predictor_32x32_avx2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_v_predictor_32x32_avx2`.
-    let row: __m256i = _mm256_loadu_si256(above as *const __m256i);
-    let _ = left;
-    row_store_32xh_ref(row, 32, dst, stride);
+macro_rules! _w_intrapred_avx2_4 {
+    ($name:ident, $a0:literal) => {
+        #[target_feature(enable = "avx2")]
+        pub unsafe extern "C-unwind" fn $name(
+            dst: *mut u8,
+            stride: isize,
+            above: *const u8,
+            left: *const u8,
+        ) {
+            // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            let row: __m256i = _mm256_loadu_si256(above as *const __m256i);
+            let _ = left;
+            row_store_32xh_ref(row, $a0, dst, stride);
+        }
+    };
 }
+_w_intrapred_avx2_4!(aom_v_predictor_32x32_avx2, 32);
 
 // There are 32 rows togeter. This function does line:
 // 0,1,2,3, and 16,17,18,19. The next call would do
@@ -4311,7 +4699,10 @@ pub unsafe extern "C-unwind" fn aom_v_predictor_32x32_avx2(
 // would finish 32 rows.
 #[inline]
 #[target_feature(enable = "avx2")]
-fn h_predictor_32x8line_ref_body((row, stride): (__m256i, isize), _op0: impl Fn(isize, __m256i)) {
+fn h_predictor_32x8line_ref_body(
+    (row, stride): (__m256i, isize),
+    mut _op0: impl FnMut(isize, __m256i),
+) {
     let mut dst: isize = 0;
     let mut t: [__m256i; 4] = [_mm256_setzero_si256(); 4];
     let mut m: __m256i = _mm256_setzero_si256();
@@ -4357,16 +4748,11 @@ fn aom_h_predictor_32x32_avx2_body(
     h_predictor_32x8line_ref_body((v, stride), |o, v| _op1((dst) + o, v));
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_h_predictor_32x32_avx2(
-    mut dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_h_predictor_32x32_avx2`.
-    aom_h_predictor_32x32_avx2_body(stride, _rdu(left), _wru(dst));
-}
+_w_intrapred_avx2_2!(
+    aom_h_predictor_32x32_avx2,
+    aom_h_predictor_32x32_avx2_body,
+    _rdu
+);
 
 // -----------------------------------------------------------------------------
 // Rectangle
@@ -4389,16 +4775,11 @@ fn aom_dc_predictor_32x16_avx2_body(
     row_store_32xh_ref_body((row, 16, stride), &_op2);
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_dc_predictor_32x16_avx2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_predictor_32x16_avx2`.
-    aom_dc_predictor_32x16_avx2_body(stride, _rda_n([above, left]), _wru(dst));
-}
+_w_intrapred_avx2_0!(
+    aom_dc_predictor_32x16_avx2,
+    aom_dc_predictor_32x16_avx2_body,
+    _rda_n
+);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -4417,16 +4798,11 @@ fn aom_dc_predictor_32x64_avx2_body(
     row_store_32xh_ref_body((row, 64, stride), &_op2);
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_dc_predictor_32x64_avx2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_predictor_32x64_avx2`.
-    aom_dc_predictor_32x64_avx2_body(stride, _rdu_n([above, left]), _wru(dst));
-}
+_w_intrapred_avx2_0!(
+    aom_dc_predictor_32x64_avx2,
+    aom_dc_predictor_32x64_avx2_body,
+    _rdu_n
+);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -4445,16 +4821,11 @@ fn aom_dc_predictor_64x64_avx2_body(
     row_store_64xh_ref_body((row, 64, stride), &_op2);
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_dc_predictor_64x64_avx2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_predictor_64x64_avx2`.
-    aom_dc_predictor_64x64_avx2_body(stride, _rdu_n([above, left]), _wru(dst));
-}
+_w_intrapred_avx2_0!(
+    aom_dc_predictor_64x64_avx2,
+    aom_dc_predictor_64x64_avx2_body,
+    _rdu_n
+);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -4473,16 +4844,11 @@ fn aom_dc_predictor_64x32_avx2_body(
     row_store_64xh_ref_body((row, 32, stride), &_op2);
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_dc_predictor_64x32_avx2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_predictor_64x32_avx2`.
-    aom_dc_predictor_64x32_avx2_body(stride, _rdu_n([above, left]), _wru(dst));
-}
+_w_intrapred_avx2_0!(
+    aom_dc_predictor_64x32_avx2,
+    aom_dc_predictor_64x32_avx2_body,
+    _rdu_n
+);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -4533,16 +4899,10 @@ fn aom_dc_top_predictor_32x16_avx2_body(
     row_store_32xh_ref_body((row, 16, stride), &_op1);
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_dc_top_predictor_32x16_avx2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_top_predictor_32x16_avx2`.
-    aom_dc_top_predictor_32x16_avx2_body(stride, _rdu(above), _wru(dst));
-}
+_w_intrapred_avx2_1!(
+    aom_dc_top_predictor_32x16_avx2,
+    aom_dc_top_predictor_32x16_avx2_body
+);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -4561,16 +4921,10 @@ fn aom_dc_top_predictor_32x64_avx2_body(
     row_store_32xh_ref_body((row, 64, stride), &_op1);
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_dc_top_predictor_32x64_avx2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_top_predictor_32x64_avx2`.
-    aom_dc_top_predictor_32x64_avx2_body(stride, _rdu(above), _wru(dst));
-}
+_w_intrapred_avx2_1!(
+    aom_dc_top_predictor_32x64_avx2,
+    aom_dc_top_predictor_32x64_avx2_body
+);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -4589,16 +4943,10 @@ fn aom_dc_top_predictor_64x64_avx2_body(
     row_store_64xh_ref_body((row, 64, stride), &_op1);
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_dc_top_predictor_64x64_avx2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_top_predictor_64x64_avx2`.
-    aom_dc_top_predictor_64x64_avx2_body(stride, _rdu(above), _wru(dst));
-}
+_w_intrapred_avx2_1!(
+    aom_dc_top_predictor_64x64_avx2,
+    aom_dc_top_predictor_64x64_avx2_body
+);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -4617,16 +4965,10 @@ fn aom_dc_top_predictor_64x32_avx2_body(
     row_store_64xh_ref_body((row, 32, stride), &_op1);
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_dc_top_predictor_64x32_avx2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_top_predictor_64x32_avx2`.
-    aom_dc_top_predictor_64x32_avx2_body(stride, _rdu(above), _wru(dst));
-}
+_w_intrapred_avx2_1!(
+    aom_dc_top_predictor_64x32_avx2,
+    aom_dc_top_predictor_64x32_avx2_body
+);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -4645,16 +4987,10 @@ fn aom_dc_top_predictor_64x16_avx2_body(
     row_store_64xh_ref_body((row, 16, stride), &_op1);
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_dc_top_predictor_64x16_avx2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_top_predictor_64x16_avx2`.
-    aom_dc_top_predictor_64x16_avx2_body(stride, _rdu(above), _wru(dst));
-}
+_w_intrapred_avx2_1!(
+    aom_dc_top_predictor_64x16_avx2,
+    aom_dc_top_predictor_64x16_avx2_body
+);
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 #[inline]
@@ -4675,16 +5011,11 @@ fn aom_dc_left_predictor_32x16_avx2_body(
     row_store_32xh_ref_body((row, 16, stride), &_op1);
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_dc_left_predictor_32x16_avx2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_left_predictor_32x16_avx2`.
-    aom_dc_left_predictor_32x16_avx2_body(stride, _rda(left), _wru(dst));
-}
+_w_intrapred_avx2_2!(
+    aom_dc_left_predictor_32x16_avx2,
+    aom_dc_left_predictor_32x16_avx2_body,
+    _rda
+);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -4703,16 +5034,11 @@ fn aom_dc_left_predictor_32x64_avx2_body(
     row_store_32xh_ref_body((row, 64, stride), &_op1);
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_dc_left_predictor_32x64_avx2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_left_predictor_32x64_avx2`.
-    aom_dc_left_predictor_32x64_avx2_body(stride, _rdu(left), _wru(dst));
-}
+_w_intrapred_avx2_2!(
+    aom_dc_left_predictor_32x64_avx2,
+    aom_dc_left_predictor_32x64_avx2_body,
+    _rdu
+);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -4731,16 +5057,11 @@ fn aom_dc_left_predictor_64x64_avx2_body(
     row_store_64xh_ref_body((row, 64, stride), &_op1);
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_dc_left_predictor_64x64_avx2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_left_predictor_64x64_avx2`.
-    aom_dc_left_predictor_64x64_avx2_body(stride, _rdu(left), _wru(dst));
-}
+_w_intrapred_avx2_2!(
+    aom_dc_left_predictor_64x64_avx2,
+    aom_dc_left_predictor_64x64_avx2_body,
+    _rdu
+);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -4759,16 +5080,11 @@ fn aom_dc_left_predictor_64x32_avx2_body(
     row_store_64xh_ref_body((row, 32, stride), &_op1);
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_dc_left_predictor_64x32_avx2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_left_predictor_64x32_avx2`.
-    aom_dc_left_predictor_64x32_avx2_body(stride, _rdu(left), _wru(dst));
-}
+_w_intrapred_avx2_2!(
+    aom_dc_left_predictor_64x32_avx2,
+    aom_dc_left_predictor_64x32_avx2_body,
+    _rdu
+);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -4788,16 +5104,11 @@ fn aom_dc_left_predictor_64x16_avx2_body(
     row_store_64xh_ref_body((row, 16, stride), &_op1);
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_dc_left_predictor_64x16_avx2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_left_predictor_64x16_avx2`.
-    aom_dc_left_predictor_64x16_avx2_body(stride, _rda(left), _wru(dst));
-}
+_w_intrapred_avx2_2!(
+    aom_dc_left_predictor_64x16_avx2,
+    aom_dc_left_predictor_64x16_avx2_body,
+    _rda
+);
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 #[inline]
@@ -4809,16 +5120,10 @@ fn aom_dc_128_predictor_32x16_avx2_body(stride: isize, _op0: impl Fn(isize, __m2
     row_store_32xh_ref_body((row, 16, stride), &_op0);
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_dc_128_predictor_32x16_avx2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_128_predictor_32x16_avx2`.
-    aom_dc_128_predictor_32x16_avx2_body(stride, _wru(dst));
-}
+_w_intrapred_avx2_3!(
+    aom_dc_128_predictor_32x16_avx2,
+    aom_dc_128_predictor_32x16_avx2_body
+);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -4829,16 +5134,10 @@ fn aom_dc_128_predictor_32x64_avx2_body(stride: isize, _op0: impl Fn(isize, __m2
     row_store_32xh_ref_body((row, 64, stride), &_op0);
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_dc_128_predictor_32x64_avx2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_128_predictor_32x64_avx2`.
-    aom_dc_128_predictor_32x64_avx2_body(stride, _wru(dst));
-}
+_w_intrapred_avx2_3!(
+    aom_dc_128_predictor_32x64_avx2,
+    aom_dc_128_predictor_32x64_avx2_body
+);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -4849,16 +5148,10 @@ fn aom_dc_128_predictor_64x64_avx2_body(stride: isize, _op0: impl Fn(isize, __m2
     row_store_64xh_ref_body((row, 64, stride), &_op0);
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_dc_128_predictor_64x64_avx2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_128_predictor_64x64_avx2`.
-    aom_dc_128_predictor_64x64_avx2_body(stride, _wru(dst));
-}
+_w_intrapred_avx2_3!(
+    aom_dc_128_predictor_64x64_avx2,
+    aom_dc_128_predictor_64x64_avx2_body
+);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -4869,16 +5162,10 @@ fn aom_dc_128_predictor_64x32_avx2_body(stride: isize, _op0: impl Fn(isize, __m2
     row_store_64xh_ref_body((row, 32, stride), &_op0);
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_dc_128_predictor_64x32_avx2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_128_predictor_64x32_avx2`.
-    aom_dc_128_predictor_64x32_avx2_body(stride, _wru(dst));
-}
+_w_intrapred_avx2_3!(
+    aom_dc_128_predictor_64x32_avx2,
+    aom_dc_128_predictor_64x32_avx2_body
+);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -4889,43 +5176,15 @@ fn aom_dc_128_predictor_64x16_avx2_body(stride: isize, _op0: impl Fn(isize, __m2
     row_store_64xh_ref_body((row, 16, stride), &_op0);
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_dc_128_predictor_64x16_avx2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_128_predictor_64x16_avx2`.
-    aom_dc_128_predictor_64x16_avx2_body(stride, _wru(dst));
-}
+_w_intrapred_avx2_3!(
+    aom_dc_128_predictor_64x16_avx2,
+    aom_dc_128_predictor_64x16_avx2_body
+);
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_v_predictor_32x16_avx2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_v_predictor_32x16_avx2`.
-    let row: __m256i = _mm256_loadu_si256(above as *const __m256i);
-    let _ = left;
-    row_store_32xh_ref(row, 16, dst, stride);
-}
+_w_intrapred_avx2_4!(aom_v_predictor_32x16_avx2, 16);
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_v_predictor_32x64_avx2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_v_predictor_32x64_avx2`.
-    let row: __m256i = _mm256_loadu_si256(above as *const __m256i);
-    let _ = left;
-    row_store_32xh_ref(row, 64, dst, stride);
-}
+_w_intrapred_avx2_4!(aom_v_predictor_32x64_avx2, 64);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -4940,16 +5199,7 @@ fn aom_v_predictor_64x64_avx2_body(
     row_store_32x2xh_ref_body((row0, row1, 64, stride), &_op1);
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_v_predictor_64x64_avx2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_v_predictor_64x64_avx2`.
-    aom_v_predictor_64x64_avx2_body(stride, _rdu(above), _wru(dst));
-}
+_w_intrapred_avx2_1!(aom_v_predictor_64x64_avx2, aom_v_predictor_64x64_avx2_body);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -4964,16 +5214,7 @@ fn aom_v_predictor_64x32_avx2_body(
     row_store_32x2xh_ref_body((row0, row1, 32, stride), &_op1);
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_v_predictor_64x32_avx2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_v_predictor_64x32_avx2`.
-    aom_v_predictor_64x32_avx2_body(stride, _rdu(above), _wru(dst));
-}
+_w_intrapred_avx2_1!(aom_v_predictor_64x32_avx2, aom_v_predictor_64x32_avx2_body);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -4988,16 +5229,7 @@ fn aom_v_predictor_64x16_avx2_body(
     row_store_32x2xh_ref_body((row0, row1, 16, stride), &_op1);
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_v_predictor_64x16_avx2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_v_predictor_64x16_avx2`.
-    aom_v_predictor_64x16_avx2_body(stride, _rdu(above), _wru(dst));
-}
+_w_intrapred_avx2_1!(aom_v_predictor_64x16_avx2, aom_v_predictor_64x16_avx2_body);
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 // -----------------------------------------------------------------------------
@@ -5117,16 +5349,25 @@ fn aom_paeth_predictor_16x16_avx2_body(
     }
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_paeth_predictor_16x16_avx2(
-    mut dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_paeth_predictor_16x16_avx2`.
-    aom_paeth_predictor_16x16_avx2_body(stride, _rda_n([left, above]), _rd(above), _wra(dst));
+macro_rules! _w_intrapred_avx2_5 {
+    ($name:ident, $a0:ident, $a1:ident) => {
+        #[target_feature(enable = "avx2")]
+        pub unsafe extern "C-unwind" fn $name(
+            mut dst: *mut u8,
+            stride: isize,
+            above: *const u8,
+            left: *const u8,
+        ) {
+            // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            $a0(stride, _rda_n([left, above]), _rd(above), $a1(dst));
+        }
+    };
 }
+_w_intrapred_avx2_5!(
+    aom_paeth_predictor_16x16_avx2,
+    aom_paeth_predictor_16x16_avx2_body,
+    _wra
+);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -5169,16 +5410,11 @@ fn aom_paeth_predictor_16x32_avx2_body(
     }
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_paeth_predictor_16x32_avx2(
-    mut dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_paeth_predictor_16x32_avx2`.
-    aom_paeth_predictor_16x32_avx2_body(stride, _rda_n([left, above]), _rd(above), _wra(dst));
-}
+_w_intrapred_avx2_5!(
+    aom_paeth_predictor_16x32_avx2,
+    aom_paeth_predictor_16x32_avx2_body,
+    _wra
+);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -5259,16 +5495,11 @@ fn aom_paeth_predictor_32x16_avx2_body(
     }
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_paeth_predictor_32x16_avx2(
-    mut dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_paeth_predictor_32x16_avx2`.
-    aom_paeth_predictor_32x16_avx2_body(stride, _rda_n([left, above]), _rd(above), _wru(dst));
-}
+_w_intrapred_avx2_5!(
+    aom_paeth_predictor_32x16_avx2,
+    aom_paeth_predictor_32x16_avx2_body,
+    _wru
+);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -5316,16 +5547,11 @@ fn aom_paeth_predictor_32x32_avx2_body(
     }
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_paeth_predictor_32x32_avx2(
-    mut dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_paeth_predictor_32x32_avx2`.
-    aom_paeth_predictor_32x32_avx2_body(stride, _rda_n([left, above]), _rd(above), _wra(dst));
-}
+_w_intrapred_avx2_5!(
+    aom_paeth_predictor_32x32_avx2,
+    aom_paeth_predictor_32x32_avx2_body,
+    _wra
+);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -5365,16 +5591,24 @@ fn aom_paeth_predictor_32x64_avx2_body(
     }
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_paeth_predictor_32x64_avx2(
-    mut dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_paeth_predictor_32x64_avx2`.
-    aom_paeth_predictor_32x64_avx2_body(stride, _rda_n([above, left]), _rd(above), _wra(dst));
+macro_rules! _w_intrapred_avx2_6 {
+    ($name:ident, $a0:ident) => {
+        #[target_feature(enable = "avx2")]
+        pub unsafe extern "C-unwind" fn $name(
+            mut dst: *mut u8,
+            stride: isize,
+            above: *const u8,
+            left: *const u8,
+        ) {
+            // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            $a0(stride, _rda_n([above, left]), _rd(above), _wra(dst));
+        }
+    };
 }
+_w_intrapred_avx2_6!(
+    aom_paeth_predictor_32x64_avx2,
+    aom_paeth_predictor_32x64_avx2_body
+);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -5420,16 +5654,10 @@ fn aom_paeth_predictor_64x32_avx2_body(
     }
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_paeth_predictor_64x32_avx2(
-    mut dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_paeth_predictor_64x32_avx2`.
-    aom_paeth_predictor_64x32_avx2_body(stride, _rda_n([above, left]), _rd(above), _wra(dst));
-}
+_w_intrapred_avx2_6!(
+    aom_paeth_predictor_64x32_avx2,
+    aom_paeth_predictor_64x32_avx2_body
+);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -5475,16 +5703,10 @@ fn aom_paeth_predictor_64x64_avx2_body(
     }
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_paeth_predictor_64x64_avx2(
-    mut dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_paeth_predictor_64x64_avx2`.
-    aom_paeth_predictor_64x64_avx2_body(stride, _rda_n([above, left]), _rd(above), _wra(dst));
-}
+_w_intrapred_avx2_6!(
+    aom_paeth_predictor_64x64_avx2,
+    aom_paeth_predictor_64x64_avx2_body
+);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -5523,16 +5745,10 @@ fn aom_paeth_predictor_64x16_avx2_body(
     }
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_paeth_predictor_64x16_avx2(
-    mut dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_paeth_predictor_64x16_avx2`.
-    aom_paeth_predictor_64x16_avx2_body(stride, _rda_n([above, left]), _rd(above), _wra(dst));
-}
+_w_intrapred_avx2_6!(
+    aom_paeth_predictor_64x16_avx2,
+    aom_paeth_predictor_64x16_avx2_body
+);
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
@@ -5683,7 +5899,7 @@ static BaseMask: Aligned32<[[u8; 32]; 33]> = Aligned32([
 fn dr_prediction_z1_HxW_internal_avx2_body(
     (H, W, upsample_above, dx): (i32, i32, i32, i32),
     _op0: impl Fn(isize) -> u8,
-    _op1: impl Fn(isize, __m128i),
+    mut _op1: impl FnMut(isize, __m128i),
     _op2: impl Fn(isize) -> __m128i,
 ) {
     let frac_bits: i32 = 6 - upsample_above;
@@ -5802,34 +6018,21 @@ fn dr_prediction_z1_HxW_internal_avx2_body(
 
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn dr_prediction_z1_HxW_internal_avx2(
-    H: i32,
-    W: i32,
-    dst: *mut __m128i,
-    above: *const u8,
-    upsample_above: i32,
-    dx: i32,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `above`) are valid for the region and alignment accessed by `dr_prediction_z1_HxW_internal_avx2`.
-    dr_prediction_z1_HxW_internal_avx2_body(
-        (H, W, upsample_above, dx),
-        _rd(above),
-        _wr(dst),
-        _rdu(above),
-    );
-}
-
-#[inline]
-#[target_feature(enable = "avx2")]
 fn dr_prediction_z1_4xN_avx2_body(
     (N, stride, upsample_above, dx): (i32, isize, i32, i32),
-    _op0: impl Fn(i32, i32, &mut [__m128i], isize, i32, i32),
-    _op1: impl Fn(isize, i32),
+    _op0: impl Fn(isize) -> u8,
+    _op1: impl Fn(isize) -> __m128i,
+    mut _op2: impl FnMut(isize, i32),
 ) {
     let mut dstvec: [__m128i; 16] = [_mm_setzero_si128(); 16];
-    _op0(4, N, &mut dstvec[..], 0_isize, upsample_above, dx);
+    dr_prediction_z1_HxW_internal_avx2_body(
+        (4, N, upsample_above, dx),
+        &_op0,
+        |o: isize, v| dstvec[o as usize] = v,
+        &_op1,
+    );
     for i in 0..N {
-        _op1(stride * i as isize, _mm_cvtsi128_si32(dstvec[i as usize]));
+        _op2(stride * i as isize, _mm_cvtsi128_si32(dstvec[i as usize]));
     }
 }
 
@@ -5837,13 +6040,19 @@ fn dr_prediction_z1_4xN_avx2_body(
 #[target_feature(enable = "avx2")]
 fn dr_prediction_z1_8xN_avx2_body(
     (N, stride, upsample_above, dx): (i32, isize, i32, i32),
-    _op0: impl Fn(i32, i32, &mut [__m128i], isize, i32, i32),
-    _op1: impl Fn(isize, i64),
+    _op0: impl Fn(isize) -> u8,
+    _op1: impl Fn(isize) -> __m128i,
+    mut _op2: impl FnMut(isize, i64),
 ) {
     let mut dstvec: [__m128i; 32] = [_mm_setzero_si128(); 32];
-    _op0(8, N, &mut dstvec[..], 0_isize, upsample_above, dx);
+    dr_prediction_z1_HxW_internal_avx2_body(
+        (8, N, upsample_above, dx),
+        &_op0,
+        |o: isize, v| dstvec[o as usize] = v,
+        &_op1,
+    );
     for i in 0..N {
-        _op1(stride * i as isize, _mm_cvtsi128_si64(dstvec[i as usize]));
+        _op2(stride * i as isize, _mm_cvtsi128_si64(dstvec[i as usize]));
     }
 }
 
@@ -5851,13 +6060,19 @@ fn dr_prediction_z1_8xN_avx2_body(
 #[target_feature(enable = "avx2")]
 fn dr_prediction_z1_16xN_avx2_body(
     (N, stride, upsample_above, dx): (i32, isize, i32, i32),
-    _op0: impl Fn(i32, i32, &mut [__m128i], isize, i32, i32),
-    _op1: impl Fn(isize, __m128i),
+    _op0: impl Fn(isize) -> u8,
+    _op1: impl Fn(isize) -> __m128i,
+    mut _op2: impl FnMut(isize, __m128i),
 ) {
     let mut dstvec: [__m128i; 64] = [_mm_setzero_si128(); 64];
-    _op0(16, N, &mut dstvec[..], 0_isize, upsample_above, dx);
+    dr_prediction_z1_HxW_internal_avx2_body(
+        (16, N, upsample_above, dx),
+        &_op0,
+        |o: isize, v| dstvec[o as usize] = v,
+        &_op1,
+    );
     for i in 0..N {
-        _op1(stride * i as isize, dstvec[i as usize]);
+        _op2(stride * i as isize, dstvec[i as usize]);
     }
 }
 
@@ -5866,7 +6081,7 @@ fn dr_prediction_z1_16xN_avx2_body(
 fn dr_prediction_z1_32xN_internal_avx2_body(
     (N, upsample_above, dx): (i32, i32, i32),
     _op0: impl Fn(isize) -> u8,
-    _op1: impl Fn(isize, __m256i),
+    mut _op1: impl FnMut(isize, __m256i),
     _op2: impl Fn(isize) -> __m128i,
 ) {
     // here upsample_above is 0 by design of av1_use_intra_edge_upsample
@@ -5983,33 +6198,21 @@ fn dr_prediction_z1_32xN_internal_avx2_body(
 
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn dr_prediction_z1_32xN_internal_avx2(
-    N: i32,
-    dstvec: *mut __m256i,
-    above: *const u8,
-    upsample_above: i32,
-    dx: i32,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dstvec`, `above`) are valid for the region and alignment accessed by `dr_prediction_z1_32xN_internal_avx2`.
-    dr_prediction_z1_32xN_internal_avx2_body(
-        (N, upsample_above, dx),
-        _rd(above),
-        _wr(dstvec),
-        _rdu(above),
-    );
-}
-
-#[inline]
-#[target_feature(enable = "avx2")]
 fn dr_prediction_z1_32xN_avx2_body(
     (N, stride, upsample_above, dx): (i32, isize, i32, i32),
-    _op0: impl Fn(i32, &mut [__m256i], isize, i32, i32),
-    _op1: impl Fn(isize, __m256i),
+    _op0: impl Fn(isize) -> u8,
+    _op1: impl Fn(isize) -> __m128i,
+    mut _op2: impl FnMut(isize, __m256i),
 ) {
     let mut dstvec: [__m256i; 64] = [_mm256_setzero_si256(); 64];
-    _op0(N, &mut dstvec[..], 0_isize, upsample_above, dx);
+    dr_prediction_z1_32xN_internal_avx2_body(
+        (N, upsample_above, dx),
+        &_op0,
+        |o: isize, v| dstvec[o as usize] = v,
+        &_op1,
+    );
     for i in 0..N {
-        _op1(stride * i as isize, dstvec[i as usize]);
+        _op2(stride * i as isize, dstvec[i as usize]);
     }
 }
 
@@ -6024,14 +6227,12 @@ unsafe fn dr_prediction_z1_32xN_avx2(
     dx: i32,
 ) {
     // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `above`) are valid for the region and alignment accessed by `dr_prediction_z1_32xN_avx2`.
-    let mut dstvec: [__m256i; 64] = [_mm256_setzero_si256(); 64];
-    dr_prediction_z1_32xN_internal_avx2(N, dstvec.as_mut_ptr(), above, upsample_above, dx);
-    for i in 0..N {
-        _mm256_storeu_si256(
-            dst.offset(stride * i as isize) as *mut __m256i,
-            dstvec[i as usize],
-        );
-    }
+    dr_prediction_z1_32xN_avx2_body(
+        (N, stride, upsample_above, dx),
+        _rd(above),
+        _rdu(above),
+        _wru(dst),
+    );
 }
 
 #[inline]
@@ -6039,8 +6240,8 @@ unsafe fn dr_prediction_z1_32xN_avx2(
 fn dr_prediction_z1_64xN_avx2_body(
     (N, stride, upsample_above, dx): (i32, isize, i32, i32),
     _op0: impl Fn(isize) -> u8,
-    _op1: impl Fn(isize, __m256i),
-    _op2: impl Fn(isize, __m128i),
+    mut _op1: impl FnMut(isize, __m256i),
+    mut _op2: impl FnMut(isize, __m128i),
     _op3: impl Fn(isize) -> __m128i,
 ) {
     let mut dst: isize = 0;
@@ -6175,49 +6376,31 @@ fn av1_dr_prediction_z1_avx2_body<
     _F4: Fn(isize, __m128i),
     _F5: Fn(isize, __m256i),
 >(
-    (upsample_above, _op7, _op6, _op1, bw): (i32, _F0, _F1, _F2, i32),
-    (_op2, _op3, _op5, stride, bh, dx, dy): (_F3, _F4, _F5, isize, i32, i32, i32),
-    _op0: impl Fn(i32, i32, &mut [__m128i], isize, isize, i32, i32),
-    _op4: impl Fn(i32, &mut [__m256i], isize, isize, i32, i32),
+    (upsample_above, _op1, _op0, _op2, bw): (i32, _F0, _F1, _F2, i32),
+    (_op3, _op4, _op5, stride, bh, dx, dy): (_F3, _F4, _F5, isize, i32, i32, i32),
 ) {
     let _ = 0_isize;
     let _ = dy;
     match bw {
         4 => {
-            dr_prediction_z1_4xN_avx2_body(
-                (bh, stride, upsample_above, dx),
-                |a0, a1, a2, o2, a4, a5| _op0(a0, a1, a2, o2, 0_isize, a4, a5),
-                &_op1,
-            );
+            dr_prediction_z1_4xN_avx2_body((bh, stride, upsample_above, dx), &_op0, &_op1, &_op2);
         }
         8 => {
-            dr_prediction_z1_8xN_avx2_body(
-                (bh, stride, upsample_above, dx),
-                |a0, a1, a2, o2, a4, a5| _op0(a0, a1, a2, o2, 0_isize, a4, a5),
-                &_op2,
-            );
+            dr_prediction_z1_8xN_avx2_body((bh, stride, upsample_above, dx), &_op0, &_op1, &_op3);
         }
         16 => {
-            dr_prediction_z1_16xN_avx2_body(
-                (bh, stride, upsample_above, dx),
-                |a0, a1, a2, o2, a4, a5| _op0(a0, a1, a2, o2, 0_isize, a4, a5),
-                &_op3,
-            );
+            dr_prediction_z1_16xN_avx2_body((bh, stride, upsample_above, dx), &_op0, &_op1, &_op4);
         }
         32 => {
-            dr_prediction_z1_32xN_avx2_body(
-                (bh, stride, upsample_above, dx),
-                |a0, a1, o1, a3, a4| _op4(a0, a1, o1, 0_isize, a3, a4),
-                &_op5,
-            );
+            dr_prediction_z1_32xN_avx2_body((bh, stride, upsample_above, dx), &_op0, &_op1, &_op5);
         }
         64 => {
             dr_prediction_z1_64xN_avx2_body(
                 (bh, stride, upsample_above, dx),
-                &_op6,
+                &_op0,
                 &_op5,
-                &_op3,
-                &_op7,
+                &_op4,
+                &_op1,
             );
         }
         _ => {}
@@ -6241,25 +6424,6 @@ pub unsafe extern "C-unwind" fn av1_dr_prediction_z1_avx2(
     av1_dr_prediction_z1_avx2_body(
         (upsample_above, _rdu(above), _rd(above), _wru(dst), bw),
         (_wru(dst), _wru(dst), _wru(dst), stride, bh, dx, dy),
-        |a0, a1, a2, o2, o3, a4, a5| unsafe {
-            dr_prediction_z1_HxW_internal_avx2(
-                a0,
-                a1,
-                a2.as_mut_ptr().offset(o2),
-                above.offset(o3),
-                a4,
-                a5,
-            )
-        },
-        |a0, a1, o1, o2, a3, a4| unsafe {
-            dr_prediction_z1_32xN_internal_avx2(
-                a0,
-                a1.as_mut_ptr().offset(o1),
-                above.offset(o2),
-                a3,
-                a4,
-            )
-        },
     );
 }
 
@@ -6474,28 +6638,33 @@ fn dr_prediction_z2_Nx4_avx2_body<
     }
 }
 
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn dr_prediction_z2_Nx4_avx2(
-    N: i32,
-    mut dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-    upsample_above: i32,
-    upsample_left: i32,
-    dx: i32,
-    dy: i32,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `dr_prediction_z2_Nx4_avx2`.
-    let mut base_y_c: Aligned32<[i16; 8]> = Aligned32([0; 8]);
-    let _p_base_y_c = base_y_c.0.as_mut_ptr();
-    dr_prediction_z2_Nx4_avx2_body(
-        (_rd(_p_base_y_c.cast_const()), _wra_b(_p_base_y_c), dx),
-        (upsample_above, upsample_left, _rdu(above), _rd(left)),
-        (_wru(dst), stride, dy, N),
-    );
+macro_rules! _w_intrapred_avx2_7 {
+    ($name:ident, $a0:literal, $a1:ident) => {
+        #[inline]
+        #[target_feature(enable = "avx2")]
+        unsafe fn $name(
+            N: i32,
+            mut dst: *mut u8,
+            stride: isize,
+            above: *const u8,
+            left: *const u8,
+            upsample_above: i32,
+            upsample_left: i32,
+            dx: i32,
+            dy: i32,
+        ) {
+            // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            let mut base_y_c: Aligned32<[i16; $a0]> = Aligned32([0; $a0]);
+            let _p_base_y_c = base_y_c.0.as_mut_ptr();
+            $a1(
+                (_rd(_p_base_y_c.cast_const()), _wra_b(_p_base_y_c), dx),
+                (upsample_above, upsample_left, _rdu(above), _rd(left)),
+                (_wru(dst), stride, dy, N),
+            );
+        }
+    };
 }
+_w_intrapred_avx2_7!(dr_prediction_z2_Nx4_avx2, 8, dr_prediction_z2_Nx4_avx2_body);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -6733,28 +6902,11 @@ fn dr_prediction_z2_Nx8_avx2_body<
     }
 }
 
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn dr_prediction_z2_Nx8_avx2(
-    N: i32,
-    mut dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-    upsample_above: i32,
-    upsample_left: i32,
-    dx: i32,
-    dy: i32,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `dr_prediction_z2_Nx8_avx2`.
-    let mut base_y_c: Aligned32<[i16; 16]> = Aligned32([0; 16]);
-    let _p_base_y_c = base_y_c.0.as_mut_ptr();
-    dr_prediction_z2_Nx8_avx2_body(
-        (_rd(_p_base_y_c.cast_const()), _wra_b(_p_base_y_c), dx),
-        (upsample_above, upsample_left, _rdu(above), _rd(left)),
-        (_wru(dst), stride, dy, N),
-    );
-}
+_w_intrapred_avx2_7!(
+    dr_prediction_z2_Nx8_avx2,
+    16,
+    dr_prediction_z2_Nx8_avx2_body
+);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -7045,10 +7197,10 @@ unsafe fn dr_prediction_z2_HxW_avx2(
 #[inline]
 #[target_feature(enable = "avx2")]
 fn av1_dr_prediction_z2_avx2_body(
-    (upsample_above, upsample_left, stride, bw, bh, dx, dy): (i32, i32, isize, i32, i32, i32, i32),
     _op0: impl Fn(i32, isize, i32, i32, i32, i32),
     _op1: impl Fn(i32, isize, i32, i32, i32, i32),
     _op2: impl Fn(i32, i32, isize, i32, i32, i32, i32),
+    (upsample_above, upsample_left, stride, bw, bh, dx, dy): (i32, i32, isize, i32, i32, i32, i32),
 ) {
     debug_assert!(dx > 0);
     debug_assert!(dy > 0);
@@ -7081,23 +7233,17 @@ pub unsafe extern "C-unwind" fn av1_dr_prediction_z2_avx2(
 ) {
     // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `av1_dr_prediction_z2_avx2`.
     av1_dr_prediction_z2_avx2_body(
+        _c_drz2a(dst, above, left, dr_prediction_z2_Nx4_avx2),
+        _c_drz2a(dst, above, left, dr_prediction_z2_Nx8_avx2),
+        _c_drz2b(dst, above, left, dr_prediction_z2_HxW_avx2),
         (upsample_above, upsample_left, stride, bw, bh, dx, dy),
-        |a0, a2, a5, a6, a7, a8| unsafe {
-            dr_prediction_z2_Nx4_avx2(a0, dst, a2, above, left, a5, a6, a7, a8)
-        },
-        |a0, a2, a5, a6, a7, a8| unsafe {
-            dr_prediction_z2_Nx8_avx2(a0, dst, a2, above, left, a5, a6, a7, a8)
-        },
-        |a0, a1, a3, a6, a7, a8, a9| unsafe {
-            dr_prediction_z2_HxW_avx2(a0, a1, dst, a3, above, left, a6, a7, a8, a9)
-        },
     );
 }
 
 // z3 functions
 #[inline]
 #[target_feature(enable = "avx2")]
-fn transpose16x32_avx2_core(x: &[__m256i; 16], d: &mut [__m256i; 16]) {
+fn transpose16x32_avx2_body(_op0: impl Fn(isize) -> __m256i, mut _op1: impl FnMut(isize, __m256i)) {
     let mut w0: __m256i;
     let mut w1: __m256i;
     let mut w2: __m256i;
@@ -7114,14 +7260,14 @@ fn transpose16x32_avx2_core(x: &[__m256i; 16], d: &mut [__m256i; 16]) {
     let mut w13: __m256i;
     let mut w14: __m256i;
     let mut w15: __m256i;
-    w0 = _mm256_unpacklo_epi8(x[0], x[1]);
-    w1 = _mm256_unpacklo_epi8(x[2], x[3]);
-    w2 = _mm256_unpacklo_epi8(x[4], x[5]);
-    w3 = _mm256_unpacklo_epi8(x[6], x[7]);
-    w8 = _mm256_unpacklo_epi8(x[8], x[9]);
-    w9 = _mm256_unpacklo_epi8(x[10], x[11]);
-    w10 = _mm256_unpacklo_epi8(x[12], x[13]);
-    w11 = _mm256_unpacklo_epi8(x[14], x[15]);
+    w0 = _mm256_unpacklo_epi8(_op0(0_isize), _op0(1_isize));
+    w1 = _mm256_unpacklo_epi8(_op0(2_isize), _op0(3_isize));
+    w2 = _mm256_unpacklo_epi8(_op0(4_isize), _op0(5_isize));
+    w3 = _mm256_unpacklo_epi8(_op0(6_isize), _op0(7_isize));
+    w8 = _mm256_unpacklo_epi8(_op0(8_isize), _op0(9_isize));
+    w9 = _mm256_unpacklo_epi8(_op0(10_isize), _op0(11_isize));
+    w10 = _mm256_unpacklo_epi8(_op0(12_isize), _op0(13_isize));
+    w11 = _mm256_unpacklo_epi8(_op0(14_isize), _op0(15_isize));
     w4 = _mm256_unpacklo_epi16(w0, w1);
     w5 = _mm256_unpacklo_epi16(w2, w3);
     w12 = _mm256_unpacklo_epi16(w8, w9);
@@ -7130,11 +7276,10 @@ fn transpose16x32_avx2_core(x: &[__m256i; 16], d: &mut [__m256i; 16]) {
     w7 = _mm256_unpackhi_epi32(w4, w5);
     w14 = _mm256_unpacklo_epi32(w12, w13);
     w15 = _mm256_unpackhi_epi32(w12, w13);
-    // Store first 4-line result
-    d[0] = _mm256_unpacklo_epi64(w6, w14);
-    d[1] = _mm256_unpackhi_epi64(w6, w14);
-    d[2] = _mm256_unpacklo_epi64(w7, w15);
-    d[3] = _mm256_unpackhi_epi64(w7, w15);
+    _op1(0_isize, _mm256_unpacklo_epi64(w6, w14));
+    _op1(1_isize, _mm256_unpackhi_epi64(w6, w14));
+    _op1(2_isize, _mm256_unpacklo_epi64(w7, w15));
+    _op1(3_isize, _mm256_unpackhi_epi64(w7, w15));
     w4 = _mm256_unpackhi_epi16(w0, w1);
     w5 = _mm256_unpackhi_epi16(w2, w3);
     w12 = _mm256_unpackhi_epi16(w8, w9);
@@ -7143,20 +7288,18 @@ fn transpose16x32_avx2_core(x: &[__m256i; 16], d: &mut [__m256i; 16]) {
     w7 = _mm256_unpackhi_epi32(w4, w5);
     w14 = _mm256_unpacklo_epi32(w12, w13);
     w15 = _mm256_unpackhi_epi32(w12, w13);
-    // Store second 4-line result
-    d[4] = _mm256_unpacklo_epi64(w6, w14);
-    d[5] = _mm256_unpackhi_epi64(w6, w14);
-    d[6] = _mm256_unpacklo_epi64(w7, w15);
-    d[7] = _mm256_unpackhi_epi64(w7, w15);
-    // upper half
-    w0 = _mm256_unpackhi_epi8(x[0], x[1]);
-    w1 = _mm256_unpackhi_epi8(x[2], x[3]);
-    w2 = _mm256_unpackhi_epi8(x[4], x[5]);
-    w3 = _mm256_unpackhi_epi8(x[6], x[7]);
-    w8 = _mm256_unpackhi_epi8(x[8], x[9]);
-    w9 = _mm256_unpackhi_epi8(x[10], x[11]);
-    w10 = _mm256_unpackhi_epi8(x[12], x[13]);
-    w11 = _mm256_unpackhi_epi8(x[14], x[15]);
+    _op1(4_isize, _mm256_unpacklo_epi64(w6, w14));
+    _op1(5_isize, _mm256_unpackhi_epi64(w6, w14));
+    _op1(6_isize, _mm256_unpacklo_epi64(w7, w15));
+    _op1(7_isize, _mm256_unpackhi_epi64(w7, w15));
+    w0 = _mm256_unpackhi_epi8(_op0(0_isize), _op0(1_isize));
+    w1 = _mm256_unpackhi_epi8(_op0(2_isize), _op0(3_isize));
+    w2 = _mm256_unpackhi_epi8(_op0(4_isize), _op0(5_isize));
+    w3 = _mm256_unpackhi_epi8(_op0(6_isize), _op0(7_isize));
+    w8 = _mm256_unpackhi_epi8(_op0(8_isize), _op0(9_isize));
+    w9 = _mm256_unpackhi_epi8(_op0(10_isize), _op0(11_isize));
+    w10 = _mm256_unpackhi_epi8(_op0(12_isize), _op0(13_isize));
+    w11 = _mm256_unpackhi_epi8(_op0(14_isize), _op0(15_isize));
     w4 = _mm256_unpacklo_epi16(w0, w1);
     w5 = _mm256_unpacklo_epi16(w2, w3);
     w12 = _mm256_unpacklo_epi16(w8, w9);
@@ -7165,11 +7308,10 @@ fn transpose16x32_avx2_core(x: &[__m256i; 16], d: &mut [__m256i; 16]) {
     w7 = _mm256_unpackhi_epi32(w4, w5);
     w14 = _mm256_unpacklo_epi32(w12, w13);
     w15 = _mm256_unpackhi_epi32(w12, w13);
-    // Store first 4-line result
-    d[8] = _mm256_unpacklo_epi64(w6, w14);
-    d[9] = _mm256_unpackhi_epi64(w6, w14);
-    d[10] = _mm256_unpacklo_epi64(w7, w15);
-    d[11] = _mm256_unpackhi_epi64(w7, w15);
+    _op1(8_isize, _mm256_unpacklo_epi64(w6, w14));
+    _op1(9_isize, _mm256_unpackhi_epi64(w6, w14));
+    _op1(10_isize, _mm256_unpacklo_epi64(w7, w15));
+    _op1(11_isize, _mm256_unpackhi_epi64(w7, w15));
     w4 = _mm256_unpackhi_epi16(w0, w1);
     w5 = _mm256_unpackhi_epi16(w2, w3);
     w12 = _mm256_unpackhi_epi16(w8, w9);
@@ -7178,31 +7320,28 @@ fn transpose16x32_avx2_core(x: &[__m256i; 16], d: &mut [__m256i; 16]) {
     w7 = _mm256_unpackhi_epi32(w4, w5);
     w14 = _mm256_unpacklo_epi32(w12, w13);
     w15 = _mm256_unpackhi_epi32(w12, w13);
-    // Store second 4-line result
-    d[12] = _mm256_unpacklo_epi64(w6, w14);
-    d[13] = _mm256_unpackhi_epi64(w6, w14);
-    d[14] = _mm256_unpacklo_epi64(w7, w15);
-    d[15] = _mm256_unpackhi_epi64(w7, w15);
-}
-
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn transpose16x32_avx2(x: *mut __m256i, d: *mut __m256i) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments point to valid, aligned buffers: `x` (>= 16 `__m256i`), `d` (>= 16 `__m256i`).
-    let x_v: [__m256i; 16] = core::ptr::read(x as *const [__m256i; 16]);
-    transpose16x32_avx2_core(&x_v, &mut *(d as *mut [__m256i; 16]));
+    _op1(12_isize, _mm256_unpacklo_epi64(w6, w14));
+    _op1(13_isize, _mm256_unpackhi_epi64(w6, w14));
+    _op1(14_isize, _mm256_unpacklo_epi64(w7, w15));
+    _op1(15_isize, _mm256_unpackhi_epi64(w7, w15));
 }
 
 #[inline]
 #[target_feature(enable = "avx2")]
 fn dr_prediction_z3_4x4_avx2_body(
     (stride, upsample_left, dy): (isize, i32, i32),
-    _op0: impl Fn(i32, i32, &mut [__m128i], isize, i32, i32),
-    _op1: impl Fn(isize, i32),
+    _op0: impl Fn(isize) -> u8,
+    _op1: impl Fn(isize) -> __m128i,
+    mut _op2: impl FnMut(isize, i32),
 ) {
     let mut dstvec: [__m128i; 4] = [_mm_setzero_si128(); 4];
     let mut d: [__m128i; 4] = [_mm_setzero_si128(); 4];
-    _op0(4, 4, &mut dstvec[..], 0_isize, upsample_left, dy);
+    dr_prediction_z1_HxW_internal_avx2_body(
+        (4, 4, upsample_left, dy),
+        &_op0,
+        |o: isize, v| dstvec[o as usize] = v,
+        &_op1,
+    );
     {
         let mut _rw_4 = d[0];
         let mut _rw_5 = _mm_setzero_si128();
@@ -7217,10 +7356,10 @@ fn dr_prediction_z3_4x4_avx2_body(
         d[2] = _rw_6;
         d[3] = _rw_7;
     }
-    _op1(stride * 0, _mm_cvtsi128_si32(d[0]));
-    _op1(stride * 1, _mm_cvtsi128_si32(d[1]));
-    _op1(stride * 2, _mm_cvtsi128_si32(d[2]));
-    _op1(stride * 3, _mm_cvtsi128_si32(d[3]));
+    _op2(stride * 0, _mm_cvtsi128_si32(d[0]));
+    _op2(stride * 1, _mm_cvtsi128_si32(d[1]));
+    _op2(stride * 2, _mm_cvtsi128_si32(d[2]));
+    _op2(stride * 3, _mm_cvtsi128_si32(d[3]));
     return;
 }
 
@@ -7228,12 +7367,18 @@ fn dr_prediction_z3_4x4_avx2_body(
 #[target_feature(enable = "avx2")]
 fn dr_prediction_z3_8x8_avx2_body(
     (stride, upsample_left, dy): (isize, i32, i32),
-    _op0: impl Fn(i32, i32, &mut [__m128i], isize, i32, i32),
-    _op1: impl Fn(isize, i64),
+    _op0: impl Fn(isize) -> u8,
+    _op1: impl Fn(isize) -> __m128i,
+    mut _op2: impl FnMut(isize, i64),
 ) {
     let mut dstvec: [__m128i; 8] = [_mm_setzero_si128(); 8];
     let mut d: [__m128i; 8] = [_mm_setzero_si128(); 8];
-    _op0(8, 8, &mut dstvec[..], 0_isize, upsample_left, dy);
+    dr_prediction_z1_HxW_internal_avx2_body(
+        (8, 8, upsample_left, dy),
+        &_op0,
+        |o: isize, v| dstvec[o as usize] = v,
+        &_op1,
+    );
     {
         let mut _rw_8 = _mm_setzero_si128();
         let mut _rw_9 = _mm_setzero_si128();
@@ -7258,26 +7403,32 @@ fn dr_prediction_z3_8x8_avx2_body(
         d[2] = _rw_10;
         d[3] = _rw_11;
     }
-    _op1(0 * stride, _mm_cvtsi128_si64(d[0]));
-    _op1(1 * stride, _mm_cvtsi128_si64(_mm_srli_si128::<8>(d[0])));
-    _op1(2 * stride, _mm_cvtsi128_si64(d[1]));
-    _op1(3 * stride, _mm_cvtsi128_si64(_mm_srli_si128::<8>(d[1])));
-    _op1(4 * stride, _mm_cvtsi128_si64(d[2]));
-    _op1(5 * stride, _mm_cvtsi128_si64(_mm_srli_si128::<8>(d[2])));
-    _op1(6 * stride, _mm_cvtsi128_si64(d[3]));
-    _op1(7 * stride, _mm_cvtsi128_si64(_mm_srli_si128::<8>(d[3])));
+    _op2(0 * stride, _mm_cvtsi128_si64(d[0]));
+    _op2(1 * stride, _mm_cvtsi128_si64(_mm_srli_si128::<8>(d[0])));
+    _op2(2 * stride, _mm_cvtsi128_si64(d[1]));
+    _op2(3 * stride, _mm_cvtsi128_si64(_mm_srli_si128::<8>(d[1])));
+    _op2(4 * stride, _mm_cvtsi128_si64(d[2]));
+    _op2(5 * stride, _mm_cvtsi128_si64(_mm_srli_si128::<8>(d[2])));
+    _op2(6 * stride, _mm_cvtsi128_si64(d[3]));
+    _op2(7 * stride, _mm_cvtsi128_si64(_mm_srli_si128::<8>(d[3])));
 }
 
 #[inline]
 #[target_feature(enable = "avx2")]
 fn dr_prediction_z3_4x8_avx2_body(
     (stride, upsample_left, dy): (isize, i32, i32),
-    _op0: impl Fn(i32, i32, &mut [__m128i], isize, i32, i32),
-    _op1: impl Fn(isize, i32),
+    _op0: impl Fn(isize) -> u8,
+    _op1: impl Fn(isize) -> __m128i,
+    mut _op2: impl FnMut(isize, i32),
 ) {
     let mut dstvec: [__m128i; 4] = [_mm_setzero_si128(); 4];
     let mut d: [__m128i; 8] = [_mm_setzero_si128(); 8];
-    _op0(8, 4, &mut dstvec[..], 0_isize, upsample_left, dy);
+    dr_prediction_z1_HxW_internal_avx2_body(
+        (8, 4, upsample_left, dy),
+        &_op0,
+        |o: isize, v| dstvec[o as usize] = v,
+        &_op1,
+    );
     {
         let mut _rw_4 = _mm_setzero_si128();
         let mut _rw_5 = _mm_setzero_si128();
@@ -7311,7 +7462,7 @@ fn dr_prediction_z3_4x8_avx2_body(
         d[7] = _rw_11;
     }
     for i in 0..8 {
-        _op1(stride * i as isize, _mm_cvtsi128_si32(d[i as usize]));
+        _op2(stride * i as isize, _mm_cvtsi128_si32(d[i as usize]));
     }
 }
 
@@ -7319,12 +7470,18 @@ fn dr_prediction_z3_4x8_avx2_body(
 #[target_feature(enable = "avx2")]
 fn dr_prediction_z3_8x4_avx2_body(
     (stride, upsample_left, dy): (isize, i32, i32),
-    _op0: impl Fn(i32, i32, &mut [__m128i], isize, i32, i32),
-    _op1: impl Fn(isize, i64),
+    _op0: impl Fn(isize) -> u8,
+    _op1: impl Fn(isize) -> __m128i,
+    mut _op2: impl FnMut(isize, i64),
 ) {
     let mut dstvec: [__m128i; 8] = [_mm_setzero_si128(); 8];
     let mut d: [__m128i; 4] = [_mm_setzero_si128(); 4];
-    _op0(4, 8, &mut dstvec[..], 0_isize, upsample_left, dy);
+    dr_prediction_z1_HxW_internal_avx2_body(
+        (4, 8, upsample_left, dy),
+        &_op0,
+        |o: isize, v| dstvec[o as usize] = v,
+        &_op1,
+    );
     {
         let mut _rw_8 = d[0];
         let mut _rw_9 = _mm_setzero_si128();
@@ -7349,22 +7506,28 @@ fn dr_prediction_z3_8x4_avx2_body(
         d[2] = _rw_10;
         d[3] = _rw_11;
     }
-    _op1(0 * stride, _mm_cvtsi128_si64(d[0]));
-    _op1(1 * stride, _mm_cvtsi128_si64(d[1]));
-    _op1(2 * stride, _mm_cvtsi128_si64(d[2]));
-    _op1(3 * stride, _mm_cvtsi128_si64(d[3]));
+    _op2(0 * stride, _mm_cvtsi128_si64(d[0]));
+    _op2(1 * stride, _mm_cvtsi128_si64(d[1]));
+    _op2(2 * stride, _mm_cvtsi128_si64(d[2]));
+    _op2(3 * stride, _mm_cvtsi128_si64(d[3]));
 }
 
 #[inline]
 #[target_feature(enable = "avx2")]
 fn dr_prediction_z3_8x16_avx2_body(
     (stride, upsample_left, dy): (isize, i32, i32),
-    _op0: impl Fn(i32, i32, &mut [__m128i], isize, i32, i32),
-    _op1: impl Fn(isize, i64),
+    _op0: impl Fn(isize) -> u8,
+    _op1: impl Fn(isize) -> __m128i,
+    mut _op2: impl FnMut(isize, i64),
 ) {
     let mut dstvec: [__m128i; 8] = [_mm_setzero_si128(); 8];
     let mut d: [__m128i; 8] = [_mm_setzero_si128(); 8];
-    _op0(16, 8, &mut dstvec[..], 0_isize, upsample_left, dy);
+    dr_prediction_z1_HxW_internal_avx2_body(
+        (16, 8, upsample_left, dy),
+        &_op0,
+        |o: isize, v| dstvec[o as usize] = v,
+        &_op1,
+    );
     {
         let mut _rw_8 = _mm_setzero_si128();
         let mut _rw_9 = _mm_setzero_si128();
@@ -7402,8 +7565,8 @@ fn dr_prediction_z3_8x16_avx2_body(
         d[7] = _rw_15;
     }
     for i in 0..8 {
-        _op1(i as isize * stride, _mm_cvtsi128_si64(d[i as usize]));
-        _op1(
+        _op2(i as isize * stride, _mm_cvtsi128_si64(d[i as usize]));
+        _op2(
             (i + 8) as isize * stride,
             _mm_cvtsi128_si64(_mm_srli_si128::<8>(d[i as usize])),
         );
@@ -7414,12 +7577,18 @@ fn dr_prediction_z3_8x16_avx2_body(
 #[target_feature(enable = "avx2")]
 fn dr_prediction_z3_16x8_avx2_body(
     (stride, upsample_left, dy): (isize, i32, i32),
-    _op0: impl Fn(i32, i32, &mut [__m128i], isize, i32, i32),
-    _op1: impl Fn(isize, __m128i),
+    _op0: impl Fn(isize) -> u8,
+    _op1: impl Fn(isize) -> __m128i,
+    mut _op2: impl FnMut(isize, __m128i),
 ) {
     let mut dstvec: [__m128i; 16] = [_mm_setzero_si128(); 16];
     let mut d: [__m128i; 16] = [_mm_setzero_si128(); 16];
-    _op0(8, 16, &mut dstvec[..], 0_isize, upsample_left, dy);
+    dr_prediction_z1_HxW_internal_avx2_body(
+        (8, 16, upsample_left, dy),
+        &_op0,
+        |o: isize, v| dstvec[o as usize] = v,
+        &_op1,
+    );
     {
         let mut _rw_16 = _mm_setzero_si128();
         let mut _rw_17 = _mm_setzero_si128();
@@ -7465,7 +7634,7 @@ fn dr_prediction_z3_16x8_avx2_body(
         d[7] = _rw_23;
     }
     for i in 0..8 {
-        _op1(i as isize * stride, d[i as usize]);
+        _op2(i as isize * stride, d[i as usize]);
     }
 }
 
@@ -7473,16 +7642,22 @@ fn dr_prediction_z3_16x8_avx2_body(
 #[target_feature(enable = "avx2")]
 fn dr_prediction_z3_4x16_avx2_body(
     (stride, upsample_left, dy): (isize, i32, i32),
-    _op0: impl Fn(i32, i32, &mut [__m128i], isize, i32, i32),
-    _op1: impl Fn(&mut [__m128i], isize, &mut [__m128i], isize),
-    _op2: impl Fn(isize, i32),
+    _op0: impl Fn(isize) -> u8,
+    _op1: impl Fn(isize) -> __m128i,
+    _op2: impl Fn(&mut [__m128i], isize, &mut [__m128i], isize),
+    mut _op3: impl FnMut(isize, i32),
 ) {
     let mut dstvec: [__m128i; 4] = [_mm_setzero_si128(); 4];
     let mut d: [__m128i; 16] = [_mm_setzero_si128(); 16];
-    _op0(16, 4, &mut dstvec[..], 0_isize, upsample_left, dy);
-    _op1(&mut dstvec[..], 0_isize, &mut d[..], 0_isize);
+    dr_prediction_z1_HxW_internal_avx2_body(
+        (16, 4, upsample_left, dy),
+        &_op0,
+        |o: isize, v| dstvec[o as usize] = v,
+        &_op1,
+    );
+    _op2(&mut dstvec[..], 0_isize, &mut d[..], 0_isize);
     for i in 0..16 {
-        _op2(stride * i as isize, _mm_cvtsi128_si32(d[i as usize]));
+        _op3(stride * i as isize, _mm_cvtsi128_si32(d[i as usize]));
     }
 }
 
@@ -7490,12 +7665,18 @@ fn dr_prediction_z3_4x16_avx2_body(
 #[target_feature(enable = "avx2")]
 fn dr_prediction_z3_16x4_avx2_body(
     (stride, upsample_left, dy): (isize, i32, i32),
-    _op0: impl Fn(i32, i32, &mut [__m128i], isize, i32, i32),
-    _op1: impl Fn(isize, __m128i),
+    _op0: impl Fn(isize) -> u8,
+    _op1: impl Fn(isize) -> __m128i,
+    mut _op2: impl FnMut(isize, __m128i),
 ) {
     let mut dstvec: [__m128i; 16] = [_mm_setzero_si128(); 16];
     let mut d: [__m128i; 8] = [_mm_setzero_si128(); 8];
-    _op0(4, 16, &mut dstvec[..], 0_isize, upsample_left, dy);
+    dr_prediction_z1_HxW_internal_avx2_body(
+        (4, 16, upsample_left, dy),
+        &_op0,
+        |o: isize, v| dstvec[o as usize] = v,
+        &_op1,
+    );
     for i in 4..8 {
         d[i as usize] = _mm_setzero_si128();
     }
@@ -7544,7 +7725,7 @@ fn dr_prediction_z3_16x4_avx2_body(
         d[7] = _rw_23;
     }
     for i in 0..4 {
-        _op1(i as isize * stride, d[i as usize]);
+        _op2(i as isize * stride, d[i as usize]);
     }
 }
 
@@ -7552,24 +7733,33 @@ fn dr_prediction_z3_16x4_avx2_body(
 #[target_feature(enable = "avx2")]
 fn dr_prediction_z3_8x32_avx2_body(
     (stride, upsample_left, dy): (isize, i32, i32),
-    _op0: impl Fn(i32, &mut [__m256i], isize, i32, i32),
-    _op1: impl Fn(isize, i64),
+    _op0: impl Fn(isize) -> u8,
+    _op1: impl Fn(isize) -> __m128i,
+    mut _op2: impl FnMut(isize, i64),
 ) {
     let mut dstvec: [__m256i; 16] = [_mm256_setzero_si256(); 16];
     let mut d: [__m256i; 16] = [_mm256_setzero_si256(); 16];
-    _op0(8, &mut dstvec[..], 0_isize, upsample_left, dy);
+    dr_prediction_z1_32xN_internal_avx2_body(
+        (8, upsample_left, dy),
+        &_op0,
+        |o: isize, v| dstvec[o as usize] = v,
+        &_op1,
+    );
     for i in 8..16 {
         dstvec[i as usize] = _mm256_setzero_si256();
     }
-    transpose16x32_avx2_core(&dstvec, &mut d);
+    transpose16x32_avx2_body(
+        |o: isize| dstvec[o as usize],
+        |o: isize, v| d[o as usize] = v,
+    );
     for i in 0..16 {
-        _op1(
+        _op2(
             i as isize * stride,
             _mm_cvtsi128_si64(_mm256_castsi256_si128(d[i as usize])),
         );
     }
     for i in 0..16 {
-        _op1(
+        _op2(
             (i + 16) as isize * stride,
             _mm_cvtsi128_si64(_mm256_extracti128_si256::<1>(d[i as usize])),
         );
@@ -7580,12 +7770,18 @@ fn dr_prediction_z3_8x32_avx2_body(
 #[target_feature(enable = "avx2")]
 fn dr_prediction_z3_32x8_avx2_body(
     (stride, upsample_left, dy): (isize, i32, i32),
-    _op0: impl Fn(i32, i32, &mut [__m128i], isize, i32, i32),
-    _op1: impl Fn(isize, __m128i),
+    _op0: impl Fn(isize) -> u8,
+    _op1: impl Fn(isize) -> __m128i,
+    mut _op2: impl FnMut(isize, __m128i),
 ) {
     let mut dstvec: [__m128i; 32] = [_mm_setzero_si128(); 32];
     let mut d: [__m128i; 16] = [_mm_setzero_si128(); 16];
-    _op0(8, 32, &mut dstvec[..], 0_isize, upsample_left, dy);
+    dr_prediction_z1_HxW_internal_avx2_body(
+        (8, 32, upsample_left, dy),
+        &_op0,
+        |o: isize, v| dstvec[o as usize] = v,
+        &_op1,
+    );
     {
         let mut _rw_16 = _mm_setzero_si128();
         let mut _rw_17 = _mm_setzero_si128();
@@ -7675,8 +7871,8 @@ fn dr_prediction_z3_32x8_avx2_body(
         d[(7 + 8) as usize] = _rw_23;
     }
     for i in 0..8 {
-        _op1(i as isize * stride, d[i as usize]);
-        _op1((i as isize * stride) + 16_isize, d[(i + 8) as usize]);
+        _op2(i as isize * stride, d[i as usize]);
+        _op2((i as isize * stride) + 16_isize, d[(i + 8) as usize]);
     }
 }
 
@@ -7685,16 +7881,22 @@ fn dr_prediction_z3_32x8_avx2_body(
 #[target_feature(enable = "avx2")]
 fn dr_prediction_z3_16x16_avx2_body(
     (stride, upsample_left, dy): (isize, i32, i32),
-    _op0: impl Fn(i32, i32, &mut [__m128i], isize, i32, i32),
-    _op1: impl Fn(&mut [__m128i], isize, &mut [__m128i], isize),
-    _op2: impl Fn(isize, __m128i),
+    _op0: impl Fn(isize) -> u8,
+    _op1: impl Fn(isize) -> __m128i,
+    _op2: impl Fn(&mut [__m128i], isize, &mut [__m128i], isize),
+    mut _op3: impl FnMut(isize, __m128i),
 ) {
     let mut dstvec: [__m128i; 16] = [_mm_setzero_si128(); 16];
     let mut d: [__m128i; 16] = [_mm_setzero_si128(); 16];
-    _op0(16, 16, &mut dstvec[..], 0_isize, upsample_left, dy);
-    _op1(&mut dstvec[..], 0_isize, &mut d[..], 0_isize);
+    dr_prediction_z1_HxW_internal_avx2_body(
+        (16, 16, upsample_left, dy),
+        &_op0,
+        |o: isize, v| dstvec[o as usize] = v,
+        &_op1,
+    );
+    _op2(&mut dstvec[..], 0_isize, &mut d[..], 0_isize);
     for i in 0..16 {
-        _op2(i as isize * stride, d[i as usize]);
+        _op3(i as isize * stride, d[i as usize]);
     }
 }
 
@@ -7702,18 +7904,26 @@ fn dr_prediction_z3_16x16_avx2_body(
 #[target_feature(enable = "avx2")]
 fn dr_prediction_z3_32x32_avx2_body(
     (stride, upsample_left, dy): (isize, i32, i32),
-    _op0: impl Fn(i32, &mut [__m256i], isize, i32, i32),
-    _op1: impl Fn(&mut [__m256i], isize, &mut [__m256i], isize),
-    _op2: impl Fn(isize, __m128i),
+    _op0: impl Fn(isize) -> u8,
+    _op1: impl Fn(isize) -> __m128i,
+    mut _op2: impl FnMut(isize, __m128i),
 ) {
     let mut dstvec: [__m256i; 32] = [_mm256_setzero_si256(); 32];
     let mut d: [__m256i; 32] = [_mm256_setzero_si256(); 32];
-    _op0(32, &mut dstvec[..], 0_isize, upsample_left, dy);
-    transpose16x32_avx2_core(
-        (&dstvec[..16]).try_into().unwrap(),
-        (&mut d[..16]).try_into().unwrap(),
+    dr_prediction_z1_32xN_internal_avx2_body(
+        (32, upsample_left, dy),
+        &_op0,
+        |o: isize, v| dstvec[o as usize] = v,
+        &_op1,
     );
-    _op1(&mut dstvec[..], 16 as isize, &mut d[..], 16 as isize);
+    transpose16x32_avx2_body(
+        |o: isize| dstvec[o as usize],
+        |o: isize, v| d[o as usize] = v,
+    );
+    transpose16x32_avx2_body(
+        |o: isize| dstvec[((16) + o) as usize],
+        |o: isize, v| d[((16) + o) as usize] = v,
+    );
     for j in 0..16 {
         _op2(j as isize * stride, _mm256_castsi256_si128(d[j as usize]));
         _op2(
@@ -7749,17 +7959,26 @@ fn dr_prediction_z3_64x64_avx2_body(
 #[target_feature(enable = "avx2")]
 fn dr_prediction_z3_16x32_avx2_body(
     (stride, upsample_left, dy): (isize, i32, i32),
-    _op0: impl Fn(i32, &mut [__m256i], isize, i32, i32),
-    _op1: impl Fn(isize, __m128i),
+    _op0: impl Fn(isize) -> u8,
+    _op1: impl Fn(isize) -> __m128i,
+    mut _op2: impl FnMut(isize, __m128i),
 ) {
     let mut dstvec: [__m256i; 16] = [_mm256_setzero_si256(); 16];
     let mut d: [__m256i; 16] = [_mm256_setzero_si256(); 16];
-    _op0(16, &mut dstvec[..], 0_isize, upsample_left, dy);
-    transpose16x32_avx2_core(&dstvec, &mut d);
+    dr_prediction_z1_32xN_internal_avx2_body(
+        (16, upsample_left, dy),
+        &_op0,
+        |o: isize, v| dstvec[o as usize] = v,
+        &_op1,
+    );
+    transpose16x32_avx2_body(
+        |o: isize| dstvec[o as usize],
+        |o: isize, v| d[o as usize] = v,
+    );
     // store
     for j in 0..16 {
-        _op1(j as isize * stride, _mm256_castsi256_si128(d[j as usize]));
-        _op1(
+        _op2(j as isize * stride, _mm256_castsi256_si128(d[j as usize]));
+        _op2(
             (j + 16) as isize * stride,
             _mm256_extracti128_si256::<1>(d[j as usize]),
         );
@@ -7770,17 +7989,23 @@ fn dr_prediction_z3_16x32_avx2_body(
 #[target_feature(enable = "avx2")]
 fn dr_prediction_z3_32x16_avx2_body(
     (stride, upsample_left, dy): (isize, i32, i32),
-    _op0: impl Fn(i32, i32, &mut [__m128i], isize, i32, i32),
-    _op1: impl Fn(&mut [__m128i], isize, &mut [__m128i], isize),
-    _op2: impl Fn(isize, __m128i),
+    _op0: impl Fn(isize) -> u8,
+    _op1: impl Fn(isize) -> __m128i,
+    _op2: impl Fn(&mut [__m128i], isize, &mut [__m128i], isize),
+    mut _op3: impl FnMut(isize, __m128i),
 ) {
     let mut dstvec: [__m128i; 32] = [_mm_setzero_si128(); 32];
     let mut d: [__m128i; 16] = [_mm_setzero_si128(); 16];
-    _op0(16, 32, &mut dstvec[..], 0_isize, upsample_left, dy);
+    dr_prediction_z1_HxW_internal_avx2_body(
+        (16, 32, upsample_left, dy),
+        &_op0,
+        |o: isize, v| dstvec[o as usize] = v,
+        &_op1,
+    );
     for i in (0..32).step_by(16) {
-        _op1(&mut dstvec[..], i as isize, &mut d[..], 0_isize);
+        _op2(&mut dstvec[..], i as isize, &mut d[..], 0_isize);
         for j in 0..16 {
-            _op2((j as isize * stride) + (i as isize), d[j as usize]);
+            _op3((j as isize * stride) + (i as isize), d[j as usize]);
         }
     }
 }
@@ -7826,17 +8051,23 @@ fn dr_prediction_z3_16x64_avx2_body(
 #[target_feature(enable = "avx2")]
 fn dr_prediction_z3_64x16_avx2_body(
     (stride, upsample_left, dy): (isize, i32, i32),
-    _op0: impl Fn(i32, i32, &mut [__m128i], isize, i32, i32),
-    _op1: impl Fn(&mut [__m128i], isize, &mut [__m128i], isize),
-    _op2: impl Fn(isize, __m128i),
+    _op0: impl Fn(isize) -> u8,
+    _op1: impl Fn(isize) -> __m128i,
+    _op2: impl Fn(&mut [__m128i], isize, &mut [__m128i], isize),
+    mut _op3: impl FnMut(isize, __m128i),
 ) {
     let mut dstvec: [__m128i; 64] = [_mm_setzero_si128(); 64];
     let mut d: [__m128i; 16] = [_mm_setzero_si128(); 16];
-    _op0(16, 64, &mut dstvec[..], 0_isize, upsample_left, dy);
+    dr_prediction_z1_HxW_internal_avx2_body(
+        (16, 64, upsample_left, dy),
+        &_op0,
+        |o: isize, v| dstvec[o as usize] = v,
+        &_op1,
+    );
     for i in (0..64).step_by(16) {
-        _op1(&mut dstvec[..], i as isize, &mut d[..], 0_isize);
+        _op2(&mut dstvec[..], i as isize, &mut d[..], 0_isize);
         for j in 0..16 {
-            _op2((j as isize * stride) + (i as isize), d[j as usize]);
+            _op3((j as isize * stride) + (i as isize), d[j as usize]);
         }
     }
 }
@@ -7845,20 +8076,22 @@ fn dr_prediction_z3_64x16_avx2_body(
 #[inline]
 #[target_feature(enable = "avx2")]
 fn av1_dr_prediction_z3_avx2_body<
-    _F0: Fn(isize, i32),
-    _F1: Fn(isize, i64),
-    _F2: Fn(isize, __m128i),
+    _F0: Fn(i32, &mut [u8], isize, isize, isize, i32, i32),
+    _F1: Fn(isize) -> __m128i,
+    _F2: Fn(i32, &mut [u8], isize, isize, isize, i32, i32),
+    _F3: Fn(isize) -> u8,
+    _F4: Fn(&mut [__m128i], isize, &mut [__m128i], isize),
+    _F5: Fn(&mut [__m128i], isize, &mut [__m128i], isize),
+    _F6: Fn(&[u8], isize, isize, isize, isize, i32, i32),
+    _F7: Fn(isize, i32),
+    _F8: Fn(isize, i64),
+    _F9: Fn(isize, __m128i),
 >(
-    (upsample_left, _op1, _op2, _op4, stride): (i32, _F0, _F1, _F2, isize),
-    (bw, bh, dx, dy): (i32, i32, i32, i32),
-    _op0: impl Fn(i32, i32, &mut [__m128i], isize, isize, i32, i32),
-    _op3: impl Fn(&mut [__m128i], isize, &mut [__m128i], isize),
-    _op5: impl Fn(i32, &mut [__m256i], isize, isize, i32, i32),
-    _op6: impl Fn(&mut [__m256i], isize, &mut [__m256i], isize),
-    _op7: impl Fn(i32, &mut [u8], isize, isize, isize, i32, i32),
-    _op8: impl Fn(&[u8], isize, isize, isize, isize, i32, i32),
-    _op9: impl Fn(&mut [__m128i], isize, &mut [__m128i], isize),
-    _op10: impl Fn(i32, &mut [u8], isize, isize, isize, i32, i32),
+    (_op6, _op1): (_F0, _F1),
+    (_op9, _op0): (_F2, _F3),
+    (_op4, _op8): (_F4, _F5),
+    (_op7, upsample_left, _op2, bw): (_F6, i32, _F7, i32),
+    (_op3, _op5, stride, bh, dx, dy): (_F8, _F9, isize, i32, i32, i32),
 ) {
     let _ = 0_isize;
     let _ = dx;
@@ -7867,40 +8100,28 @@ fn av1_dr_prediction_z3_avx2_body<
     if bw == bh {
         match bw {
             4 => {
-                dr_prediction_z3_4x4_avx2_body(
-                    (stride, upsample_left, dy),
-                    |a0, a1, a2, o2, a4, a5| _op0(a0, a1, a2, o2, 0_isize, a4, a5),
-                    &_op1,
-                );
+                dr_prediction_z3_4x4_avx2_body((stride, upsample_left, dy), &_op0, &_op1, &_op2);
             }
             8 => {
-                dr_prediction_z3_8x8_avx2_body(
-                    (stride, upsample_left, dy),
-                    |a0, a1, a2, o2, a4, a5| _op0(a0, a1, a2, o2, 0_isize, a4, a5),
-                    &_op2,
-                );
+                dr_prediction_z3_8x8_avx2_body((stride, upsample_left, dy), &_op0, &_op1, &_op3);
             }
             16 => {
                 dr_prediction_z3_16x16_avx2_body(
                     (stride, upsample_left, dy),
-                    |a0, a1, a2, o2, a4, a5| _op0(a0, a1, a2, o2, 0_isize, a4, a5),
-                    &_op3,
+                    &_op0,
+                    &_op1,
                     &_op4,
+                    &_op5,
                 );
             }
             32 => {
-                dr_prediction_z3_32x32_avx2_body(
-                    (stride, upsample_left, dy),
-                    |a0, a1, o1, a3, a4| _op5(a0, a1, o1, 0_isize, a3, a4),
-                    &_op6,
-                    &_op4,
-                );
+                dr_prediction_z3_32x32_avx2_body((stride, upsample_left, dy), &_op0, &_op1, &_op5);
             }
             64 => {
                 dr_prediction_z3_64x64_avx2_body(
                     (stride, upsample_left, dy),
-                    |a0, a1, o1, a2, a4, a5| _op7(a0, a1, o1, a2, 0_isize, a4, a5),
-                    |a0, o0, a1, a3, a4, a5| _op8(a0, o0, a1, 0_isize, a3, a4, a5),
+                    |a0, a1, o1, a2, a4, a5| _op6(a0, a1, o1, a2, 0_isize, a4, a5),
+                    |a0, o0, a1, a3, a4, a5| _op7(a0, o0, a1, 0_isize, a3, a4, a5),
                 );
             }
             _ => {}
@@ -7912,29 +8133,32 @@ fn av1_dr_prediction_z3_avx2_body<
                     4 => {
                         dr_prediction_z3_4x8_avx2_body(
                             (stride, upsample_left, dy),
-                            |a0, a1, a2, o2, a4, a5| _op0(a0, a1, a2, o2, 0_isize, a4, a5),
+                            &_op0,
                             &_op1,
+                            &_op2,
                         );
                     }
                     8 => {
                         dr_prediction_z3_8x16_avx2_body(
                             (stride, upsample_left, dy),
-                            |a0, a1, a2, o2, a4, a5| _op0(a0, a1, a2, o2, 0_isize, a4, a5),
-                            &_op2,
+                            &_op0,
+                            &_op1,
+                            &_op3,
                         );
                     }
                     16 => {
                         dr_prediction_z3_16x32_avx2_body(
                             (stride, upsample_left, dy),
-                            |a0, a1, o1, a3, a4| _op5(a0, a1, o1, 0_isize, a3, a4),
-                            &_op4,
+                            &_op0,
+                            &_op1,
+                            &_op5,
                         );
                     }
                     32 => {
                         dr_prediction_z3_32x64_avx2_body(
                             (stride, upsample_left, dy),
-                            |a0, a1, o1, a2, a4, a5| _op7(a0, a1, o1, a2, 0_isize, a4, a5),
-                            |a0, o0, a1, a3, a4, a5| _op8(a0, o0, a1, 0_isize, a3, a4, a5),
+                            |a0, a1, o1, a2, a4, a5| _op6(a0, a1, o1, a2, 0_isize, a4, a5),
+                            |a0, o0, a1, a3, a4, a5| _op7(a0, o0, a1, 0_isize, a3, a4, a5),
                         );
                     }
                     _ => {}
@@ -7944,23 +8168,25 @@ fn av1_dr_prediction_z3_avx2_body<
                     4 => {
                         dr_prediction_z3_4x16_avx2_body(
                             (stride, upsample_left, dy),
-                            |a0, a1, a2, o2, a4, a5| _op0(a0, a1, a2, o2, 0_isize, a4, a5),
-                            &_op9,
+                            &_op0,
                             &_op1,
+                            &_op8,
+                            &_op2,
                         );
                     }
                     8 => {
                         dr_prediction_z3_8x32_avx2_body(
                             (stride, upsample_left, dy),
-                            |a0, a1, o1, a3, a4| _op5(a0, a1, o1, 0_isize, a3, a4),
-                            &_op2,
+                            &_op0,
+                            &_op1,
+                            &_op3,
                         );
                     }
                     16 => {
                         dr_prediction_z3_16x64_avx2_body(
                             (stride, upsample_left, dy),
-                            |a0, a1, o1, a2, a4, a5| _op7(a0, a1, o1, a2, 0_isize, a4, a5),
-                            |a0, o0, a1, a3, a4, a5| _op8(a0, o0, a1, 0_isize, a3, a4, a5),
+                            |a0, a1, o1, a2, a4, a5| _op6(a0, a1, o1, a2, 0_isize, a4, a5),
+                            |a0, o0, a1, a3, a4, a5| _op7(a0, o0, a1, 0_isize, a3, a4, a5),
                         );
                     }
                     _ => {}
@@ -7973,30 +8199,33 @@ fn av1_dr_prediction_z3_avx2_body<
                     4 => {
                         dr_prediction_z3_8x4_avx2_body(
                             (stride, upsample_left, dy),
-                            |a0, a1, a2, o2, a4, a5| _op0(a0, a1, a2, o2, 0_isize, a4, a5),
-                            &_op2,
+                            &_op0,
+                            &_op1,
+                            &_op3,
                         );
                     }
                     8 => {
                         dr_prediction_z3_16x8_avx2_body(
                             (stride, upsample_left, dy),
-                            |a0, a1, a2, o2, a4, a5| _op0(a0, a1, a2, o2, 0_isize, a4, a5),
-                            &_op4,
+                            &_op0,
+                            &_op1,
+                            &_op5,
                         );
                     }
                     16 => {
                         dr_prediction_z3_32x16_avx2_body(
                             (stride, upsample_left, dy),
-                            |a0, a1, a2, o2, a4, a5| _op0(a0, a1, a2, o2, 0_isize, a4, a5),
-                            &_op3,
+                            &_op0,
+                            &_op1,
                             &_op4,
+                            &_op5,
                         );
                     }
                     32 => {
                         dr_prediction_z3_64x32_avx2_body(
                             (stride, upsample_left, dy),
-                            |a0, a1, o1, a2, a4, a5| _op10(a0, a1, o1, a2, 0_isize, a4, a5),
-                            |a0, o0, a1, a3, a4, a5| _op8(a0, o0, a1, 0_isize, a3, a4, a5),
+                            |a0, a1, o1, a2, a4, a5| _op9(a0, a1, o1, a2, 0_isize, a4, a5),
+                            |a0, o0, a1, a3, a4, a5| _op7(a0, o0, a1, 0_isize, a3, a4, a5),
                         );
                     }
                     _ => {}
@@ -8006,23 +8235,26 @@ fn av1_dr_prediction_z3_avx2_body<
                     4 => {
                         dr_prediction_z3_16x4_avx2_body(
                             (stride, upsample_left, dy),
-                            |a0, a1, a2, o2, a4, a5| _op0(a0, a1, a2, o2, 0_isize, a4, a5),
-                            &_op4,
+                            &_op0,
+                            &_op1,
+                            &_op5,
                         );
                     }
                     8 => {
                         dr_prediction_z3_32x8_avx2_body(
                             (stride, upsample_left, dy),
-                            |a0, a1, a2, o2, a4, a5| _op0(a0, a1, a2, o2, 0_isize, a4, a5),
-                            &_op4,
+                            &_op0,
+                            &_op1,
+                            &_op5,
                         );
                     }
                     16 => {
                         dr_prediction_z3_64x16_avx2_body(
                             (stride, upsample_left, dy),
-                            |a0, a1, a2, o2, a4, a5| _op0(a0, a1, a2, o2, 0_isize, a4, a5),
-                            &_op3,
+                            &_op0,
+                            &_op1,
                             &_op4,
+                            &_op5,
                         );
                     }
                     _ => {}
@@ -8046,45 +8278,11 @@ pub unsafe extern "C-unwind" fn av1_dr_prediction_z3_avx2(
 ) {
     // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `av1_dr_prediction_z3_avx2`.
     av1_dr_prediction_z3_avx2_body(
-        (upsample_left, _wru(dst), _wru(dst), _wru(dst), stride),
-        (bw, bh, dx, dy),
-        |a0, a1, a2, o2, o3, a4, a5| unsafe {
-            dr_prediction_z1_HxW_internal_avx2(
-                a0,
-                a1,
-                a2.as_mut_ptr().offset(o2),
-                left.offset(o3),
-                a4,
-                a5,
-            )
-        },
-        |a0, o0, a1, o1| unsafe {
-            transpose16x16_sse2(a0.as_mut_ptr().offset(o0), a1.as_mut_ptr().offset(o1))
-        },
-        |a0, a1, o1, o2, a3, a4| unsafe {
-            dr_prediction_z1_32xN_internal_avx2(
-                a0,
-                a1.as_mut_ptr().offset(o1),
-                left.offset(o2),
-                a3,
-                a4,
-            )
-        },
-        |a0, o0, a1, o1| unsafe {
-            transpose16x32_avx2(a0.as_mut_ptr().offset(o0), a1.as_mut_ptr().offset(o1))
-        },
-        |a0, a1, o1, a2, o3, a4, a5| unsafe {
-            dr_prediction_z1_64xN_avx2(a0, a1.as_mut_ptr().offset(o1), a2, left.offset(o3), a4, a5)
-        },
-        |a0, o0, a1, o2, a3, a4, a5| unsafe {
-            transpose(a0.as_ptr().offset(o0), a1, dst.offset(o2), a3, a4, a5)
-        },
-        |a0, o0, a1, o1| unsafe {
-            transpose4x16_sse2(a0.as_mut_ptr().offset(o0), a1.as_mut_ptr().offset(o1))
-        },
-        |a0, a1, o1, a2, o3, a4, a5| unsafe {
-            dr_prediction_z1_32xN_avx2(a0, a1.as_mut_ptr().offset(o1), a2, left.offset(o3), a4, a5)
-        },
+        (_c_drz1(left, dr_prediction_z1_64xN_avx2), _rdu(left)),
+        (_c_drz1(left, dr_prediction_z1_32xN_avx2), _rd(left)),
+        (_c_ss(transpose16x16_sse2), _c_ss(transpose4x16_sse2)),
+        (_c_tr(dst, transpose), upsample_left, _wru(dst), bw),
+        (_wru(dst), _wru(dst), stride, bh, dx, dy),
     );
 }
 

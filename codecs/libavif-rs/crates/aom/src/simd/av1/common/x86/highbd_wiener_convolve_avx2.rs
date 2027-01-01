@@ -61,15 +61,21 @@ fn av1_highbd_wiener_convolve_add_src_avx2_body<
     _F1: Fn(usize, isize) -> __m128i,
     _F2: Fn(usize, isize, __m256i),
 >(
-    (_op2, bd): (_F0, i32),
-    (_op1, _op3): (_F1, _F2),
-    (src_stride, dst_stride, x_step_q4, y_step_q4, w, h): (isize, isize, i32, i32, i32, i32),
-    _op0: impl Fn(isize) -> i32,
-    _op5: impl Fn(isize) -> i32,
+    (_op1, bd): (_F0, i32),
+    (_op0, _op2): (_F1, _F2),
+    (conv_params, src_stride, dst_stride, x_step_q4, w, h): (
+        &WienerConvolveParams,
+        isize,
+        isize,
+        i32,
+        i32,
+        i32,
+    ),
+    y_step_q4: i32,
 ) {
     debug_assert!(x_step_q4 == 16 && y_step_q4 == 16);
     debug_assert!(!(w & 7 != 0));
-    debug_assert!(bd + 7 - _op0(0_isize) + 2 <= 16);
+    debug_assert!(bd + 7 - conv_params.round_0 + 2 <= 16);
     let _ = x_step_q4;
     let _ = y_step_q4;
     let mut src: isize = 0_isize;
@@ -85,8 +91,8 @@ fn av1_highbd_wiener_convolve_add_src_avx2_body<
     {
         // Horizontal filter
         let clamp_high_ep: __m256i =
-            _mm256_set1_epi16(((1 << (bd + 1 + 7 - _op0(0_isize))) - 1) as i16);
-        let coeffs_x: __m128i = _mm_add_epi16(_op1(0, 0_isize), offset);
+            _mm256_set1_epi16(((1 << (bd + 1 + 7 - conv_params.round_0)) - 1) as i16);
+        let coeffs_x: __m128i = _mm_add_epi16(_op0(0, 0_isize), offset);
         // coeffs [ f7 f6 f5 f4 f3 f2 f1 f0 ]
         let coeffs_0123: __m128i = _mm_unpacklo_epi32(coeffs_x, coeffs_x);
         // coeffs [ f3 f2 f3 f2 f1 f0 f1 f0 ]
@@ -109,19 +115,19 @@ fn av1_highbd_wiener_convolve_add_src_avx2_body<
         let coeffs_67: __m256i = yy_set_m128i(coeffs_67_128, coeffs_67_128);
         // coeffs [ f7 f6 f7 f6 f7 f6 f7 f6 ][ f7 f6 f7 f6 f7 f6 f7 f6 ]
         let round_const: __m256i =
-            _mm256_set1_epi32((1 << (_op0(0_isize) - 1)) + (1 << (bd + 7 - 1)));
+            _mm256_set1_epi32((1 << (conv_params.round_0 - 1)) + (1 << (bd + 7 - 1)));
         for i in 0..intermediate_height {
             for j in (0..w).step_by(16) {
                 let mut src_ij: isize = src_ptr + (i as isize * src_stride) + (j as isize);
-                let src_0: __m256i = _op2(0, src_ij);
+                let src_0: __m256i = _op1(0, src_ij);
                 // Load 16-bit src data
-                let src_1: __m256i = _op2(0, src_ij + 1_isize);
-                let src_2: __m256i = _op2(0, src_ij + 2_isize);
-                let src_3: __m256i = _op2(0, src_ij + 3_isize);
-                let src_4: __m256i = _op2(0, src_ij + 4_isize);
-                let src_5: __m256i = _op2(0, src_ij + 5_isize);
-                let src_6: __m256i = _op2(0, src_ij + 6_isize);
-                let src_7: __m256i = _op2(0, src_ij + 7_isize);
+                let src_1: __m256i = _op1(0, src_ij + 1_isize);
+                let src_2: __m256i = _op1(0, src_ij + 2_isize);
+                let src_3: __m256i = _op1(0, src_ij + 3_isize);
+                let src_4: __m256i = _op1(0, src_ij + 4_isize);
+                let src_5: __m256i = _op1(0, src_ij + 5_isize);
+                let src_6: __m256i = _op1(0, src_ij + 6_isize);
+                let src_7: __m256i = _op1(0, src_ij + 7_isize);
                 let res_0: __m256i = _mm256_madd_epi16(src_0, coeffs_01);
                 // Multiply src data by filter coeffs and sum pairs
                 let res_1: __m256i = _mm256_madd_epi16(src_1, coeffs_01);
@@ -139,7 +145,7 @@ fn av1_highbd_wiener_convolve_add_src_avx2_body<
                 // increasing to 32-bit precision
                 let res_even: __m256i = _mm256_sra_epi32(
                     _mm256_add_epi32(res_even_sum, round_const),
-                    _mm_cvtsi32_si128(_op0(0_isize)),
+                    _mm_cvtsi32_si128(conv_params.round_0),
                 );
                 let res_odd_sum: __m256i = _mm256_add_epi32(
                     _mm256_add_epi32(res_1, res_5),
@@ -147,7 +153,7 @@ fn av1_highbd_wiener_convolve_add_src_avx2_body<
                 );
                 let res_odd: __m256i = _mm256_sra_epi32(
                     _mm256_add_epi32(res_odd_sum, round_const),
-                    _mm_cvtsi32_si128(_op0(0_isize)),
+                    _mm_cvtsi32_si128(conv_params.round_0),
                 );
                 // Reduce to 16-bit precision and pack even- and odd-index results
                 // back into one register. The _mm256_packs_epi32 intrinsic returns
@@ -156,7 +162,7 @@ fn av1_highbd_wiener_convolve_add_src_avx2_body<
                 // [ 15 13 11 9 14 12 10 8 ] [ 7 5 3 1 6 4 2 0 ]
                 let res_clamped: __m256i =
                     _mm256_min_epi16(_mm256_max_epi16(res, clamp_low), clamp_high_ep);
-                _op3(0, ((i * (1 << 7)) as isize) + (j as isize), res_clamped);
+                _op2(0, ((i * (1 << 7)) as isize) + (j as isize), res_clamped);
             }
         }
     }
@@ -164,7 +170,7 @@ fn av1_highbd_wiener_convolve_add_src_avx2_body<
     {
         // Vertical filter
         let clamp_high: __m256i = _mm256_set1_epi16(((1 << bd) - 1) as i16);
-        let coeffs_y: __m128i = _mm_add_epi16(_op1(1, 0_isize), offset);
+        let coeffs_y: __m128i = _mm_add_epi16(_op0(1, 0_isize), offset);
         // coeffs [ f7 f6 f5 f4 f3 f2 f1 f0 ]
         let coeffs_0123: __m128i = _mm_unpacklo_epi32(coeffs_y, coeffs_y);
         // coeffs [ f3 f2 f3 f2 f1 f0 f1 f0 ]
@@ -186,22 +192,23 @@ fn av1_highbd_wiener_convolve_add_src_avx2_body<
         // coeffs [ f5 f4 f5 f4 f5 f4 f5 f4 ][ f5 f4 f5 f4 f5 f4 f5 f4 ]
         let coeffs_67: __m256i = yy_set_m128i(coeffs_67_128, coeffs_67_128);
         // coeffs [ f7 f6 f7 f6 f7 f6 f7 f6 ][ f7 f6 f7 f6 f7 f6 f7 f6 ]
-        let round_const: __m256i =
-            _mm256_set1_epi32((1 << (_op5(0_isize) - 1)) - (1 << (bd + _op5(0_isize) - 1)));
+        let round_const: __m256i = _mm256_set1_epi32(
+            (1 << (conv_params.round_1 - 1)) - (1 << (bd + conv_params.round_1 - 1)),
+        );
         for i in 0..h {
             for j in (0..w).step_by(16) {
                 let mut temp_ij: isize = ((i * (1 << 7)) as isize) + (j as isize);
                 // Load 16-bit data from the output of the horizontal filter in
                 // which the pixels are ordered as follows:
-                let data_0: __m256i = _op2(1, temp_ij + ((0 * (1 << 7)) as isize));
+                let data_0: __m256i = _op1(1, temp_ij + ((0 * (1 << 7)) as isize));
                 // [ 15 13 11 9 14 12 10 8 ] [ 7 5 3 1 6 4 2 0 ]
-                let data_1: __m256i = _op2(1, temp_ij + ((1 * (1 << 7)) as isize));
-                let data_2: __m256i = _op2(1, temp_ij + ((2 * (1 << 7)) as isize));
-                let data_3: __m256i = _op2(1, temp_ij + ((3 * (1 << 7)) as isize));
-                let data_4: __m256i = _op2(1, temp_ij + ((4 * (1 << 7)) as isize));
-                let data_5: __m256i = _op2(1, temp_ij + ((5 * (1 << 7)) as isize));
-                let data_6: __m256i = _op2(1, temp_ij + ((6 * (1 << 7)) as isize));
-                let data_7: __m256i = _op2(1, temp_ij + ((7 * (1 << 7)) as isize));
+                let data_1: __m256i = _op1(1, temp_ij + ((1 * (1 << 7)) as isize));
+                let data_2: __m256i = _op1(1, temp_ij + ((2 * (1 << 7)) as isize));
+                let data_3: __m256i = _op1(1, temp_ij + ((3 * (1 << 7)) as isize));
+                let data_4: __m256i = _op1(1, temp_ij + ((4 * (1 << 7)) as isize));
+                let data_5: __m256i = _op1(1, temp_ij + ((5 * (1 << 7)) as isize));
+                let data_6: __m256i = _op1(1, temp_ij + ((6 * (1 << 7)) as isize));
+                let data_7: __m256i = _op1(1, temp_ij + ((7 * (1 << 7)) as isize));
                 let src_0: __m256i = _mm256_unpacklo_epi16(data_0, data_1);
                 // Filter the even-indices, increasing to 32-bit precision
                 let src_2: __m256i = _mm256_unpacklo_epi16(data_2, data_3);
@@ -239,18 +246,18 @@ fn av1_highbd_wiener_convolve_add_src_avx2_body<
                 let res_hi: __m256i = _mm256_unpackhi_epi32(res_even, res_odd);
                 let res_lo_round: __m256i = _mm256_sra_epi32(
                     _mm256_add_epi32(res_lo, round_const),
-                    _mm_cvtsi32_si128(_op5(0_isize)),
+                    _mm_cvtsi32_si128(conv_params.round_1),
                 );
                 let res_hi_round: __m256i = _mm256_sra_epi32(
                     _mm256_add_epi32(res_hi, round_const),
-                    _mm_cvtsi32_si128(_op5(0_isize)),
+                    _mm_cvtsi32_si128(conv_params.round_1),
                 );
                 // Reduce to 16-bit precision and pack into the correct order:
                 let res_16bit: __m256i = _mm256_packs_epi32(res_lo_round, res_hi_round);
                 // [ 15 14 13 12 11 10 9 8 ][ 7 6 5 4 3 2 1 0 ]
                 let res_16bit_clamped: __m256i =
                     _mm256_min_epi16(_mm256_max_epi16(res_16bit, clamp_low), clamp_high);
-                _op3(
+                _op2(
                     1,
                     dst + (i as isize * dst_stride) + (j as isize),
                     res_16bit_clamped,
@@ -279,14 +286,13 @@ pub unsafe extern "C-unwind" fn av1_highbd_wiener_convolve_add_src_avx2(
     let mut temp: Aligned32<[u16; (((1 << 7) + 8 - 1) * (1 << 7)) as usize]> =
         Aligned32([0; (((1 << 7) + 8 - 1) * (1 << 7)) as usize]);
     let _p_temp = temp.0.as_mut_ptr();
-    let _b_6 = ((src8 as usize) << 1) as *mut u16;
-    let _b_7 = ((dst8 as usize) << 1) as *mut u16;
+    let _b_6 = (src8.addr() << 1) as *mut u16;
+    let _b_7 = (dst8.addr() << 1) as *mut u16;
     av1_highbd_wiener_convolve_add_src_avx2_body(
         (_rdu_n([_b_6.cast_const(), _p_temp.cast_const()]), bd),
         (_rdu_n([filter_x, filter_y]), _wru_n([_p_temp, _b_7])),
-        (src_stride, dst_stride, x_step_q4, y_step_q4, w, h),
-        |o| unsafe { (*conv_params.offset(o)).round_0 },
-        |o| unsafe { (*conv_params.offset(o)).round_1 },
+        (&*conv_params, src_stride, dst_stride, x_step_q4, w, h),
+        y_step_q4,
     );
 }
 
