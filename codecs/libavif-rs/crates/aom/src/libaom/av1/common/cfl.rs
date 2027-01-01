@@ -11,10 +11,10 @@
 
 // Ported from upstream/aom/av1/common/cfl.c and cfl.h.
 
-use ::core::slice::{from_raw_parts as sr, from_raw_parts_mut as srm};
+use ::core::slice::{from_raw_parts, from_raw_parts_mut};
 
 use crate::aom_dsp::variance::Plane2D;
-use crate::aom_ports::mem::CONVERT_TO_SHORTPTR as s16;
+use crate::aom_ports::mem::CONVERT_TO_SHORTPTR;
 use crate::av1::common::av1_common_int::{max_block_high, max_block_wide};
 use crate::av1::common::av1_rtcd::{
     cfl_get_luma_subsampling_420_hbd, cfl_get_luma_subsampling_420_lbd,
@@ -627,50 +627,24 @@ mod core {
     }
 
     #[inline]
-    pub(super) fn prepare_predict_block(
+    pub(super) fn run_predict_block(
         cfl: &mut CFL_CTX,
         allowed: CFL_ALLOWED_TYPE,
         tx_size: TX_SIZE,
         alpha_idx: u8,
         alpha_signs: i8,
         plane: i32,
-    ) -> (bool, i32) {
+        mut sub_avg: impl FnMut(&[u16; 1024], &mut [i16; 1024]),
+        mut predict: impl FnMut(&[i16; 1024], i32),
+    ) {
         let (w, h) = validate_predict_block(allowed, tx_size);
-        let need_ac = cfl.are_parameters_computed == 0;
-        if need_ac {
+        if cfl.are_parameters_computed == 0 {
             pad(cfl, w, h);
+            sub_avg(&cfl.recon_buf_q3, &mut cfl.ac_buf_q3);
             cfl.are_parameters_computed = 1;
         }
         let alpha = idx_to_alpha(alpha_idx, alpha_signs, (plane - 1) as CFL_PRED_TYPE);
-        (need_ac, alpha)
-    }
-
-    #[inline]
-    pub(super) fn prepare_predict_mi(
-        cfl: &mut CFL_CTX,
-        al: CFL_ALLOWED_TYPE,
-        ts: TX_SIZE,
-        m: &MB_MODE_INFO,
-        pl: i32,
-    ) -> (bool, i32) {
-        prepare_predict_block(cfl, al, ts, m.cfl_alpha_idx, m.cfl_alpha_signs, pl)
-    }
-
-    #[inline]
-    pub(super) fn store_setup(cfl: &mut CFL_CTX, r: i32, c: i32, ts: TX_SIZE) -> (usize, usize) {
-        (
-            subsampling_mode(cfl.subsampling_x, cfl.subsampling_y),
-            store_prepare(cfl, r, c, ts),
-        )
-    }
-
-    #[inline]
-    pub(super) fn store_required_mi(
-        mono: bool,
-        chroma_ref: bool,
-        m: &MB_MODE_INFO,
-    ) -> CFL_ALLOWED_TYPE {
-        store_required_fields(mono, chroma_ref, m.use_intrabc(), m.ref_frame[0], m.uv_mode)
+        predict(&cfl.ac_buf_q3, alpha);
     }
 
     #[inline]
@@ -683,24 +657,6 @@ mod core {
     }
 }
 
-#[inline]
-fn select_subsample_hbd(m: usize) -> unsafe extern "C-unwind" fn(TX_SIZE) -> cfl_subsample_hbd_fn {
-    [
-        cfl_get_luma_subsampling_420_hbd.expect("non-null"),
-        cfl_get_luma_subsampling_422_hbd.expect("non-null"),
-        cfl_get_luma_subsampling_444_hbd.expect("non-null"),
-    ][m]
-}
-
-#[inline]
-fn select_subsample_lbd(m: usize) -> unsafe extern "C-unwind" fn(TX_SIZE) -> cfl_subsample_lbd_fn {
-    [
-        cfl_get_luma_subsampling_420_lbd.expect("non-null"),
-        cfl_get_luma_subsampling_422_lbd.expect("non-null"),
-        cfl_get_luma_subsampling_444_lbd.expect("non-null"),
-    ][m]
-}
-
 // SAFETY: caller guarantees `src` is aligned for `u16` and initialized for `(H - 1) * 32 + W`
 // elements, `dst` is aligned for `i16` and writable for `(H - 1) * 32 + W`, disjoint from `src`.
 unsafe extern "C-unwind" fn cfl_subtract_average_c<const W: usize, const H: usize>(
@@ -708,7 +664,7 @@ unsafe extern "C-unwind" fn cfl_subtract_average_c<const W: usize, const H: usiz
     d: *mut i16,
 ) {
     let n = (H - 1) * core::CFL_LINE + W;
-    core::subtract_average::<W, H>(sr(s, n), srm(d.cast(), n));
+    core::subtract_average::<W, H>(from_raw_parts(s, n), from_raw_parts_mut(d.cast(), n));
 }
 
 // SAFETY: caller guarantees `p` covers `(H - 1) * 32 + W` `i16`s, `d` has `H`
@@ -720,11 +676,12 @@ unsafe extern "C-unwind" fn cfl_predict_lbd_c<const W: usize, const H: usize>(
     a: i32,
 ) {
     for j in 0..H {
-        let (s, o) = (
-            sr(p.add(j * 32), W),
-            srm(d.offset(j as isize * ds as isize), W),
+        core::predict_row(
+            from_raw_parts(p.add(j * 32), W),
+            from_raw_parts_mut(d.offset(j as isize * ds as isize), W),
+            a,
+            8,
         );
-        core::predict_row(s, o, a, 8);
     }
 }
 
@@ -738,11 +695,12 @@ unsafe extern "C-unwind" fn cfl_predict_hbd_c<const W: usize, const H: usize>(
     bd: i32,
 ) {
     for j in 0..H {
-        let (s, o) = (
-            sr(p.add(j * 32), W),
-            srm(d.offset(j as isize * ds as isize), W),
+        core::predict_row(
+            from_raw_parts(p.add(j * 32), W),
+            from_raw_parts_mut(d.offset(j as isize * ds as isize), W),
+            a,
+            bd,
         );
-        core::predict_row(s, o, a, bd);
     }
 }
 
@@ -757,8 +715,11 @@ unsafe extern "C-unwind" fn cfl_subsample_420_c<
     ss: i32,
     o: *mut u16,
 ) {
-    let p = Plane2D::from_raw(s, ss as isize, W, H);
-    core::subsample_420::<T, W, H>(p, srm(o.cast(), (H / 2 - 1) * 32 + W / 2));
+    let n = (H / 2 - 1) * 32 + W / 2;
+    core::subsample_420::<T, W, H>(
+        Plane2D::from_raw(s, ss as isize, W, H),
+        from_raw_parts_mut(o.cast(), n),
+    );
 }
 
 // SAFETY: caller guarantees `s` has `H` readable rows of `W` `T` at `ss`, `o`
@@ -772,8 +733,11 @@ unsafe extern "C-unwind" fn cfl_subsample_422_c<
     ss: i32,
     o: *mut u16,
 ) {
-    let p = Plane2D::from_raw(s, ss as isize, W, H);
-    core::subsample_422::<T, W, H>(p, srm(o.cast(), (H - 1) * 32 + W / 2));
+    let n = (H - 1) * 32 + W / 2;
+    core::subsample_422::<T, W, H>(
+        Plane2D::from_raw(s, ss as isize, W, H),
+        from_raw_parts_mut(o.cast(), n),
+    );
 }
 
 // SAFETY: caller guarantees `s` has `H` readable rows of `W` `T` at `ss`, `o`
@@ -787,8 +751,11 @@ unsafe extern "C-unwind" fn cfl_subsample_444_c<
     ss: i32,
     o: *mut u16,
 ) {
-    let p = Plane2D::from_raw(s, ss as isize, W, H);
-    core::subsample_444::<T, W, H>(p, srm(o.cast(), (H - 1) * 32 + W));
+    let n = (H - 1) * 32 + W;
+    core::subsample_444::<T, W, H>(
+        Plane2D::from_raw(s, ss as isize, W, H),
+        from_raw_parts_mut(o.cast(), n),
+    );
 }
 
 pub extern "C-unwind" fn cfl_get_subtract_average_fn_c(
@@ -1059,12 +1026,11 @@ pub unsafe extern "C-unwind" fn cfl_store_dc_pred(
     w: i32,
 ) {
     core::validate_store_dc_pred(pp, w);
-    let (hbd, n) = (is_cur_buf_hbd(xd) != 0, w as usize);
-    let c = &mut (*xd).cfl.dc_pred_cache[pp as usize];
-    if hbd {
-        core::store_dc_pred_hbd(c, sr(s16(inp), n));
+    let c = &mut *(&raw mut (*xd).cfl.dc_pred_cache[pp as usize]);
+    if is_cur_buf_hbd(xd) != 0 {
+        core::store_dc_pred_hbd(c, from_raw_parts(CONVERT_TO_SHORTPTR(inp), w as usize));
     } else {
-        core::store_dc_pred_lbd(c, sr(inp, n));
+        core::store_dc_pred_lbd(c, from_raw_parts(inp, w as usize));
     }
 }
 
@@ -1077,14 +1043,20 @@ pub unsafe extern "C-unwind" fn cfl_load_dc_pred(
     ts: TX_SIZE,
     pp: CFL_PRED_TYPE,
 ) {
-    let ((w, h), hbd) = (core::validate_load_dc_pred(pp, ts), is_cur_buf_hbd(xd) != 0);
-    let c = &(*xd).cfl.dc_pred_cache[pp as usize];
+    let ((w, h), st, hbd) = (
+        core::validate_load_dc_pred(pp, ts),
+        ds as isize,
+        is_cur_buf_hbd(xd) != 0,
+    );
+    let c = &*(&raw const (*xd).cfl.dc_pred_cache[pp as usize]);
     for j in 0..h as isize {
-        let o = j * ds as isize;
         if hbd {
-            core::load_dc_pred_hbd_row(c, srm(s16(dst).offset(o).cast(), w));
+            core::load_dc_pred_hbd_row(
+                c,
+                from_raw_parts_mut(CONVERT_TO_SHORTPTR(dst).offset(j * st).cast(), w),
+            );
         } else {
-            core::load_dc_pred_lbd_row(c, srm(dst.offset(o).cast(), w));
+            core::load_dc_pred_lbd_row(c, from_raw_parts_mut(dst.offset(j * st).cast(), w));
         }
     }
 }
@@ -1098,21 +1070,44 @@ pub unsafe extern "C-unwind" fn av1_cfl_predict_block(
     ts: TX_SIZE,
     pl: i32,
 ) {
-    let (al, hbd, bd) = (is_cfl_allowed(xd), is_cur_buf_hbd(xd) != 0, (*xd).bd);
-    let (m, cfl) = (&**(*xd).mi, &mut *(&raw mut (*xd).cfl));
-    let (sub, a) = core::prepare_predict_mi(cfl, al, ts, m, pl);
-    if sub {
-        cfl_get_subtract_average_fn.unwrap()(ts).unwrap()(
-            cfl.recon_buf_q3.as_ptr(),
-            cfl.ac_buf_q3.as_mut_ptr(),
-        );
-    }
-    let ac = cfl.ac_buf_q3.as_ptr();
-    if hbd {
-        cfl_get_predict_hbd_fn.unwrap()(ts).unwrap()(ac, s16(dst), ds, a, bd);
-    } else {
-        cfl_get_predict_lbd_fn.unwrap()(ts).unwrap()(ac, dst, ds, a);
-    }
+    let (al, hbd, bd, m) = (
+        is_cfl_allowed(xd),
+        is_cur_buf_hbd(xd) != 0,
+        (*xd).bd,
+        *(*xd).mi,
+    );
+    core::run_predict_block(
+        &mut *(&raw mut (*xd).cfl),
+        al,
+        ts,
+        (*m).cfl_alpha_idx,
+        (*m).cfl_alpha_signs,
+        pl,
+        |rec, ac| {
+            cfl_get_subtract_average_fn.expect("non-null")(ts).expect("non-null")(
+                rec.as_ptr(),
+                ac.as_mut_ptr(),
+            )
+        },
+        |ac, a| {
+            if hbd {
+                cfl_get_predict_hbd_fn.expect("non-null")(ts).expect("non-null")(
+                    ac.as_ptr(),
+                    CONVERT_TO_SHORTPTR(dst),
+                    ds,
+                    a,
+                    bd,
+                );
+            } else {
+                cfl_get_predict_lbd_fn.expect("non-null")(ts).expect("non-null")(
+                    ac.as_ptr(),
+                    dst,
+                    ds,
+                    a,
+                );
+            }
+        },
+    );
 }
 
 // SAFETY: caller guarantees `cfl` is valid and exclusively accessible, `inp`
@@ -1126,12 +1121,23 @@ unsafe fn cfl_store(
     ts: TX_SIZE,
     hbd: bool,
 ) {
-    let (m, off) = core::store_setup(cfl, r, c, ts);
+    let m = core::subsampling_mode(cfl.subsampling_x, cfl.subsampling_y);
+    let off = core::store_prepare(cfl, r, c, ts);
     let out = cfl.recon_buf_q3.as_mut_ptr().add(off);
     if hbd {
-        select_subsample_hbd(m)(ts).unwrap()(s16(inp), is_, out)
+        let f = [
+            *cfl_get_luma_subsampling_420_hbd,
+            *cfl_get_luma_subsampling_422_hbd,
+            *cfl_get_luma_subsampling_444_hbd,
+        ][m];
+        f.expect("non-null")(ts).expect("non-null")(CONVERT_TO_SHORTPTR(inp), is_, out);
     } else {
-        select_subsample_lbd(m)(ts).unwrap()(inp, is_, out)
+        let f = [
+            *cfl_get_luma_subsampling_420_lbd,
+            *cfl_get_luma_subsampling_422_lbd,
+            *cfl_get_luma_subsampling_444_lbd,
+        ][m];
+        f.expect("non-null")(ts).expect("non-null")(inp, is_, out);
     }
 }
 
@@ -1144,27 +1150,44 @@ pub unsafe extern "C-unwind" fn cfl_store_tx(
     ts: TX_SIZE,
     bs: BLOCK_SIZE,
 ) {
-    let (hbd, b, cfl) = (
+    let (hbd, py, cfl) = (
         is_cur_buf_hbd(xd) != 0,
-        (*xd).plane[0].dst,
+        &raw const (*xd).plane[0],
         &mut *(&raw mut (*xd).cfl),
     );
-    let (o, r, c) = core::prepare_store_tx(cfl, (*xd).mi_row, (*xd).mi_col, b.stride, r, c, ts, bs);
-    cfl_store(cfl, b.buf.wrapping_offset(o), b.stride, r, c, ts, hbd);
+    let (off, r, c) = core::prepare_store_tx(
+        cfl,
+        (*xd).mi_row,
+        (*xd).mi_col,
+        (*py).dst.stride,
+        r,
+        c,
+        ts,
+        bs,
+    );
+    cfl_store(
+        cfl,
+        (*py).dst.buf.wrapping_offset(off),
+        (*py).dst.stride,
+        r,
+        c,
+        ts,
+        hbd,
+    );
 }
 
 // SAFETY: caller guarantees `xd` is valid, `xd.plane[0].dst.buf` has initialized
 // luma pixels for the block, and CfL RTCD is initialized.
 pub unsafe extern "C-unwind" fn cfl_store_block(xd: *mut MACROBLOCKD, bs: BLOCK_SIZE, ts: TX_SIZE) {
-    let (hbd, b, cfl) = (
+    let (hbd, py, cfl) = (
         is_cur_buf_hbd(xd) != 0,
-        (*xd).plane[0].dst,
+        &raw const (*xd).plane[0],
         &mut *(&raw mut (*xd).cfl),
     );
     let ts =
         core::max_intra_block_tx_size(max_block_wide(xd, bs, 0), max_block_high(xd, bs, 0), ts);
     let (r, c) = core::prepare_store_block(cfl, (*xd).mi_row, (*xd).mi_col, bs);
-    cfl_store(cfl, b.buf, b.stride, r, c, ts, hbd);
+    cfl_store(cfl, (*py).dst.buf, (*py).dst.stride, r, c, ts, hbd);
 }
 
 #[inline]
@@ -1178,8 +1201,14 @@ pub(crate) unsafe extern "C-unwind" fn store_cfl_required(
     cm: *const AV1_COMMON,
     xd: *const MACROBLOCKD,
 ) -> CFL_ALLOWED_TYPE {
-    let mono = (*(*cm).seq_params).monochrome != 0;
-    core::store_required_mi(mono, (*xd).is_chroma_ref, &**(*xd).mi)
+    let m = *(*xd).mi;
+    core::store_required_fields(
+        (*(*cm).seq_params).monochrome != 0,
+        (*xd).is_chroma_ref,
+        (*m).use_intrabc(),
+        (*m).ref_frame[0],
+        (*m).uv_mode,
+    )
 }
 
 #[cfg(test)]

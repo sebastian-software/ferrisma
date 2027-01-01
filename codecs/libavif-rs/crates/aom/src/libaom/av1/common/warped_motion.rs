@@ -12,11 +12,10 @@
 // Ported from upstream/aom/av1/common/warped_motion.c.
 
 use core::mem::MaybeUninit;
-use core::slice::{from_raw_parts as sl, from_raw_parts_mut as slm};
 
 use crate::aom_dsp::aom_dsp_common::{clamp, clamp64, clip_pixel, clip_pixel_highbd};
 use crate::aom_ports::bitops::get_msb;
-use crate::aom_ports::mem::CONVERT_TO_SHORTPTR as s16;
+use crate::aom_ports::mem::CONVERT_TO_SHORTPTR;
 use crate::av1::common::common_data::{block_size_high, block_size_wide};
 use crate::platform::c_assert;
 use crate::types::*;
@@ -2559,23 +2558,6 @@ fn warp_affine_core<T: WarpPixel>(
     }
 }
 
-#[inline]
-fn warp_raw_dims(g: [i32; 11], cs: i32) -> (usize, usize, isize, isize, isize, i32) {
-    (
-        g[0].max(0) as usize,
-        g[1].max(0) as usize,
-        g[2] as isize,
-        g[7] as isize,
-        cs as isize,
-        g[10],
-    )
-}
-
-#[inline]
-fn wm_sh(w: &WarpedMotionParams) -> [i16; 4] {
-    [w.alpha, w.beta, w.gamma, w.delta]
-}
-
 // SAFETY: caller guarantees `mat` holds 6 `i32`s, `ref_0` covers `g[1] x g[0]`
 // at stride `g[2]`, `pred` (and `cp_ptr.dst` when compound) cover `g[6] x g[5]`
 // writable elements without aliasing `ref_0`, and `cp_ptr` is valid.
@@ -2588,19 +2570,34 @@ unsafe fn warp_affine_raw<T: WarpPixel>(
     cp_ptr: *mut ConvolveParams,
     sh: [i16; 4],
 ) {
-    let (cp, m) = (cp_ptr.read(), core::array::from_fn(|k| mat.add(k).read()));
-    let (w, h, s, ps, cs, bd) = warp_raw_dims(g, cp.dst_stride);
-    let rp = crate::aom_dsp::variance::Plane2D::from_raw(ref_0, s, w, h);
-    warp_affine_core(&m, rp, g, &cp, sh, |oy, bx, sm, sp| {
-        let (n, po, co) = (sm.len(), oy * ps + bx, oy * cs + bx);
-        let (ob, rb) = (sp.offset_bits, sp.round_bits);
-        if cp.is_compound == 0 {
-            warp_store_single::<T>(sm, slm(pred.offset(po).cast(), n), bd)
-        } else if cp.do_average != 0 {
-            let (ds, ps) = (sl(cp.dst.offset(co), n), slm(pred.offset(po).cast(), n));
-            warp_store_compound_avg::<T>(sm, ds, ps, &cp, ob, rb, bd);
+    use core::slice::{from_raw_parts as sl, from_raw_parts_mut as slm};
+    let (cp, mat_arr) = (cp_ptr.read(), core::array::from_fn(|k| mat.add(k).read()));
+    let rp = crate::aom_dsp::variance::Plane2D::from_raw(
+        ref_0,
+        g[2] as isize,
+        g[0].max(0) as usize,
+        g[1].max(0) as usize,
+    );
+    let (ps, bd) = (g[7] as isize, g[10]);
+    warp_affine_core(&mat_arr, rp, g, &cp, sh, |oy, bx, sums, sp| {
+        let n = sums.len();
+        if cp.is_compound != 0 {
+            let p = cp.dst.offset(oy * cp.dst_stride as isize + bx);
+            if cp.do_average != 0 {
+                warp_store_compound_avg::<T>(
+                    sums,
+                    sl(p, n),
+                    slm(pred.offset(oy * ps + bx).cast(), n),
+                    &cp,
+                    sp.offset_bits,
+                    sp.round_bits,
+                    bd,
+                );
+            } else {
+                warp_store_compound_first(sums, slm(p.cast(), n));
+            }
         } else {
-            warp_store_compound_first(sm, slm(cp.dst.offset(co).cast(), n))
+            warp_store_single::<T>(sums, slm(pred.offset(oy * ps + bx).cast(), n), bd);
         }
     });
 }
@@ -2627,8 +2624,14 @@ pub unsafe extern "C-unwind" fn av1_highbd_warp_affine_c(
     g: i16,
     d: i16,
 ) {
-    let dm = [w, h, s, pc, pr, pw, ph, ps, sx, sy, bd];
-    warp_affine_raw::<u16>(m, r, dm, p, cp, [a, b, g, d]);
+    warp_affine_raw::<u16>(
+        m,
+        r,
+        [w, h, s, pc, pr, pw, ph, ps, sx, sy, bd],
+        p,
+        cp,
+        [a, b, g, d],
+    );
 }
 
 // SAFETY: caller guarantees `wm` is initialized and `r`/`p`/`cp` satisfy `av1_highbd_warp_affine_c`.
@@ -2649,8 +2652,15 @@ pub unsafe extern "C-unwind" fn highbd_warp_plane(
     bd: i32,
     cp: *mut ConvolveParams,
 ) {
-    let dm = [w, h, s, pc, pr, pw, ph, ps, sx, sy, bd];
-    warp_affine_raw::<u16>((&raw const (*wm).wmmat).cast(), r, dm, p, cp, wm_sh(&*wm));
+    let sh = [(*wm).alpha, (*wm).beta, (*wm).gamma, (*wm).delta];
+    warp_affine_raw::<u16>(
+        (&raw const (*wm).wmmat).cast(),
+        r,
+        [w, h, s, pc, pr, pw, ph, ps, sx, sy, bd],
+        p,
+        cp,
+        sh,
+    );
 }
 
 // SAFETY: caller guarantees `m`, `r`, `p`, and `cp` satisfy `warp_affine_raw::<u8>`.
@@ -2674,8 +2684,14 @@ pub unsafe extern "C-unwind" fn av1_warp_affine_c(
     g: i16,
     d: i16,
 ) {
-    let dm = [w, h, s, pc, pr, pw, ph, ps, sx, sy, 8];
-    warp_affine_raw::<u8>(m, r, dm, p, cp, [a, b, g, d]);
+    warp_affine_raw::<u8>(
+        m,
+        r,
+        [w, h, s, pc, pr, pw, ph, ps, sx, sy, 8],
+        p,
+        cp,
+        [a, b, g, d],
+    );
 }
 
 // SAFETY: caller guarantees `wm` is initialized and `r`/`p`/`cp` satisfy `av1_warp_affine_c`.
@@ -2695,8 +2711,15 @@ pub unsafe extern "C-unwind" fn warp_plane(
     sy: i32,
     cp: *mut ConvolveParams,
 ) {
-    let dm = [w, h, s, pc, pr, pw, ph, ps, sx, sy, 8];
-    warp_affine_raw::<u8>((&raw const (*wm).wmmat).cast(), r, dm, p, cp, wm_sh(&*wm));
+    let sh = [(*wm).alpha, (*wm).beta, (*wm).gamma, (*wm).delta];
+    warp_affine_raw::<u8>(
+        (&raw const (*wm).wmmat).cast(),
+        r,
+        [w, h, s, pc, pr, pw, ph, ps, sx, sy, 8],
+        p,
+        cp,
+        sh,
+    );
 }
 
 // SAFETY: caller guarantees `wm` is initialized and `r`/`p`/`cp` satisfy lowbd or highbd warp preconditions.
@@ -2718,24 +2741,26 @@ pub unsafe extern "C-unwind" fn av1_warp_plane(
     sy: i32,
     cp: *mut ConvolveParams,
 ) {
-    let (m, sh) = ((&raw const (*wm).wmmat).cast(), wm_sh(&*wm));
-    let dm = [
-        w,
-        h,
-        s,
-        pc,
-        pr,
-        pw,
-        ph,
-        ps,
-        sx,
-        sy,
-        if hbd != 0 { bd } else { 8 },
-    ];
     if hbd != 0 {
-        warp_affine_raw::<u16>(m, s16(r), dm, s16(p), cp, sh)
+        highbd_warp_plane(
+            wm,
+            CONVERT_TO_SHORTPTR(r),
+            w,
+            h,
+            s,
+            CONVERT_TO_SHORTPTR(p),
+            pc,
+            pr,
+            pw,
+            ph,
+            ps,
+            sx,
+            sy,
+            bd,
+            cp,
+        );
     } else {
-        warp_affine_raw::<u8>(m, r, dm, p, cp, sh)
+        warp_plane(wm, r, w, h, s, p, pc, pr, pw, ph, ps, sx, sy, cp);
     }
 }
 
@@ -2930,9 +2955,14 @@ pub unsafe extern "C-unwind" fn av1_find_projection(
     c: i32,
 ) -> i32 {
     let n = np.max(0) as usize * 2;
-    let (p1, p2) = (n > 0)
-        .then(|| (sl(pts1, n), sl(pts2, n)))
-        .unwrap_or((&[], &[]));
+    let (p1, p2) = if n > 0 {
+        (
+            core::slice::from_raw_parts(pts1, n),
+            core::slice::from_raw_parts(pts2, n),
+        )
+    } else {
+        (&[][..], &[][..])
+    };
     find_projection_safe(p1, p2, bsize, mvy, mvx, &mut *wm, r, c)
 }
 
