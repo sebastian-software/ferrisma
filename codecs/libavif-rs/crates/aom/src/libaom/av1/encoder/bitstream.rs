@@ -26,7 +26,7 @@ use crate::av1::common::av1_common_int::{
 use crate::av1::common::blockd::{
     av1_reset_loop_restoration, motion_mode_allowed, reset_loop_filter_delta_fields,
 };
-use crate::av1::encoder::tx_search::vartx_max_txsize_ref;
+use crate::av1::encoder::tx_search::max_rect_tx_size;
 
 #[inline]
 pub(crate) fn mi_grid_idx_safe(mp: &CommonModeInfoParams, r: i32, c: i32) -> i32 {
@@ -6066,6 +6066,8 @@ mod raw_tile {
         /// Mode info rows and columns of that tile; the columns cover whole superblocks.
         own_rows: (i32, i32),
         own_cols: (i32, i32),
+        /// Number of its rows and columns inside the frame.
+        own_size: (u32, u32),
         /// `InitTile` has set the above context pointers of `td`.
         tile_set: bool,
         /// `SetCbCoefBuff` has set the coefficient buffer of `td`.
@@ -6115,6 +6117,10 @@ mod raw_tile {
             let (tr, tc, log2) = (own.0 as usize, own.1 as usize, seq.mib_size_log2);
             let (rows, cols) = (&tiles.row_start_sb, &tiles.col_start_sb);
             let above = (*cm).above_contexts;
+            let mp = (*cm).mi_params;
+            let own_rows = (rows[tr] << log2, rows[tr + 1] << log2);
+            let own_cols = (cols[tc] << log2, cols[tc + 1] << log2);
+            let inside = |(from, to): (i32, i32), end: i32| (to.min(end) - from).max(0) as u32;
             Self {
                 cpi,
                 td,
@@ -6123,12 +6129,13 @@ mod raw_tile {
                 tok_cur: core::ptr::null(),
                 tok_end: core::ptr::null(),
                 own,
-                own_rows: (rows[tr] << log2, rows[tr + 1] << log2),
-                own_cols: (cols[tc] << log2, cols[tc + 1] << log2),
+                own_rows,
+                own_cols,
+                own_size: (inside(own_rows, mp.mi_rows), inside(own_cols, mp.mi_cols)),
                 tile_set: false,
                 cb_set: false,
                 block: None,
-                mp: (*cm).mi_params,
+                mp,
                 ext_stride: (*cpi).mbmi_ext_info.stride,
                 ext_base: (*cpi).mbmi_ext_info.frame_base,
                 atx_rows: above.txfm,
@@ -6162,9 +6169,8 @@ mod raw_tile {
         /// Whether (`r`, `c`) lies inside this worker's tile.
         #[inline(always)]
         fn holds_own(&self, r: i32, c: i32) -> bool {
-            self.holds_mi(r, c)
-                && (self.own_rows.0..self.own_rows.1).contains(&r)
-                && (self.own_cols.0..self.own_cols.1).contains(&c)
+            (r.wrapping_sub(self.own_rows.0) as u32) < self.own_size.0
+                && (c.wrapping_sub(self.own_cols.0) as u32) < self.own_size.1
         }
 
         /// Whether the above and left contexts at (`r`, `c`) hold `w` by `h` mode info units.
@@ -6174,8 +6180,8 @@ mod raw_tile {
                 && self.holds_own(r, c)
                 && w >= 0
                 && h >= 0
-                && i64::from(c) + i64::from(w) <= i64::from(self.ctx_cols.min(self.own_cols.1))
-                && i64::from(r & MAX_MIB_MASK) + i64::from(h) <= i64::from(MAX_MIB_SIZE)
+                && w <= self.ctx_cols.min(self.own_cols.1) - c
+                && h <= MAX_MIB_SIZE - (r & MAX_MIB_MASK)
         }
 
         /// Like [`Self::holds_ctx`], for `row` and `col` units into the current block.
@@ -6474,10 +6480,10 @@ mod raw_tile {
                         }));
                     }
                     T::Query(Q::VartxMaxTxSize(b, p)) => {
-                        let mi = self.with_mi(|m| *m);
-                        return R::I32(
-                            self.with_td(|t| vartx_max_txsize_ref(&t.mb.e_mbd, &mi, b, p)),
-                        );
+                        let segment = self.with_mi(|m| m.segment_id());
+                        let lossless =
+                            self.with_td(|t| t.mb.e_mbd.lossless[usize::from(segment)] != 0);
+                        return R::I32(max_rect_tx_size(lossless, b, p));
                     }
                     T::Query(Q::RefFrameType(rf)) => {
                         return R::I32(crate::av1::encoder::rdopt::ref_frame_type_safe(rf));
@@ -6539,7 +6545,7 @@ mod raw_tile {
             let (mut new_toks, mut post_rlf, mut post_zlc) = (None, None, false);
             let (mut post_blk, mut rm_v) = (None, int_mv { as_int: 0 });
             let (mut blk_bs, mut cb_cap, mut cb_n) = (0 as BLOCK_SIZE, 0, 0);
-            let (mut stop_err, mut msg_p) = (false, core::ptr::null());
+            let mut msg_p = core::ptr::null();
             let (mut pal_ofp, mut pal_ocp) = (core::ptr::null_mut(), core::ptr::null_mut());
             let set_mi = match op_opt {
                 Some(T::SetupBlock(_, r, c)) => Some((r, c)),
@@ -7014,7 +7020,9 @@ mod raw_tile {
                     20 => post_pal = Some((sl(tok_cur, pal_n), &mut *tctx)),
                     21 => res_ext = Some(*ext_cur.as_ref().expect("mode info extension")),
                     22 => f_rlr(xd, np_s),
-                    23 => stop_err = f_se(bc_p) < 0,
+                    23 if f_se(bc_p) < 0 && !err_p.is_null() => {
+                        f_err(err_p, AOM_CODEC_ERROR, c"Error writing modes".as_ptr());
+                    }
                     24 if !err_p.is_null() => f_err(err_p, AOM_CODEC_ERROR, msg_p),
                     25 => res_i32 = q_fn(xd),
                     26 => res_i32 = i32::from(u_fn(xd)),
@@ -7066,9 +7074,6 @@ mod raw_tile {
             }
             if let Some(ac) = post_blk {
                 self.with_td(|t| t.mb.e_mbd.above_txfm_context = ac);
-            }
-            if stop_err {
-                self.tile_ffi(w, T::TileError(c"Error writing modes"));
             }
             if let Some(np) = post_rlf {
                 self.with_td(|t| {
@@ -7250,7 +7255,8 @@ mod raw_pack {
             let ridx = self.rd_cpi(fld!(AV1_COMP, common.remapped_ref_idx));
             let tiles = self.rd_cpi(fld!(AV1_COMP, common.tiles));
             let nt = tiles.rows * tiles.cols;
-            let nw_m = self.rd_cpi(fld!(AV1_COMP, mt_info.num_mod_workers))[MOD_PACK_BS as usize];
+            let nw_m =
+                self.rd_cpi(fld!(AV1_COMP, mt_info.num_mod_workers).nth(MOD_PACK_BS as usize));
             let mt_en = self.rd_cpi(fld!(AV1_COMP, mt_info.pack_bs_mt_enabled));
             let (seq_p, ppi_p, rfm_p, cf_p, pf_p, td_p, src_p) = (
                 self.rd_cpi(fld!(AV1_COMP, common.seq_params)),

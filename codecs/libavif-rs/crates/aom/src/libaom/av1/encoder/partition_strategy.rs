@@ -29,7 +29,7 @@ use crate::av1::encoder::mcomp::av1_set_mv_limits;
 use crate::av1::encoder::ml::av1_nn_softmax;
 use crate::av1::encoder::motion_search_facade::av1_simple_motion_search_sse_var;
 use crate::av1::encoder::partition_search::av1_set_offsets_without_segment_id;
-use crate::av1::encoder::partition_search::set_plane_n4_xd;
+use crate::av1::encoder::partition_search::{set_plane_n4_xd, FrameArea};
 use crate::av1::encoder::types::*;
 use crate::platform::c_assert;
 use crate::types::*;
@@ -44529,7 +44529,7 @@ mod strategy_ctx {
             &'a mut u32,
         ),
         Cnn(&'a mut [f32; 1636], &'a [i32; 4], &'a [i32; 4]),
-        InitSbMvs(Option<&'a TileInfo>, i32, i32, &'a mut usize, &'a mut MV),
+        InitSbMvs(&'a mut usize, &'a mut MV),
     }
 
     /// Private invariant-carrying boundary handle for `partition_strategy` entry
@@ -44539,6 +44539,11 @@ mod strategy_ctx {
         cpi: *mut AV1_COMP,
         x: *mut MACROBLOCK,
         sms_tree: SmsHandle,
+        /// A mode info position in the superblock this thread works on. Other superblocks may
+        /// belong to other threads, so no request leaves it.
+        at: (i32, i32),
+        /// The tile of that superblock, if the caller wants `x` to be set up for it first.
+        tile: *const TileInfo,
         /// A request moved `x` away from the block the caller had set up.
         moved: bool,
         _marker: ::core::marker::PhantomData<&'a mut ()>,
@@ -44564,8 +44569,11 @@ mod strategy_ctx {
         //   `common.current_frame.frame_type`, `ref_frame_flags`, `rc.is_src_frame_alt_ref`,
         //   `oxcf`, `sf`) are not concurrently mutated for the lifetime `'a`, and `x` must
         //   point to a valid initialized `MACROBLOCK` exclusively owned by the current thread.
-        //   A whole superblock is readable at every source position inside the frame, and at the
-        //   current one, because the source border is at least that wide.
+        //   Its source frame, if any, is a live buffer, and `buffer_alloc_sz` is its allocated size.
+        //   A superblock at the frame edge can reach past the border, which is only 64 wide for
+        //   intra-only encodes, so nothing is promised about that.
+        // - `at` lies in the superblock that the calling thread works on, and no other thread uses
+        //   its mode info and reconstruction. `tile` is null or the tile of that superblock.
         // - `x` is set up for a block of the current tile: its source and mode info pointers, its
         //   neighbors (each null or valid) and its tile limits belong together. The encoder has
         //   allocated what it uses for `cpi`'s frame size, for every tile, and each used entry of
@@ -44579,11 +44587,15 @@ mod strategy_ctx {
             cpi: *mut AV1_COMP,
             x: *mut MACROBLOCK,
             sms_tree: *mut SIMPLE_MOTION_DATA_TREE,
+            tile: *const TileInfo,
+            at: (i32, i32),
         ) -> Self {
             Self {
                 cpi,
                 x,
                 sms_tree: SmsHandle(sms_tree),
+                at,
+                tile,
                 moved: false,
                 _marker: ::core::marker::PhantomData,
             }
@@ -44605,16 +44617,17 @@ mod strategy_ctx {
             if self.cpi.is_null() || self.x.is_null() {
                 return false;
             }
-            let (rows_p, cols_p, tiles_p, seq_p) = (
+            let (rows_p, cols_p, src_p, seq_p) = (
                 self.cpi_p(fld!(AV1_COMP, common.mi_params.mi_rows)),
                 self.cpi_p(fld!(AV1_COMP, common.mi_params.mi_cols)),
-                self.cpi_p(fld!(AV1_COMP, common.tiles.rows)),
+                self.cpi_p(fld!(AV1_COMP, source)),
                 self.cpi_p(fld!(AV1_COMP, common.seq_params)),
             );
-            let stride_p = self
+            let now_p = self
                 .x_p(fld!(MACROBLOCK, plane))
                 .elem(0)
-                .at(fld!(macroblock_plane, src.stride));
+                .at(fld!(macroblock_plane, src));
+            let reads_source = matches!(op, RawOp::SrcVar(None, ..) | RawOp::Cnn(..));
             let border_p = self.cpi_p(fld!(AV1_COMP, oxcf.border_in_pixels));
             let (w_p, h_p) = (
                 self.cpi_p(fld!(AV1_COMP, common.width)),
@@ -44632,7 +44645,7 @@ mod strategy_ctx {
             .filter(|i| *i < INTER_REFS_PER_FRAME as usize);
             // SAFETY: `cpi` and `x` are non-null and valid per `new`; only leaf fields are read. Every
             // used reference is null or a live buffer.
-            let (rows, cols, tile_rows, seq, stride, border, ref_ok) = unsafe {
+            let (rows, cols, mib, now, area, border, ref_ok) = unsafe {
                 let size = |b: *mut RefCntBuffer| {
                     (!b.is_null()).then(|| {
                         let (w, h) = (&(*b).buf.c2rust_unnamed_1, &(*b).buf.c2rust_unnamed_2);
@@ -44651,17 +44664,22 @@ mod strategy_ctx {
                 (
                     *rows_p,
                     *cols_p,
-                    *tiles_p,
-                    (*seq_p).as_ref(),
-                    *stride_p,
+                    (*seq_p).as_ref().map_or(0, |s| s.mib_size),
+                    *now_p,
+                    reads_source.then(|| FrameArea::of((*src_p).as_ref())),
                     *border_p,
                     ref_ok,
                 )
             };
+            // Whether the block starts inside the frame and lies in the superblock of this thread.
             let holds = |r: i32, c: i32, bs: BLOCK_SIZE| {
                 (0..rows).contains(&r)
                     && (0..cols).contains(&c)
                     && bs < BLOCK_SIZES_ALL as BLOCK_SIZE
+                    && mib > 0
+                    && (r / mib, c / mib) == (self.at.0 / mib, self.at.1 / mib)
+                    && r % mib + i32::from(mi_size_high[bs as usize]) <= mib
+                    && c % mib + i32::from(mi_size_wide[bs as usize]) <= mib
             };
             // The prediction is written at the block, so what hangs over the frame must fit the border.
             let fits = |pos: i32, n_mi: u8, end: i32| {
@@ -44679,35 +44697,31 @@ mod strategy_ctx {
                 }
                 RawOp::SrcVar(Some((r, c, b)), ..) => holds(*r, *c, *b),
                 RawOp::SrcVar(None, off, bs, ..) => {
-                    let (Some(seq), true) = (seq, stride > 0) else {
-                        return false;
-                    };
-                    let (off, stride) = (*off as i64, i64::from(stride));
-                    let dims = |b: BLOCK_SIZE| {
-                        (
-                            i64::from(block_size_wide[b as usize]),
-                            i64::from(block_size_high[b as usize]),
-                        )
-                    };
-                    let ((w, h), (sb_w, sb_h)) = (dims(*bs), dims(seq.sb_size));
-                    off >= 0 && off % stride + w <= sb_w && off / stride + h <= sb_h
-                }
-                // The network writes its fixed branch sizes, whatever the caller passes.
-                RawOp::Cnn(_, chs, dims) => {
-                    **chs == core::CNN_OUT_CHANNELS && **dims == core::CNN_OUT_DIMS
-                }
-                RawOp::InitSbMvs(ti, r, c, ..) => {
-                    // Without a tile the search starts from the block the caller set up.
-                    holds(*r, *c, BLOCK_4X4)
-                        && ti.map_or(!self.moved, |t| {
-                            (0..tile_rows).contains(&t.tile_row)
-                                && t.mi_row_start >= 0
-                                && t.mi_col_start >= 0
-                                && t.mi_row_end <= rows
-                                && t.mi_col_end <= cols
-                                && (t.mi_row_start..t.mi_row_end).contains(r)
-                                && (t.mi_col_start..t.mi_col_end).contains(c)
+                    *bs < BLOCK_SIZES_ALL as BLOCK_SIZE
+                        && area.is_some_and(|a| {
+                            let size =
+                                (block_size_wide[*bs as usize], block_size_high[*bs as usize]);
+                            let buf = now.buf.wrapping_offset(*off);
+                            a.holds(
+                                &buf_2d { buf, ..now },
+                                (0, 0),
+                                (size.0.into(), size.1.into()),
+                            )
                         })
+                }
+                // The network writes its fixed branch sizes, whatever the caller passes. It reads 65
+                // by 65 samples, from the row above and the column to the left of `x` on.
+                RawOp::Cnn(_, chs, dims) => {
+                    **chs == core::CNN_OUT_CHANNELS
+                        && **dims == core::CNN_OUT_DIMS
+                        && area.is_some_and(|a| {
+                            let buf = now.buf.wrapping_offset(-(now.stride as isize) - 1);
+                            a.holds(&buf_2d { buf, ..now }, (0, 0), (65, 65))
+                        })
+                }
+                // Without a tile the search starts from the block the caller set up.
+                RawOp::InitSbMvs(..) => {
+                    holds(self.at.0, self.at.1, BLOCK_4X4) && (!self.tile.is_null() || !self.moved)
                 }
             }
         }
@@ -44980,10 +44994,10 @@ mod strategy_ctx {
         }
 
         #[inline]
-        pub(super) fn init_sb_mvs(&mut self, ti: Option<&TileInfo>, r: i32, c: i32) {
+        pub(super) fn init_sb_mvs(&mut self) {
             let mut ref_mvs = [FULLPEL_MV { row: 0, col: 0 }; 8];
             let (mut rf, mut mv) = (0usize, MV { row: 0, col: 0 });
-            self.raw_op(RawOp::InitSbMvs(ti, r, c, &mut rf, &mut mv));
+            self.raw_op(RawOp::InitSbMvs(&mut rf, &mut mv));
             ref_mvs[rf] = crate::av1::common::mv::core::get_fullmv_from_mv(&mv);
             self.init_sms_tree_mvs(self.sms_tree, &ref_mvs);
         }
@@ -45106,9 +45120,9 @@ mod strategy_ctx {
                     ) = (ochs.as_ptr(), odims.as_ptr(), out_ptrs.as_mut_ptr());
                     tag = 3;
                 }
-                RawOp::InitSbMvs(ti, r, c, rf, mv) => {
-                    ti_p = ti.map_or(::core::ptr::null(), |t| t as *const _);
-                    (tag, a0, a1, p_rf, p_mv) = (4, r, c, rf as *mut _, mv as *mut _);
+                RawOp::InitSbMvs(rf, mv) => {
+                    ((a0, a1), ti_p) = (self.at, self.tile);
+                    (tag, p_rf, p_mv) = (4, rf as *mut _, mv as *mut _);
                 }
             }
             let has_off = offsets.is_some();
@@ -45418,7 +45432,8 @@ fn compute_offsets_ptrs(
     )
 }
 
-// SAFETY: caller guarantees `cpi` and `x` are valid and `(r, c, bs)` lies within frame bounds.
+// SAFETY: caller guarantees that `cpi` and `x` are valid and that the block `(r, c, bs)` lies in the
+// frame, in the superblock that the calling thread works on.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn set_offsets_for_motion_search(
     cpi: *const AV1_COMP,
@@ -45427,7 +45442,19 @@ pub(crate) unsafe extern "C-unwind" fn set_offsets_for_motion_search(
     c: i32,
     bs: BLOCK_SIZE,
 ) {
-    StrategyCtx::new(cpi.cast_mut(), x, ::core::ptr::null_mut()).set_offsets(r, c, bs);
+    let none = ::core::ptr::null_mut();
+    StrategyCtx::new(cpi.cast_mut(), x, none, ::core::ptr::null(), (r, c)).set_offsets(r, c, bs);
+}
+
+// SAFETY: as for `StrategyCtx::new`, for the superblock that contains the current block of `x`.
+#[inline(always)]
+unsafe fn ctx_at_block<'a>(
+    cpi: *mut AV1_COMP,
+    x: *mut MACROBLOCK,
+    sms: *mut SIMPLE_MOTION_DATA_TREE,
+) -> StrategyCtx<'a> {
+    let at = ((*x).e_mbd.mi_row, (*x).e_mbd.mi_col);
+    StrategyCtx::new(cpi, x, sms, ::core::ptr::null(), at)
 }
 
 fn prune_max_min_safe(sb: &SuperBlockEnc, st: &mut PartitionSearchState) {
@@ -45451,10 +45478,11 @@ pub unsafe extern "C-unwind" fn av1_simple_motion_search_early_term_none(
     rdc: *const RD_STATS,
     st: *mut PartitionSearchState,
 ) {
-    StrategyCtx::new(cpi, x, sms).early_term_none_entry(&*rdc, &mut *st);
+    ctx_at_block(cpi, x, sms).early_term_none_entry(&*rdc, &mut *st);
 }
 
-// SAFETY: caller guarantees `cpi` and `x` are valid and `features` points to 13 writable `f32`s.
+// SAFETY: caller guarantees that `cpi` and `x` are valid, that `features` points to 13 writable
+// `f32`s, and that `(r, c)` lies in the superblock that the calling thread works on.
 pub unsafe extern "C-unwind" fn av1_get_max_min_partition_features(
     cpi: *mut AV1_COMP,
     x: *mut MACROBLOCK,
@@ -45462,7 +45490,7 @@ pub unsafe extern "C-unwind" fn av1_get_max_min_partition_features(
     c: i32,
     f: *mut f32,
 ) {
-    let mut env = StrategyCtx::new(cpi, x, ::core::ptr::null_mut());
+    let mut env = StrategyCtx::new(cpi, x, ::core::ptr::null_mut(), ::core::ptr::null(), (r, c));
     f.cast::<[f32; 13]>()
         .write(core::compute_max_min_partition_features_env(&mut env, r, c));
 }
@@ -45473,7 +45501,7 @@ pub unsafe extern "C-unwind" fn av1_predict_max_partition(
     x: *const MACROBLOCK,
     f: *const f32,
 ) -> BLOCK_SIZE {
-    let mut env = StrategyCtx::new(cpi.cast_mut(), x.cast_mut(), ::core::ptr::null_mut());
+    let mut env = ctx_at_block(cpi.cast_mut(), x.cast_mut(), ::core::ptr::null_mut());
     let n = av1_max_part_pred_nn_config.0.num_inputs as usize;
     core::predict_max_partition_env(&mut env, ::core::slice::from_raw_parts(f, n))
 }
@@ -45490,7 +45518,7 @@ pub unsafe extern "C-unwind" fn av1_ml_early_term_after_split(
     srd: *mut i64,
     st: *mut PartitionSearchState,
 ) {
-    StrategyCtx::new(cpi, x, sms).ml_early_term_entry(b, nr, sr, *srd.cast(), &mut *st);
+    ctx_at_block(cpi, x, sms).ml_early_term_entry(b, nr, sr, *srd.cast(), &mut *st);
 }
 
 // SAFETY: caller guarantees `cpi`, `x`, `st`, and `srd` (4 `i64`s) are valid.
@@ -45502,7 +45530,7 @@ pub unsafe extern "C-unwind" fn av1_ml_prune_rect_partition(
     srd: *const i64,
     st: *mut PartitionSearchState,
 ) {
-    let mut env = StrategyCtx::new(cpi, x.cast_mut(), ::core::ptr::null_mut());
+    let mut env = ctx_at_block(cpi, x.cast_mut(), ::core::ptr::null_mut());
     env.ml_prune_rect_entry(b, nr, *srd.cast(), &mut *st);
 }
 
@@ -45516,7 +45544,7 @@ pub unsafe extern "C-unwind" fn av1_ml_prune_4_partition(
     al: *mut i32,
     var: u32,
 ) {
-    let mut env = StrategyCtx::new(cpi, x, ::core::ptr::null_mut());
+    let mut env = ctx_at_block(cpi, x, ::core::ptr::null_mut());
     env.ml_prune_4_entry(pc, b, &*st, &mut *al.cast(), var);
 }
 
@@ -45529,7 +45557,7 @@ pub unsafe extern "C-unwind" fn av1_ml_predict_breakout(
     bd: i32,
     st: *mut PartitionSearchState,
 ) {
-    StrategyCtx::new(cpi, x.cast_mut(), ::core::ptr::null_mut())
+    ctx_at_block(cpi, x.cast_mut(), ::core::ptr::null_mut())
         .ml_predict_breakout_entry(&*rdc, var, bd, &mut *st);
 }
 
@@ -45540,7 +45568,7 @@ pub unsafe extern "C-unwind" fn av1_prune_partitions_before_search(
     sms: *mut SIMPLE_MOTION_DATA_TREE,
     st: *mut PartitionSearchState,
 ) {
-    (*x).part_search_info = StrategyCtx::new(cpi, x, sms).prune_before_entry(&mut *st);
+    (*x).part_search_info = ctx_at_block(cpi, x, sms).prune_before_entry(&mut *st);
 }
 
 // SAFETY: caller guarantees `sb` and `st` point to valid initialized structs.
@@ -45564,7 +45592,7 @@ pub unsafe extern "C-unwind" fn av1_prune_ab_partitions(
     st: *mut PartitionSearchState,
     al: *mut i32,
 ) {
-    let mut e = StrategyCtx::new(cpi, x.cast_mut(), ::core::ptr::null_mut());
+    let mut e = ctx_at_block(cpi, x.cast_mut(), ::core::ptr::null_mut());
     let split = match (*cpi).sf.part_sf.prune_ext_part_using_split_info >= 2 {
         true => (*pc).split.map(|p| p.as_ref().map(|n| n.partitioning)),
         false => [None; 4],
@@ -45581,7 +45609,8 @@ pub unsafe extern "C-unwind" fn av1_prune_ab_partitions(
     al.cast::<[i32; 4]>().write(out);
 }
 
-// SAFETY: caller guarantees `cpi`, `x`, `sms`, and optional `ti` are valid.
+// SAFETY: caller guarantees that `cpi`, `x` and `sms` are valid, that `(r, c)` lies in the superblock
+// that the calling thread works on, and that `ti` is null or the tile of that superblock.
 pub unsafe extern "C-unwind" fn av1_init_simple_motion_search_mvs_for_sb(
     cpi: *const AV1_COMP,
     ti: *const TileInfo,
@@ -45590,7 +45619,7 @@ pub unsafe extern "C-unwind" fn av1_init_simple_motion_search_mvs_for_sb(
     r: i32,
     c: i32,
 ) {
-    StrategyCtx::new(cpi.cast_mut(), x, sms).init_sb_mvs(ti.as_ref(), r, c);
+    StrategyCtx::new(cpi.cast_mut(), x, sms, ti, (r, c)).init_sb_mvs();
 }
 
 #[cfg(test)]
@@ -45602,8 +45631,14 @@ mod tests {
         sms_tree: *mut SIMPLE_MOTION_DATA_TREE,
         start_mvs: &[FULLPEL_MV; 8],
     ) {
-        StrategyCtx::new(::core::ptr::null_mut(), ::core::ptr::null_mut(), sms_tree)
-            .init_root_sms_mvs(start_mvs);
+        StrategyCtx::new(
+            ::core::ptr::null_mut(),
+            ::core::ptr::null_mut(),
+            sms_tree,
+            ::core::ptr::null(),
+            (0, 0),
+        )
+        .init_root_sms_mvs(start_mvs);
     }
 
     unsafe fn get_min_bsize(
@@ -45615,6 +45650,8 @@ mod tests {
             ::core::ptr::null_mut(),
             ::core::ptr::null_mut(),
             sms_tree.cast_mut(),
+            ::core::ptr::null(),
+            (0, 0),
         )
         .collect_root_min_bsize(min_bw, min_bh);
     }
@@ -46063,8 +46100,13 @@ mod tests {
                     // SAFETY: `cpi_ptr` points to a valid `AV1_COMP` whose immutable per-frame
                     // fields are disjoint from `cpi.td`; `x_ptr` is exclusively owned by this thread.
                     let (hdr, path) = unsafe {
-                        let ctx =
-                            StrategyCtx::new(cpi_ptr.get(), x_ptr.get(), ::core::ptr::null_mut());
+                        let ctx = StrategyCtx::new(
+                            cpi_ptr.get(),
+                            x_ptr.get(),
+                            ::core::ptr::null_mut(),
+                            ::core::ptr::null(),
+                            (0, 0),
+                        );
                         ctx.header_and_path()
                     };
                     assert_eq!(hdr.width, 640);
@@ -46099,7 +46141,15 @@ mod tests {
         (cpi.common.mi_params.mi_rows, cpi.common.mi_params.mi_cols) = (16, 16);
         let none = ::core::ptr::null_mut();
         // SAFETY: `cpi` and `x` outlive `ctx`, which has no tree.
-        let mut ctx = unsafe { StrategyCtx::new(&raw mut *cpi, &raw mut *x, none) };
+        let mut ctx = unsafe {
+            StrategyCtx::new(
+                &raw mut *cpi,
+                &raw mut *x,
+                none,
+                ::core::ptr::null(),
+                (0, 0),
+            )
+        };
         ctx.sms_search(None, 1000, 0, BLOCK_8X8, LAST_FRAME as i32, 0, false);
     }
 }

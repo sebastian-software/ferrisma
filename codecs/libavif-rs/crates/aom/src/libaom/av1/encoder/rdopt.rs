@@ -9836,12 +9836,21 @@ mod raw_rdopt {
     #[derive(Copy, Clone)]
     pub(super) struct DstBufHandle(BUFFER_SET);
 
+    /// The encoder state, cost tables and block position that search parameters belong to.
+    type Origin = (
+        *const AV1_COMP,
+        *const MACROBLOCK,
+        *const IntraBCMVCosts,
+        (i32, i32),
+    );
+
     /// Search parameters for the current block. `params` points at the caller's reference vector,
     /// so each use points it at a copy of `ref_mv` instead.
     pub(super) struct IntrabcParamsHandle {
         pub(super) mv_limits: FullMvLimits,
         params: FULLPEL_MOTION_SEARCH_PARAMS,
         ref_mv: MV,
+        origin: Origin,
     }
 
     /// Number of single and compound reference types with their own motion vector stack.
@@ -9917,6 +9926,14 @@ mod raw_rdopt {
             }
         }
 
+        /// The mode info of the current block.
+        #[inline(always)]
+        fn mi(&self) -> &MB_MODE_INFO {
+            // SAFETY: `self.x` is owned by the current tile thread and `e_mbd.mi[0]` is initialized.
+            // The adapter changes it only through `&mut self`.
+            unsafe { &**(*self.x).e_mbd.mi }
+        }
+
         /// Width and height of the current block in luma samples.
         #[inline(always)]
         fn dims(&self) -> (i32, i32) {
@@ -9948,7 +9965,7 @@ mod raw_rdopt {
         #[inline(always)]
         fn has_ref(&self, rf: i8) -> bool {
             (1..=7).contains(&rf) && {
-                let i = self.rd_cpi(fld!(AV1_COMP, common.remapped_ref_idx))[rf as usize - 1];
+                let i = self.rd_cpi(fld!(AV1_COMP, common.remapped_ref_idx).nth(rf as usize - 1));
                 let map = self.rd_cpi(fld!(AV1_COMP, common.ref_frame_map));
                 usize::try_from(i).is_ok_and(|i| map.get(i).is_some_and(|b| !b.is_null()))
             }
@@ -9960,7 +9977,7 @@ mod raw_rdopt {
         #[inline(always)]
         fn can_predict(&self, from: i32, to: i32) -> bool {
             use core::RdoptOps as _;
-            let mi = self.read_mbmi();
+            let mi = self.mi();
             let refs = if mi.use_intrabc() != 0 {
                 let dv = mv_bits(mi.mv[0]).1;
                 if !self
@@ -10011,6 +10028,24 @@ mod raw_rdopt {
         fn owns(&self, d: &DstBufHandle) -> bool {
             let same = |b: &BUFFER_SET| (b.plane, b.stride) == (d.0.plane, d.0.stride);
             same(&self.orig_dst) || same(&self.tmp_dst())
+        }
+
+        /// Whether `d` is the place of the current block in the frame. Predictions that read the
+        /// samples around the block need that.
+        #[inline(always)]
+        fn is_frame(&self, d: &DstBufHandle) -> bool {
+            (self.orig_dst.plane, self.orig_dst.stride) == (d.0.plane, d.0.stride)
+        }
+
+        /// Whether the planes of `x` that are in use point at the current block in the frame.
+        #[inline(always)]
+        fn predicts_to_frame(&self) -> bool {
+            self.with_x_ref(|x| {
+                (0..self.num_planes as usize).all(|p| {
+                    let d = &x.e_mbd.plane[p].dst;
+                    (d.buf, d.stride) == (self.orig_dst.plane[p], self.orig_dst.stride[p])
+                })
+            })
         }
 
         /// Where the predictions from the above and left neighbors are stored.
@@ -10075,6 +10110,7 @@ mod raw_rdopt {
         }
 
         /// Whether query `q` stays inside the current block and its references.
+        #[cfg_attr(not(debug_assertions), inline(always))]
         fn check_query(&self, q: &core::RdoptQuery) -> bool {
             use core::RdoptQuery as Q;
             match q {
@@ -10083,7 +10119,7 @@ mod raw_rdopt {
                 Q::IntraModeInfoCostUv(bs, _) => {
                     use core::RdoptOps as _;
                     *bs == self.block
-                        && (self.read_mbmi().palette_mode_info.palette_size[1] == 0
+                        && (self.mi().palette_mode_info.palette_size[1] == 0
                             || self.holds_uv_palette())
                 }
                 Q::InterModeRdModelReady(bs)
@@ -10095,11 +10131,12 @@ mod raw_rdopt {
         }
 
         /// Whether `op` names motion vectors that the stacks and cost tables hold.
+        #[cfg_attr(not(debug_assertions), inline(always))]
         fn check_mv(&self, op: &core::MvOp<'_>) -> bool {
             use core::{MvOp as M, RdoptOps as _};
             match op {
                 M::GetRefMv(i) | M::ClampInRange(_, i) => {
-                    (0..=1).contains(i) && self.read_mbmi().ref_frame[0] >= 0
+                    (0..=1).contains(i) && self.mi().ref_frame[0] >= 0
                 }
                 M::GetRefMvFromStack(i, rf, idx) => {
                     (0..=1).contains(i) && rf[0] >= 0 && is_ref_pair(*rf) && *idx >= 0
@@ -10110,6 +10147,7 @@ mod raw_rdopt {
         }
 
         /// Whether prediction `op` stays inside the current block and its buffers.
+        #[cfg_attr(not(debug_assertions), inline(always))]
         fn check_pred(&self, op: &core::PredOp<'_>) -> bool {
             use core::PredOp as P;
             let (bw, bh) = self.dims();
@@ -10135,11 +10173,17 @@ mod raw_rdopt {
                 P::RestoreDstBuf(d, np) => (0..=self.num_planes).contains(np) && self.owns(d),
                 P::EncBuildInterPredictor(r, c, d, bs, from, to) => {
                     self.is_current(*bs, *r, *c)
-                        && d.is_none_or(|d| self.owns(d))
+                        && d.map_or_else(
+                            || {
+                                self.mi().ref_frame[1] != INTRA_FRAME as i8
+                                    || self.predicts_to_frame()
+                            },
+                            |d| self.is_frame(d),
+                        )
                         && self.can_predict(*from, *to)
                 }
                 P::EncBuildInterPredictorY(r, c) => (*r, *c) == self.pos && self.can_predict(0, 0),
-                P::CopyYPred(w, h) => (*w, *h) == (bw, bh),
+                P::CopyYPred(w, h) => (*w, *h) == (bw, bh) && self.predicts_to_frame(),
                 P::BuildObmcInterPrediction(a) => self.holds_obmc(a),
                 P::BuildObmcInterPredictorsSb
                 | P::ObmcPrepAndCount(_)
@@ -10163,9 +10207,10 @@ mod raw_rdopt {
         }
 
         /// Whether warped motion `op` stays inside the current block and the sample arrays.
+        #[cfg_attr(not(debug_assertions), inline(always))]
         fn check_warp(&self, op: &core::WarpOp<'_>) -> bool {
             use core::{RdoptOps as _, WarpOp as W};
-            let mi = self.read_mbmi();
+            let mi = self.mi();
             let count = 0..=LEAST_SQUARES_SAMPLES_MAX;
             match op {
                 W::MotionModeAllowed(_) => {
@@ -10193,6 +10238,7 @@ mod raw_rdopt {
         }
 
         /// Whether `op` on the winner candidates and the mode context stays inside their arrays.
+        #[cfg_attr(not(debug_assertions), inline(always))]
         fn check_winner(&self, op: &core::WinnerCtxOp<'_>) -> bool {
             use core::WinnerCtxOp as W;
             let kind = self.rd_cpi(fld!(AV1_COMP, sf.winner_mode_sf.multi_winner_mode_type));
@@ -10217,6 +10263,7 @@ mod raw_rdopt {
         }
 
         /// Whether distortion `op` covers the current block.
+        #[cfg_attr(not(debug_assertions), inline(always))]
         fn check_distortion(&self, op: &core::DistortionOp<'_>) -> bool {
             use core::DistortionOp as D;
             match op {
@@ -10241,6 +10288,7 @@ mod raw_rdopt {
         }
 
         /// Whether `op` reads neighbors that are coded, and statistics of the current block.
+        #[cfg_attr(not(debug_assertions), inline(always))]
         fn check_neighbor(&self, op: &core::TplNbOp<'_>) -> bool {
             use core::TplNbOp as T;
             let ((r, c), (w, h)) = (self.pos, self.dims());
@@ -10255,10 +10303,13 @@ mod raw_rdopt {
         }
 
         /// Whether intra search `op` covers the current block.
+        #[cfg_attr(not(debug_assertions), inline(always))]
         fn check_intra(&self, op: &core::IntraOp<'_>) -> bool {
             use core::IntraOp as I;
             match op {
-                I::PickSby(bs, _) => *bs == self.block && self.is_intra(),
+                I::PickSby(bs, _) => {
+                    *bs == self.block && self.is_intra() && self.predicts_to_frame()
+                }
                 I::PickSbuv(bs) => *bs == self.block && self.num_planes > 1 && self.holds_intra(0),
                 I::HandleIntraY(s, bs, ..) => {
                     *bs == self.block && self.holds_intra(0) && Self::holds_uv_state(s)
@@ -10272,6 +10323,7 @@ mod raw_rdopt {
                 I::SearchPalette(s, bs, ..) => {
                     *bs == self.block
                         && self.is_intra()
+                        && self.predicts_to_frame()
                         && Self::holds_uv_state(s)
                         && self.holds_color_maps(self.num_planes.min(2))
                 }
@@ -10284,7 +10336,7 @@ mod raw_rdopt {
         #[inline(always)]
         fn is_intra(&self) -> bool {
             use core::RdoptOps as _;
-            let mi = self.read_mbmi();
+            let mi = self.mi();
             mi.ref_frame[0] == INTRA_FRAME as i8 && mi.use_intrabc() == 0
         }
 
@@ -10292,8 +10344,9 @@ mod raw_rdopt {
         #[inline(always)]
         fn holds_intra(&self, plane: usize) -> bool {
             use core::RdoptOps as _;
-            let mi = self.read_mbmi();
+            let mi = self.mi();
             self.is_intra()
+                && self.predicts_to_frame()
                 && u32::from(mi.mode) < INTRA_MODES
                 && (plane == 0 || u32::from(mi.uv_mode) < UV_INTRA_MODES)
                 && (-MAX_ANGLE_DELTA..=MAX_ANGLE_DELTA).contains(&i32::from(mi.angle_delta[plane]))
@@ -10330,16 +10383,26 @@ mod raw_rdopt {
             use core::RdoptOps as _;
             self.num_planes > 1
                 && self.with_x_ref(|x| x.e_mbd.is_chroma_ref)
-                && self.read_mbmi().palette_mode_info.palette_size[1] >= 2
+                && self.mi().palette_mode_info.palette_size[1] >= 2
                 && self.holds_color_maps(2)
         }
 
+        #[inline(always)]
+        fn origin(&self) -> Origin {
+            let costs = self.with_x_ref(|x| x.dv_costs);
+            (self.cpi, self.x, costs, self.pos)
+        }
+
         /// Whether block vector search `op` stays inside the tile of the current block.
+        #[cfg_attr(not(debug_assertions), inline(always))]
         fn check_intrabc(&self, op: &core::IntrabcOp<'_>) -> bool {
             use core::IntrabcOp as O;
             let costs = || self.with_x_ref(|x| !x.dv_costs.is_null());
             let params = |p: &IntrabcParamsHandle| {
-                p.params.bsize == self.block && self.holds_limits(&p.mv_limits) && costs()
+                p.params.bsize == self.block
+                    && p.origin == self.origin()
+                    && self.holds_limits(&p.mv_limits)
+                    && costs()
             };
             match op {
                 O::SetupAndFindRefMvs(np) => *np == self.num_planes,
@@ -10464,7 +10527,7 @@ mod raw_rdopt {
             let gf_idx = self.rd_cpi(fld!(AV1_COMP, gf_frame_index)) as usize;
             let ppi = self.rd_cpi(fld!(AV1_COMP, ppi));
             let cf = self.rd_cpi(fld!(AV1_COMP, common.cur_frame));
-            let ut = self.rd_ppi(fld!(AV1_PRIMARY, gf_group.update_type))[gf_idx];
+            let ut = self.rd_ppi(fld!(AV1_PRIMARY, gf_group.update_type).nth(gf_idx));
             let ut_idx = usize::try_from(ut as i32).expect("invalid update_type");
             assert!(
                 ut_idx < FRAME_UPDATE_TYPES as usize,
@@ -10773,8 +10836,7 @@ mod raw_rdopt {
 
         #[inline(always)]
         fn read_mbmi(&self) -> MB_MODE_INFO {
-            // SAFETY: `self.x` is owned by the current tile thread and `e_mbd.mi[0]` is initialized.
-            unsafe { **(*self.x).e_mbd.mi }
+            *self.mi()
         }
 
         #[inline(always)]
@@ -11524,7 +11586,7 @@ mod raw_rdopt {
                 &mut [INTERINTRA_MODE; 8],
             )>,
         ) {
-            let mi = self.read_mbmi();
+            let mi = self.mi();
             assert!(
                 bsize == self.block
                     && (0..=1).contains(&ref_idx)
@@ -11574,7 +11636,7 @@ mod raw_rdopt {
                 bsize == self.block
                     && self.can_predict(0, self.num_planes - 1)
                     && self.holds_args(args)
-                    && self.owns(orig_dst),
+                    && self.is_frame(orig_dst),
                 "interintra search outside the current block"
             );
             Self::bind_args(args, search_state, interintra_modes);
@@ -11617,10 +11679,10 @@ mod raw_rdopt {
             assert!(
                 bsize == self.block
                     && !self.cpi_mut.is_null()
-                    && self.read_mbmi().ref_frame[1] > INTRA_FRAME as i8
+                    && self.mi().ref_frame[1] > INTRA_FRAME as i8
                     && self.can_predict(0, self.num_planes - 1)
                     && self.holds_args(args)
-                    && self.owns(orig_dst)
+                    && self.is_frame(orig_dst)
                     && self.owns(tmp_dst),
                 "compound search outside the current block"
             );
@@ -11676,7 +11738,7 @@ mod raw_rdopt {
                     && !self.tile_data.is_null()
                     && self.can_predict(0, self.num_planes - 1)
                     && self.holds_args(args)
-                    && self.owns(orig_dst)
+                    && self.is_frame(orig_dst)
                     && self.owns(tmp_dst),
                 "filter search outside the current block"
             );
@@ -11916,7 +11978,7 @@ mod raw_rdopt {
                     }
                     Q::CheckOverlappableNeighbors => {
                         return (
-                            i32::from(self.read_mbmi().overlappable_neighbors != 0),
+                            i32::from(self.mi().overlappable_neighbors != 0),
                             0.0,
                             MR::Unit,
                             None,
@@ -12717,7 +12779,7 @@ mod raw_rdopt {
                         let bi = usize::try_from(bs as i32).expect("invalid bsize");
                         assert!(bi < BLOCK_SIZES_ALL as usize && idx < 2);
                         vf_fn = Some(
-                            self.rd_ppi(fld!(AV1_PRIMARY, fn_ptr))[bi]
+                            self.rd_ppi(fld!(AV1_PRIMARY, fn_ptr).nth(bi))
                                 .vf
                                 .expect("non-null"),
                         );
@@ -12858,6 +12920,7 @@ mod raw_rdopt {
                             mv_limits: params.mv_limits,
                             params,
                             ref_mv: *s0,
+                            origin: self.origin(),
                         });
                     }
                     3 => f_sr(p_lim, s0),
@@ -13125,18 +13188,17 @@ pub(crate) fn is_ref_pair(rf: [MV_REFERENCE_FRAME; 2]) -> bool {
 /// block of size `bs`.
 #[inline(always)]
 pub(crate) fn mode_info_in_range(m: &MB_MODE_INFO, bs: BLOCK_SIZE) -> bool {
-    m.bsize == bs
-        && u32::from(m.mode) < MB_MODE_COUNT
-        && u32::from(m.uv_mode) <= UV_MODE_INVALID
+    // Without early exits, because this runs after every change of a mode info.
+    let sizes = m.inter_tx_size.iter().fold(m.tx_size, |a, &t| a.max(t));
+    let palette = m.palette_mode_info.palette_size;
+    (m.bsize == bs)
+        & (u32::from(m.mode) < MB_MODE_COUNT)
+        & (u32::from(m.uv_mode) <= UV_MODE_INVALID)
+        & (u32::from(m.motion_mode) < MOTION_MODES)
+        & (i32::from(m.num_proj_ref) <= LEAST_SQUARES_SAMPLES_MAX)
+        & (u32::from(sizes) < TX_SIZES_ALL)
+        & (i32::from(palette[0].max(palette[1])) <= PALETTE_MAX_SIZE)
         && is_ref_pair(m.ref_frame)
-        && u32::from(m.motion_mode) < MOTION_MODES
-        && i32::from(m.num_proj_ref) <= LEAST_SQUARES_SAMPLES_MAX
-        && u32::from(m.tx_size) < TX_SIZES_ALL
-        && m.inter_tx_size.iter().all(|&t| u32::from(t) < TX_SIZES_ALL)
-        && m.palette_mode_info
-            .palette_size
-            .iter()
-            .all(|&n| i32::from(n) <= PALETTE_MAX_SIZE)
 }
 
 /// Whether a prediction from `m` keeps the warp filter inside its coefficient table.
