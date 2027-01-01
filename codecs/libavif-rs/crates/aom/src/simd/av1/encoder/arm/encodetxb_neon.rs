@@ -119,6 +119,11 @@ fn txb_init_levels_neon_impl(
     }
 }
 
+#[inline(always)]
+fn txb_levels_len(w: usize, h: usize) -> usize {
+    (w + TX_PAD_BOTTOM as usize) * (h + TX_PAD_HOR as usize) + TX_PAD_END as usize
+}
+
 // SAFETY: caller guarantees `width >= 4` and `height >= 4` are valid transform
 // block dimensions (`height` is 4, 8, 16, or 32; `width` is a multiple of 2
 // when `height == 4`), `coeff` points to `width * height` readable `tran_low_t`
@@ -131,13 +136,9 @@ pub unsafe extern "C-unwind" fn av1_txb_init_levels_neon(
     height: i32,
     levels: *mut u8,
 ) {
-    let w = width as usize;
-    let h = height as usize;
-    let stride = h + TX_PAD_HOR as usize;
-    let total_levels = (w + TX_PAD_BOTTOM as usize) * stride + TX_PAD_END as usize;
+    let (w, h) = (width as usize, height as usize);
     let coeff_slice = core::slice::from_raw_parts(coeff, w * h);
-    let levels_slice =
-        core::slice::from_raw_parts_mut(levels.cast::<MaybeUninit<u8>>(), total_levels);
+    let levels_slice = core::slice::from_raw_parts_mut(levels.cast::<MaybeUninit<u8>>(), txb_levels_len(w, h));
     txb_init_levels_neon_impl(coeff_slice, w, h, levels_slice);
 }
 
@@ -681,6 +682,13 @@ fn get_nz_map_contexts_neon_impl(
     coefficients[last_pos].write(ctx);
 }
 
+#[inline(always)]
+fn nz_map_dims(tx_size: TX_SIZE) -> (usize, usize, usize) {
+    let w = get_txb_wide(tx_size) as usize;
+    let h = get_txb_high(tx_size) as usize;
+    (w, h, txb_levels_len(w, h))
+}
+
 // Note: levels[] must be in the range [0, 127], inclusive.
 // SAFETY: caller guarantees `eob >= 1`, `tx_size` is a valid `TX_SIZE`,
 // `coeff_contexts` is 16-byte aligned and points to `get_txb_wide(tx_size) *
@@ -697,31 +705,14 @@ pub unsafe extern "C-unwind" fn av1_get_nz_map_contexts_neon(
     tx_class: TX_CLASS,
     coeff_contexts: *mut i8,
 ) {
-    let last_idx: i32 = eob - 1;
+    let last_idx = eob - 1;
     if last_idx == 0 {
-        *coeff_contexts.add(0) = 0;
+        *coeff_contexts = 0;
         return;
     }
-    /* coeff_contexts must be 16 byte aligned. */
-    debug_assert!(coeff_contexts as isize & 0xf == 0);
-    let width = get_txb_wide(tx_size) as usize;
-    let height = get_txb_high(tx_size) as usize;
-    let stride = height + TX_PAD_HOR as usize;
-    let levels_len = (width + TX_PAD_BOTTOM as usize) * stride + TX_PAD_END as usize;
+    let (w, h, levels_len) = nz_map_dims(tx_size);
     let levels_slice = core::slice::from_raw_parts(levels, levels_len);
     let last_pos = *scan.offset(last_idx as isize) as usize;
-    let coefficients = core::slice::from_raw_parts_mut(
-        coeff_contexts.cast::<MaybeUninit<u8>>(),
-        width * height,
-    );
-    get_nz_map_contexts_neon_impl(
-        levels_slice,
-        last_pos,
-        last_idx,
-        tx_size,
-        tx_class,
-        width,
-        height,
-        coefficients,
-    );
+    let coeffs = core::slice::from_raw_parts_mut(coeff_contexts.cast::<MaybeUninit<u8>>(), w * h);
+    get_nz_map_contexts_neon_impl(levels_slice, last_pos, last_idx, tx_size, tx_class, w, h, coeffs);
 }

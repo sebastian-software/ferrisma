@@ -18,6 +18,7 @@ use core::arch::aarch64::*;
 #[inline]
 #[target_feature(enable = "neon")]
 fn block_error_neon_impl(coeff: &[tran_low_t], dqcoeff: &[tran_low_t]) -> (i64, i64) {
+    debug_assert!(coeff.len() >= 16 && coeff.len() % 16 == 0);
     let mut err_u64 = vdupq_n_u64(0);
     let mut ssz_s64 = vdupq_n_s64(0);
 
@@ -63,12 +64,8 @@ pub unsafe extern "C-unwind" fn av1_block_error_neon(
     block_size: isize,
     ssz: *mut i64,
 ) -> i64 {
-    debug_assert!(block_size >= 16);
-    debug_assert!(block_size % 16 == 0);
-    let len = block_size as usize;
-    let coeff_slice = core::slice::from_raw_parts(coeff, len);
-    let dqcoeff_slice = core::slice::from_raw_parts(dqcoeff, len);
-    let (err, ssz_val) = block_error_neon_impl(coeff_slice, dqcoeff_slice);
+    let n = block_size as usize;
+    let (err, ssz_val) = block_error_neon_impl(core::slice::from_raw_parts(coeff, n), core::slice::from_raw_parts(dqcoeff, n));
     *ssz = ssz_val;
     err
 }
@@ -76,6 +73,7 @@ pub unsafe extern "C-unwind" fn av1_block_error_neon(
 #[inline]
 #[target_feature(enable = "neon")]
 fn block_error_lp_neon_impl(coeff: &[i16], dqcoeff: &[i16]) -> i64 {
+    debug_assert!(coeff.len() >= 16 && coeff.len() % 16 == 0);
     let mut err_u64 = vdupq_n_u64(0);
 
     let (c_chunks, _) = coeff.as_chunks::<16>();
@@ -108,10 +106,6 @@ pub unsafe extern "C-unwind" fn av1_block_error_lp_neon(
     dqcoeff: *const i16,
     block_size: isize,
 ) -> i64 {
-    debug_assert!(block_size >= 16);
-    debug_assert!(block_size % 16 == 0);
-    let len = block_size as usize;
-    let coeff_slice = core::slice::from_raw_parts(coeff, len);
-    let dqcoeff_slice = core::slice::from_raw_parts(dqcoeff, len);
-    block_error_lp_neon_impl(coeff_slice, dqcoeff_slice)
+    let n = block_size as usize;
+    block_error_lp_neon_impl(core::slice::from_raw_parts(coeff, n), core::slice::from_raw_parts(dqcoeff, n))
 }

@@ -19,9 +19,6 @@ use core::arch::aarch64::*;
 
 use crate::simd::aom_dsp__arm__mem_neon::*;
 
-// av1/common/enums.h
-const MI_SIZE: isize = 4;
-
 #[inline]
 #[target_feature(enable = "neon")]
 fn transpose_u8_8x4(a: &mut [uint8x8_t; 4]) {
@@ -643,63 +640,247 @@ fn lpf_vertical_14_core(
     ]
 }
 
-// SAFETY: caller guarantees `src` allows reading and writing 4 rows spanning
-// `[-8, +8)` bytes around each row origin separated by `stride`, and `blimit`,
-// `limit`, and `thresh` each point to 1 readable `u8`.
-pub unsafe extern "C-unwind" fn aom_lpf_vertical_14_neon(
-    src: *mut u8,
-    stride: i32,
-    blimit: *const u8,
-    limit: *const u8,
-    thresh: *const u8,
+#[inline]
+#[target_feature(enable = "neon")]
+fn lpf_vertical_14_plane(
+    buf: &mut Plane2DMut<'_, u8>,
+    row0: usize,
+    blimit: u8,
+    limit: u8,
+    thresh: u8,
 ) {
-    let stride = stride as isize;
-    let mut rows = [vdupq_n_u8(0); 4];
-    {
-        let [r0, r1, r2, r3] = &mut rows;
-        load_u8_16x4(src.offset(-8), stride, r0, r1, r2, r3);
+    let rows = ld_u8_16x4_plane(buf, row0, 0);
+    let out = lpf_vertical_14_core(rows, blimit, limit, thresh);
+    st_u8_16x4_plane(buf, row0, 0, out);
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn lpf_vertical_8_plane(
+    buf: &mut Plane2DMut<'_, u8>,
+    row0: usize,
+    blimit: u8,
+    limit: u8,
+    thresh: u8,
+) {
+    let rows = ld_u8_8x4_plane(buf, row0, 0);
+    let out = lpf_vertical_8_core(rows, blimit, limit, thresh);
+    st_u8_8x4_plane(buf, row0, 0, out);
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn lpf_vertical_6_plane(
+    buf: &mut Plane2DMut<'_, u8>,
+    row0: usize,
+    blimit: u8,
+    limit: u8,
+    thresh: u8,
+) {
+    let rows = ld_u8_8x4_plane(buf, row0, 0);
+    let out = lpf_vertical_6_core(rows, blimit, limit, thresh);
+    st_u8_8x4_plane(buf, row0, 0, out);
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn lpf_vertical_4_plane(
+    buf: &mut Plane2DMut<'_, u8>,
+    row0: usize,
+    blimit: u8,
+    limit: u8,
+    thresh: u8,
+) {
+    let rows = [
+        ld_u8_4x2_plane_mut(buf, row0, row0 + 1, 0),
+        ld_u8_4x2_plane_mut(buf, row0 + 2, row0 + 3, 0),
+    ];
+    let out = lpf_vertical_4_core(rows, blimit, limit, thresh);
+    st_u8x4_x2_plane_mut(buf, row0, row0 + 2, 0, out[0]);
+    st_u8x4_x2_plane_mut(buf, row0 + 1, row0 + 3, 0, out[1]);
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn lpf_horizontal_14_plane(
+    buf: &mut Plane2DMut<'_, u8>,
+    col: usize,
+    blimit: u8,
+    limit: u8,
+    thresh: u8,
+) {
+    let mut p: [uint8x8_t; 7] =
+        core::array::from_fn(|k| ld_u8_4x2_plane_mut(buf, 6 - k, 7 + k, col));
+    lpf_14_neon::<1>(&mut p, blimit, limit, thresh);
+    for (k, &v) in p[..6].iter().enumerate() {
+        st_u8x4_x2_plane_mut(buf, 6 - k, 7 + k, col, v);
     }
-    let out = lpf_vertical_14_core(rows, *blimit, *limit, *thresh);
-    store_u8_16x4(src.offset(-8), stride, out[0], out[1], out[2], out[3]);
 }
 
-// SAFETY: caller guarantees `s` allows two consecutive vertical-14 filter
-// spans at `0` and `4 * pitch` rows, and each threshold pointer is readable.
-pub unsafe extern "C-unwind" fn aom_lpf_vertical_14_dual_neon(
-    s: *mut u8,
-    pitch: i32,
-    blimit0: *const u8,
-    limit0: *const u8,
-    thresh0: *const u8,
-    blimit1: *const u8,
-    limit1: *const u8,
-    thresh1: *const u8,
+#[inline]
+#[target_feature(enable = "neon")]
+fn lpf_horizontal_8_plane(
+    buf: &mut Plane2DMut<'_, u8>,
+    col: usize,
+    blimit: u8,
+    limit: u8,
+    thresh: u8,
 ) {
-    aom_lpf_vertical_14_neon(s, pitch, blimit0, limit0, thresh0);
-    aom_lpf_vertical_14_neon(s.offset(4 * pitch as isize), pitch, blimit1, limit1, thresh1);
+    let mut p: [uint8x8_t; 4] =
+        core::array::from_fn(|k| ld_u8_4x2_plane_mut(buf, 3 - k, 4 + k, col));
+    lpf_8_neon(&mut p, blimit, limit, thresh);
+    for (k, &v) in p.iter().enumerate() {
+        st_u8x4_x2_plane_mut(buf, 3 - k, 4 + k, col, v);
+    }
 }
 
-// SAFETY: caller guarantees `s` allows 16 rows spanning `[-8, +8)` bytes around
-// each row origin separated by `pitch`, and each threshold pointer is readable.
-pub unsafe extern "C-unwind" fn aom_lpf_vertical_14_quad_neon(
-    s: *mut u8,
-    pitch: i32,
-    blimit: *const u8,
-    limit: *const u8,
-    thresh: *const u8,
+#[inline]
+#[target_feature(enable = "neon")]
+fn lpf_horizontal_6_plane(
+    buf: &mut Plane2DMut<'_, u8>,
+    col: usize,
+    blimit: u8,
+    limit: u8,
+    thresh: u8,
 ) {
-    aom_lpf_vertical_14_dual_neon(s, pitch, blimit, limit, thresh, blimit, limit, thresh);
-    aom_lpf_vertical_14_dual_neon(
-        s.offset(2 * MI_SIZE * pitch as isize),
-        pitch,
-        blimit,
-        limit,
-        thresh,
-        blimit,
-        limit,
-        thresh,
-    );
+    let mut p: [uint8x8_t; 3] =
+        core::array::from_fn(|k| ld_u8_4x2_plane_mut(buf, 2 - k, 3 + k, col));
+    lpf_6_neon(&mut p, blimit, limit, thresh);
+    for (k, &v) in p.iter().enumerate() {
+        st_u8x4_x2_plane_mut(buf, 2 - k, 3 + k, col, v);
+    }
 }
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn lpf_horizontal_4_plane(
+    buf: &mut Plane2DMut<'_, u8>,
+    col: usize,
+    blimit: u8,
+    limit: u8,
+    thresh: u8,
+) {
+    let mut p: [uint8x8_t; 2] =
+        core::array::from_fn(|k| ld_u8_4x2_plane_mut(buf, 1 - k, 2 + k, col));
+    lpf_4_neon(&mut p, blimit, limit, thresh);
+    for (k, &v) in p.iter().enumerate() {
+        st_u8x4_x2_plane_mut(buf, 1 - k, 2 + k, col, v);
+    }
+}
+
+macro_rules! lpf_vertical_entries {
+    ($single:ident, $dual:ident, $quad:ident, $neg_off:literal, $width:literal, $plane_fn:ident) => {
+        // SAFETY: caller guarantees `src` allows reading and writing 4 rows spanning
+        // `[-$neg_off, -$neg_off + $width)` bytes around each row origin separated by
+        // `stride`, and `blimit`, `limit`, and `thresh` each point to 1 readable `u8`.
+        pub unsafe extern "C-unwind" fn $single(
+            src: *mut u8,
+            stride: i32,
+            blimit: *const u8,
+            limit: *const u8,
+            thresh: *const u8,
+        ) {
+            let mut buf = Plane2DMut::from_raw(src.offset(-$neg_off), stride as isize, $width, 4);
+            $plane_fn(&mut buf, 0, *blimit, *limit, *thresh);
+        }
+
+        // SAFETY: caller guarantees `s` allows two consecutive 4-row vertical filter
+        // spans at `0` and `4 * pitch` rows, and each threshold pointer is readable.
+        pub unsafe extern "C-unwind" fn $dual(
+            s: *mut u8,
+            pitch: i32,
+            blimit0: *const u8,
+            limit0: *const u8,
+            thresh0: *const u8,
+            blimit1: *const u8,
+            limit1: *const u8,
+            thresh1: *const u8,
+        ) {
+            let mut buf = Plane2DMut::from_raw(s.offset(-$neg_off), pitch as isize, $width, 8);
+            $plane_fn(&mut buf, 0, *blimit0, *limit0, *thresh0);
+            $plane_fn(&mut buf, 4, *blimit1, *limit1, *thresh1);
+        }
+
+        // SAFETY: caller guarantees `s` allows 16 rows spanning `[-$neg_off, -$neg_off + $width)`
+        // bytes around each row origin separated by `pitch`, and each threshold pointer is readable.
+        pub unsafe extern "C-unwind" fn $quad(
+            s: *mut u8,
+            pitch: i32,
+            blimit: *const u8,
+            limit: *const u8,
+            thresh: *const u8,
+        ) {
+            let mut buf = Plane2DMut::from_raw(s.offset(-$neg_off), pitch as isize, $width, 16);
+            let (b, l, t) = (*blimit, *limit, *thresh);
+            for k in 0..4 {
+                $plane_fn(&mut buf, k * 4, b, l, t);
+            }
+        }
+    };
+}
+
+macro_rules! lpf_horizontal_entries {
+    ($single:ident, $dual:ident, $quad:ident, $half:literal, $plane_fn:ident) => {
+        // SAFETY: caller guarantees `src` allows reading/writing 4 bytes across rows
+        // `[-$half, +$half)` separated by `stride`, and `blimit`, `limit`, and `thresh`
+        // each point to 1 readable `u8`.
+        pub unsafe extern "C-unwind" fn $single(
+            src: *mut u8,
+            stride: i32,
+            blimit: *const u8,
+            limit: *const u8,
+            thresh: *const u8,
+        ) {
+            let s = stride as isize;
+            let mut buf = Plane2DMut::from_raw(src.offset(-$half * s), s, 4, 2 * $half);
+            $plane_fn(&mut buf, 0, *blimit, *limit, *thresh);
+        }
+
+        // SAFETY: caller guarantees `s` allows two adjacent 4-column horizontal filter
+        // spans across rows `[-$half, +$half)` at `pitch`, and each threshold pointer is readable.
+        pub unsafe extern "C-unwind" fn $dual(
+            s: *mut u8,
+            pitch: i32,
+            blimit0: *const u8,
+            limit0: *const u8,
+            thresh0: *const u8,
+            blimit1: *const u8,
+            limit1: *const u8,
+            thresh1: *const u8,
+        ) {
+            let p = pitch as isize;
+            let mut buf = Plane2DMut::from_raw(s.offset(-$half * p), p, 8, 2 * $half);
+            $plane_fn(&mut buf, 0, *blimit0, *limit0, *thresh0);
+            $plane_fn(&mut buf, 4, *blimit1, *limit1, *thresh1);
+        }
+
+        // SAFETY: caller guarantees `s` allows 16 columns across rows `[-$half, +$half)`
+        // at `pitch`, and each threshold pointer is readable.
+        pub unsafe extern "C-unwind" fn $quad(
+            s: *mut u8,
+            pitch: i32,
+            blimit: *const u8,
+            limit: *const u8,
+            thresh: *const u8,
+        ) {
+            let p = pitch as isize;
+            let mut buf = Plane2DMut::from_raw(s.offset(-$half * p), p, 16, 2 * $half);
+            let (b, l, t) = (*blimit, *limit, *thresh);
+            for k in 0..4 {
+                $plane_fn(&mut buf, k * 4, b, l, t);
+            }
+        }
+    };
+}
+
+lpf_vertical_entries!(aom_lpf_vertical_14_neon, aom_lpf_vertical_14_dual_neon, aom_lpf_vertical_14_quad_neon, 8, 16, lpf_vertical_14_plane);
+lpf_vertical_entries!(aom_lpf_vertical_8_neon, aom_lpf_vertical_8_dual_neon, aom_lpf_vertical_8_quad_neon, 4, 8, lpf_vertical_8_plane);
+lpf_vertical_entries!(aom_lpf_vertical_6_neon, aom_lpf_vertical_6_dual_neon, aom_lpf_vertical_6_quad_neon, 4, 8, lpf_vertical_6_plane);
+lpf_vertical_entries!(aom_lpf_vertical_4_neon, aom_lpf_vertical_4_dual_neon, aom_lpf_vertical_4_quad_neon, 2, 4, lpf_vertical_4_plane);
+lpf_horizontal_entries!(aom_lpf_horizontal_14_neon, aom_lpf_horizontal_14_dual_neon, aom_lpf_horizontal_14_quad_neon, 7, lpf_horizontal_14_plane);
+lpf_horizontal_entries!(aom_lpf_horizontal_8_neon, aom_lpf_horizontal_8_dual_neon, aom_lpf_horizontal_8_quad_neon, 4, lpf_horizontal_8_plane);
+lpf_horizontal_entries!(aom_lpf_horizontal_6_neon, aom_lpf_horizontal_6_dual_neon, aom_lpf_horizontal_6_quad_neon, 3, lpf_horizontal_6_plane);
+lpf_horizontal_entries!(aom_lpf_horizontal_4_neon, aom_lpf_horizontal_4_dual_neon, aom_lpf_horizontal_4_quad_neon, 2, lpf_horizontal_4_plane);
 
 #[inline]
 #[target_feature(enable = "neon")]
@@ -748,63 +929,7 @@ fn lpf_vertical_8_core(
     out
 }
 
-// SAFETY: caller guarantees `src` allows reading and writing 4 rows spanning
-// `[-4, +4)` bytes around each row origin separated by `stride`, and `blimit`,
-// `limit`, and `thresh` each point to 1 readable `u8`.
-pub unsafe extern "C-unwind" fn aom_lpf_vertical_8_neon(
-    src: *mut u8,
-    stride: i32,
-    blimit: *const u8,
-    limit: *const u8,
-    thresh: *const u8,
-) {
-    let stride = stride as isize;
-    let mut rows = [vdup_n_u8(0); 4];
-    {
-        let [r0, r1, r2, r3] = &mut rows;
-        load_u8_8x4(src.offset(-4), stride, r0, r1, r2, r3);
-    }
-    let out = lpf_vertical_8_core(rows, *blimit, *limit, *thresh);
-    store_u8_8x4(src.offset(-4), stride, out[0], out[1], out[2], out[3]);
-}
 
-// SAFETY: caller guarantees `s` allows two consecutive vertical-8 filter spans
-// at `0` and `4 * pitch` rows, and each threshold pointer is readable.
-pub unsafe extern "C-unwind" fn aom_lpf_vertical_8_dual_neon(
-    s: *mut u8,
-    pitch: i32,
-    blimit0: *const u8,
-    limit0: *const u8,
-    thresh0: *const u8,
-    blimit1: *const u8,
-    limit1: *const u8,
-    thresh1: *const u8,
-) {
-    aom_lpf_vertical_8_neon(s, pitch, blimit0, limit0, thresh0);
-    aom_lpf_vertical_8_neon(s.offset(4 * pitch as isize), pitch, blimit1, limit1, thresh1);
-}
-
-// SAFETY: caller guarantees `s` allows 16 rows spanning `[-4, +4)` bytes around
-// each row origin separated by `pitch`, and each threshold pointer is readable.
-pub unsafe extern "C-unwind" fn aom_lpf_vertical_8_quad_neon(
-    s: *mut u8,
-    pitch: i32,
-    blimit: *const u8,
-    limit: *const u8,
-    thresh: *const u8,
-) {
-    aom_lpf_vertical_8_dual_neon(s, pitch, blimit, limit, thresh, blimit, limit, thresh);
-    aom_lpf_vertical_8_dual_neon(
-        s.offset(2 * MI_SIZE * pitch as isize),
-        pitch,
-        blimit,
-        limit,
-        thresh,
-        blimit,
-        limit,
-        thresh,
-    );
-}
 
 #[inline]
 #[target_feature(enable = "neon")]
@@ -853,63 +978,7 @@ fn lpf_vertical_6_core(
     out
 }
 
-// SAFETY: caller guarantees `src` allows reading and writing 4 rows spanning
-// `[-4, +4)` bytes around each row origin separated by `stride`, and `blimit`,
-// `limit`, and `thresh` each point to 1 readable `u8`.
-pub unsafe extern "C-unwind" fn aom_lpf_vertical_6_neon(
-    src: *mut u8,
-    stride: i32,
-    blimit: *const u8,
-    limit: *const u8,
-    thresh: *const u8,
-) {
-    let stride = stride as isize;
-    let mut rows = [vdup_n_u8(0); 4];
-    {
-        let [r0, r1, r2, r3] = &mut rows;
-        load_u8_8x4(src.offset(-4), stride, r0, r1, r2, r3);
-    }
-    let out = lpf_vertical_6_core(rows, *blimit, *limit, *thresh);
-    store_u8_8x4(src.offset(-4), stride, out[0], out[1], out[2], out[3]);
-}
 
-// SAFETY: caller guarantees `s` allows two consecutive vertical-6 filter spans
-// at `0` and `4 * pitch` rows, and each threshold pointer is readable.
-pub unsafe extern "C-unwind" fn aom_lpf_vertical_6_dual_neon(
-    s: *mut u8,
-    pitch: i32,
-    blimit0: *const u8,
-    limit0: *const u8,
-    thresh0: *const u8,
-    blimit1: *const u8,
-    limit1: *const u8,
-    thresh1: *const u8,
-) {
-    aom_lpf_vertical_6_neon(s, pitch, blimit0, limit0, thresh0);
-    aom_lpf_vertical_6_neon(s.offset(4 * pitch as isize), pitch, blimit1, limit1, thresh1);
-}
-
-// SAFETY: caller guarantees `s` allows 16 rows spanning `[-4, +4)` bytes around
-// each row origin separated by `pitch`, and each threshold pointer is readable.
-pub unsafe extern "C-unwind" fn aom_lpf_vertical_6_quad_neon(
-    s: *mut u8,
-    pitch: i32,
-    blimit: *const u8,
-    limit: *const u8,
-    thresh: *const u8,
-) {
-    aom_lpf_vertical_6_dual_neon(s, pitch, blimit, limit, thresh, blimit, limit, thresh);
-    aom_lpf_vertical_6_dual_neon(
-        s.offset(2 * MI_SIZE * pitch as isize),
-        pitch,
-        blimit,
-        limit,
-        thresh,
-        blimit,
-        limit,
-        thresh,
-    );
-}
 
 #[inline]
 #[target_feature(enable = "neon")]
@@ -941,320 +1010,109 @@ fn lpf_vertical_4_core(
     out
 }
 
-// SAFETY: caller guarantees `src` allows reading and writing 4 rows spanning
-// `[-2, +2)` bytes around each row origin separated by `stride`, and `blimit`,
-// `limit`, and `thresh` each point to 1 readable `u8`.
-pub unsafe extern "C-unwind" fn aom_lpf_vertical_4_neon(
-    src: *mut u8,
-    stride: i32,
-    blimit: *const u8,
-    limit: *const u8,
-    thresh: *const u8,
-) {
-    let stride = stride as isize;
-    let mut rows = [vdup_n_u8(0); 2];
-    {
-        let [r0, r1] = &mut rows;
-        load_unaligned_u8_4x4(src.offset(-2), stride, r0, r1);
+#[cfg(test)]
+mod concurrent_plane_tests {
+    use super::*;
+    use std::sync::{Arc, Barrier};
+
+    #[derive(Clone, Copy)]
+    struct SendMutPtr<T>(*mut T);
+    // SAFETY: test threads access strictly disjoint column ranges of the shared buffer.
+    unsafe impl<T> Send for SendMutPtr<T> {}
+
+    #[test]
+    #[cfg(not(miri))] // Miri does not implement `llvm.aarch64.neon.uabd.v8i8` (`vabd_u8`).
+    fn concurrent_neighbor_lpf_vertical_4() {
+        const STRIDE: usize = 16;
+        const H: usize = 4;
+        let mut frame = vec![100u8; STRIDE * H];
+        let base = frame.as_mut_ptr();
+        // Vertical 4 filter at `src` touches columns `[-2, +2)`.
+        // Thread 0 owns `[0..4)` (origin at col 2); Thread 1 owns `[4..8)` (origin at col 6).
+        // SAFETY: `2` and `6` are within the allocation with disjoint `[-2, +2)` windows.
+        let p0 = SendMutPtr(unsafe { base.add(2) });
+        let p1 = SendMutPtr(unsafe { base.add(6) });
+        let (blimit, limit, thresh) = (10u8, 5u8, 2u8);
+        let barrier = Arc::new(Barrier::new(2));
+
+        let b0 = barrier.clone();
+        let t0 = std::thread::spawn(move || {
+            let p = p0;
+            b0.wait();
+            // SAFETY: thread owns columns `[0..4)` across `0..4`.
+            unsafe {
+                aom_lpf_vertical_4_neon(p.0, STRIDE as i32, &blimit, &limit, &thresh);
+            }
+        });
+
+        let b1 = barrier;
+        let t1 = std::thread::spawn(move || {
+            let p = p1;
+            b1.wait();
+            // SAFETY: thread owns columns `[4..8)` across `0..4`.
+            unsafe {
+                aom_lpf_vertical_4_neon(p.0, STRIDE as i32, &blimit, &limit, &thresh);
+            }
+        });
+
+        t0.join().unwrap();
+        t1.join().unwrap();
+
+        for y in 0..H {
+            assert_eq!(&frame[y * STRIDE..y * STRIDE + 8], &[100; 8]);
+        }
     }
-    let out = lpf_vertical_4_core(rows, *blimit, *limit, *thresh);
-    store_u8x4_strided_x2(src.offset(-2), 2 * stride, out[0]);
-    store_u8x4_strided_x2(src.offset(stride - 2), 2 * stride, out[1]);
+
+    /// Row views of the `Plane2DMut` windows that two neighboring vertical
+    /// filters build do not conflict. This covers the views only: Miri has no
+    /// `vabd_u8`, so `concurrent_neighbor_lpf_vertical_4` runs the kernel.
+    #[test]
+    fn miri_concurrent_plane_row_views_of_vertical_edges() {
+        const STRIDE: usize = 16;
+        const H: usize = 4;
+        let mut frame = vec![100u8; STRIDE * H];
+        let base = frame.as_mut_ptr();
+        // Vertical 4 filter shifts `src` back by 2 and creates a `4x4` `Plane2DMut`.
+        // Thread 0 owns `[0..4)`; Thread 1 owns `[4..8)`.
+        // SAFETY: `2` and `6` have disjoint `[-2, +2)` windows within `frame`.
+        let p0 = SendMutPtr(unsafe { base.add(2) });
+        let p1 = SendMutPtr(unsafe { base.add(6) });
+        let barrier = Arc::new(Barrier::new(2));
+
+        let b0 = barrier.clone();
+        let t0 = std::thread::spawn(move || {
+            let p = p0;
+            b0.wait();
+            // SAFETY: same window as `aom_lpf_vertical_4_neon` builds, over `[0..4)`.
+            let mut plane = unsafe { Plane2DMut::from_raw(p.0.offset(-2), STRIDE as isize, 4, 4) };
+            for y in 0..4 {
+                for px in plane.row_mut(y) {
+                    *px = px.wrapping_add(1);
+                }
+            }
+        });
+
+        let b1 = barrier;
+        let t1 = std::thread::spawn(move || {
+            let p = p1;
+            b1.wait();
+            // SAFETY: same window as `aom_lpf_vertical_4_neon` builds, over `[4..8)`.
+            let mut plane = unsafe { Plane2DMut::from_raw(p.0.offset(-2), STRIDE as isize, 4, 4) };
+            for y in 0..4 {
+                for px in plane.row_mut(y) {
+                    *px = px.wrapping_sub(1);
+                }
+            }
+        });
+
+        t0.join().unwrap();
+        t1.join().unwrap();
+
+        for y in 0..H {
+            assert_eq!(&frame[y * STRIDE..y * STRIDE + 4], &[101; 4]);
+            assert_eq!(&frame[y * STRIDE + 4..y * STRIDE + 8], &[99; 4]);
+        }
+    }
 }
 
-// SAFETY: caller guarantees `s` allows two consecutive vertical-4 filter spans
-// at `0` and `4 * pitch` rows, and each threshold pointer is readable.
-pub unsafe extern "C-unwind" fn aom_lpf_vertical_4_dual_neon(
-    s: *mut u8,
-    pitch: i32,
-    blimit0: *const u8,
-    limit0: *const u8,
-    thresh0: *const u8,
-    blimit1: *const u8,
-    limit1: *const u8,
-    thresh1: *const u8,
-) {
-    aom_lpf_vertical_4_neon(s, pitch, blimit0, limit0, thresh0);
-    aom_lpf_vertical_4_neon(s.offset(4 * pitch as isize), pitch, blimit1, limit1, thresh1);
-}
 
-// SAFETY: caller guarantees `s` allows 16 rows spanning `[-2, +2)` bytes around
-// each row origin separated by `pitch`, and each threshold pointer is readable.
-pub unsafe extern "C-unwind" fn aom_lpf_vertical_4_quad_neon(
-    s: *mut u8,
-    pitch: i32,
-    blimit: *const u8,
-    limit: *const u8,
-    thresh: *const u8,
-) {
-    aom_lpf_vertical_4_dual_neon(s, pitch, blimit, limit, thresh, blimit, limit, thresh);
-    aom_lpf_vertical_4_dual_neon(
-        s.offset(2 * MI_SIZE * pitch as isize),
-        pitch,
-        blimit,
-        limit,
-        thresh,
-        blimit,
-        limit,
-        thresh,
-    );
-}
-
-// SAFETY: caller guarantees `src` allows reading 4 bytes at rows `[-7, +7)` and
-// writing 4 bytes at rows `[-6, +6)` separated by `stride`, and `blimit`,
-// `limit`, and `thresh` each point to 1 readable `u8`.
-pub unsafe extern "C-unwind" fn aom_lpf_horizontal_14_neon(
-    src: *mut u8,
-    stride: i32,
-    blimit: *const u8,
-    limit: *const u8,
-    thresh: *const u8,
-) {
-    let stride = stride as isize;
-    let mut p = [
-        load_u8_4x2(src.offset(-1 * stride), 1 * stride),
-        load_u8_4x2(src.offset(-2 * stride), 3 * stride),
-        load_u8_4x2(src.offset(-3 * stride), 5 * stride),
-        load_u8_4x2(src.offset(-4 * stride), 7 * stride),
-        load_u8_4x2(src.offset(-5 * stride), 9 * stride),
-        load_u8_4x2(src.offset(-6 * stride), 11 * stride),
-        load_u8_4x2(src.offset(-7 * stride), 13 * stride),
-    ];
-
-    lpf_14_neon::<1>(&mut p, *blimit, *limit, *thresh);
-
-    store_u8x4_strided_x2(src.offset(-1 * stride), 1 * stride, p[0]);
-    store_u8x4_strided_x2(src.offset(-2 * stride), 3 * stride, p[1]);
-    store_u8x4_strided_x2(src.offset(-3 * stride), 5 * stride, p[2]);
-    store_u8x4_strided_x2(src.offset(-4 * stride), 7 * stride, p[3]);
-    store_u8x4_strided_x2(src.offset(-5 * stride), 9 * stride, p[4]);
-    store_u8x4_strided_x2(src.offset(-6 * stride), 11 * stride, p[5]);
-}
-
-// SAFETY: caller guarantees `s` allows two adjacent 4-column horizontal-14
-// filter spans at columns `0..4` and `4..8`, and each threshold pointer is
-// readable.
-pub unsafe extern "C-unwind" fn aom_lpf_horizontal_14_dual_neon(
-    s: *mut u8,
-    pitch: i32,
-    blimit0: *const u8,
-    limit0: *const u8,
-    thresh0: *const u8,
-    blimit1: *const u8,
-    limit1: *const u8,
-    thresh1: *const u8,
-) {
-    aom_lpf_horizontal_14_neon(s, pitch, blimit0, limit0, thresh0);
-    aom_lpf_horizontal_14_neon(s.offset(4), pitch, blimit1, limit1, thresh1);
-}
-
-// SAFETY: caller guarantees `s` allows 16 columns across rows `[-7, +7)` at
-// `pitch`, and each threshold pointer is readable.
-pub unsafe extern "C-unwind" fn aom_lpf_horizontal_14_quad_neon(
-    s: *mut u8,
-    pitch: i32,
-    blimit: *const u8,
-    limit: *const u8,
-    thresh: *const u8,
-) {
-    aom_lpf_horizontal_14_dual_neon(s, pitch, blimit, limit, thresh, blimit, limit, thresh);
-    aom_lpf_horizontal_14_dual_neon(
-        s.offset(2 * MI_SIZE),
-        pitch,
-        blimit,
-        limit,
-        thresh,
-        blimit,
-        limit,
-        thresh,
-    );
-}
-
-// SAFETY: caller guarantees `src` allows reading and writing 4 bytes at rows
-// `[-4, +4)` separated by `stride`, and `blimit`, `limit`, and `thresh` each
-// point to 1 readable `u8`.
-pub unsafe extern "C-unwind" fn aom_lpf_horizontal_8_neon(
-    src: *mut u8,
-    stride: i32,
-    blimit: *const u8,
-    limit: *const u8,
-    thresh: *const u8,
-) {
-    let stride = stride as isize;
-    let mut p = [
-        load_u8_4x2(src.offset(-1 * stride), 1 * stride),
-        load_u8_4x2(src.offset(-2 * stride), 3 * stride),
-        load_u8_4x2(src.offset(-3 * stride), 5 * stride),
-        load_u8_4x2(src.offset(-4 * stride), 7 * stride),
-    ];
-
-    lpf_8_neon(&mut p, *blimit, *limit, *thresh);
-
-    store_u8x4_strided_x2(src.offset(-1 * stride), 1 * stride, p[0]);
-    store_u8x4_strided_x2(src.offset(-2 * stride), 3 * stride, p[1]);
-    store_u8x4_strided_x2(src.offset(-3 * stride), 5 * stride, p[2]);
-    store_u8x4_strided_x2(src.offset(-4 * stride), 7 * stride, p[3]);
-}
-
-// SAFETY: caller guarantees `s` allows two adjacent 4-column horizontal-8
-// filter spans at columns `0..4` and `4..8`, and each threshold pointer is
-// readable.
-pub unsafe extern "C-unwind" fn aom_lpf_horizontal_8_dual_neon(
-    s: *mut u8,
-    pitch: i32,
-    blimit0: *const u8,
-    limit0: *const u8,
-    thresh0: *const u8,
-    blimit1: *const u8,
-    limit1: *const u8,
-    thresh1: *const u8,
-) {
-    aom_lpf_horizontal_8_neon(s, pitch, blimit0, limit0, thresh0);
-    aom_lpf_horizontal_8_neon(s.offset(4), pitch, blimit1, limit1, thresh1);
-}
-
-// SAFETY: caller guarantees `s` allows 16 columns across rows `[-4, +4)` at
-// `pitch`, and each threshold pointer is readable.
-pub unsafe extern "C-unwind" fn aom_lpf_horizontal_8_quad_neon(
-    s: *mut u8,
-    pitch: i32,
-    blimit: *const u8,
-    limit: *const u8,
-    thresh: *const u8,
-) {
-    aom_lpf_horizontal_8_dual_neon(s, pitch, blimit, limit, thresh, blimit, limit, thresh);
-    aom_lpf_horizontal_8_dual_neon(
-        s.offset(2 * MI_SIZE),
-        pitch,
-        blimit,
-        limit,
-        thresh,
-        blimit,
-        limit,
-        thresh,
-    );
-}
-
-// SAFETY: caller guarantees `src` allows reading and writing 4 bytes at rows
-// `[-3, +3)` separated by `stride`, and `blimit`, `limit`, and `thresh` each
-// point to 1 readable `u8`.
-pub unsafe extern "C-unwind" fn aom_lpf_horizontal_6_neon(
-    src: *mut u8,
-    stride: i32,
-    blimit: *const u8,
-    limit: *const u8,
-    thresh: *const u8,
-) {
-    let stride = stride as isize;
-    let mut p = [
-        load_u8_4x2(src.offset(-1 * stride), 1 * stride),
-        load_u8_4x2(src.offset(-2 * stride), 3 * stride),
-        load_u8_4x2(src.offset(-3 * stride), 5 * stride),
-    ];
-
-    lpf_6_neon(&mut p, *blimit, *limit, *thresh);
-
-    store_u8x4_strided_x2(src.offset(-1 * stride), 1 * stride, p[0]);
-    store_u8x4_strided_x2(src.offset(-2 * stride), 3 * stride, p[1]);
-    store_u8x4_strided_x2(src.offset(-3 * stride), 5 * stride, p[2]);
-}
-
-// SAFETY: caller guarantees `s` allows two adjacent 4-column horizontal-6
-// filter spans at columns `0..4` and `4..8`, and each threshold pointer is
-// readable.
-pub unsafe extern "C-unwind" fn aom_lpf_horizontal_6_dual_neon(
-    s: *mut u8,
-    pitch: i32,
-    blimit0: *const u8,
-    limit0: *const u8,
-    thresh0: *const u8,
-    blimit1: *const u8,
-    limit1: *const u8,
-    thresh1: *const u8,
-) {
-    aom_lpf_horizontal_6_neon(s, pitch, blimit0, limit0, thresh0);
-    aom_lpf_horizontal_6_neon(s.offset(4), pitch, blimit1, limit1, thresh1);
-}
-
-// SAFETY: caller guarantees `s` allows 16 columns across rows `[-3, +3)` at
-// `pitch`, and each threshold pointer is readable.
-pub unsafe extern "C-unwind" fn aom_lpf_horizontal_6_quad_neon(
-    s: *mut u8,
-    pitch: i32,
-    blimit: *const u8,
-    limit: *const u8,
-    thresh: *const u8,
-) {
-    aom_lpf_horizontal_6_dual_neon(s, pitch, blimit, limit, thresh, blimit, limit, thresh);
-    aom_lpf_horizontal_6_dual_neon(
-        s.offset(2 * MI_SIZE),
-        pitch,
-        blimit,
-        limit,
-        thresh,
-        blimit,
-        limit,
-        thresh,
-    );
-}
-
-// SAFETY: caller guarantees `src` allows reading and writing 4 bytes at rows
-// `[-2, +2)` separated by `stride`, and `blimit`, `limit`, and `thresh` each
-// point to 1 readable `u8`.
-pub unsafe extern "C-unwind" fn aom_lpf_horizontal_4_neon(
-    src: *mut u8,
-    stride: i32,
-    blimit: *const u8,
-    limit: *const u8,
-    thresh: *const u8,
-) {
-    let stride = stride as isize;
-    let mut p = [
-        load_u8_4x2(src.offset(-1 * stride), 1 * stride),
-        load_u8_4x2(src.offset(-2 * stride), 3 * stride),
-    ];
-
-    lpf_4_neon(&mut p, *blimit, *limit, *thresh);
-
-    store_u8x4_strided_x2(src.offset(-1 * stride), 1 * stride, p[0]);
-    store_u8x4_strided_x2(src.offset(-2 * stride), 3 * stride, p[1]);
-}
-
-// SAFETY: caller guarantees `s` allows two adjacent 4-column horizontal-4
-// filter spans at columns `0..4` and `4..8`, and each threshold pointer is
-// readable.
-pub unsafe extern "C-unwind" fn aom_lpf_horizontal_4_dual_neon(
-    s: *mut u8,
-    pitch: i32,
-    blimit0: *const u8,
-    limit0: *const u8,
-    thresh0: *const u8,
-    blimit1: *const u8,
-    limit1: *const u8,
-    thresh1: *const u8,
-) {
-    aom_lpf_horizontal_4_neon(s, pitch, blimit0, limit0, thresh0);
-    aom_lpf_horizontal_4_neon(s.offset(4), pitch, blimit1, limit1, thresh1);
-}
-
-// SAFETY: caller guarantees `s` allows 16 columns across rows `[-2, +2)` at
-// `pitch`, and each threshold pointer is readable.
-pub unsafe extern "C-unwind" fn aom_lpf_horizontal_4_quad_neon(
-    s: *mut u8,
-    pitch: i32,
-    blimit: *const u8,
-    limit: *const u8,
-    thresh: *const u8,
-) {
-    aom_lpf_horizontal_4_dual_neon(s, pitch, blimit, limit, thresh, blimit, limit, thresh);
-    aom_lpf_horizontal_4_dual_neon(
-        s.offset(2 * MI_SIZE),
-        pitch,
-        blimit,
-        limit,
-        thresh,
-        blimit,
-        limit,
-        thresh,
-    );
-}
