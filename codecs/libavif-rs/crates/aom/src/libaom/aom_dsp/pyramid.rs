@@ -380,7 +380,7 @@ pub unsafe extern "C-unwind" fn aom_alloc_pyramid(
     // Global motion can read a reference with the larger size of the source and then reaches bytes
     // between the rows that are never filled. The original leaves them uninitialized.
     buf.write_bytes(0, l.buffer_size);
-    (*pyr).buffer_alloc = buf;
+    ((*pyr).buffer_alloc, (*pyr).buffer_size) = (buf, l.buffer_size);
     core::init_pyramid_layers(
         ::core::slice::from_raw_parts_mut(layers, l.n_levels as usize),
         buf,
@@ -557,6 +557,26 @@ mod tests {
                 buf[(2 * pad + h - 1) * stride + 2 * pad + w - 1].assume_init(),
                 br
             );
+        }
+    }
+
+    /// Global motion may read samples between the rows, which nothing else fills.
+    #[test]
+    fn a_new_pyramid_is_zeroed() {
+        for is_16bit in [false, true] {
+            // SAFETY: the pyramid owns `buffer_size` bytes at `buffer_alloc` until it is freed.
+            unsafe {
+                let pyr = aom_alloc_pyramid(75, 52, is_16bit);
+                assert!(!pyr.is_null());
+                let size = (*pyr).buffer_size;
+                assert_eq!(
+                    size,
+                    core::compute_pyramid_layout(75, 52, is_16bit).buffer_size
+                );
+                let memory = ::core::slice::from_raw_parts((*pyr).buffer_alloc, size);
+                assert!(memory.iter().all(|&byte| byte == 0));
+                aom_free_pyramid(pyr);
+            }
         }
     }
 
