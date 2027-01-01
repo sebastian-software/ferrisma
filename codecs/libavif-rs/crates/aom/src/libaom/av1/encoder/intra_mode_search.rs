@@ -2566,8 +2566,8 @@ mod env {
     //
     // All shared `cpi`/`cm` accesses use disjoint field-level raw projections.
     //
-    // The plain accesses are inlined here, as they are frequent and cost less
-    // than a call; `exec_call` does the rest.
+    // The two accesses that are more frequent than all others are inlined here;
+    // `exec_call` does the rest.
     #[inline(always)]
     pub(super) unsafe fn exec_intra(p: &Ptrs, op: Op<'_>) -> Res {
         use Op as O;
@@ -2578,31 +2578,12 @@ mod env {
                 f(&(*c).oxcf, &*sp, &*x, hb);
             }
             O::Mbmi(f) => f(&mut **(*x).e_mbd.mi),
-            O::St(f) => f(&mut *p.st),
-            O::Rds(f) => f(&mut *p.rds),
-            O::Hy(n, f) => f(
-                &mut *p.st,
-                &mut *p.rds,
-                &mut *p.bmrd,
-                if n > 0 { rpm(p.top, n) } else { &mut [] },
-            ),
-            O::Iuv(f) => f(
-                &mut *p.st,
-                &mut **(*x).e_mbd.mi,
-                &mut *p.rds,
-                &*p.rds_y,
-                &mut *p.rds_uv,
-            ),
-            O::Out4(r, rt, d, sk) => (*p.r, *p.rt, *p.d, *p.sk) = (r, rt, d, sk),
-            O::OutHy(mc, rdy) => (*p.mcy, *p.rdy) = (mc, rdy),
-            O::FiOk(bs) => return Res::Bool(fi_ok(&raw const (*c).common, bs) != 0),
             op => return exec_call(p, op),
         }
         Res::Unit
     }
 
-    // SAFETY: as for `exec_intra`, which handles the operations that only pass
-    // on references.
+    // SAFETY: as for `exec_intra`, which handles `Blk` and `Mbmi`.
     #[inline(never)]
     unsafe fn exec_call(p: &Ptrs, op: Op<'_>) -> Res {
         use Op as O;
@@ -2649,6 +2630,24 @@ mod env {
                 let (ox, sf, ft, sp) = (&(*c).oxcf, &(*c).sf, &(*m).features, &*(*m).seq_params);
                 f(ox, sf, ft, sp, &*x, mc, s, (la, ua, a, l));
             }
+            O::St(f) => f(&mut *p.st),
+            O::Rds(f) => f(&mut *p.rds),
+            O::Hy(n, f) => f(
+                &mut *p.st,
+                &mut *p.rds,
+                &mut *p.bmrd,
+                if n > 0 { rpm(p.top, n) } else { &mut [] },
+            ),
+            O::Iuv(f) => f(
+                &mut *p.st,
+                &mut **(*x).e_mbd.mi,
+                &mut *p.rds,
+                &*p.rds_y,
+                &mut *p.rds_uv,
+            ),
+            O::Out4(r, rt, d, sk) => (*p.r, *p.rt, *p.d, *p.sk) = (r, rt, d, sk),
+            O::OutHy(mc, rdy) => (*p.mcy, *p.rdy) = (mc, rdy),
+            O::FiOk(bs) => out = R::Bool(fi_ok(&raw const (*c).common, bs) != 0),
             O::HogC(go, sw, ru, cu, h) => {
                 let g = (*x).pixel_gradient_info.offset(go);
                 core_impl::generate_hog_using_gradient_cache(ru, cu, h, |r| {
@@ -2829,7 +2828,7 @@ mod env {
                 };
                 cpy(s, d, n);
             }
-            _ => unreachable!("handled by `exec_intra`"),
+            _ => unreachable!("`exec_intra` handles it"),
         }
         out
     }
