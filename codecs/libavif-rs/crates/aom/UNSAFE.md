@@ -25,8 +25,8 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 | Measure | Value |
 | --- | ---: |
 | Safe share of function-body lines | 84.70 % |
-| Function-body lines | 281,427 |
-| Safe function-body lines | 238,380 |
+| Function-body lines | 281,416 |
+| Safe function-body lines | 238,369 |
 | `unsafe` function-body lines | 43,047 |
 | `unsafe` regions | 4,058 |
 | Regions without a `SAFETY:` comment | 0 |
@@ -4210,7 +4210,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/av1_fwd_txfm2d.rs` | 22 | 0 | 186 | 35 | translated C |
 | `libaom/av1/encoder/av1_noise_estimate.rs` | 3 | 0 | 187 | 35 | translated C |
 | `libaom/av1/encoder/av1_quantize.rs` | 22 | 0 | 802 | 228 | translated C |
-| `libaom/av1/encoder/bitstream.rs` | 26 | 0 | 6,005 | 191 | translated C |
+| `libaom/av1/encoder/bitstream.rs` | 26 | 0 | 5,999 | 191 | translated C |
 | `libaom/av1/encoder/block.rs` | 2 | 0 | 24 | 28 | translated C |
 | `libaom/av1/encoder/cnn.rs` | 14 | 0 | 1,337 | 330 | translated C |
 | `libaom/av1/encoder/compound_type.rs` | 6 | 0 | 1,509 | 566 | translated C |
@@ -4222,7 +4222,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/encodeframe_utils.rs` | 35 | 0 | 1,843 | 1,228 | translated C |
 | `libaom/av1/encoder/encodemb.rs` | 22 | 0 | 772 | 426 | translated C |
 | `libaom/av1/encoder/encodemv.rs` | 8 | 0 | 382 | 27 | translated C |
-| `libaom/av1/encoder/encoder.rs` | 135 | 0 | 8,792 | 547 | translated C |
+| `libaom/av1/encoder/encoder.rs` | 135 | 0 | 8,791 | 547 | translated C |
 | `libaom/av1/encoder/encoder_alloc.rs` | 9 | 0 | 158 | 124 | translated C |
 | `libaom/av1/encoder/encoder_utils.rs` | 22 | 0 | 1,325 | 508 | translated C |
 | `libaom/av1/encoder/encodetxb.rs` | 12 | 0 | 832 | 313 | translated C |
@@ -4248,7 +4248,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/nonrd_opt.rs` | 10 | 0 | 741 | 524 | translated C |
 | `libaom/av1/encoder/nonrd_pickmode.rs` | 15 | 0 | 5,443 | 135 | translated C |
 | `libaom/av1/encoder/palette.rs` | 14 | 0 | 1,495 | 576 | translated C |
-| `libaom/av1/encoder/partition_search.rs` | 35 | 0 | 5,529 | 393 | translated C |
+| `libaom/av1/encoder/partition_search.rs` | 35 | 0 | 5,528 | 393 | translated C |
 | `libaom/av1/encoder/partition_strategy.rs` | 22 | 0 | 2,504 | 107 | translated C |
 | `libaom/av1/encoder/pass2_strategy.rs` | 20 | 0 | 4,429 | 236 | translated C |
 | `libaom/av1/encoder/pickcdef.rs` | 12 | 0 | 1,228 | 491 | translated C |
@@ -4258,7 +4258,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/ratectrl.rs` | 29 | 0 | 4,650 | 419 | translated C |
 | `libaom/av1/encoder/rc_utils.rs` | 2 | 0 | 43 | 31 | translated C |
 | `libaom/av1/encoder/rd.rs` | 31 | 0 | 1,260 | 335 | translated C |
-| `libaom/av1/encoder/rdopt.rs` | 41 | 0 | 8,164 | 242 | translated C |
+| `libaom/av1/encoder/rdopt.rs` | 41 | 0 | 8,161 | 242 | translated C |
 | `libaom/av1/encoder/rdopt_utils.rs` | 14 | 0 | 439 | 109 | translated C |
 | `libaom/av1/encoder/reconinter_enc.rs` | 21 | 0 | 675 | 660 | translated C |
 | `libaom/av1/encoder/segmentation.rs` | 5 | 0 | 13 | 7 | translated C |

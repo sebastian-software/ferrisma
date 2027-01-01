@@ -11094,10 +11094,8 @@ mod raw_rdopt {
                 aom_highbd_convolve_copy_c,
                 aom_convolve_copy_c,
             );
-            let (f_oi, f_os, f_oc, f_oa, f_ol, f_sd) = (
+            let (f_oi, f_oa, f_ol, f_sd) = (
                 av1_build_obmc_inter_prediction,
-                av1_build_obmc_inter_predictors_sb,
-                av1_count_overlappable_neighbors,
                 av1_build_prediction_by_above_preds,
                 av1_build_prediction_by_left_preds,
                 av1_setup_dst_planes,
@@ -11145,7 +11143,6 @@ mod raw_rdopt {
                 av1_count_overlappable_neighbors,
             ];
             let f_cx = CM_XD[usize::from(pk == 7)];
-            let _ = (f_os, f_oc);
             use slice::{from_raw_parts as sl, from_raw_parts_mut as sm};
             let (mut pi, mut ps, mut pfl, mut pfh) = (None, None, None, None);
             // SAFETY: `new` guarantees that `cm` and `xd` are set up for the current block, and
@@ -14229,8 +14226,13 @@ mod tests {
         let mut x = unsafe { box_zeroed::<MACROBLOCK>() };
         let mut mi = unsafe { box_zeroed::<MB_MODE_INFO>() };
         // SAFETY: zeroed C POD structs on the heap.
-        let (mut ctx, seq) = unsafe { (box_zeroed::<PICK_MODE_CONTEXT>(), box_zeroed()) };
-        cpi.common.seq_params = Box::leak(seq);
+        let (mut ctx, mut seq) = unsafe {
+            (
+                box_zeroed::<PICK_MODE_CONTEXT>(),
+                box_zeroed::<SequenceHeader>(),
+            )
+        };
+        cpi.common.seq_params = seq.as_mut();
         let mut mi_grid = [mi.as_mut() as *mut MB_MODE_INFO; 4];
         (x.e_mbd.up_available, x.e_mbd.left_available) = (true, true);
         cpi.common.mi_params.mi_rows = 4;
@@ -14262,8 +14264,13 @@ mod tests {
         let mut x = unsafe { box_zeroed::<MACROBLOCK>() };
         let mut mi = unsafe { box_zeroed::<MB_MODE_INFO>() };
         // SAFETY: zeroed C POD structs on the heap.
-        let (mut ctx, seq) = unsafe { (box_zeroed::<PICK_MODE_CONTEXT>(), box_zeroed()) };
-        cpi.common.seq_params = Box::leak(seq);
+        let (mut ctx, mut seq) = unsafe {
+            (
+                box_zeroed::<PICK_MODE_CONTEXT>(),
+                box_zeroed::<SequenceHeader>(),
+            )
+        };
+        cpi.common.seq_params = seq.as_mut();
         let mut mi_grid = [mi.as_mut() as *mut MB_MODE_INFO; 4];
         (x.e_mbd.up_available, x.e_mbd.left_available) = (true, true);
         cpi.common.mi_params.mi_rows = 4;

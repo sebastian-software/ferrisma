@@ -7352,8 +7352,8 @@ mod search_env {
             &mut self,
             k: u8,
             m: MibPtr,
-            r: i32,
-            c: i32,
+            _r: i32,
+            _c: i32,
             bs: BLOCK_SIZE,
             a: i32,
             b: i32,
@@ -7362,7 +7362,6 @@ mod search_env {
                 return self.rd_td(fld!(ThreadData, mb.txfm_search_params.tx_mode_search_type))
                     as i32;
             }
-            let _ = (r, c);
             self.raw_misc_ext(2, k, 0, a, b, 0, 0, 0, 0, 0, bs, m, 0, 0, None, None)
         }
         #[inline]

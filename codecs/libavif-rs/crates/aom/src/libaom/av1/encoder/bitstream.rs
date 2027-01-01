@@ -51,15 +51,12 @@ use crate::av1::common::pred_common::{
 };
 use crate::av1::common::reconinter::av1_is_interp_needed;
 use crate::av1::common::reconintra::{av1_allow_intrabc, av1_filter_intra_allowed};
-use crate::av1::common::resize::av1_superres_scaled;
 use crate::av1::common::restoration::av1_loop_restoration_corners_in_sb;
 use crate::av1::common::seg_common::set_segment_id;
 use crate::av1::common::tile_common::{tile_set_col, tile_set_row};
 use crate::av1::encoder::block::is_rect_tx_allowed;
 use crate::av1::encoder::encodemv::{av1_encode_dv, av1_encode_mv};
-use crate::av1::encoder::encoder::{
-    av1_resize_scaled, encode_show_existing_frame, get_mi_ext_idx, set_ref_ptrs,
-};
+use crate::av1::encoder::encoder::{get_mi_ext_idx, set_ref_ptrs};
 use crate::av1::encoder::encodetxb::{
     av1_get_cb_coeff_buffer, av1_write_coeffs_txb, av1_write_intra_coeffs_mb,
 };
@@ -7227,12 +7224,7 @@ mod raw_pack {
             );
             let cnt = if td_p.is_null() { 0 } else { cnt };
             assert!(!seq_p.is_null());
-            let (f_pri, f_se, f_rs, f_sr) = (
-                get_primary_ref_frame_buf,
-                encode_show_existing_frame,
-                av1_resize_scaled,
-                av1_superres_scaled,
-            );
+            let f_pri = get_primary_ref_frame_buf;
             let want_pri = !all_ll && !cod_ll;
             let mk_ref = |r: &RefCntBuffer, cw: i32, ch: i32| {
                 (
@@ -7254,9 +7246,8 @@ mod raw_pack {
                 self.rd_cpi(fld!(AV1_COMP, common.render_width)),
                 self.rd_cpi(fld!(AV1_COMP, common.render_height)),
             );
-            let srs = self.rd_cpi(fld!(AV1_COMP, common.superres_scale_denominator)) as i32
-                != SCALE_NUMERATOR as i32;
-            let _ = (f_se, f_rs, f_sr);
+            let srs = self.rd_cpi(fld!(AV1_COMP, common.width))
+                != self.rd_cpi(fld!(AV1_COMP, common.superres_upscaled_width));
             let mk_r = |r: &RefCntBuffer| {
                 let (w, h) = crate::av1::encoder::encoder::yv12_crop_wh(&r.buf);
                 mk_ref(r, w, h)

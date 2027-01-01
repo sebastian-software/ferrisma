@@ -12816,8 +12816,8 @@ mod env_boundary {
             );
             let y_s = aom_calc_y_stride((w + 7) & !7, bp);
             let fpf_s = self.yv_meta(YvSlot::CurFrameBuf).map_or(y_s, |m| m.stride);
-            let scaled = self.rd(fld!(AV1_COMP, common.superres_scale_denominator)) as i32
-                != SCALE_NUMERATOR as i32;
+            let scaled = self.rd(fld!(AV1_COMP, common.width))
+                != self.rd(fld!(AV1_COMP, common.superres_upscaled_width));
             let la_s = self
                 .yv_meta(YvSlot::UnscaledSource)
                 .unwrap_or_else(|| self.yv_meta(YvSlot::LookaheadBuf).unwrap())
@@ -13514,11 +13514,6 @@ fn zero_mv_stats() -> MV_STATS {
         diag_text: 0,
         valid: 0,
     }
-}
-
-#[inline]
-fn ref_buf_meta(b: &RefCntBuffer) -> (i32, u32, u32) {
-    (b.ref_count, b.display_order_hint, b.pyramid_level)
 }
 
 #[inline]
