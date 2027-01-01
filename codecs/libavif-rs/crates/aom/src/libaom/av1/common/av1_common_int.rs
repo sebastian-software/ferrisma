@@ -1006,9 +1006,11 @@ pub(crate) unsafe extern "C-unwind" fn set_mi_row_col(
     rows: i32,
     cols: i32,
 ) {
+    // Callers pass `&(*xd).tile`, so the tile is copied before `&mut *xd` is formed.
+    let tile = *tile;
     let x = &mut *xd;
     let ((sx, sy, cref), st) = (
-        set_mi_row_col_fields(x, &*tile, r, bh, c, bw, rows, cols),
+        set_mi_row_col_fields(x, &tile, r, bh, c, bw, rows, cols),
         x.mi_stride as isize,
     );
     let rd = |ok, off| {
@@ -1735,5 +1737,54 @@ mod tests {
                 &raw mut (*pool_ptr).pool_mutex,
             ));
         }
+    }
+
+    #[test]
+    fn set_mi_row_col_allows_self_tile_pointer() {
+        // SAFETY: `MACROBLOCKD` and `MB_MODE_INFO` are C-layout POD structs.
+        let mut xd: MACROBLOCKD = unsafe { core::mem::zeroed() };
+        let mut mbmis: [MB_MODE_INFO; 16] = unsafe { core::mem::zeroed() };
+        let mut grid: [*mut MB_MODE_INFO; 16] = core::array::from_fn(|i| &raw mut mbmis[i]);
+        let sentinel: *mut MB_MODE_INFO = &raw mut mbmis[15];
+
+        xd.mi_stride = 4;
+        xd.tile.mi_row_start = 0;
+        xd.tile.mi_col_start = 0;
+        xd.plane[1].subsampling_x = 1;
+        xd.plane[1].subsampling_y = 1;
+        // Position at (row=2, col=2) inside a 4x4 grid with 4:2:0 chroma.
+        xd.mi = unsafe { grid.as_mut_ptr().add(2 * 4 + 2) };
+        xd.chroma_above_mbmi = sentinel;
+        xd.chroma_left_mbmi = sentinel;
+
+        let xd_ptr = &raw mut xd;
+        // SAFETY: `tile` intentionally aliases `(*xd_ptr).tile` (the real C call
+        // pattern in decodeframe/partition_search) to prove Stacked Borrows and
+        // Tree Borrows soundness.
+        unsafe {
+            set_mi_row_col(xd_ptr, &raw const (*xd_ptr).tile, 2, 2, 2, 2, 4, 4);
+        }
+        assert!(xd.up_available);
+        assert!(xd.left_available);
+        assert!(xd.is_chroma_ref);
+        assert_eq!(xd.above_mbmi, &raw mut mbmis[1 * 4 + 2]);
+        assert_eq!(xd.left_mbmi, &raw mut mbmis[2 * 4 + 1]);
+        assert_eq!(xd.chroma_above_mbmi, &raw mut mbmis[1 * 4 + 3]);
+        assert_eq!(xd.chroma_left_mbmi, &raw mut mbmis[3 * 4 + 1]);
+
+        // Also test a non-chroma-ref 4x4 block at (row=2, col=2) so `chroma_*_mbmi`
+        // must remain untouched when `is_chroma_ref == false`.
+        xd.chroma_above_mbmi = sentinel;
+        xd.chroma_left_mbmi = sentinel;
+        // The writes above end the life of the first `xd_ptr`.
+        let xd_ptr = &raw mut xd;
+        unsafe {
+            set_mi_row_col(xd_ptr, &raw const (*xd_ptr).tile, 2, 1, 2, 1, 4, 4);
+        }
+        assert!(!xd.is_chroma_ref);
+        assert_eq!(xd.above_mbmi, &raw mut mbmis[1 * 4 + 2]);
+        assert_eq!(xd.left_mbmi, &raw mut mbmis[2 * 4 + 1]);
+        assert_eq!(xd.chroma_above_mbmi, sentinel);
+        assert_eq!(xd.chroma_left_mbmi, sentinel);
     }
 }

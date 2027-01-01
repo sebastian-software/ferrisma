@@ -309,6 +309,26 @@ mod env {
         _marker: PhantomData<&'a mut AV1_COMMON>,
     }
 
+    impl CdefAllocState {
+        fn new(cm: &AV1_COMMON, seq: &SequenceHeader, num_planes: i32, has_worker: bool) -> Self {
+            assert!((0..=3).contains(&num_planes));
+            let ci = &cm.cdef_info;
+            Self {
+                num_planes,
+                mi_rows: cm.mi_params.mi_rows,
+                mi_cols: cm.mi_params.mi_cols,
+                subsampling_x: seq.subsampling_x,
+                is_cdef_enabled: seq.enable_cdef != 0 && cm.tiles.single_tile_decoding == 0,
+                old_srcbuf_size: ci.allocated_srcbuf_size,
+                old_colbuf_size: ci.allocated_colbuf_size,
+                old_linebuf_size: ci.allocated_linebuf_size,
+                old_mi_rows: ci.allocated_mi_rows,
+                old_num_workers: ci.allocated_num_workers,
+                has_worker,
+            }
+        }
+    }
+
     impl<'a> CdefEnv<'a> {
         fn check_slot(&self, s: CdefSlot) {
             match s {
@@ -363,22 +383,7 @@ mod env {
             };
             let state = with_seq.then(|| {
                 assert!(!r.seq_params.is_null() && !r.error.is_null());
-                let s = &*r.seq_params;
-                let np = av1_num_planes(cm);
-                assert!((0..=3).contains(&np));
-                CdefAllocState {
-                    num_planes: np,
-                    mi_rows: r.mi_params.mi_rows,
-                    mi_cols: r.mi_params.mi_cols,
-                    subsampling_x: s.subsampling_x,
-                    is_cdef_enabled: s.enable_cdef != 0 && r.tiles.single_tile_decoding == 0,
-                    old_srcbuf_size: r.cdef_info.allocated_srcbuf_size,
-                    old_colbuf_size: r.cdef_info.allocated_colbuf_size,
-                    old_linebuf_size: r.cdef_info.allocated_linebuf_size,
-                    old_mi_rows: omr,
-                    old_num_workers: onw,
-                    has_worker: hw,
-                }
+                CdefAllocState::new(r, &*r.seq_params, av1_num_planes(cm), hw)
             });
             Self {
                 cm,
@@ -634,6 +639,19 @@ mod env {
         _marker: PhantomData<&'a mut AV1_COMMON>,
     }
 
+    impl RstInfoState {
+        fn new(cm: &AV1_COMMON, seq: &SequenceHeader, num_planes: i32) -> Self {
+            assert!((0..=3).contains(&num_planes));
+            Self {
+                num_planes: num_planes as usize,
+                mi_rows: cm.mi_params.mi_rows,
+                frame_w: cm.superres_upscaled_width,
+                use_highbd: i32::from(seq.use_highbitdepth),
+                subsampling_x: seq.subsampling_x,
+            }
+        }
+    }
+
     impl<'a> RstEnv<'a> {
         // SAFETY: caller guarantees `cm` is non-null, aligned, and exclusively
         // owned for `'a` with valid `rst_info`; when `with_seq` is true,
@@ -644,15 +662,7 @@ mod env {
             let state = with_seq.then(|| {
                 let r = &*cm;
                 assert!(!r.seq_params.is_null() && !r.error.is_null());
-                let (np, s) = (av1_num_planes(cm), &*r.seq_params);
-                assert!((0..=3).contains(&np));
-                RstInfoState {
-                    num_planes: np as usize,
-                    mi_rows: r.mi_params.mi_rows,
-                    frame_w: r.superres_upscaled_width,
-                    use_highbd: i32::from(s.use_highbitdepth),
-                    subsampling_x: s.subsampling_x,
-                }
+                RstInfoState::new(r, &*r.seq_params, av1_num_planes(cm))
             });
             Self {
                 cm,

@@ -945,6 +945,8 @@ mod raw_lpf {
         // `MACROBLOCKD_PLANE` (and `plane_ptr.add(1)` when `joint_filter_chroma` is true) whose
         // `dst.buf` covers the remaining plane extent from `(mi_row, mi_col)` with exclusive
         // access to the filtered region (and already-decoded prefix up to `(mi_row, mi_col)`).
+        // The frame border must follow the plane: the SIMD kernels load whole vectors and read a
+        // few samples behind the right edge.
         // Only disjoint fields are projected via raw pointers so no whole-struct `&*cm` or `&*xd`
         // reference is formed on MT paths.
         #[inline]
@@ -964,66 +966,57 @@ mod raw_lpf {
                 seg: &*(&raw const (*cm).seg),
                 lossless: (!xd.is_null()).then(|| &*(&raw const (*xd).lossless)),
             };
-            let seq = *(&raw const (*cm).seq_params);
-            let mi = (
-                *(&raw const (*cm).mi_params.mi_grid_base) as *const *mut MB_MODE_INFO,
-                *(&raw const (*cm).mi_params.mi_stride) as isize,
-                *(&raw const (*cm).mi_params.mi_rows),
-                *(&raw const (*cm).mi_params.mi_cols),
-            );
-            let pd = (
-                (*plane_ptr).dst.buf,
-                if joint_filter_chroma {
-                    (*plane_ptr.add(1)).dst.buf
-                } else {
-                    core::ptr::null_mut()
-                },
-                (*plane_ptr).dst.stride,
-                (*plane_ptr).dst.width,
-                (*plane_ptr).dst.height,
-                (*plane_ptr).subsampling_x as u32,
-                (*plane_ptr).subsampling_y as u32,
-            );
-            let seq_bd = (
-                *(&raw const (*seq).use_highbitdepth) != 0,
-                *(&raw const (*seq).bit_depth) as i32,
-            );
-            Self::from_parts(ctx, mi, pd, seq_bd, mi_row, mi_col)
+            let (mi_params, seq) = (&*(&raw const (*cm).mi_params), &*(*cm).seq_params);
+            let plane = &*plane_ptr;
+            let v_base = if joint_filter_chroma {
+                (*plane_ptr.add(1)).dst.buf
+            } else {
+                core::ptr::null_mut()
+            };
+            Self {
+                mi_grid_base: mi_params.mi_grid_base,
+                u_base: plane.dst.buf,
+                v_base,
+                ..Self::without_pointers(ctx, mi_params, seq, plane, mi_row, mi_col)
+            }
         }
 
+        /// Everything but the pointers, which stay null (every access refuses null) until `new`
+        /// sets them.
         #[inline]
-        fn from_parts(
+        fn without_pointers(
             ctx: LpfContext<'a>,
-            mi: (*const *mut MB_MODE_INFO, isize, i32, i32),
-            pd: (*mut u8, *mut u8, i32, i32, i32, u32, u32),
-            seq_bd: (bool, i32),
+            mi_params: &CommonModeInfoParams,
+            seq: &SequenceHeader,
+            plane: &MACROBLOCKD_PLANE,
             mi_row: u32,
             mi_col: u32,
         ) -> Self {
-            let (dst_w, dst_h, sh, sv) = (pd.3, pd.4, pd.5, pd.6);
-            let plane_mi_rows = (mi.2 + ((1 << sv) >> 1)) >> sv;
-            let plane_mi_cols = (mi.3 + ((1 << sh) >> 1)) >> sh;
-            let mi_row_start = (mi_row >> sv) as i32;
-            let mi_col_start = (mi_col >> sh) as i32;
+            let (scale_horz, scale_vert) = (plane.subsampling_x as u32, plane.subsampling_y as u32);
+            let (mi_rows, mi_cols) = (mi_params.mi_rows, mi_params.mi_cols);
+            let plane_mi_rows = (mi_rows + ((1 << scale_vert) >> 1)) >> scale_vert;
+            let plane_mi_cols = (mi_cols + ((1 << scale_horz) >> 1)) >> scale_horz;
+            let mi_row_start = (mi_row >> scale_vert) as i32;
+            let mi_col_start = (mi_col >> scale_horz) as i32;
             Self {
                 ctx,
-                mi_grid_base: mi.0,
-                mi_stride: mi.1,
-                mi_rows: mi.2,
-                mi_cols: mi.3,
+                mi_grid_base: core::ptr::null(),
+                mi_stride: mi_params.mi_stride as isize,
+                mi_rows,
+                mi_cols,
                 mi_row_start,
                 mi_col_start,
                 y_mi_limit: (plane_mi_rows - mi_row_start).max(0),
                 x_mi_limit: (plane_mi_cols - mi_col_start).max(0),
-                u_base: pd.0,
-                v_base: pd.1,
-                dst_stride: pd.2,
-                dst_width: dst_w,
-                dst_height: dst_h,
-                scale_horz: sh,
-                scale_vert: sv,
-                use_highbitdepth: seq_bd.0,
-                bit_depth: seq_bd.1,
+                u_base: core::ptr::null_mut(),
+                v_base: core::ptr::null_mut(),
+                dst_stride: plane.dst.stride,
+                dst_width: plane.dst.width,
+                dst_height: plane.dst.height,
+                scale_horz,
+                scale_vert,
+                use_highbitdepth: seq.use_highbitdepth != 0,
+                bit_depth: seq.bit_depth as i32,
             }
         }
 

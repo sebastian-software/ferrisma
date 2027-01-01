@@ -24,10 +24,10 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 
 | Measure | Value |
 | --- | ---: |
-| Safe share of function-body lines | 87.82 % |
-| Function-body lines | 283,564 |
-| Safe function-body lines | 249,051 |
-| `unsafe` function-body lines | 34,513 |
+| Safe share of function-body lines | 87.87 % |
+| Function-body lines | 283,457 |
+| Safe function-body lines | 249,093 |
+| `unsafe` function-body lines | 34,364 |
 | `unsafe` regions | 3,237 |
 | Regions without a `SAFETY:` comment | 0 |
 | Modules | 324 |
@@ -1056,7 +1056,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/av1_inv_txfm2d.rs` | `fn av1_inv_txfm2d_add_16x4_c` | translated C | caller guarantees `input` points to 64 readable `i32` coefficients and `output` points to 4 readable and writable rows of 16 `u16` pixels at `stride`. |
 | `libaom/av1/common/av1_inv_txfm2d.rs` | `fn av1_inv_txfm2d_add_8x32_c` | translated C | caller guarantees `input` points to 256 readable `i32` coefficients and `output` points to 32 readable and writable rows of 8 `u16` pixels at `stride`. |
 | `libaom/av1/common/av1_inv_txfm2d.rs` | `fn av1_inv_txfm2d_add_32x8_c` | translated C | caller guarantees `input` points to 256 readable `i32` coefficients and `output` points to 8 readable and writable rows of 32 `u16` pixels at `stride`. |
-| `libaom/av1/common/av1_loopfilter.rs` | `fn new` | translated C | `cm` must provide valid, immutable read-only frame metadata (`delta_q_info`, `lf`, `lf_info`, `seg`, `mi_params`, `seq_params`) for `'a` with `mi_grid_base` readable across `mi_rows x mi_cols` at `mi_stride`; `xd`, if non-null, must provide an immutable `lossless` array for `'a`; `plane_ptr` must point to a valid `MACROBLOCKD_PLANE` (and `plane_ptr.add(1)` when `joint_filter_chroma` is true) whose `dst.buf` covers the remaining plane extent from `(mi_row, mi_col)` with exclusive access to the filtered region (and already-decoded prefix up to `(mi_row, mi_col)`). Only disjoint fields are projected via raw pointers so no whole-struct `&*cm` or `&*xd` reference is formed on MT paths. |
+| `libaom/av1/common/av1_loopfilter.rs` | `fn new` | translated C | `cm` must provide valid, immutable read-only frame metadata (`delta_q_info`, `lf`, `lf_info`, `seg`, `mi_params`, `seq_params`) for `'a` with `mi_grid_base` readable across `mi_rows x mi_cols` at `mi_stride`; `xd`, if non-null, must provide an immutable `lossless` array for `'a`; `plane_ptr` must point to a valid `MACROBLOCKD_PLANE` (and `plane_ptr.add(1)` when `joint_filter_chroma` is true) whose `dst.buf` covers the remaining plane extent from `(mi_row, mi_col)` with exclusive access to the filtered region (and already-decoded prefix up to `(mi_row, mi_col)`). The frame border must follow the plane: the SIMD kernels load whole vectors and read a few samples behind the right edge. Only disjoint fields are projected via raw pointers so no whole-struct `&*cm` or `&*xd` reference is formed on MT paths. |
 | `libaom/av1/common/av1_loopfilter.rs` | `unsafe` block in `get_mi` | translated C | `!mi_grid_base.is_null()` and `0 <= mi_row < mi_rows`, `0 <= mi_col < mi_cols` were asserted above; all `MB_MODE_INFO` entries are immutable during loop filtering. |
 | `libaom/av1/common/av1_loopfilter.rs` | `unsafe` block in `apply_lpf` | translated C | `!base.is_null()`, `(y, x)` plus `span` and `hlen` were bounds-checked above against the plane extents established by `LpfPlaneEnv::new`, and `m`/`l`/`h` come from the validated `lfthr[level]` entry. |
 | `libaom/av1/common/av1_loopfilter.rs` | `fn av1_loop_filter_init` | translated C | `cm` must point to a valid, exclusively accessible `AV1_COMMON` during frame/codec init. Only the disjoint fields `lf_info` (mutable) and `lf` (shared) are projected. |
@@ -1095,7 +1095,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/blockd.rs` | `fn is_nontrans_global_motion` | translated C | caller guarantees `xd` and `mbmi` point to initialized structs, and `xd.global_motion` covers `REF_FRAMES` entries when `mbmi` is >=8x8 global motion. |
 | `libaom/av1/common/blockd.rs` | `fn motion_mode_allowed` | translated C | caller guarantees `xd` and `m` point to initialized structs, `gm` covers `m.ref_frame[0]` when `cur_frame_force_integer_mv == 0`, and `xd.block_ref_scale_factors[0]` is valid when warped motion is checked. |
 | `libaom/av1/common/blockd.rs` | `fn update_txk_array` | translated C | caller guarantees `xd` points to an initialized `MACROBLOCKD` with non-negative `tx_type_map_stride`, `blk_row`, and `blk_col`, and `xd.tx_type_map` covers `(blk_row, blk_col)` and, for 64-wide/high transforms, all `(blk_row + idy, blk_col + idx)` cells written at stride `xd.tx_type_map_stride`. Writes strictly the target block's cells via raw pointers so concurrent workers may update disjoint blocks in the frame-wide `tx_type_map`. |
-| `libaom/av1/common/cdef.rs` | `fn new` | translated C | caller guarantees `cm` and `xd` are non-null and valid for concurrent per-field read-only access for `'a` with non-null `(*cm).seq_params`; when `(*cm).mi_params.mi_grid_base` is non-null, it covers `mi_rows.max(0)` rows of `mi_cols.max(0)` `*mut MB_MODE_INFO` pointers at `mi_stride`, each null or pointing to a readable `MB_MODE_INFO`; for each `p < num_planes`, when `(*xd).plane[p].dst.buf` is non-null, it covers at least `((mi_rows.max(0) + 1) & !1) << (MI_SIZE_LOG2 - ss_y)` rows of `(((mi_cols.max(0) << 2) + 15) & !15) >> ss_x` elements at `dst.stride` (`u8` for lowbd, `CONVERT_TO_BYTEPTR`-encoded `u16` for highbd) disjoint from `src`/`linebuf`/`colbuf`; `src` (when non-null) is 16-byte aligned and covers `CDEF_INBUF_SIZE` `u16`s; `linebuf`/`colbuf` (when non-null) hold `num_planes` valid CDEF buffers matching `cm.cdef_info` sizes (or default single-threaded sizes when `allocated_*_size[p] == 0`); `fb_ptrs` (when `Some`) holds null or sub-slice pointers inside `linebuf[p]`; `cdef_sync` (when non-null with `allocated_num_workers > 1`) has an initialized `mutex_`; and CDEF RTCD dispatch pointers are initialized for `CopySb`/`FilterPlane`. |
+| `libaom/av1/common/cdef.rs` | `fn new` | translated C | caller guarantees `cm` and `xd` are non-null and valid for concurrent read-only access for `'a` (`mi_params` and `cdef_info` of `cm` and `plane` of `xd` are not written while rows are filtered) with non-null `(*cm).seq_params`; when `(*cm).mi_params.mi_grid_base` is non-null, it covers `mi_rows.max(0)` rows of `mi_cols.max(0)` `*mut MB_MODE_INFO` pointers at `mi_stride`, each null or pointing to a readable `MB_MODE_INFO`; for each `p < num_planes`, when `(*xd).plane[p].dst.buf` is non-null, it covers at least `((mi_rows.max(0) + 1) & !1) << (MI_SIZE_LOG2 - ss_y)` rows of `(((mi_cols.max(0) << 2) + 15) & !15) >> ss_x` elements at `dst.stride` (`u8` for lowbd, `CONVERT_TO_BYTEPTR`-encoded `u16` for highbd) disjoint from `src`/`linebuf`/`colbuf`; `src` (when non-null) is 16-byte aligned and covers `CDEF_INBUF_SIZE` `u16`s; `linebuf`/`colbuf` (when non-null) hold `num_planes` valid CDEF buffers matching `cm.cdef_info` sizes (or default single-threaded sizes when `allocated_*_size[p] == 0`); `fb_ptrs` (when `Some`) holds null or sub-slice pointers inside `linebuf[p]`; `cdef_sync` (when non-null with `allocated_num_workers > 1`) has an initialized `mutex_`; and CDEF RTCD dispatch pointers are initialized for `CopySb`/`FilterPlane`. |
 | `libaom/av1/common/cdef.rs` | `unsafe` block in `exec` | translated C | `CdefRowEnv::new` guarantees buffer extents, alignment, and disjointness; above checks verified plane indices, non-null pointers, plane/linebuf/colbuf/src rect bounds, `CopyRect` non-overlap, `FilterPlane` subsampling/dlist/dir/strength/damping bounds, and `mi_grid_base` coordinates without overflow. `FilterPlane` and `CopyRect` read only env-owned pointers (ignoring caller-mutable pointers on `fb`). |
 | `libaom/av1/common/cdef.rs` | `fn av1_cdef_compute_sb_list` | translated C | caller guarantees `mp` points to a valid `CommonModeInfoParams` whose `mi_grid_base` covers `(mi_row..mi_row+maxr, mi_col..mi_col+maxc)` with null or valid `MB_MODE_INFO` pointers at `mi_stride`, and `dlist` has enough writable entries for the superblock (up to 256). |
 | `libaom/av1/common/cdef.rs` | `fn cdef_copy_rect8_8bit_to_16bit_c` | translated C | caller guarantees `dst` is aligned for `u16` and, when `w > 0 && h > 0`, covers `h` writable rows of `w` `u16` at `ds`, and `src` covers `h` readable `u8` rows of `w` at `ss` not aliasing `dst`. |
@@ -1325,7 +1325,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/resize.rs` | `fn new` | translated C | caller guarantees `src` covers `src.3` readable rows of `src.2` elements at `src.1` stride (plus `borders.0`/`borders.1` readable border elements), `dst` covers `dst.3` writable (possibly uninitialized) rows of `dst.2` elements at `dst.1` stride, not aliasing `src`, and `bd` matches `T` (`8` for `u8`, `8..=12` for `u16`). |
 | `libaom/av1/common/resize.rs` | `unsafe` block in `exec` | translated C | non-null pointers, overflow-checked row/column/border bounds, matching `src_h == dst_h`, positive `x_step_qn`, tap reach across `0..dst_w`, `left_pad` within `padded`, and `self.bit_depth` were validated above against `PlaneIo::new`. |
 | `libaom/av1/common/resize.rs` | `fn new` | translated C | caller guarantees any non-null pointers among `ptrs` and `rows` are valid for the operations invoked by the corresponding resize/superres entrypoint. When `rows.0` (`rows_src`) is non-null for `upscale_tile`, it must cover `rows.4` readable rows at stride `rows.1`, including at least `UPSCALE_NORMATIVE_TAPS / 2 + 1` readable right-border samples beyond `cm.mi_params.mi_cols << (MI_SIZE_LOG2 - ss_x)` when interior tile columns have `pad_right == 0`. |
-| `libaom/av1/common/resize.rs` | `unsafe` block in `ffi` | translated C | required `cm`/`src`/`dst`/`pool`/plane pointers, overflow-checked source and destination extents (including tap borders for `ScaleTile`), tile/plane/filter indices, and `copy_buf` allocation state were validated above; `CopyFrameToCopyBuf` and `UpscaleCurFramePlane` also assert matching `cur_frame` and `copy_buf` geometry below. |
+| `libaom/av1/common/resize.rs` | `unsafe` block in `ffi` | translated C | required `cm`/`src`/`dst`/`pool`/plane pointers, overflow-checked source and destination extents (including tap borders for `ScaleTile`), tile/plane/filter indices, the extents of `plane_req` and `copy_buf` allocation state were validated above; `CopyFrameToCopyBuf` and `UpscaleCurFramePlane` also assert matching `cur_frame` and `copy_buf` geometry below. |
 | `libaom/av1/common/resize.rs` | `fn av1_resize_vert_dir_c` | translated C | caller guarantees `intbuf` covers `height` readable rows of `width2` `u8` samples, and `output` covers `height2` writable (possibly uninitialized) rows of `width2` `u8` samples at `out_stride` (at columns `start_col..width2`) not aliasing `intbuf`. |
 | `libaom/av1/common/resize.rs` | `fn av1_resize_horz_dir_c` | translated C | caller guarantees `input` covers `height` readable rows of `filtered_length` `u8` at `in_stride`, and `intbuf` covers `height` writable rows of `width2` `u8` at stride `width2` not aliasing `input`. |
 | `libaom/av1/common/resize.rs` | `fn av1_resize_plane_to_half` | translated C | caller guarantees `input` covers `height x width` readable `u8` at `in_stride` and `output` covers `height2 x width2` writable `u8` at `out_stride` not aliasing `input`. |
@@ -1340,13 +1340,13 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/restoration.rs` | `fn av1_get_upsampled_plane_size` | translated C | caller guarantees `cm` and `(*cm).seq_params` are valid for reading, and `plane_w` and `plane_h` are valid writable `i32` pointers. |
 | `libaom/av1/common/restoration.rs` | `fn av1_alloc_restoration_struct` | translated C | caller guarantees `cm` (with `seq_params` and `error` with `setjmp`) and `rsi` are valid pointers. |
 | `libaom/av1/common/restoration.rs` | `fn av1_free_restoration_struct` | translated C | caller guarantees `rst_info` points to a valid `RestorationInfo` whose `unit_info` was allocated by `aom_memalign` or is null. |
-| `libaom/av1/common/restoration.rs` | `fn new` | translated C | caller guarantees `ptr` is aligned for `T` and readable on rows `min_y..end_y` across columns `min_col..end_col` at element stride `stride`. |
-| `libaom/av1/common/restoration.rs` | `unsafe` block in `row` | translated C | `len` fits in `isize`, `col + len` does not overflow, and `(y, col..col+len)` lies within `[min_y..end_y) x [min_col..end_col)` established by `SrcRows::new`. |
-| `libaom/av1/common/restoration.rs` | `fn new` | translated C | caller guarantees `ptr` is aligned for `T` and exclusively accessible on rows `min_y..end_y` across columns `min_col..end_col` at element stride `stride`. |
-| `libaom/av1/common/restoration.rs` | `unsafe` block in `row_uninit_mut` | translated C | `len` fits in `isize`, `col + len` does not overflow, and `(y, col..col+len)` is exclusively writable within `[min_y..end_y) x [min_col..end_col)` per `MutRows::new`. |
-| `libaom/av1/common/restoration.rs` | `unsafe` block in `copy_slot` | translated C | `!rlbs.is_null()`, `rlbs` is exclusively owned, and `idx`/`len` are bounds-checked above. |
+| `libaom/av1/common/restoration.rs` | `fn new` | translated C | caller guarantees `ptr` is aligned for `T` and readable on rows `sp.y0..sp.y1` across columns `sp.x0..sp.x1` at element stride `sp.s`. |
+| `libaom/av1/common/restoration.rs` | `unsafe` block in `row` | translated C | `len` fits in `isize`, `col + len` does not overflow, and `(y, col..col+len)` lies within `[sp.y0..sp.y1) x [sp.x0..sp.x1)` established by `SrcRows::new`. |
+| `libaom/av1/common/restoration.rs` | `fn new` | translated C | caller guarantees `ptr` is aligned for `T` and exclusively accessible on rows `sp.y0..sp.y1` across columns `sp.x0..sp.x1` at element stride `sp.s`. |
+| `libaom/av1/common/restoration.rs` | `unsafe` block in `row_uninit_mut` | translated C | `len` fits in `isize`, `col + len` does not overflow, and `(y, col..col+len)` is exclusively writable within `[sp.y0..sp.y1) x [sp.x0..sp.x1)` per `MutRows::new`. |
 | `libaom/av1/common/restoration.rs` | `fn new` | translated C | caller guarantees all non-null pointers satisfy `av1_loop_restoration_filter_unit` preconditions for `lim` within `plane_h`, and `rlbs`/`tmpbuf` and the destination unit region are exclusively owned by this thread. |
-| `libaom/av1/common/restoration.rs` | `unsafe` block in `run_stripe` | translated C | required pointers, bit depth, and stripe geometry within `self.lim`/`plane_h` were checked above; kernels come from closed RTCD statics and `rui` uses raw projections. |
+| `libaom/av1/common/restoration.rs` | `unsafe` block in `run_stripe` | translated C | required pointers, bit depth, and stripe geometry within `self.d.lim`/`plane_h` were checked above; kernels come from closed RTCD statics and `rui` uses raw projections. |
+| `libaom/av1/common/restoration.rs` | `unsafe` block in `with_boundary` | translated C | `self` invariants and the bounds checks above guarantee `data8`, `rlbs`, and any non-null `ab_ptr`/`bl_ptr` cover the requested stripe ranges; `T` is `u8` or `u16` and the line buffers may be uninitialized. |
 | `libaom/av1/common/restoration.rs` | `fn new` | translated C | caller guarantees `frame`, `cm`, and (when non-null) `lr_ctxt` are valid for single-threaded frame-level loop restoration setup, filtering, or boundary saving. |
 | `libaom/av1/common/restoration.rs` | `unsafe` block in `with_snap` | translated C | `!frame.is_null()` and `!cm.is_null()` were asserted above, `seq_params` is checked non-null before borrowing, and `frame`, `cm`, `lr_ctxt` are valid single-threaded pointers per `FrameEnv::new` with disjoint borrowed sub-structs. |
 | `libaom/av1/common/restoration.rs` | `unsafe` block in `ffi` | translated C | non-null `fr`/`cm`/`lc`, plane indices, and plane dimensions/borders/strides/HBD were validated above against `FrameEnv::new` (and boundary buffer stride/size/offsets and `CopyPlane` dst/frame extents are checked below before access); no conflicting Rust borrows are live during the FFI operations. |
@@ -3344,14 +3344,14 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/av1_cx_iface.rs` | 43 | 0 | 3,844 | 1,504 | translated C |
 | `libaom/av1/av1_dx_iface.rs` | 29 | 0 | 971 | 586 | translated C |
 | `libaom/av1/av1_iface_common.rs` | 2 | 0 | 126 | 14 | translated C |
-| `libaom/av1/common/alloccommon.rs` | 18 | 0 | 359 | 402 | translated C |
-| `libaom/av1/common/av1_common_int.rs` | 41 | 0 | 392 | 315 | translated C |
+| `libaom/av1/common/alloccommon.rs` | 18 | 0 | 382 | 379 | translated C |
+| `libaom/av1/common/av1_common_int.rs` | 41 | 0 | 392 | 316 | translated C |
 | `libaom/av1/common/av1_inv_txfm1d.rs` | 11 | 0 | 1,493 | 11 | translated C |
 | `libaom/av1/common/av1_inv_txfm2d.rs` | 20 | 0 | 239 | 29 | translated C |
-| `libaom/av1/common/av1_loopfilter.rs` | 11 | 0 | 1,142 | 125 | translated C |
+| `libaom/av1/common/av1_loopfilter.rs` | 11 | 0 | 1,143 | 113 | translated C |
 | `libaom/av1/common/av1_txfm.rs` | 3 | 0 | 90 | 11 | translated C |
 | `libaom/av1/common/blockd.rs` | 25 | 0 | 725 | 125 | translated C |
-| `libaom/av1/common/cdef.rs` | 12 | 0 | 594 | 352 | translated C |
+| `libaom/av1/common/cdef.rs` | 12 | 0 | 644 | 298 | translated C |
 | `libaom/av1/common/cdef_block.rs` | 13 | 0 | 263 | 135 | translated C |
 | `libaom/av1/common/cfl.rs` | 16 | 0 | 406 | 158 | translated C |
 | `libaom/av1/common/convolve.rs` | 34 | 0 | 1,642 | 79 | translated C |
@@ -3364,13 +3364,13 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/obmc.rs` | 2 | 0 | 67 | 18 | translated C |
 | `libaom/av1/common/pred_common.rs` | 37 | 0 | 474 | 37 | translated C |
 | `libaom/av1/common/quant_common.rs` | 5 | 0 | 92 | 25 | translated C |
-| `libaom/av1/common/reconinter.rs` | 37 | 0 | 932 | 484 | translated C |
+| `libaom/av1/common/reconinter.rs` | 37 | 0 | 943 | 472 | translated C |
 | `libaom/av1/common/reconintra.rs` | 26 | 0 | 2,626 | 160 | translated C |
-| `libaom/av1/common/resize.rs` | 17 | 0 | 1,355 | 225 | translated C |
-| `libaom/av1/common/restoration.rs` | 26 | 0 | 1,618 | 380 | translated C |
+| `libaom/av1/common/resize.rs` | 17 | 0 | 1,274 | 269 | translated C |
+| `libaom/av1/common/restoration.rs` | 26 | 0 | 1,656 | 301 | translated C |
 | `libaom/av1/common/scale.rs` | 6 | 0 | 41 | 20 | translated C |
 | `libaom/av1/common/seg_common.rs` | 8 | 0 | 48 | 20 | translated C |
-| `libaom/av1/common/thread_common.rs` | 33 | 0 | 1,200 | 938 | translated C |
+| `libaom/av1/common/thread_common.rs` | 33 | 0 | 1,200 | 924 | translated C |
 | `libaom/av1/common/tile_common.rs` | 10 | 0 | 190 | 10 | translated C |
 | `libaom/av1/common/txb_common.rs` | 5 | 0 | 175 | 39 | translated C |
 | `libaom/av1/common/warped_motion.rs` | 8 | 0 | 530 | 95 | translated C |
