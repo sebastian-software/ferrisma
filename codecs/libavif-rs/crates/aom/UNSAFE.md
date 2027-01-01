@@ -24,10 +24,10 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 
 | Measure | Value |
 | --- | ---: |
-| Safe share of function-body lines | 87.87 % |
-| Function-body lines | 283,473 |
-| Safe function-body lines | 249,108 |
-| `unsafe` function-body lines | 34,365 |
+| Safe share of function-body lines | 87.88 % |
+| Function-body lines | 283,462 |
+| Safe function-body lines | 249,114 |
+| `unsafe` function-body lines | 34,348 |
 | `unsafe` regions | 3,237 |
 | Regions without a `SAFETY:` comment | 0 |
 | Modules | 324 |
@@ -1566,7 +1566,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/allintra_vis.rs` | `unsafe` block in `read_setup_inner` | translated C | `c` is non-null and satisfies `AllIntraEnv::new`; only immutable sub-structs (`oxcf`/`frame_info`/`quant_params`/`delta_q_info`) and disjoint leaf raw fields (including `seq_params`) are read (never `&*cpi`/`&*cm`/`&*seq_params`). |
 | `libaom/av1/encoder/allintra_vis.rs` | `unsafe` block in `exec_op` | translated C | all required pointers were null-checked and all indices, capacities, and frame coordinates were validated above against `AllIntraEnv`'s stored capacities/dims; shared `cpi`/`cm`/`ppi` use disjoint raw projections. |
 | `libaom/av1/encoder/allintra_vis.rs` | `fn new` | translated C | caller guarantees every non-null pointer in `p` satisfies the preconditions of the `pub unsafe extern "C-unwind" fn` entrypoint constructing this adapter, with concurrent workers touching only disjoint per-row slots and thread-local scratch buffers, and with non-null `coeff`, `qcoeff`, `dqcoeff`, and `pred_buffer` scratch buffers 32-byte aligned (as required by x86-64 AVX2 quantize/txfm kernels and satisfied by `Aligned32` / `aom_memalign(32, ...)`). |
-| `libaom/av1/encoder/allintra_vis.rs` | `unsafe` block in `with_weber_grid` | translated C | `self.p.cpi` is non-null and each slice length uses `self.caps`'s tracked slot capacity (`weber_stats_cap`, `ext_rate_cap`, `prep_rate_cap`), which is initialized from `frame_info` under `AllIntraEnv::new`'s caller contract and updated on every `alloc_zeroed_slot` call. |
+| `libaom/av1/encoder/allintra_vis.rs` | `unsafe` block in `with_weber_grid` | translated C | `self.p.cpi` is non-null and each slice length uses the capacity recorded by `alloc_zeroed_slot` for the corresponding allocation. |
 | `libaom/av1/encoder/allintra_vis.rs` | `fn av1_alloc_mb_wiener_var_pred_buf` | translated C | caller guarantees `cm` and `td` point to valid structures with `(*(*cm).error).setjmp != 0` installed to catch `AOM_CODEC_MEM_ERROR`. |
 | `libaom/av1/encoder/allintra_vis.rs` | `fn av1_dealloc_mb_wiener_var_pred_buf` | translated C | caller guarantees `td` points to a valid `ThreadData` whose `wiener_tmp_pred_buf` is null or was allocated by `av1_alloc_mb_wiener_var_pred_buf`. |
 | `libaom/av1/encoder/allintra_vis.rs` | `fn av1_init_mb_wiener_var_buffer` | translated C | caller guarantees `cpi` points to an exclusively accessible `AV1_COMP` during frame setup with `(*(*cpi).common.error).setjmp != 0`. |
@@ -3341,7 +3341,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_scale/generic/yv12config.rs` | 5 | 0 | 345 | 102 | translated C |
 | `libaom/aom_scale/generic/yv12extend.rs` | 13 | 0 | 312 | 61 | translated C |
 | `libaom/aom_util/aom_thread.rs` | 8 | 0 | 193 | 116 | translated C |
-| `libaom/av1/av1_cx_iface.rs` | 43 | 0 | 3,871 | 1,505 | translated C |
+| `libaom/av1/av1_cx_iface.rs` | 43 | 0 | 3,884 | 1,512 | translated C |
 | `libaom/av1/av1_dx_iface.rs` | 29 | 0 | 971 | 586 | translated C |
 | `libaom/av1/av1_iface_common.rs` | 2 | 0 | 126 | 14 | translated C |
 | `libaom/av1/common/alloccommon.rs` | 18 | 0 | 382 | 379 | translated C |
@@ -3381,7 +3381,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/decoder/detokenize.rs` | 1 | 0 | 203 | 20 | translated C |
 | `libaom/av1/decoder/grain_synthesis.rs` | 1 | 0 | 1,098 | 33 | translated C |
 | `libaom/av1/decoder/obu.rs` | 6 | 0 | 1,815 | 245 | translated C |
-| `libaom/av1/encoder/allintra_vis.rs` | 14 | 0 | 1,209 | 652 | translated C |
+| `libaom/av1/encoder/allintra_vis.rs` | 14 | 0 | 1,202 | 628 | translated C |
 | `libaom/av1/encoder/aq_complexity.rs` | 2 | 0 | 87 | 68 | translated C |
 | `libaom/av1/encoder/aq_cyclicrefresh.rs` | 13 | 0 | 593 | 320 | translated C |
 | `libaom/av1/encoder/aq_variance.rs` | 6 | 0 | 149 | 87 | translated C |
