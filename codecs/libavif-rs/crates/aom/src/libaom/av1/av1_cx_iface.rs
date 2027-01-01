@@ -4905,6 +4905,11 @@ fn cx_ffi<'b>(e: &mut env::CxEnv<'_>, call: env::F<'b>) -> env::FO {
         ),
         F::Alc(n) => cx_chk(!c.is_null() && (1..=32).contains(n), "layers OOB"),
         F::AllocStrCopy(src, len) => cx_chk(!c.is_null() && *len > src.len(), "string len"),
+        F::OptCopy(nb, vb, out) => cx_chk(
+            !c.is_null()
+                && core::option_arg_lens(nb.len(), vb.len()).is_some_and(|n| n.1 == out.len()),
+            "option len",
+        ),
         F::RetireStr(id) => cx_chk(!c.is_null() && e.s.bound == Some(*id), "string not bound"),
         F::La(a) => cx_chk(
             !c.is_null()
@@ -5108,6 +5113,16 @@ fn cx_ffi<'b>(e: &mut env::CxEnv<'_>, call: env::F<'b>) -> env::FO {
                 }
                 (e.s.bound, e.s.old_str, e.s.new_str) =
                     (None, ::core::ptr::null(), ::core::ptr::null());
+            }
+            F::OptCopy(nb, vb, out) => {
+                // libaom formats the argument in its own buffer and reports a failed allocation.
+                let op = cal(out.len(), 1).cast::<u8>();
+                if !op.is_null() {
+                    let buf = ::core::slice::from_raw_parts_mut(op, out.len());
+                    core::write_option_arg(buf, nb, vb);
+                    out.copy_from_slice(buf);
+                    (af(op.cast()), b = true);
+                }
             }
             F::Ssfm => sfm(mc()),
             F::Aef(t, fl) => aef(cp(t), fl),
@@ -5692,6 +5707,7 @@ mod env {
         EnsureCxBuf(usize, usize),
         AllocStrCopy(&'b [u8], usize),
         RetireStr(u8),
+        OptCopy(&'b [u8], &'b [u8], &'b mut [u8]),
         Ssfm,
         Aef(CpiTarget, aom_enc_frame_flags_t),
         Sgs,
@@ -6160,12 +6176,10 @@ mod env {
             let Some((ol, al)) = core::option_arg_lens(nb.len(), vb.len()) else {
                 return AOM_CODEC_MEM_ERROR;
             };
-            let mut opt_copy = Vec::new();
-            if opt_copy.try_reserve_exact(al).is_err() {
+            let mut opt_copy = vec![0u8; al];
+            if !cx_ffi(self, F::OptCopy(nb, vb, &mut opt_copy)).b {
                 return AOM_CODEC_MEM_ERROR;
             }
-            opt_copy.resize(al, 0u8);
-            core::write_option_arg(&mut opt_copy, nb, vb);
             opt_copy.truncate(ol);
             let (mut ex, mut cfg) = self.with_ctx(|c| (c.extra_cfg, c.cfg));
             cx_brw(self, B::ClrErr0);
@@ -9583,6 +9597,9 @@ mod tests {
         };
         string_copy_without_room_for_nul, "string len", |a| {
             cx_ffi(&mut env_of(a), F::AllocStrCopy(b"abc", 3));
+        };
+        option_buffer_too_short, "option len", |a| {
+            cx_ffi(&mut env_of(a), F::OptCopy(b"ab", b"cd", &mut [0; 7]));
         };
         retire_unbound_string, "string not bound", |a| {
             cx_ffi(&mut env_of(a), F::RetireStr(1));
