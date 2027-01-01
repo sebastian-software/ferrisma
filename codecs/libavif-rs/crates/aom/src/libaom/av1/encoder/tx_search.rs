@@ -15127,8 +15127,8 @@ mod tests {
         let (mut src_diff, mut eobs) = (Aligned32([0i16; 64]), [17u16; 4]);
         // SAFETY: `MACROBLOCK` is POD.
         let mut x: Box<MACROBLOCK> = unsafe { box_zeroed() };
+        x.plane[0].eobs = eobs.as_mut_ptr();
         let mut ops = ops_8x8(&mut src_diff, &mut x);
-        core::TxSearchOps::with_x(&mut ops, |x| x.plane[0].eobs = eobs.as_mut_ptr());
         // A 4x4 transform has 16 coefficients, and this quantizer keeps the stored position.
         let (mut tp, mut qp) = (core::ZERO_TXFM_PARAM, core::ZERO_QUANT_PARAM);
         qp.xform_quant_idx = AV1_XFORM_QUANT_SKIP_QUANT as i32;
