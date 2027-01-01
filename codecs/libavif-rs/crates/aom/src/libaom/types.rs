@@ -1952,6 +1952,8 @@ pub struct image_pyramid {
     pub max_levels: i32,
     pub filled_levels: i32,
     pub buffer_alloc: *mut u8,
+    /// Size of `buffer_alloc`, which the original does not keep.
+    pub buffer_size: usize,
     pub layers: *mut PyramidLayer,
 }
 

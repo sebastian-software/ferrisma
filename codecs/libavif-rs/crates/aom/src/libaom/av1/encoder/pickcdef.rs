@@ -1478,8 +1478,8 @@ mod raw_cdef {
         // SAFETY: caller guarantees `c` is initialized by `av1_cdef_search`; this reads
         // only immutable per-frame fields (never forming `&*c` while worker dispatch mutates
         // `sb_count`), `ref_0` and `plane[0..num_planes].dst` point to valid frame buffers
-        // matching `use_highbitdepth` (with `border >> dec` readable border padding on `dst`
-        // for `CopyPlane`), and `copy_fn` / `compute_cdef_dist_fn` match `use_highbitdepth`.
+        // matching `use_highbitdepth` (with `border >> dec` readable border padding on both),
+        // and `copy_fn` / `compute_cdef_dist_fn` match `use_highbitdepth`.
         pub(super) unsafe fn new(c: *const CdefSearchCtx, mi_stride: i32) -> Self {
             let (r, pl, xdec, ydec) = ((*c).ref_0, (*c).plane, (*c).xdec, (*c).ydec);
             let (rb, rs, rw, rh, border) = (
@@ -1523,6 +1523,14 @@ mod raw_cdef {
             });
             let bw = [0, 1, 2].map(|i| border.max(0) >> xdec[i].clamp(0, 2));
             let bh = [0, 1, 2].map(|i| border.max(0) >> ydec[i].clamp(0, 2));
+            // CDEF works on whole 8x8 luma blocks. The size of the source frame need not be a
+            // multiple of 8 (`av1_lookahead_push` after a change to a smaller size), so the
+            // last block may reach into its border, as in C.
+            let padded = |v: i32, dec: i32, b: i32| align_up(v, dec).min(v.saturating_add(b));
+            let (rw, rh) = (
+                [(*rw).y_width, (*rw).uv_width, (*rw).uv_width],
+                [(*rh).y_height, (*rh).uv_height, (*rh).uv_height],
+            );
             Self {
                 meta,
                 xdec,
@@ -1533,8 +1541,8 @@ mod raw_cdef {
                 plane: pl,
                 ref_buffer: [(*rb).y_buffer, (*rb).u_buffer, (*rb).v_buffer],
                 ref_stride: [(*rs).y_stride, (*rs).uv_stride, (*rs).uv_stride],
-                ref_w: [(*rw).y_width, (*rw).uv_width, (*rw).uv_width],
-                ref_h: [(*rh).y_height, (*rh).uv_height, (*rh).uv_height],
+                ref_w: [0, 1, 2].map(|i| padded(rw[i], xdec[i], bw[i])),
+                ref_h: [0, 1, 2].map(|i| padded(rh[i], ydec[i], bh[i])),
                 border_w: bw,
                 border_h: bh,
                 dst_w,
@@ -2733,6 +2741,24 @@ mod tests {
             block_ops.exec(BlockOp::SseRefDst(0, 12, 12, 8, 8));
         }));
         assert!(p2.is_err());
+
+        // A source frame whose size is not a multiple of 8 is read up to the next multiple of 8 if
+        // the border has these samples.
+        ref_buf.c2rust_unnamed.c2rust_unnamed.y_width = 12;
+        ref_buf.c2rust_unnamed_0.c2rust_unnamed.y_height = 11;
+        for (border, is_readable) in [(4, false), (5, true), (32, true)] {
+            ref_buf.border = border;
+            ctx.ref_0 = &ref_buf;
+            let mut ops = unsafe { raw_cdef::RawCdefBlockOps::new(&ctx, 16) };
+            let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                ops.exec(BlockOp::SseRefDst(0, 8, 8, 8, 8));
+            }));
+            assert_eq!(read.is_ok(), is_readable, "border {border}");
+        }
+        ref_buf.border = 0;
+        ref_buf.c2rust_unnamed.c2rust_unnamed.y_width = 16;
+        ref_buf.c2rust_unnamed_0.c2rust_unnamed.y_height = 16;
+        ctx.ref_0 = &ref_buf;
 
         // Round 2 Probe 1 + Round 3 Probe A: 8-bit Filter with t8 only and both strengths == 0,
         // invalid dir when dirinit != 0, and initialized `&[u16]` inbuf.

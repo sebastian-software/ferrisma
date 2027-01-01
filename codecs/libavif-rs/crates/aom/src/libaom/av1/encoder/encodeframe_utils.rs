@@ -16,6 +16,7 @@ use ::core::ptr;
 use crate::aom::aom_codec::aom_internal_error;
 use crate::aom_dsp::prob::update_cdf;
 use crate::aom_mem::aom_mem::{aom_free, aom_malloc, aom_memalign};
+use crate::aom_scale::generic::yv12config::plane_extent;
 use crate::av1::common::av1_common_int::{
     av1_num_planes, frame_is_intra_only, get_alloc_mi_idx, get_mi_grid_idx, get_partition,
     get_y_mode_cdf,
@@ -2616,6 +2617,10 @@ mod env {
     use super::*;
     use crate::av1::common::common_data::{block_size_high, block_size_wide};
 
+    fn limit(v: i32) -> usize {
+        usize::try_from(v).unwrap_or(0)
+    }
+
     pub(super) struct RoCtx<'a> {
         pub oxcf: &'a AV1EncoderConfig,
         pub sf: &'a SPEED_FEATURES,
@@ -3190,42 +3195,8 @@ mod env {
                     .ok()
                     .and_then(|v| v.checked_mul(4))
                     .expect("SrcVf: mi_col out of range");
-                let src_h = usize::try_from(
-                    (*src)
-                        .c2rust_unnamed_0
-                        .c2rust_unnamed
-                        .y_height
-                        .checked_add((*src).border)
-                        .unwrap_or(-1),
-                )
-                .unwrap_or(0);
-                let src_w = usize::try_from(
-                    (*src)
-                        .c2rust_unnamed
-                        .c2rust_unnamed
-                        .y_width
-                        .checked_add((*src).border)
-                        .unwrap_or(-1),
-                )
-                .unwrap_or(0);
-                let lsrc_h = usize::try_from(
-                    (*lsrc)
-                        .c2rust_unnamed_0
-                        .c2rust_unnamed
-                        .y_height
-                        .checked_add((*lsrc).border)
-                        .unwrap_or(-1),
-                )
-                .unwrap_or(0);
-                let lsrc_w = usize::try_from(
-                    (*lsrc)
-                        .c2rust_unnamed
-                        .c2rust_unnamed
-                        .y_width
-                        .checked_add((*lsrc).border)
-                        .unwrap_or(-1),
-                )
-                .unwrap_or(0);
+                let [src_w, src_h] = plane_extent!(src, 0).map(limit);
+                let [lsrc_w, lsrc_h] = plane_extent!(lsrc, 0).map(limit);
                 assert!(
                     !(*src).c2rust_unnamed_4.c2rust_unnamed.y_buffer.is_null()
                         && !(*lsrc).c2rust_unnamed_4.c2rust_unnamed.y_buffer.is_null()
@@ -3315,42 +3286,8 @@ mod env {
                     .ok()
                     .and_then(|v| v.checked_mul(4))
                     .expect("SrcMotionSad: mi_col out of range");
-                let src_h = usize::try_from(
-                    (*src)
-                        .c2rust_unnamed_0
-                        .c2rust_unnamed
-                        .y_height
-                        .checked_add((*src).border)
-                        .unwrap_or(-1),
-                )
-                .unwrap_or(0);
-                let src_w = usize::try_from(
-                    (*src)
-                        .c2rust_unnamed
-                        .c2rust_unnamed
-                        .y_width
-                        .checked_add((*src).border)
-                        .unwrap_or(-1),
-                )
-                .unwrap_or(0);
-                let lsrc_h = usize::try_from(
-                    (*lsrc)
-                        .c2rust_unnamed_0
-                        .c2rust_unnamed
-                        .y_height
-                        .checked_add((*lsrc).border)
-                        .unwrap_or(-1),
-                )
-                .unwrap_or(0);
-                let lsrc_w = usize::try_from(
-                    (*lsrc)
-                        .c2rust_unnamed
-                        .c2rust_unnamed
-                        .y_width
-                        .checked_add((*lsrc).border)
-                        .unwrap_or(-1),
-                )
-                .unwrap_or(0);
+                let [src_w, src_h] = plane_extent!(src, 0).map(limit);
+                let [lsrc_w, lsrc_h] = plane_extent!(lsrc, 0).map(limit);
                 let lbdr = usize::try_from((*lsrc).border).unwrap_or(0);
                 assert!(
                     !(*src).c2rust_unnamed_4.c2rust_unnamed.y_buffer.is_null()
@@ -3425,32 +3362,8 @@ mod env {
                     (*src).c2rust_unnamed_3.strides[uv] as isize,
                     (*lsrc).c2rust_unnamed_3.strides[uv] as isize,
                 );
-                let (src_bw, src_bh) = ((*src).border >> sx, (*src).border >> sy);
-                let (lsrc_bw, lsrc_bh) = ((*lsrc).border >> sx, (*lsrc).border >> sy);
-                let sh_lim = usize::try_from(
-                    (*src).c2rust_unnamed_0.heights[uv]
-                        .checked_add(src_bh)
-                        .unwrap_or(-1),
-                )
-                .unwrap_or(0);
-                let sw_lim = usize::try_from(
-                    (*src).c2rust_unnamed.widths[uv]
-                        .checked_add(src_bw)
-                        .unwrap_or(-1),
-                )
-                .unwrap_or(0);
-                let lh_lim = usize::try_from(
-                    (*lsrc).c2rust_unnamed_0.heights[uv]
-                        .checked_add(lsrc_bh)
-                        .unwrap_or(-1),
-                )
-                .unwrap_or(0);
-                let lw_lim = usize::try_from(
-                    (*lsrc).c2rust_unnamed.widths[uv]
-                        .checked_add(lsrc_bw)
-                        .unwrap_or(-1),
-                )
-                .unwrap_or(0);
+                let [sw_lim, sh_lim] = plane_extent!(src, pl).map(limit);
+                let [lw_lim, lh_lim] = plane_extent!(lsrc, pl).map(limit);
                 assert!(
                     ss >= pw as isize
                         && lss >= pw as isize

@@ -206,19 +206,11 @@ mod core {
         frame_height: i32,
         frame_stride: i32,
     ) -> HbdLayer0Span {
-        c_assert!(
-            first_layer.width == frame_width,
-            c"first_layer->width == frame_width",
-            c"upstream/aom/aom_dsp/pyramid.c",
-            279,
-            c"fill_pyramid"
-        );
-        c_assert!(
-            first_layer.height == frame_height,
-            c"first_layer->height == frame_height",
-            c"upstream/aom/aom_dsp/pyramid.c",
-            280,
-            c"fill_pyramid"
+        // The original asserts equal sizes, but the frame is smaller than its layer if it reuses the
+        // buffer of a larger one (`av1_lookahead_push` after a change to a smaller size).
+        assert!(
+            frame_width <= first_layer.width && frame_height <= first_layer.height,
+            "frame is larger than layer 0 of its pyramid"
         );
         let pad = PYRAMID_PADDING as usize;
         let dst_stride = first_layer.stride as usize;
@@ -504,18 +496,31 @@ pub unsafe extern "C-unwind" fn aom_alloc_pyramid(
     core::alloc_pyramid_flow(w, h, is_16bit, |st, l| match st {
         S::AllocPyr => aom_calloc(1, ::core::mem::size_of::<ImagePyramid>()),
         S::AllocLayers(n) => aom_calloc(n, ::core::mem::size_of::<PyramidLayer>()),
-        S::AllocBuf(sz) => aom_memalign(PYRAMID_ALIGNMENT as usize, sz),
+        S::AllocBuf(sz) => {
+            let buf = aom_memalign(PYRAMID_ALIGNMENT as usize, sz);
+            // Fresh memory is often zero already, which would hide a missing `write_bytes` below.
+            #[cfg(test)]
+            if !buf.is_null() {
+                buf.cast::<u8>().write_bytes(0xa5, sz);
+            }
+            buf
+        }
         S::InitLayers(lp, n, b) => {
             core::init_pyramid_layers(::core::slice::from_raw_parts_mut(lp, n), b, l);
             null_mut()
         }
         S::Finish(p, lp, nl, b) => {
+            // Global motion can read a reference with the larger size of the source and then
+            // reaches bytes between the rows that are never filled. The original leaves them
+            // uninitialized.
+            b.write_bytes(0, l.buffer_size);
             (
                 (*p).layers,
                 (*p).max_levels,
                 (*p).filled_levels,
                 (*p).buffer_alloc,
-            ) = (lp, nl, 0, b);
+                (*p).buffer_size,
+            ) = (lp, nl, 0, b, l.buffer_size);
             sync_op(SyncOp::MutexInit(
                 &raw mut (*p).mutex,
                 null::<pthread_mutexattr_t>(),
@@ -663,6 +668,26 @@ mod tests {
                 buf[(2 * pad + h - 1) * stride + 2 * pad + w - 1].assume_init(),
                 br
             );
+        }
+    }
+
+    /// Global motion may read samples between the rows, which nothing else fills.
+    #[test]
+    fn a_new_pyramid_is_zeroed() {
+        for is_16bit in [false, true] {
+            // SAFETY: the pyramid owns `buffer_size` bytes at `buffer_alloc` until it is freed.
+            unsafe {
+                let pyr = aom_alloc_pyramid(75, 52, is_16bit);
+                assert!(!pyr.is_null());
+                let size = (*pyr).buffer_size;
+                assert_eq!(
+                    size,
+                    core::compute_pyramid_layout(75, 52, is_16bit).buffer_size
+                );
+                let memory = ::core::slice::from_raw_parts((*pyr).buffer_alloc, size);
+                assert!(memory.iter().all(|&byte| byte == 0));
+                aom_free_pyramid(pyr);
+            }
         }
     }
 
