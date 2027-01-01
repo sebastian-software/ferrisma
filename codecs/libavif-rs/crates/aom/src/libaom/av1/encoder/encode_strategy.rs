@@ -11,7 +11,7 @@
 
 // Ported from upstream/aom/av1/encoder/encode_strategy.c.
 
-use crate::aom::aom_codec::aom_internal_error;
+use crate::aom::aom_codec::aom_internal_error_static;
 use crate::aom_dsp::grain_table::aom_film_grain_table_lookup;
 use crate::aom_scale::generic::yv12config::{
     aom_copy_metadata_to_frame_buffer, aom_realloc_frame_buffer,
@@ -1532,7 +1532,7 @@ mod core {
         EndFirstPass,
         SetFirstPassDone,
         AllocMbModeInfoBuffers,
-        SetupTplBuffers(i32, i32, i32),
+        SetupTplBuffers,
         SyncSecondPassPpiToCpi,
         GetSecondPassParams(u32),
         SetShowExistingAltRef(i32),
@@ -2028,18 +2028,10 @@ mod core {
             let cpi = env.state_mut();
             cpi.cb_delta_rdmult_enabled = 0;
             cpi.skip_tpl_setup_stats = 0;
-            if cpi.oxcf.pass as u32 != AOM_RC_FIRST_PASS as u32 && p0.tpl_pool0_null {
-                Some((
-                    cpi.oxcf.frm_dim_cfg.width,
-                    cpi.oxcf.frm_dim_cfg.height,
-                    cpi.oxcf.gf_cfg.lag_in_frames,
-                ))
-            } else {
-                None
-            }
+            cpi.oxcf.pass as u32 != AOM_RC_FIRST_PASS as u32 && p0.tpl_pool0_null
         };
-        if let Some((w, h, lag)) = setup_tpl {
-            env.run(RunOp::SetupTplBuffers(w, h, lag), &mut frame_params);
+        if setup_tpl {
+            env.run(RunOp::SetupTplBuffers, &mut frame_params);
         }
 
         env.state_mut().twopass_frame.this_frame = ::core::ptr::null();
@@ -2483,6 +2475,25 @@ fn es_nnc<T>(p: *const T) -> *const T {
     p
 }
 
+/// Whether `np` planes of `dst` can hold the cropped planes of `src`.
+fn es_fits(src: &YV12_BUFFER_CONFIG, dst: &YV12_BUFFER_CONFIG, np: usize) -> bool {
+    const HBD: u32 = YV12_FLAG_HIGHBITDEPTH as u32;
+    // SAFETY: every variant of these unions is plain integer or pointer data.
+    unsafe {
+        let (cw, ch) = (
+            src.c2rust_unnamed_1.crop_widths,
+            src.c2rust_unnamed_2.crop_heights,
+        );
+        let (w, h) = (dst.c2rust_unnamed.widths, dst.c2rust_unnamed_0.heights);
+        let (sb, db) = (src.c2rust_unnamed_4.buffers, dst.c2rust_unnamed_4.buffers);
+        (src.flags as u32 & HBD) == (dst.flags as u32 & HBD)
+            && (0..np).all(|i| {
+                let u = i.min(1);
+                cw[u] <= w[u] && ch[u] <= h[u] && !sb[i].is_null() && !db[i].is_null()
+            })
+    }
+}
+
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn es_brw<'a>(e: &'a mut env::StrategyEnv<'_>, req: env::B) -> env::BO<'a> {
     use ::core::slice::from_raw_parts as sl;
@@ -2568,7 +2579,7 @@ fn es_ffi(e: &mut env::StrategyEnv<'_>, call: env::F<'_>) -> env::FO {
     use aom_copy_metadata_to_frame_buffer as cmeta;
     use aom_extend_frame_borders_c as extb;
     use aom_film_grain_table_lookup as fgl;
-    use aom_internal_error as ierr;
+    use aom_internal_error_static as ierrs;
     use aom_realloc_frame_buffer as rfb;
     use aom_yv12_copy_u_c as cpy_u;
     use aom_yv12_copy_v_c as cpy_v;
@@ -2618,11 +2629,23 @@ fn es_ffi(e: &mut env::StrategyEnv<'_>, call: env::F<'_>) -> env::FO {
         F::BindInput(_) => chk(!e.st.source.is_null()),
         F::Rasr(..) => chk(!e.st.saved_source_buf.is_null()),
         F::Ticks(_) => chk(!e.p.tr.is_null()),
-        F::Enc(_) => chk(e.p.dest_size == 0 || !e.p.dest.is_null()),
+        F::Enc(_) => {
+            chk(e.p.dest_size == 0 || !e.p.dest.is_null());
+            chk(!e.st.frame_input.source.is_null());
+        }
+        F::OnePassRt(..) => chk(!e.st.frame_input.source.is_null()),
+        F::FrameSz(w, h) => chk(*w > 0 && *h > 0),
+        F::Ra2((w, h, sx, sy, hbd, border, align, _)) => {
+            chk(*w > 0 && *h > 0 && *border >= 0 && *align >= 0);
+            chk([sx, sy, hbd].iter().all(|v| (0..=1).contains(*v)));
+            chk(*align == 0 || align.count_ones() == 1);
+        }
         F::Gop2Arf(gi) | F::TfBuf(gi) | F::TfArf2(_, gi) | F::PickQ(_, _, gi) => {
             chk((0..GF_N).contains(gi))
         }
-        F::EstN(_) => chk(!e.st.frame_input.source.is_null()),
+        F::EstN(bd) => {
+            chk(!e.st.frame_input.source.is_null() && [8, 10, 12].contains(bd));
+        }
         F::CsT(..) => chk(!e.st.tf_buf.is_null()),
         F::CopyMeta => chk(!e.st.frame_input.source.is_null() && !e.st.saved_source_buf.is_null()),
         _ => {}
@@ -2656,7 +2679,18 @@ fn es_ffi(e: &mut env::StrategyEnv<'_>, call: env::F<'_>) -> env::FO {
         match call {
             F::EndFp => av1_end_first_pass(c),
             F::AllocMbmi => alloc_mb_mode_info_buffers(c),
-            F::SetupTpl(w, h, l) => stpl(p, &raw mut (*cm).mi_params, w, h, 0, l),
+            F::SetupTpl => {
+                let (dim, gf) = ((*c).oxcf.frm_dim_cfg, (*c).oxcf.gf_cfg);
+                chk((*p).tpl_data.tpl_stats_pool[0].is_null());
+                stpl(
+                    p,
+                    &raw mut (*cm).mi_params,
+                    dim.width,
+                    dim.height,
+                    0,
+                    gf.lag_in_frames,
+                );
+            }
             F::SecondPass(fp, f) => gspp(c, fp, f),
             F::PeekLa(i, 0) => st.last_source = lap(es_nn(la), i, stg),
             F::PeekLa(i, 1) => st.source = lap(es_nn(la), i, stg),
@@ -2687,21 +2721,41 @@ fn es_ffi(e: &mut env::StrategyEnv<'_>, call: env::F<'_>) -> env::FO {
             F::OnePassRt(fp, f) => goprt(c, &raw mut fp.frame_type, fi, f),
             F::Rtc1(f) => srtc1(c, f),
             F::Target(t_, w, h) => rsft(c, t_, w, h),
-            F::CycRef => crup(c),
+            F::CycRef => {
+                let svc = &raw const (*c).svc;
+                es_nn((*c).cyclic_refresh);
+                if (*svc).number_spatial_layers > 1 {
+                    es_nn((*svc).layer_context);
+                    chk((0..(*svc).num_allocated_layers).contains(&(*svc).temporal_layer_id));
+                }
+                crup(c);
+            }
             F::ScOpts => ssco(c, &raw mut (*cm).features),
             F::PastIndep => spi(cm),
             F::FrameSz(w, h) => av1_set_frame_size(c, w, h),
-            F::TfArf2(o, gi) => atf(c, o, gi, fd, a2),
-            F::ExtArf2 => _ = (extb(a2, av1_num_planes(cm)), st.frame_input.source = a2),
-            F::MemErr(m) => ierr(es_nn((*cm).error), ME, m.as_ptr()),
+            F::TfArf2(o, gi) => {
+                let np = av1_num_planes(cm) as usize;
+                chk((*p).gf_group.frame_parallel_level[gi as usize] == 0);
+                chk(es_fits(&(*es_nn(lap(es_nn(la), o, stg))).img, &*a2, np));
+                atf(c, o, gi, fd, a2);
+            }
+            F::ExtArf2 => {
+                es_nn((*a2).c2rust_unnamed_4.buffers[0]);
+                extb(a2, av1_num_planes(cm));
+                st.frame_input.source = a2;
+            }
+            F::MemErr(m) => ierrs(es_nn((*cm).error), ME, Some(m.to_bytes())),
             F::MvSearch => smsp(c),
             F::TplPre(fp) => tpre(c, fp),
             F::TplSet(fp) => _ = tss(c, 0, fp),
             F::InitTpl => av1_init_tpl_stats(&raw mut (*p).tpl_data),
             F::Rasr(f, bp, ap) => (*c).source = rasr(cm, ssb, ss, f, 0, F0, T0, bp, ap),
-            F::CopyY => cpy_y(es_nnc(us), tl0, 1),
-            F::CopyU => cpy_u(es_nnc(us), tl0, 1),
-            F::CopyV => cpy_v(es_nnc(us), tl0, 1),
+            F::CopyTl0 => {
+                chk(!us.is_null() && us != tl0 && es_fits(&*us, &*tl0, 3));
+                cpy_y(us, tl0, 1);
+                cpy_u(us, tl0, 1);
+                cpy_v(us, tl0, 1);
+            }
             F::LaDepth => vi = lad(es_nn(la), stg),
             F::LaPopSz => vi = laps(es_nn(la), stg),
             F::Pred(0) => vb = has_no_stats_stage(c) != 0,
@@ -2732,7 +2786,10 @@ fn es_ffi(e: &mut env::StrategyEnv<'_>, call: env::F<'_>) -> env::FO {
             F::SvcPrim => vi = sprf(c),
             F::Enc(fp) => vi = av1_encode(c, dst, dsz, fi, fp, fsz),
             F::Gop2Arf(gi) => vb = g2a(&raw mut (*p).gf_group, gi) != 0,
-            F::EstN(bd) => enl(src, py, AOM_PLANE_Y, AOM_PLANE_Y, bd, NT),
+            F::EstN(bd) => {
+                es_nn((*src).c2rust_unnamed_4.buffers[0]);
+                enl(src, py, AOM_PLANE_Y, AOM_PLANE_Y, bd, NT);
+            }
             F::PickQ(w, h, gi) => vi = rpq(c, w, h, gi, pb, pt),
             F::TfBuf(gi) => st.tf_buf = tfgb(&raw mut (*p).tf_info, gi, fd),
             F::CsA(q0, bd, ov, s2) => vi = csff(a2, fd, q0, bd, ov, s2),
@@ -2887,7 +2944,7 @@ mod env {
     pub(super) enum F<'b> {
         EndFp,
         AllocMbmi,
-        SetupTpl(i32, i32, i32),
+        SetupTpl,
         SecondPass(&'b mut EncodeFrameParams, u32),
         PeekLa(i32, u8),
         BindInput(bool),
@@ -2908,9 +2965,7 @@ mod env {
         TplSet(&'b mut EncodeFrameParams),
         InitTpl,
         Rasr(InterpFilter, i32, bool),
-        CopyY,
-        CopyU,
-        CopyV,
+        CopyTl0,
         LaDepth,
         LaPopSz,
         Pred(u8),
@@ -2945,7 +3000,11 @@ mod env {
     impl StrategyEnv<'_> {
         // SAFETY: `p.cpi` (exclusively owned by this frame/FPMT worker, or read-only when
         // only read methods are invoked), `(*p.cpi).ppi` (valid shared primary), and non-null
-        // `p.dest` (`p.dest_size` bytes) / `p.tr` must remain valid for `'a`.
+        // `p.dest` (`p.dest_size` bytes) / `p.tr` must remain valid for `'a`. Every non-null
+        // pointer inside `*p.cpi`, `*(*p.cpi).ppi` and their frame buffers must point to live
+        // storage of the size that the encoder allocates for the current configuration, and
+        // `common.seq_params`, `common.error` and `common.fc` must be set. `common.error.jmp` and
+        // `ppi.error.jmp` must be armed while their `setjmp` is nonzero.
         #[inline]
         pub(super) unsafe fn new(p: SPtrs) -> Self {
             Self {
@@ -3055,7 +3114,7 @@ mod env {
                 R::EndFirstPass => _ = es_ffi(self, F::EndFp),
                 R::SetFirstPassDone => _ = es_brw(self, B::SetFpDone),
                 R::AllocMbModeInfoBuffers => _ = es_ffi(self, F::AllocMbmi),
-                R::SetupTplBuffers(w, h, l) => _ = es_ffi(self, F::SetupTpl(w, h, l)),
+                R::SetupTplBuffers => _ = es_ffi(self, F::SetupTpl),
                 R::SyncSecondPassPpiToCpi => {
                     let gu = self.checked_gu();
                     let BO::G2(fpl, _) = es_brw(self, B::G2(gu)) else {
@@ -3130,9 +3189,7 @@ mod env {
                         unreachable!()
                     };
                     if w0 == w1 && h0 == h1 {
-                        es_ffi(self, F::CopyY);
-                        es_ffi(self, F::CopyU);
-                        es_ffi(self, F::CopyV);
+                        es_ffi(self, F::CopyTl0);
                     }
                 }
             }
@@ -3750,7 +3807,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "encode_strategy: gf index OOB")]
     fn es_brw_gd0_oob_panics() {
         // Blocker #5 Rule A direct interpreter probe under `overflow-checks = false`.
         // SAFETY: Zeroed POD structs live until unwind.
@@ -3767,5 +3824,75 @@ mod tests {
             let mut env = super::env::StrategyEnv::new(super::sp_cpi(&raw mut *cpi));
             let _ = super::es_brw(&mut env, super::env::B::GD0(usize::MAX));
         }
+    }
+}
+
+#[cfg(test)]
+mod bad_arguments {
+    use super::*;
+    use crate::av1::encoder::encodeframe_utils::Arena;
+
+    fn fx(a: &Arena) -> env::StrategyEnv<'_> {
+        let (c, y) = (a.zeroed::<AV1_COMP>(1), a.zeroed::<YV12_BUFFER_CONFIG>(1));
+        // SAFETY: arena allocations, valid when zeroed.
+        unsafe {
+            let p = a.zeroed::<AV1_PRIMARY>(1);
+            (*c).ppi = p;
+            (*c).common.seq_params = &raw mut (*p).seq_params;
+            (*y).c2rust_unnamed.widths = [64, 32];
+            (*y).c2rust_unnamed_0.heights = [64, 32];
+            (*y).c2rust_unnamed_1.c2rust_unnamed.y_crop_width = 64;
+            (*y).c2rust_unnamed_2.c2rust_unnamed.y_crop_height = 64;
+            (*y).c2rust_unnamed_3.strides = [64, 32];
+            (*y).c2rust_unnamed_4.buffers[0] = a.zeroed(4096);
+            (*c).unscaled_source = y;
+            env::StrategyEnv::new(env::sp_cpi(c))
+        }
+    }
+
+    /// Each request is sent straight to the interpreter: the check must be there, not in the caller.
+    macro_rules! rejects {
+        ($($name:ident, $msg:literal, $body:expr;)*) => {$(
+            #[test]
+            #[should_panic(expected = $msg)]
+            fn $name() {
+                let a = Arena::default();
+                // SAFETY: the arena outlives the environment built over it.
+                unsafe { ($body)(&a) };
+            }
+        )*};
+    }
+
+    rejects! {
+        copy_to_unallocated_tl0, "es_ffi precondition", |a| {
+            es_ffi(&mut fx(a), env::F::CopyTl0);
+        };
+        empty_frame_size, "es_ffi precondition", |a| {
+            es_ffi(&mut fx(a), env::F::FrameSz(0, 64));
+        };
+        arf_with_invalid_subsampling, "es_ffi precondition", |a| {
+            es_ffi(&mut fx(a), env::F::Ra2((64, 64, 2, 1, 0, 32, 0, false)));
+        };
+        noise_of_missing_source, "es_ffi precondition", |a| {
+            es_ffi(&mut fx(a), env::F::EstN(8));
+        };
+        update_missing_cyclic_refresh, "null", |a| {
+            es_ffi(&mut fx(a), env::F::CycRef);
+        };
+        extend_unallocated_arf, "null", |a| {
+            es_ffi(&mut fx(a), env::F::ExtArf2);
+        };
+        filter_without_lookahead, "null", |a| {
+            es_ffi(&mut fx(a), env::F::TfArf2(0, 0));
+        };
+        filter_gf_index_past_group, "es_ffi precondition", |a| {
+            es_ffi(&mut fx(a), env::F::TfArf2(0, 250));
+        };
+        reference_slot_past_map, "slot OOB", |a| {
+            es_brw(&mut fx(a), env::B::Slot(8));
+        };
+        lookahead_depth_without_lookahead, "null", |a| {
+            es_ffi(&mut fx(a), env::F::LaDepth);
+        };
     }
 }

@@ -15,7 +15,7 @@ use ::core::ffi::c_char;
 use ::core::marker::PhantomData;
 use ::core::ptr;
 
-use crate::aom::aom_codec::aom_internal_error;
+use crate::aom::aom_codec::aom_internal_error_static;
 use crate::aom_dsp::grain_table::{aom_film_grain_table_free, aom_film_grain_table_read};
 use crate::aom_dsp::psnr::aom_calc_highbd_psnr;
 use crate::aom_mem::aom_mem::{aom_calloc, aom_free};
@@ -901,7 +901,7 @@ mod core {
         ReallocNewFb(bool),
         ResizeNewFb(bool, InterpFilter, i32, i32, i32),
         CommitScaledFb(usize),
-        BindUnscaledRef(MV_REFERENCE_FRAME, usize, i32, i32),
+        BindUnscaledRef(MV_REFERENCE_FRAME, usize),
         SetupPastIndependence,
         SetSeqSbSize(BLOCK_SIZE),
         LoadPrimaryRefContext,
@@ -1573,12 +1573,7 @@ mod core {
                     env.exec(UtilsOp::CommitScaledFb(slot));
                 }
             } else {
-                env.exec(UtilsOp::BindUnscaledRef(
-                    ref_frame,
-                    slot,
-                    ref_info.y_w,
-                    ref_info.y_h,
-                ));
+                env.exec(UtilsOp::BindUnscaledRef(ref_frame, slot));
             }
         }
     }
@@ -1913,7 +1908,7 @@ mod core {
     }
 
     pub(super) fn set_mb_ssim_rdmult_scaling(env: &mut super::env::UtilsEnv<'_>) {
-        let (mi_rows, mi_cols, ys) = env.ssim_meta();
+        let (mi_rows, mi_cols) = env.ssim_meta();
         let n = ssim_grid_len(mi_rows, mi_cols);
         let num_mi_w = i32::from(mi_size_wide[BLOCK_16X16 as usize]);
         let num_mi_h = i32::from(mi_size_high[BLOCK_16X16 as usize]);
@@ -1929,7 +1924,7 @@ mod core {
                 while mi_row < mi_rows && mi_row < (row + 1) * num_mi_h {
                     let mut mi_col = col * num_mi_w;
                     while mi_col < mi_cols && mi_col < (col + 1) * num_mi_w {
-                        var += env.perpixel_var(mi_row, mi_col, ys);
+                        var += env.perpixel_var(mi_row, mi_col);
                         num_of_var += 1.0_f64;
                         mi_col += 2;
                     }
@@ -1964,8 +1959,6 @@ enum EuB<'b> {
     TplS(usize, usize),
     Fb(u8, usize),
     BindFb(isize),
-    Cw(i32),
-    Ch(i32),
     Seq,
     PrimFc,
     Setjmp,
@@ -2058,7 +2051,7 @@ enum EuF {
     Psnr(u32),
     FreeTokens,
     AssignShow(usize),
-    Ppv(i32, i32, i32),
+    Ppv(i32, i32),
     HashPerf(i32, i32),
 }
 
@@ -2129,15 +2122,33 @@ fn eu_idx(i: isize, cap: isize) -> isize {
     i
 }
 
+/// Sample position of the block of `bs` luma samples at `(x, y)` when it lies
+/// inside the plane, extended by `border` samples to the right and bottom.
 #[inline(always)]
-fn eu_ppv_off(r: i32, col: i32, ys: i32, mr: i32, mc: i32) -> isize {
-    eu_chk(r < mr && col < mc, "ppv");
-    i64::from(r)
-        .checked_mul(4)
-        .and_then(|v| v.checked_mul(i64::from(ys)))
-        .and_then(|v| v.checked_add(i64::from(col) * 4))
-        .and_then(|v| isize::try_from(v).ok())
-        .unwrap_or_else(|| env::fail_eu("ppv off"))
+fn eu_block_off(y: &YV12_BUFFER_CONFIG, (px, py): (i32, i32), bs: i32, border: i32) -> isize {
+    let (w, h, st) = eu_luma(y);
+    let fits =
+        |p: i32, n: i32| p >= 0 && i64::from(p) + i64::from(bs) <= i64::from(n) + i64::from(border);
+    eu_chk(st >= w && fits(px, w) && fits(py, h), "block OOB");
+    py as isize * st as isize + px as isize
+}
+
+/// Aligned luma width, height, and stride.
+#[inline(always)]
+fn eu_luma(y: &YV12_BUFFER_CONFIG) -> (i32, i32, i32) {
+    // SAFETY: every variant of these unions is plain `i32` data.
+    unsafe {
+        (
+            y.c2rust_unnamed.widths[0],
+            y.c2rust_unnamed_0.heights[0],
+            y.c2rust_unnamed_3.strides[0],
+        )
+    }
+}
+
+#[inline(always)]
+fn eu_is_hbd(y: &YV12_BUFFER_CONFIG) -> bool {
+    (y.flags & YV12_FLAG_HIGHBITDEPTH) != 0
 }
 
 #[cfg_attr(not(debug_assertions), inline(always))]
@@ -2159,7 +2170,6 @@ fn eu_brw<'a, 'b>(e: &'a mut env::UtilsEnv<'_>, req: EuB<'b>) -> EuBO<'a> {
     match &req {
         B::YWh(_) | B::YCw(_) | B::YCh(_) | B::YSt(_) => {}
         B::Yv(0 | 1 | 3 | 5 | 6.., _) | B::Fb(1..=3, _) => {}
-        B::Cw(_) | B::Ch(_) => eu_chk(!rf.is_null(), "eu_brw null rf"),
         B::U80(_) | B::U160(_) => eu_chk(!y0.is_null(), "eu_brw null y0"),
         B::U81(_) | B::U161(_) => eu_chk(!y1.is_null(), "eu_brw null y1"),
         B::GfA0(i) | B::GfA1(i) => {
@@ -2177,12 +2187,10 @@ fn eu_brw<'a, 'b>(e: &'a mut env::UtilsEnv<'_>, req: EuB<'b>) -> EuBO<'a> {
         let p = if zc { nm() } else { (*c).ppi };
         let m = if zc { nm() } else { &raw mut (*c).common };
         let mp = if zc { nm() } else { &raw const (*m).mi_params };
-        let yv_cap = |y: *const YV12_BUFFER_CONFIG| {
-            eu_yv_len(
-                (*y).c2rust_unnamed.widths[0],
-                (*y).c2rust_unnamed_0.heights[0],
-                (*y).c2rust_unnamed_3.strides[0],
-            )
+        let yv_cap = |y: *const YV12_BUFFER_CONFIG, hbd: bool| {
+            eu_chk(eu_is_hbd(&*y) == hbd, "sample size");
+            let (w, h, st) = eu_luma(&*y);
+            eu_yv_len(w, h, st)
         };
         match req {
             B::Cpi => O::Cpi(&mut *c),
@@ -2240,8 +2248,6 @@ fn eu_brw<'a, 'b>(e: &'a mut env::UtilsEnv<'_>, req: EuB<'b>) -> EuBO<'a> {
                         eu_nn((*bp).frame_bufs).offset(eu_idx(i, (*bp).num_frame_bufs as isize)),
                 )
             }
-            B::Cw(w) => O::S((*rf).buf.c2rust_unnamed_1.crop_widths[0] = w),
-            B::Ch(h) => O::S((*rf).buf.c2rust_unnamed_2.crop_heights[0] = h),
             B::Seq => O::Seq(&mut *eu_nn((*m).seq_params)),
             B::PrimFc => O::PrimFc(pr.as_ref().map(|r| &r.frame_context), &mut *eu_nn((*m).fc)),
             B::Setjmp => O::Bool((*eu_nn((*m).error)).setjmp != 0),
@@ -2271,20 +2277,20 @@ fn eu_brw<'a, 'b>(e: &'a mut env::UtilsEnv<'_>, req: EuB<'b>) -> EuBO<'a> {
             B::YSt(y) => O::Arr2(y.c2rust_unnamed_3.strides),
             B::U80(n) => O::U8(sl(
                 eu_nnc((*y0).c2rust_unnamed_4.buffers[0]),
-                eu_len(n, yv_cap(y0)),
+                eu_len(n, yv_cap(y0, false)),
             )),
             B::U81(n) => O::U8(sl(
                 eu_nnc((*y1).c2rust_unnamed_4.buffers[0]),
-                eu_len(n, yv_cap(y1)),
+                eu_len(n, yv_cap(y1, false)),
             )),
-            B::U160(n) => O::U16(sl(
-                c2s(eu_nn((*y0).c2rust_unnamed_4.buffers[0])),
-                eu_len(n, yv_cap(y0)),
-            )),
-            B::U161(n) => O::U16(sl(
-                c2s(eu_nn((*y1).c2rust_unnamed_4.buffers[0])),
-                eu_len(n, yv_cap(y1)),
-            )),
+            B::U160(n) => {
+                let n = eu_len(n, yv_cap(y0, true));
+                O::U16(sl(c2s(eu_nn((*y0).c2rust_unnamed_4.buffers[0])), n))
+            }
+            B::U161(n) => {
+                let n = eu_len(n, yv_cap(y1, true));
+                O::U16(sl(c2s(eu_nn((*y1).c2rust_unnamed_4.buffers[0])), n))
+            }
         }
     }
 }
@@ -2295,7 +2301,7 @@ fn eu_ffi(e: &mut env::UtilsEnv<'_>, call: EuF) -> EuFO {
     use aom_calc_highbd_psnr as psnr;
     use aom_film_grain_table_free as fgf;
     use aom_film_grain_table_read as fgr;
-    use aom_internal_error as ierr;
+    use aom_internal_error_static as ierrs;
     use aom_realloc_frame_buffer as rfb;
     use aom_yv12_realloc_with_new_border_c as rnb;
     use assign_frame_buffer_p as afbp;
@@ -2340,7 +2346,11 @@ fn eu_ffi(e: &mut env::UtilsEnv<'_>, call: EuF) -> EuFO {
     match &call {
         F::HashPerf(..) => eu_chk(!y0.is_null(), "HashPerf null y0"),
         F::Rnfb(..) | F::AllocMvs => eu_chk(!zc && !zf, "null cpi/fb"),
-        F::Rsc(..) | F::Rsnn(..) => eu_chk(!zc && !zf && !ry.is_null(), "null ref"),
+        F::Rsc(_, _, np) | F::Rsnn(_, np) => {
+            eu_chk(!zc && !zf && !ry.is_null(), "null ref");
+            eu_chk((0..=MAX_MB_PLANE).contains(np), "plane count");
+        }
+        F::Reb(_, _, np, _) => eu_chk(!zc && (0..=MAX_MB_PLANE).contains(np), "plane count"),
         F::ReadFg => eu_chk(!zc && !fgf_p.is_null(), "ReadFg null"),
         F::AssignShow(idx) => eu_chk(!zc && *idx < REF_FRAMES as usize, "AssignShow OOB"),
         F::TplElig(gi) => eu_chk(
@@ -2354,7 +2364,6 @@ fn eu_ffi(e: &mut env::UtilsEnv<'_>, call: EuF) -> EuFO {
             !zc && (0..MAX_STATIC_GF_GROUP_LENGTH).contains(gi),
             "PickQ OOB",
         ),
-        F::Ppv(r, col, ys) => eu_chk(!zc && *r >= 0 && *col >= 0 && *ys >= 0, "Ppv bad"),
         _ => eu_chk(!zc, "eu_ffi null cpi"),
     }
     let (mut b, mut t, mut st, mut vi, mut vb, mut vf) =
@@ -2381,7 +2390,8 @@ fn eu_ffi(e: &mut env::UtilsEnv<'_>, call: EuF) -> EuFO {
         F::Ppv(..) => 4,
         _ => 0,
     };
-    // SAFETY: `UtilsEnv::new` guarantees valid pointers; all indices, offsets, and null checks are enforced via `eu_nn`/`eu_ppv_off`.
+    // SAFETY: `UtilsEnv::new` guarantees valid pointers; all indices, sample positions, and
+    // null checks are enforced via `eu_nn`/`eu_block_off` and the match above.
     unsafe {
         let p = if zc { nm() } else { (*c).ppi };
         let m = if zc { nm() } else { &raw mut (*c).common };
@@ -2392,7 +2402,7 @@ fn eu_ffi(e: &mut env::UtilsEnv<'_>, call: EuF) -> EuFO {
             F::Pred(2) => vi = scs(c),
             F::Pred(3) => vi = i32::from(sc2p(c) != 0),
             F::Pred(_) => vi = i32::from(esef(m) != 0),
-            F::Err(k, msg) => ierr(eu_nn((*m).error), k, msg.as_ptr()),
+            F::Err(k, msg) => ierrs(eu_nn((*m).error), k, Some(msg.to_bytes())),
             F::RefFb(rf) => _ = (e.s.ref_fb = grfb(m, rf), vb = !e.s.ref_fb.is_null()),
             F::RefYv12(rf) => _ = (e.s.ref_yv12 = gryb(m, rf), vb = !e.s.ref_yv12.is_null()),
             F::QDelta(q1, q2, bd) => vi = cqd(&raw const (*c).rc, q1, q2, bd),
@@ -2409,16 +2419,26 @@ fn eu_ffi(e: &mut env::UtilsEnv<'_>, call: EuF) -> EuFO {
             F::TplGetQ(gi, awq, bd) => vi = tq(&raw mut (*eu_nn(p)).tpl_data, gi, awq, bd),
             F::QFromRatio(awq, r, bd) => vi = qfr(awq, r, bd),
             F::FgFree => {
-                let fg = (*c).film_grain_table;
+                let fg = eu_nn((*c).film_grain_table);
                 ((*c).film_grain_table = nm(), fgf(fg), aom_free(fg.cast()));
             }
             F::AllocFg => (*c).film_grain_table = aom_calloc(1, FG_SZ).cast(),
             F::ReadFg => _ = fgr(eu_nn((*c).film_grain_table), fgf_p, eu_nn((*m).error)),
             F::Reb(r, a, n, ap) => vb = rnb(&raw mut (*eu_nn(grfb(m, r))).buf, BDR, a, ap, n) == 0,
-            F::GetFreeFb => vi = get_free_fb(m),
+            F::GetFreeFb => {
+                eu_nn((*m).buffer_pool);
+                vi = get_free_fb(m);
+            }
             F::Rnfb(a) => vb = rfb(d, a.0, a.1, a.2, a.3, a.4, BDR, a.5, z, NO_CB, zv, F0, 0) == 0,
-            F::Rsc(flt, ph, np) => rsc(ry, d, flt, ph, np),
-            F::Rsnn(bd, np) => vb = rsnn(ry, d, bd, np),
+            F::Rsc(flt, ph, np) => {
+                eu_chk(eu_is_hbd(&*ry) == eu_is_hbd(&*d), "sample size");
+                eu_chk(u32::from(flt) <= BILINEAR as u32, "filter");
+                rsc(ry, d, flt, ph, np);
+            }
+            F::Rsnn(bd, np) => {
+                eu_chk(eu_is_hbd(&*ry) == eu_is_hbd(&*d), "sample size");
+                vb = rsnn(ry, d, bd, np);
+            }
             F::AllocMvs => alloc_frame_mvs(m, fb),
             F::PastIndep => spi(m),
             F::PrimRef => _ = (e.s.prim_ref = gprfb(m), vb = !e.s.prim_ref.is_null()),
@@ -2440,28 +2460,43 @@ fn eu_ffi(e: &mut env::UtilsEnv<'_>, call: EuF) -> EuFO {
             ),
             F::Svpt(q) => svpt(c, q, 0),
             F::EncFrm => aef(c),
-            F::Psnr(bd) => psnr(
-                eu_nn((*c).source),
-                &raw mut (*eu_nn((*m).cur_frame)).buf,
-                pst,
-                bd,
-                bd,
-            ),
+            F::Psnr(bd) => {
+                let (a, b) = (eu_nn((*c).source), &raw mut (*eu_nn((*m).cur_frame)).buf);
+                eu_chk(
+                    eu_is_hbd(&*a) == eu_is_hbd(&*b)
+                        && (*a).c2rust_unnamed_1.crop_widths == (*b).c2rust_unnamed_1.crop_widths
+                        && (*a).c2rust_unnamed_2.crop_heights == (*b).c2rust_unnamed_2.crop_heights,
+                    "Psnr format",
+                );
+                psnr(a, b, pst, bd, bd);
+            }
             F::FreeTokens => free_token_info(&raw mut (*c).token_info),
-            F::AssignShow(idx) => afbp(&raw mut (*m).cur_frame, (*m).ref_frame_map[idx]),
-            F::Ppv(r, col, ys) => {
-                let b0 = eu_nn((*eu_nn((*c).source)).c2rust_unnamed_4.buffers[0]);
-                let off = eu_ppv_off(r, col, ys, (*m).mi_params.mi_rows, (*m).mi_params.mi_cols);
+            F::AssignShow(idx) => afbp(&raw mut (*m).cur_frame, eu_nn((*m).ref_frame_map[idx])),
+            F::Ppv(r, col) => {
+                let (s, xd) = (&*eu_nnc((*c).source), &raw const (*c).td.mb.e_mbd);
+                let mp = &raw const (*m).mi_params;
+                let inside = (0..(*mp).mi_rows).contains(&r) && (0..(*mp).mi_cols).contains(&col);
+                eu_chk(inside, "ppv");
+                eu_chk(
+                    eu_is_hbd(&*eu_nnc((*xd).cur_buf)) == eu_is_hbd(s),
+                    "sample size",
+                );
+                let pos = (col.saturating_mul(4), r.saturating_mul(4));
+                let off = eu_block_off(s, pos, 8, s.border);
                 let mut bf = buf_2d {
-                    buf: b0.offset(off),
+                    buf: eu_nn(s.c2rust_unnamed_4.buffers[0]).offset(off),
                     buf0: nm(),
                     width: 0,
                     height: 0,
-                    stride: ys,
+                    stride: s.c2rust_unnamed_3.strides[0],
                 };
-                vf = ppv(c, &raw const (*c).td.mb.e_mbd, &raw mut bf, BLOCK_8X8, 0) as f64;
+                vf = ppv(c, xd, &raw mut bf, BLOCK_8X8, 0) as f64;
             }
-            F::HashPerf(x, y) => vb = hhp(y0, BS, x, y) != 0 || hvp(y0, BS, x, y) != 0,
+            F::HashPerf(x, y) => {
+                eu_block_off(&*y0, (x, y), BS, 0);
+                eu_nn((*y0).c2rust_unnamed_4.buffers[0]);
+                vb = hhp(y0, BS, x, y) != 0 || hvp(y0, BS, x, y) != 0;
+            }
         }
     }
     match kind {
@@ -2594,7 +2629,13 @@ mod env {
 
     impl UtilsEnv<'_> {
         // SAFETY: Any non-null pointers in `p` must be valid, initialized, and
-        // exclusively accessible (`cpi`) or readable (`fg_table_filename`, `y0`, `y1`) for `'a`.
+        // exclusively accessible (`cpi`) or readable (`fg_table_filename`, a C string; `y0`, `y1`)
+        // for `'a`. Every non-null pointer inside `*cpi`, `*(*cpi).ppi` and the frame buffers must
+        // point to live storage of the size that the encoder allocates for the current frame
+        // dimensions; the compressor-wide requests (`EncFrm`, `GopAlloc`, `PickQ`, ...) also need
+        // `ppi`, `common.seq_params`, `common.fc` and `common.error` to be set, with
+        // `common.error.jmp` armed while `setjmp` is nonzero. `width`, `height` and `stride` of a
+        // frame buffer must describe its allocation.
         #[inline(always)]
         pub(super) unsafe fn new(p: EuPtrs) -> Self {
             Self {
@@ -2730,20 +2771,14 @@ mod env {
             }
         }
 
-        pub(super) fn ssim_meta(&mut self) -> (i32, i32, i32) {
-            let (mr, mc) = {
-                let c = self.state_mut();
-                (c.common.mi_params.mi_rows, c.common.mi_params.mi_cols)
-            };
-            let Some(src) = yv_meta(self, 2, 0) else {
-                fail_eu("ssim_meta: null source");
-            };
-            (mr, mc, src.4[0])
+        pub(super) fn ssim_meta(&mut self) -> (i32, i32) {
+            let mp = &self.state_mut().common.mi_params;
+            (mp.mi_rows, mp.mi_cols)
         }
 
         #[inline]
-        pub(super) fn perpixel_var(&mut self, r: i32, col: i32, ys: i32) -> f64 {
-            let EuFO::F64(v) = eu_ffi(self, EuF::Ppv(r, col, ys)) else {
+        pub(super) fn perpixel_var(&mut self, r: i32, col: i32) -> f64 {
+            let EuFO::F64(v) = eu_ffi(self, EuF::Ppv(r, col)) else {
                 unreachable!()
             };
             v
@@ -3241,7 +3276,7 @@ mod env {
                     eu_ffi(self, EuF::AllocMvs);
                     Out::Unit
                 }
-                Op::BindUnscaledRef(rf, slot, w, h) => {
+                Op::BindUnscaledRef(rf, slot) => {
                     if slot >= INTER_REFS_PER_FRAME as usize {
                         fail_eu("BindUnscaledRef: slot OOB");
                     }
@@ -3251,8 +3286,6 @@ mod env {
                     if !ok {
                         fail_eu("BindUnscaledRef: null ref_buf");
                     }
-                    eu_brw(self, EuB::Cw(w));
-                    eu_brw(self, EuB::Ch(h));
                     if let EuBO::Fb(Some(b)) = eu_brw(self, EuB::Fb(2, 0)) {
                         b.ref_count += 1;
                     }
@@ -5509,7 +5542,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "encoder_utils: seg_len overflow")]
     fn zero_seg_map_rejects_overflow_dims() {
         let mut cpi = box_zeroed::<AV1_COMP>();
         cpi.common.mi_params.mi_rows = i32::MAX;
@@ -5520,7 +5553,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "encoder_utils: ReleaseScaledRef: slot OOB")]
     fn release_scaled_ref_rejects_oob_slot() {
         let mut cpi = box_zeroed::<AV1_COMP>();
         // SAFETY: `cpi` is valid and exclusively owned for the call.
@@ -5532,7 +5565,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "encoder_utils: BroadcastFcToTiles: invalid tile_data")]
     fn broadcast_fc_to_tiles_rejects_overflow_and_null_tile_data() {
         let mut cpi = box_zeroed::<AV1_COMP>();
         cpi.common.tiles.rows = 2;
@@ -5544,7 +5577,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "encoder_utils: ExistingFbRefCount: idx OOB")]
     fn existing_fb_ref_count_rejects_negative_idx() {
         let mut cpi = box_zeroed::<AV1_COMP>();
         cpi.existing_fb_idx_to_show = -1;
@@ -5554,7 +5587,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "encoder_utils: idx")]
     fn eu_brw_bind_fb_oob_panics() {
         // Blocker #5 Rule A direct interpreter probe under `overflow-checks = false`.
         // SAFETY: Zeroed POD structs live until unwind.
@@ -5568,5 +5601,104 @@ mod tests {
             let mut env = super::env::UtilsEnv::new(super::env::p_cpi(&raw mut *cpi));
             let _ = super::eu_brw(&mut env, super::EuB::BindFb(isize::MAX));
         }
+    }
+}
+
+#[cfg(test)]
+mod bad_arguments {
+    use super::*;
+    use crate::av1::encoder::encodeframe_utils::Arena;
+
+    fn yv(a: &Arena) -> *mut YV12_BUFFER_CONFIG {
+        let y = a.zeroed::<YV12_BUFFER_CONFIG>(1);
+        // SAFETY: fresh zeroed arena allocation.
+        unsafe {
+            (*y).c2rust_unnamed.widths = [64, 32];
+            (*y).c2rust_unnamed_0.heights = [64, 32];
+            (*y).c2rust_unnamed_3.strides = [64, 32];
+            (*y).c2rust_unnamed_4.buffers[0] = a.zeroed(4096);
+        }
+        y
+    }
+
+    fn cpi_env(a: &Arena) -> env::UtilsEnv<'_> {
+        let (c, p) = (a.zeroed::<AV1_COMP>(1), a.zeroed::<AV1_PRIMARY>(1));
+        // SAFETY: arena allocations, valid when zeroed.
+        unsafe {
+            ((*c).ppi, (*c).source) = (p, yv(a));
+            (*c).common.seq_params = &raw mut (*p).seq_params;
+            ((*c).common.mi_params.mi_rows, (*c).common.mi_params.mi_cols) = (16, 16);
+            (*c).common.cur_frame = a.zeroed(1);
+            env::UtilsEnv::new(env::p_cpi(c))
+        }
+    }
+
+    fn y_env(a: &Arena, flags: i32) -> env::UtilsEnv<'_> {
+        let y = yv(a);
+        // SAFETY: arena allocations, valid when zeroed.
+        unsafe {
+            (*y).flags = flags;
+            env::UtilsEnv::new(env::p_y(y, y))
+        }
+    }
+
+    /// Each request is sent straight to the interpreter: the check must be there, not in the caller.
+    macro_rules! rejects {
+        ($($name:ident, $msg:literal, $body:expr;)*) => {$(
+            #[test]
+            #[should_panic(expected = $msg)]
+            fn $name() {
+                let a = Arena::default();
+                // SAFETY: the arena outlives the environment built over it.
+                unsafe { ($body)(&a) };
+            }
+        )*};
+    }
+
+    rejects! {
+        perpixel_variance_outside_source, "ppv", |a| {
+            eu_ffi(&mut cpi_env(a), EuF::Ppv(0, 100_000));
+        };
+        perpixel_variance_negative_row, "ppv", |a| {
+            eu_ffi(&mut cpi_env(a), EuF::Ppv(-1, 0));
+        };
+        hash_block_outside_source, "block OOB", |a| {
+            eu_ffi(&mut y_env(a, 0), EuF::HashPerf(100_000, 0));
+        };
+        hash_block_negative, "block OOB", |a| {
+            eu_ffi(&mut y_env(a, 0), EuF::HashPerf(-1, 0));
+        };
+        low_bitdepth_row_of_high_bitdepth_source, "sample size", |a| {
+            eu_brw(&mut y_env(a, YV12_FLAG_HIGHBITDEPTH), EuB::U80(0));
+        };
+        high_bitdepth_row_of_low_bitdepth_source, "sample size", |a| {
+            eu_brw(&mut y_env(a, 0), EuB::U160(0));
+        };
+        assign_shown_slot_past_map, "AssignShow OOB", |a| {
+            eu_ffi(&mut cpi_env(a), EuF::AssignShow(8));
+        };
+        assign_empty_slot, "null", |a| {
+            eu_ffi(&mut cpi_env(a), EuF::AssignShow(0));
+        };
+        free_missing_film_grain_table, "null", |a| {
+            eu_ffi(&mut cpi_env(a), EuF::FgFree);
+        };
+        scale_too_many_planes, "plane count", |a| {
+            let mut e = cpi_env(a);
+            (e.s.new_fb, e.s.ref_yv12) = (a.zeroed(1), yv(a));
+            eu_ffi(&mut e, EuF::Rsnn(0, 4));
+        };
+        gf_index_past_group, "gf OOB", |a| {
+            eu_brw(&mut cpi_env(a), EuB::GfA0(250));
+        };
+        tpl_frame_past_group, "tpl OOB", |a| {
+            eu_brw(&mut cpi_env(a), EuB::TplF(usize::MAX));
+        };
+        pick_q_gf_index, "PickQ OOB", |a| {
+            eu_ffi(&mut cpi_env(a), EuF::PickQ(64, 64, -1));
+        };
+        tpl_q_gf_index, "TplIdx OOB", |a| {
+            eu_ffi(&mut cpi_env(a), EuF::TplGetQ(1000, 0, AOM_BITS_8));
+        };
     }
 }

@@ -13,10 +13,10 @@
 
 use ::core::ptr;
 
-use crate::aom::aom_codec::aom_internal_error;
+use crate::aom::aom_codec::{aom_internal_error, aom_internal_error_static};
 use crate::aom_dsp::prob::update_cdf;
 use crate::aom_mem::aom_mem::{aom_free, aom_malloc, aom_memalign};
-use crate::av1::common::av1_common_int::{get_partition, get_y_mode_cdf};
+use crate::av1::common::av1_common_int::{classify_partition, get_y_mode_cdf};
 use crate::av1::common::blockd::get_partition_subsize;
 use crate::av1::common::cfl::is_cfl_allowed;
 use crate::av1::common::common_data::{mi_size_high, mi_size_wide, num_pels_log2_lookup};
@@ -2844,7 +2844,7 @@ enum EfuBM {
     TdCounts,
     TxD(usize, usize),
     TxS(usize),
-    SetTxMap(usize, i32),
+    SetTxMap(usize),
     FillMiRow(isize, usize),
     SrcB(usize, usize, usize),
     LstB(usize, usize, usize),
@@ -2911,9 +2911,8 @@ enum EfuF<'b> {
     ZeroGrid(isize, usize),
     ZeroTx(isize, usize),
     ZeroAlloc(isize, usize),
-    BakAboveTxfm(isize, isize),
-    Mal(usize, usize, env::MbAllocKind),
-    Mlc(usize, env::MbAllocKind),
+    BakTxfm(i32, i32, i32),
+    Alloc(env::MbAllocKind),
     Free(env::MbFreeKind),
     TplRdy(i32),
     TplElig(u8),
@@ -2935,8 +2934,7 @@ enum EfuF<'b> {
     FillMo,
     FillMv(i32, i32),
     FillDv,
-    MemErrDbg(&'b ::core::ffi::CStr, &'b ::core::ffi::CStr, i32),
-    MemErrRel(&'b ::core::ffi::CStr),
+    MemErr(&'b [u8]),
 }
 
 enum EfuFO {
@@ -2974,14 +2972,17 @@ fn efu_range_ok(off: usize, len: usize, cap: i32) -> bool {
         .unwrap_or(false)
 }
 
+/// Samples readable from a plane pointer: the last bottom-border row ends one
+/// border after the plane width. `bdr` holds the plane's own `(right, bottom)`
+/// borders, which shrink with chroma subsampling.
 #[inline(always)]
-fn efu_yv_cap(w: i32, h: i32, st: i32, border: i32) -> usize {
-    let hb = i64::from(h).saturating_add(i64::from(border));
-    let wb = i64::from(w).saturating_add(i64::from(border));
-    if hb <= 0 || wb <= 0 || st < 0 {
+fn efu_yv_cap(w: i32, h: i32, st: i32, bdr: (i32, i32)) -> usize {
+    let hb = i64::from(h).saturating_add(i64::from(bdr.1));
+    let wb = i64::from(w).saturating_add(i64::from(bdr.0));
+    if bdr.0 < 0 || bdr.1 < 0 || hb <= 0 || wb <= 0 || i64::from(st) < wb {
         return 0;
     }
-    usize::try_from(hb)
+    usize::try_from(hb - 1)
         .ok()
         .and_then(|r| usize::try_from(st).ok().and_then(|s| r.checked_mul(s)))
         .and_then(|v| usize::try_from(wb).ok().and_then(|c| v.checked_add(c)))
@@ -3005,8 +3006,8 @@ fn efu_src_ok(
         usize::from(block_size_high[bs as usize]),
     );
     let (sc, lc) = (
-        efu_yv_cap(sd.0, sd.1, sd.2, sd.3),
-        efu_yv_cap(ld.0, ld.1, ld.2, ld.3),
+        efu_yv_cap(sd.0, sd.1, sd.2, (sd.3, sd.3)),
+        efu_yv_cap(ld.0, ld.1, ld.2, (ld.3, ld.3)),
     );
     let sn = (bh - 1)
         .checked_mul(usize::try_from(ss).unwrap_or(usize::MAX))
@@ -3078,20 +3079,20 @@ fn efu_rng_isize(s: isize, n: usize, cap: i32) -> isize {
     s
 }
 
+/// Entries the above-context rows hold for `cols` mode-info columns: they are
+/// allocated in whole 128x128 superblocks. Unset bounds hold nothing.
+#[inline(always)]
+fn efu_above_cols(cols: i32) -> usize {
+    const M: usize = MAX_MIB_SIZE as usize - 1;
+    usize::try_from(cols)
+        .ok()
+        .and_then(|v| v.checked_add(M))
+        .map_or(0, |v| v & !M)
+}
+
 #[inline(always)]
 fn efu_col_ok(o: usize, n: usize, cm_cols: i32, tile_end: i32) -> usize {
-    let raw = if cm_cols > 0 {
-        cm_cols
-    } else if tile_end > 0 {
-        tile_end
-    } else {
-        MAX_MIB_SIZE
-    };
-    let cap = usize::try_from(raw)
-        .ok()
-        .and_then(|v| v.checked_add(MAX_MIB_SIZE as usize - 1))
-        .map(|v| v & !(MAX_MIB_SIZE as usize - 1))
-        .unwrap_or(0);
+    let cap = efu_above_cols(if cm_cols > 0 { cm_cols } else { tile_end });
     if !o.checked_add(n).is_some_and(|e| e <= cap) {
         env::fail_bounds("col");
     }
@@ -3112,7 +3113,7 @@ fn efu_seg_ok(r: i32, k: i32, mr: i32, mc: i32) -> (i32, i32) {
 }
 
 #[inline(always)]
-fn efu_yv_off(s: usize, n: usize, w: i32, h: i32, st: i32, bdr: i32) -> usize {
+fn efu_yv_off(s: usize, n: usize, w: i32, h: i32, st: i32, bdr: (i32, i32)) -> usize {
     efu_chk(
         s.checked_add(n)
             .is_some_and(|e| e <= efu_yv_cap(w, h, st, bdr)),
@@ -3168,7 +3169,8 @@ fn efu_ro<'a, 'b>(e: &'a env::UtilsEnv<'_>, req: EfuBR<'b>) -> EfuRO<'a> {
         }
         R::Ae(k, _, n) => efu_chk(*k < 3 && *n <= MAX_MIB_SIZE as usize, "Ae OOB"),
         R::Ap(_, n) => efu_chk(*n <= MAX_MIB_SIZE as usize, "Ap OOB"),
-        R::Lt(n) | R::At(n) => efu_chk(*n <= MAX_MIB_SIZE as usize, "Ctx OOB"),
+        R::At(n) => efu_chk(*n <= e.p.tx.0, "At OOB"),
+        R::Lt(n) => efu_chk(*n <= e.p.tx.1, "Lt OOB"),
         R::Cm0 | R::Cm1 | R::Seq | R::Wh | R::SrW | R::SrD | R::MiC(_) | R::Setjmp | R::SegL => {
             efu_chk(!m.is_null(), "null cm")
         }
@@ -3320,16 +3322,18 @@ fn efu_bm<'a>(e: &'a mut env::UtilsEnv<'_>, req: EfuBM) -> EfuMO<'a> {
         _ => (ptr::null_mut(), ptr::null()),
     };
     match &req {
-        M::Td | M::Mi | M::TdCounts | M::TxS(_) => efu_chk(!t.is_null(), "null td"),
-        M::TdCtxMi => efu_chk(!t.is_null() && !e.p.ctx.is_null(), "null td/ctx"),
+        M::Td | M::Mi | M::TdCounts => efu_chk(!t.is_null(), "null td"),
+        M::TdCtxMi | M::TxS(_) => efu_chk(!t.is_null() && !e.p.ctx.is_null(), "null td/ctx"),
         M::X => efu_chk(!x.is_null(), "null x"),
         M::TxD(..) | M::Q(_) | M::QM(_) => efu_chk(!m.is_null(), "null cm"),
-        M::SetTxMap(..) | M::FillMiRow(..) => efu_chk(!m.is_null() && !t.is_null(), "null cm/td"),
+        M::SetTxMap(_) | M::FillMiRow(..) => efu_chk(!m.is_null() && !t.is_null(), "null cm/td"),
         M::SrcB(p, _, _) | M::LstB(p, _, _) => efu_chk(!c.is_null() && *p < 3, "Src/Lst OOB"),
         M::AeM(k, _, n) => efu_chk(*k < 3 && *n <= MAX_MIB_SIZE as usize, "AeM OOB"),
         M::ApM(_, n) => efu_chk(*n <= MAX_MIB_SIZE as usize, "ApM OOB"),
-        M::RdTa(n) | M::RdTl(n) => efu_chk(!rd_c.is_null() && *n <= MAX_MIB_SIZE as usize, "RdT"),
-        M::SbTa(n) | M::SbTl(n) => efu_chk(!sb_r.is_null() && *n <= MAX_MIB_SIZE as usize, "SbT"),
+        M::RdTa(n) => efu_chk(!rd_c.is_null() && *n <= e.p.tx.0, "RdTa OOB"),
+        M::RdTl(n) => efu_chk(!rd_c.is_null() && *n <= e.p.tx.1, "RdTl OOB"),
+        M::SbTa(n) => efu_chk(!sb_r.is_null() && *n <= e.p.tx.0, "SbTa OOB"),
+        M::SbTl(n) => efu_chk(!sb_r.is_null() && *n <= e.p.tx.1, "SbTl OOB"),
         M::RdM => efu_chk(!rd_m.is_null(), "null rd_m"),
         M::SbRdM => efu_chk(!sb_b.is_null(), "null sb_b"),
         M::Bak => efu_chk(!sb_b.is_null() && !t.is_null(), "null bak"),
@@ -3350,13 +3354,24 @@ fn efu_bm<'a>(e: &'a mut env::UtilsEnv<'_>, req: EfuBM) -> EfuMO<'a> {
         };
         let yv_ptr = |y: *mut YV12_BUFFER_CONFIG, p: usize, s: usize, n: usize| {
             let (y, u) = (&*efu_nnc(y), usize::from(p > 0));
+            let (sx, sy) = if p > 0 {
+                (y.subsampling_x, y.subsampling_y)
+            } else {
+                (0, 0)
+            };
+            efu_chk(
+                (0..=1).contains(&sx)
+                    && (0..=1).contains(&sy)
+                    && (y.flags & YV12_FLAG_HIGHBITDEPTH) == 0,
+                "yv format",
+            );
             let off = efu_yv_off(
                 s,
                 n,
                 y.c2rust_unnamed.widths[u],
                 y.c2rust_unnamed_0.heights[u],
                 y.c2rust_unnamed_3.strides[u],
-                y.border,
+                (y.border >> sx, y.border >> sy),
             );
             efu_nn(y.c2rust_unnamed_4.buffers[p]).add(off)
         };
@@ -3374,21 +3389,19 @@ fn efu_bm<'a>(e: &'a mut env::UtilsEnv<'_>, req: EfuBM) -> EfuMO<'a> {
                 n,
             )),
             M::TxS(n) => {
-                let cap = if !e.p.ctx.is_null() {
-                    let bs = (*e.p.ctx).mic.bsize as usize;
-                    efu_chk(bs < BLOCK_SIZES_ALL as usize, "TxS bsize");
-                    usize::from(mi_size_wide[bs]) * usize::from(mi_size_high[bs])
-                } else {
-                    1024
-                };
-                O::U8(sl(efu_nnc((*t).mb.e_mbd.tx_type_map), efu_len(n, cap)))
+                // Only the context's own map has a known length.
+                let map = (*t).mb.e_mbd.tx_type_map;
+                efu_chk(ptr::eq(map, (*e.p.ctx).tx_type_map), "TxS map");
+                let cap = usize::try_from((*e.p.ctx).num_4x4_blk).unwrap_or(0);
+                O::U8(sl(efu_nnc(map), efu_len(n, cap)))
             }
-            M::SetTxMap(g, mis) => {
+            M::SetTxMap(g) => {
                 let ptr = efu_nn((*m).mi_params.tx_type_map).add(efu_rng(
                     g,
                     1,
                     (*m).mi_params.mi_grid_size,
                 ));
+                let mis = (*m).mi_params.mi_stride;
                 O::S(((*t).mb.e_mbd.tx_type_map, (*t).mb.e_mbd.tx_type_map_stride) = (ptr, mis))
             }
             M::FillMiRow(o, n) => {
@@ -3456,6 +3469,7 @@ fn efu_bm<'a>(e: &'a mut env::UtilsEnv<'_>, req: EfuBM) -> EfuMO<'a> {
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn efu_ffi(e: &mut env::UtilsEnv<'_>, call: EfuF<'_>) -> EfuFO {
     use aom_internal_error as ierr;
+    use aom_internal_error_static as ierrs;
     use aom_malloc as mlc;
     use aom_memalign as mal;
     use av1_allow_intrabc as aibc;
@@ -3491,6 +3505,7 @@ fn efu_ffi(e: &mut env::UtilsEnv<'_>, call: EfuF<'_>) -> EfuFO {
     use EfuFO as O;
     const CE: aom_codec_err_t = AOM_CODEC_ERROR;
     const ME: aom_codec_err_t = AOM_CODEC_MEM_ERROR;
+    const ALL: usize = BLOCK_SIZES_ALL as usize;
     let nf = env::CTX_NULL_FMT.as_ptr();
     let (c, m, t, x) = (e.p.cpi, e.p.cm, e.p.td, e.p.x);
     let (ixd, imbmi, iabove, ileft) = match e.p.extra {
@@ -3517,34 +3532,50 @@ fn efu_ffi(e: &mut env::UtilsEnv<'_>, call: EfuF<'_>) -> EfuFO {
         F::FilterIntra => efu_chk(!m.is_null() && !imbmi.is_null(), "fia"),
         F::Cfl(u) => efu_chk(if *u { !ixd.is_null() } else { !t.is_null() }, "cfl"),
         F::FixPtr(..) => efu_chk(!m.is_null() && !mib_ptr.is_null(), "fixp"),
-        F::FixBs(..) | F::Part(..) | F::CtxNull(_) | F::MemErrDbg(..) | F::MemErrRel(_) => {
-            efu_chk(!m.is_null(), "cm")
-        }
+        F::FixBs(_, b) => efu_chk(!m.is_null() && usize::from(*b) < ALL, "FixBs"),
+        F::Part(r, k, b) => efu_chk(
+            !m.is_null() && *r >= 0 && *k >= 0 && usize::from(*b) < ALL,
+            "Part OOB",
+        ),
+        F::CtxNull(_) | F::MemErr(_) => efu_chk(!m.is_null(), "cm"),
         F::ZeroGrid(..) | F::ZeroTx(..) | F::ZeroAlloc(..) => efu_chk(!rmp.is_null(), "rmp"),
-        F::BakAboveTxfm(r, k) => efu_chk(!m.is_null() && !t.is_null() && *r >= 0 && *k >= 0, "bat"),
-        F::Mal(..) | F::Mlc(..) | F::Free(_) => efu_chk(!x.is_null(), "x"),
+        F::BakTxfm(..) => efu_chk(
+            !m.is_null() && !t.is_null() && matches!(e.p.extra, EP::BackupSb { .. }),
+            "BakTxfm",
+        ),
+        F::Alloc(_) | F::Free(_) => efu_chk(!x.is_null(), "x"),
         F::TplRdy(i) => efu_chk(!c.is_null() && (0..MAX_TPL_FRAME_IDX).contains(i), "tplr"),
         F::TplElig(i) => efu_chk(
             !c.is_null() && usize::from(*i) < MAX_STATIC_GF_GROUP_LENGTH as usize,
             "tple",
         ),
         F::Rft => efu_chk(!e.p.ctx.is_null(), "ctx"),
-        F::SegE(b, ..) | F::SegL(b, ..) => efu_chk(
-            !m.is_null() && (*b as usize) < BLOCK_SIZES_ALL as usize,
-            "seg",
+        F::SegE(b, ..) | F::SegL(b, ..) => efu_chk(!m.is_null() && usize::from(*b) < ALL, "seg"),
+        F::CycRef(r) => efu_chk(
+            !c.is_null() && !m.is_null() && !t.is_null() && usize::from(r.2) < ALL,
+            "cyc",
         ),
-        F::CycRef(_) => efu_chk(!c.is_null() && !t.is_null(), "cyc"),
         F::SpatialSeg(_) | F::FillMo => efu_chk(!m.is_null() && !t.is_null(), "m/t"),
-        F::PredSeg | F::InterpCtx(_) | F::FillCo(_) | F::FillMv(..) | F::FillDv => {
-            efu_chk(!t.is_null(), "td")
-        }
-        F::Quant(_) => efu_chk(!c.is_null() && !t.is_null(), "q"),
-        F::CopyMvs(..) => efu_chk(!m.is_null() && !e.p.ctx.is_null(), "cpmv"),
-        F::SrcVf(b, ..) | F::SrcMotion(b, ..) => efu_chk(
-            !c.is_null() && (*b as usize) < BLOCK_SIZES_ALL as usize,
-            "src",
+        F::FillCo(np) => efu_chk(
+            !t.is_null() && (0..=MAX_MB_PLANE).contains(np),
+            "FillCo OOB",
         ),
+        F::InterpCtx(d) => efu_chk(!t.is_null() && (0..2).contains(d), "InterpCtx OOB"),
+        F::PredSeg | F::FillMv(..) | F::FillDv => efu_chk(!t.is_null(), "td"),
+        F::Quant(sid) => efu_chk(
+            !c.is_null() && !t.is_null() && (0..MAX_SEGMENTS as i32).contains(sid),
+            "Quant OOB",
+        ),
+        F::CopyMvs(..) => efu_chk(!m.is_null() && !e.p.ctx.is_null(), "cpmv"),
+        F::SrcVf(b, ..) | F::SrcMotion(b, ..) => {
+            efu_chk(!c.is_null() && usize::from(*b) < ALL, "src")
+        }
     }
+    let slot = if let F::Alloc(k) = &call {
+        env::slot_layout(e, *k)
+    } else {
+        (0, 0)
+    };
     let (mut o, mut cn, mut sse, mut a4) = (O::U, 0i32, 0u32, [0u32; 4]);
     let (psse, pa4) = (&raw mut sse, a4.as_mut_ptr());
     // SAFETY: `UtilsEnv::new` guarantees valid initialized pointers; every index, slice/buffer bound,
@@ -3575,6 +3606,8 @@ fn efu_ffi(e: &mut env::UtilsEnv<'_>, call: EfuF<'_>) -> EfuFO {
                 ly.add(lo),
             )
         };
+        // The current block's mode-info cell, which these callees read unchecked.
+        let cur_mi = || _ = efu_nn(*efu_nn((*t).mb.e_mbd.mi));
         match call {
             F::RoFlags => o = O::Flags(aibc(m) != 0, sgs(c) != 0, sc2p(c) != 0),
             F::RdMult(r) => o = O::I(rdm(r.0, r.1, r.2, r.3, r.4, r.5, r.6, scs(c), r.7, r.8)),
@@ -3585,10 +3618,19 @@ fn efu_ffi(e: &mut env::UtilsEnv<'_>, call: EfuF<'_>) -> EfuFO {
                 INTRA_MODES as i32,
             ),
             F::FilterIntra => o = O::B(fia(m, imbmi) != 0),
-            F::Cfl(u) => o = O::U8(icfl(if u { ixd } else { &raw mut (*t).mb.e_mbd })),
+            F::Cfl(u) => {
+                let xd = if u { ixd } else { &raw mut (*t).mb.e_mbd };
+                efu_nn(*efu_nn((*xd).mi));
+                o = O::U8(icfl(xd))
+            }
             F::PalCtx => o = O::I(pctx(ixd)),
             F::FixPtr(u, g) => {
-                *mib_ptr.offset(efu_idx(g, (*m).mi_params.mi_grid_size)) =
+                let at = mib_ptr.offset_from(efu_nn((*m).mi_params.mi_grid_base));
+                let end = at.checked_add(g).unwrap_or(-1);
+                *(*m)
+                    .mi_params
+                    .mi_grid_base
+                    .offset(efu_idx(end, (*m).mi_params.mi_grid_size)) =
                     efu_nn((*m).mi_params.mi_alloc).offset(efu_idx(u, (*m).mi_params.mi_alloc_size))
             }
             F::FixBs(u, bs) => {
@@ -3596,7 +3638,25 @@ fn efu_ffi(e: &mut env::UtilsEnv<'_>, call: EfuF<'_>) -> EfuFO {
                     .offset(efu_idx(u, (*m).mi_params.mi_alloc_size)))
                 .bsize = bs
             }
-            F::Part(r, cl, bs) => o = O::Part(get_partition(m.cast_mut(), r, cl, bs)),
+            F::Part(r, k, bs) => {
+                let mp = &raw const (*m).mi_params;
+                let (hw, hh) = (
+                    i32::from(mi_size_wide[bs as usize]) / 2,
+                    i32::from(mi_size_high[bs as usize]) / 2,
+                );
+                let cell = |r: i32, k: i32| {
+                    let at = i64::from(r) * i64::from((*mp).mi_stride) + i64::from(k);
+                    let at = efu_idx(at as isize, (*mp).mi_grid_size);
+                    (*efu_nn(*efu_nn((*mp).mi_grid_base).offset(at))).bsize
+                };
+                let (rows, cols) = ((*mp).mi_rows, (*mp).mi_cols);
+                o = O::Part(if r >= rows || k >= cols {
+                    PARTITION_INVALID as PARTITION_TYPE
+                } else {
+                    let ext = bs > BLOCK_8X8 && r + hw < rows && k + hh < cols;
+                    classify_partition(bs, cell(r, k), ext, || cell(r, k + hw), || cell(r + hh, k))
+                })
+            }
             F::ZeroGrid(g, n) => wb(
                 efu_nn((*rmp).mi_grid_base).offset(efu_rng_isize(g, n, (*rmp).mi_grid_size)),
                 0,
@@ -3612,16 +3672,32 @@ fn efu_ffi(e: &mut env::UtilsEnv<'_>, call: EfuF<'_>) -> EfuFO {
                 0,
                 n,
             ),
-            F::BakAboveTxfm(r, k) => {
-                let row = *efu_nn((*m).above_contexts.txfm)
-                    .offset(efu_idx(r, (*m).above_contexts.num_tile_rows));
-                let k_off = efu_idx(k, (*m).above_contexts.num_mi_cols);
-                (*t).mb.e_mbd.above_txfm_context = efu_nn(row).offset(k_off);
+            F::BakTxfm(tr, r, k) => {
+                let (ac, xd) = (&raw const (*m).above_contexts, &raw mut (*t).mb.e_mbd);
+                let row = *efu_nn((*ac).txfm).offset(efu_idx(tr as isize, (*ac).num_tile_rows));
+                let col = efu_idx(k as isize, (*ac).num_mi_cols);
+                (*xd).above_txfm_context = efu_nn(row).offset(col);
+                // Raw place projection: a `&mut ThreadData` reborrow would end the
+                // stored pointer's provenance at the next hook.
+                let left = &raw mut (*xd).left_txfm_context_buffer;
+                let lo = (r & MAX_MIB_MASK) as usize;
+                (*xd).left_txfm_context = left.cast::<TXFM_CONTEXT>().add(lo);
+                e.p.tx = (
+                    efu_above_cols((*ac).num_mi_cols) - col as usize,
+                    MAX_MIB_SIZE as usize - lo,
+                );
             }
-            F::Mal(a, n, k) => o = O::B(env::put_alloc(&mut *x, k, mal(a, n))),
-            F::Mlc(n, k) => o = O::B(env::put_alloc(&mut *x, k, mlc(n))),
+            F::Alloc(k) => {
+                let (a, n) = slot;
+                let q = if a != 0 { mal(a, n) } else { mlc(n) };
+                o = O::B(env::put_alloc(&mut *x, k, q))
+            }
             F::Free(k) => aom_free(env::take_free(&mut *x, k)),
-            F::TplRdy(i) => o = O::B(tplr(&raw mut (*efu_nn((*c).ppi)).tpl_data, i) != 0),
+            F::TplRdy(i) => {
+                let td = &raw mut (*efu_nn((*c).ppi)).tpl_data;
+                efu_nn((*td).tpl_frame);
+                o = O::B(tplr(td, i) != 0)
+            }
             F::TplElig(i) => o = O::B(tple(&raw const (*efu_nn((*c).ppi)).gf_group, i) != 0),
             F::CtxNull(a) => ierr(efu_nn((*m).error), CE, nf, a.0, a.1, a.2, a.3, a.4, a.5),
             F::Rft => o = O::I(rft((&raw const (*e.p.ctx).mic.ref_frame).cast()) as i32),
@@ -3646,16 +3722,27 @@ fn efu_ffi(e: &mut env::UtilsEnv<'_>, call: EfuF<'_>) -> EfuFO {
                 ));
             }
             F::CycRef(r) => {
-                _ = (
-                    efu_nn((*c).cyclic_refresh),
-                    cyc(c, &raw mut (*t).mb, r.0, r.1, r.2, r.3, r.4, r.5, r.6),
-                )
+                efu_seg_ok(r.0, r.1, (*m).mi_params.mi_rows, (*m).mi_params.mi_cols);
+                (cur_mi(), efu_nn((*c).cyclic_refresh));
+                cyc(c, &raw mut (*t).mb, r.0, r.1, r.2, r.3, r.4, r.5, r.6)
             }
-            F::SpatialSeg(s4) => o = O::Sp(sseg(m, &raw mut (*t).mb.e_mbd, &raw mut cn, s4), cn),
+            F::SpatialSeg(s4) => {
+                efu_nn((*efu_nn((*m).cur_frame)).seg_map);
+                o = O::Sp(sseg(m, &raw mut (*t).mb.e_mbd, &raw mut cn, s4), cn)
+            }
             F::PredSeg => o = O::U8(pseg(&raw mut (*t).mb.e_mbd)),
             F::Quant(sid) => ipq(c, &raw mut (*t).mb, sid, 0),
-            F::InterpCtx(d) => o = O::I(pint(&raw mut (*t).mb.e_mbd, d)),
-            F::CopyMvs(r, cl, w, h) => cpmv(m, &raw const (*e.p.ctx).mic, r, cl, w, h),
+            F::InterpCtx(d) => o = (cur_mi(), O::I(pint(&raw mut (*t).mb.e_mbd, d))).1,
+            F::CopyMvs(r, k, w, h) => {
+                let mp = &raw const (*m).mi_params;
+                let fits = |at: i32, n: i32, cap: i32| (0..=cap).contains(&n) && at <= cap - n;
+                efu_chk(
+                    r >= 0 && k >= 0 && fits(k, w, (*mp).mi_cols) && fits(r, h, (*mp).mi_rows),
+                    "CopyMvs OOB",
+                );
+                efu_nn((*efu_nn((*m).cur_frame)).mvs);
+                cpmv(m, &raw const (*e.p.ctx).mic, r, k, w, h)
+            }
             F::AdaptRd(b) => o = O::I(ardm(c.cast_mut(), b)),
             F::DqOff(bd, q, b) => o = O::I(dqo(bd, q, b)),
             F::SrcVf(bs, so, lo, ss, ls) => {
@@ -3704,10 +3791,9 @@ fn efu_ffi(e: &mut env::UtilsEnv<'_>, call: EfuF<'_>) -> EfuFO {
             ),
             F::FillDv => fdv(
                 &raw mut (*efu_nn((*t).mb.e_mbd.tile_ctx)).ndvc,
-                (*t).mb.dv_costs,
+                efu_nn((*t).mb.dv_costs),
             ),
-            F::MemErrDbg(ms, fl, ln) => ierr(efu_nn((*m).error), ME, ms.as_ptr(), fl.as_ptr(), ln),
-            F::MemErrRel(ms) => ierr(efu_nn((*m).error), ME, ms.as_ptr()),
+            F::MemErr(msg) => ierrs(efu_nn((*m).error), ME, Some(msg)),
         }
     }
     o
@@ -3820,6 +3906,9 @@ mod env {
         pub tile: *const TileDataEnc,
         pub ctx: *const PICK_MODE_CONTEXT,
         pub extra: ExtraPtrs,
+        /// Entries certified behind the above and left transform-context
+        /// pointers, both the live ones in `xd` and the saved ones in `extra`.
+        pub tx: (usize, usize),
     }
 
     #[inline(always)]
@@ -3832,6 +3921,7 @@ mod env {
             tile: ptr::null(),
             ctx: ptr::null(),
             extra: ExtraPtrs::None,
+            tx: (0, 0),
         }
     }
     #[inline(always)]
@@ -3946,6 +4036,16 @@ mod env {
         #[inline(always)]
         pub(super) fn with_tile(mut self, tile: *const TileDataEnc) -> Self {
             self.tile = tile;
+            self
+        }
+        /// Certifies transform contexts for one block of size `bs`.
+        #[inline(always)]
+        pub(super) fn with_tx(mut self, bs: BLOCK_SIZE) -> Self {
+            let i = usize::from(bs);
+            if i >= BLOCK_SIZES_ALL as usize {
+                fail_bounds("with_tx: bsize");
+            }
+            self.tx = (usize::from(mi_size_wide[i]), usize::from(mi_size_high[i]));
             self
         }
         #[inline(always)]
@@ -4163,9 +4263,14 @@ mod env {
     }
 
     impl<'a> UtilsEnv<'a> {
-        // SAFETY: Any non-null pointers in `p` must point to valid initialized
-        // encoder structs for `'a`. Shared structs (`cpi`, `common`, `tile`, `ppi`) are
-        // accessed only through disjoint read-only leaf fields, never whole-struct borrowed.
+        // SAFETY: Any non-null pointers in `p` must point to valid initialized encoder
+        // structs for `'a`, in the state the encoder keeps them: every buffer they name is
+        // null or as large as its size fields say, `mib` points into `mi_grid_base`,
+        // `xd.mi` into the grid at the current block, and `error` is armed when `setjmp`
+        // is set. `p.tx` entries lie behind the transform-context pointers. Shared structs
+        // (`cpi`, `common`, `tile`, `ppi`) are accessed only through disjoint read-only
+        // leaf fields, never whole-struct borrowed. Workers that share a `cpi` pass block
+        // coordinates only from superblocks they own.
         #[inline(always)]
         pub(super) unsafe fn new(mut p: EnvPtrs) -> Self {
             if p.cm.is_null() && !p.cpi.is_null() {
@@ -4260,6 +4365,42 @@ mod env {
         #[inline]
         pub(super) fn op(&mut self, op: UOp<'_>) -> UOut {
             dispatch_u(self, op)
+        }
+    }
+
+    /// Alignment (`0`: plain `aom_malloc`) and byte size of an `MbAllocKind` buffer.
+    pub(super) fn slot_layout(e: &UtilsEnv<'_>, kind: MbAllocKind) -> (usize, usize) {
+        use ::core::mem::size_of;
+        let seq = || {
+            let EfuRO::Seq(Some(sp)) = efu_ro(e, EfuBR::Seq) else {
+                fail_bounds("AllocSlot: null seq_params")
+            };
+            (sp.subsampling_x, sp.subsampling_y, usize::from(sp.sb_size))
+        };
+        match kind {
+            MbAllocKind::SrcDiff(pl) => {
+                if pl >= MAX_MB_PLANE as usize {
+                    fail_bounds("AllocSlot: plane OOB");
+                }
+                let (sx, sy, _) = seq();
+                let n = core::src_diff_buf_elems(pl as i32, sx, sy);
+                (32, n.wrapping_mul(size_of::<i16>()))
+            }
+            MbAllocKind::MbRdRecord => (0, size_of::<MB_RD_RECORD>()),
+            MbAllocKind::InterModesInfo => (0, size_of::<inter_modes_info>()),
+            MbAllocKind::SegMask => (16, 2 * (1 << 7) * (1 << 7)),
+            MbAllocKind::WinnerModeStats => {
+                let EfuRO::Cp0(_, sf, _) = efu_ro(e, EfuBR::Cp0) else {
+                    unreachable!()
+                };
+                let mwt = sf.winner_mode_sf.multi_winner_mode_type as usize;
+                let n = winner_mode_count_allowed[mwt] as usize;
+                (0, n.wrapping_mul(size_of::<WinnerModeStats>()))
+            }
+            MbAllocKind::DqcoeffBuf => {
+                let pels = 1_usize << usize::from(num_pels_log2_lookup[seq().2]);
+                (32, pels.wrapping_mul(size_of::<tran_low_t>()))
+            }
         }
     }
 
@@ -4713,7 +4854,7 @@ mod env {
                 };
                 row.copy_from_slice(&src_buf[r * ss_u..r * ss_u + bw_u]);
             }
-            efu_bm(e, EfuBM::SetTxMap(gidx as usize, mis));
+            efu_bm(e, EfuBM::SetTxMap(gidx as usize));
         }
         UOut::UpdPre(bw, bh, is_inter)
     }
@@ -4965,14 +5106,8 @@ mod env {
                 let EfuRO::Tile(ti) = efu_ro(e, EfuBR::TileD) else {
                     unreachable!()
                 };
-                let tr = ti.tile_row as isize;
-                efu_ffi(e, EfuF::BakAboveTxfm(tr, mc as isize));
-                let EfuMO::Td(td) = efu_bm(e, EfuBM::Td) else {
-                    unreachable!()
-                };
-                let off = (mr & MAX_MIB_MASK) as usize;
-                td.mb.e_mbd.left_txfm_context =
-                    td.mb.e_mbd.left_txfm_context_buffer[off..].as_mut_ptr();
+                let tr = ti.tile_row;
+                efu_ffi(e, EfuF::BakTxfm(tr, mr, mc));
                 let EfuRO::Seq(Some(sp)) = efu_ro(e, EfuBR::Seq) else {
                     fail_bounds("BackupSb: null seq_params")
                 };
@@ -5484,72 +5619,35 @@ mod env {
                 UOut::Bool(b)
             }
             UOp::AllocSlot(kind) => {
-                let EfuRO::Seq(Some(sp)) = efu_ro(e, EfuBR::Seq) else {
-                    fail_bounds("AllocSlot: null seq_params")
-                };
-                let (sx, sy, sb) = (sp.subsampling_x, sp.subsampling_y, sp.sb_size);
-                let (align, sz) = match kind {
-                    MbAllocKind::SrcDiff(pl) => {
-                        if pl >= MAX_MB_PLANE as usize {
-                            fail_bounds("AllocSlot: plane OOB");
-                        }
-                        #[cfg(debug_assertions)]
-                        {
-                            let EfuMO::X(x) = efu_bm(e, EfuBM::X) else {
-                                unreachable!()
-                            };
-                            crate::platform::c_assert!(
-                                x.plane[pl].src_diff.is_null(),
-                                c"!mb->plane[plane].src_diff",
-                                c"upstream/aom/av1/encoder/encodeframe_utils.c",
-                                1705,
-                                c"av1_alloc_src_diff_buf"
-                            );
-                        }
-                        (
-                            32,
-                            core::src_diff_buf_elems(pl as i32, sx, sy)
-                                .wrapping_mul(::core::mem::size_of::<i16>()),
-                        )
-                    }
-                    MbAllocKind::MbRdRecord => (0, ::core::mem::size_of::<MB_RD_RECORD>()),
-                    MbAllocKind::InterModesInfo => (0, ::core::mem::size_of::<inter_modes_info>()),
-                    MbAllocKind::SegMask => (16, 2 * (1 << 7) * (1 << 7)),
-                    MbAllocKind::WinnerModeStats => {
-                        let EfuRO::Cp0(_, sf, _) = efu_ro(e, EfuBR::Cp0) else {
-                            unreachable!()
-                        };
-                        let mwt = sf.winner_mode_sf.multi_winner_mode_type as usize;
-                        (
-                            0,
-                            (winner_mode_count_allowed[mwt] as usize)
-                                .wrapping_mul(::core::mem::size_of::<WinnerModeStats>()),
-                        )
-                    }
-                    MbAllocKind::DqcoeffBuf => (
-                        32,
-                        (1_usize << usize::from(num_pels_log2_lookup[sb as usize]))
-                            .wrapping_mul(::core::mem::size_of::<tran_low_t>()),
-                    ),
-                };
-                let EfuFO::B(ok) = efu_ffi(
-                    e,
-                    if align != 0 {
-                        EfuF::Mal(align, sz, kind)
-                    } else {
-                        EfuF::Mlc(sz, kind)
-                    },
-                ) else {
+                #[cfg(debug_assertions)]
+                if let MbAllocKind::SrcDiff(pl) = kind {
+                    let EfuMO::X(x) = efu_bm(e, EfuBM::X) else {
+                        unreachable!()
+                    };
+                    crate::platform::c_assert!(
+                        x.plane[pl].src_diff.is_null(),
+                        c"!mb->plane[plane].src_diff",
+                        c"upstream/aom/av1/encoder/encodeframe_utils.c",
+                        1705,
+                        c"av1_alloc_src_diff_buf"
+                    );
+                }
+                let EfuFO::B(ok) = efu_ffi(e, EfuF::Alloc(kind)) else {
                     unreachable!()
                 };
                 UOut::Bool(ok)
             }
             UOp::MemError(s) => {
-                if cfg!(debug_assertions) {
-                    efu_ffi(e, EfuF::MemErrDbg(s.msg_dbg, s.file, s.line));
+                let msg = if cfg!(debug_assertions) {
+                    s.msg_dbg
+                        .to_string_lossy()
+                        .replace("%s", &s.file.to_string_lossy())
+                        .replace("%d", &s.line.to_string())
+                        .into_bytes()
                 } else {
-                    efu_ffi(e, EfuF::MemErrRel(s.msg));
-                }
+                    s.msg.to_bytes().to_vec()
+                };
+                efu_ffi(e, EfuF::MemErr(&msg));
                 UOut::Unit
             }
         }
@@ -5643,7 +5741,7 @@ pub unsafe extern "C-unwind" fn av1_restore_context(
     bs: BLOCK_SIZE,
     np: i32,
 ) {
-    core::restore_context_entry(&mut E::new(env::p_rd_r(x, ctx)), r, c, bs, np);
+    core::restore_context_entry(&mut E::new(env::p_rd_r(x, ctx).with_tx(bs)), r, c, bs, np);
 }
 
 // SAFETY: `x` and `ctx` must be valid, with all context buffers in `(*x).e_mbd`
@@ -5656,7 +5754,7 @@ pub unsafe extern "C-unwind" fn av1_save_context(
     bs: BLOCK_SIZE,
     np: i32,
 ) {
-    core::save_context_entry(&mut E::new(env::p_rd_w(x, ctx)), r, c, bs, np);
+    core::save_context_entry(&mut E::new(env::p_rd_w(x, ctx).with_tx(bs)), r, c, bs, np);
 }
 
 // SAFETY: `cpi`, `tile`, `mib`, and `(*cpi).common.mi_params` (`mi_alloc`)
@@ -5830,7 +5928,8 @@ pub unsafe extern "C-unwind" fn av1_backup_sb_state(
 }
 
 // SAFETY: `sb_fp_stats`, `cpi`, `td`, and `tile_data` must point to valid
-// initialized encoder state for the superblock at `(mi_row, mi_col)`.
+// initialized encoder state for the superblock at `(mi_row, mi_col)`, with
+// `sb_fp_stats` filled by `av1_backup_sb_state` for that superblock.
 pub unsafe extern "C-unwind" fn av1_restore_sb_state(
     s: *const SB_FIRST_PASS_STATS,
     c: *mut AV1_COMP,
@@ -5839,7 +5938,9 @@ pub unsafe extern "C-unwind" fn av1_restore_sb_state(
     r: i32,
     col: i32,
 ) {
-    core::restore_sb_state_entry(&mut E::new(env::p_res(c, td, s, t)), r, col);
+    let sb = (*(*c).common.seq_params).sb_size;
+    let p = env::p_res(c, td, s, t).with_tx(sb);
+    core::restore_sb_state_entry(&mut E::new(p), r, col);
 }
 
 // SAFETY: `cpi`, `td`, `(*td).mb.e_mbd.tile_ctx`, and `tile_info` must point
@@ -6031,7 +6132,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "plane rectangle out of bounds")]
     fn src_vf_rejects_wrapping_mi_row() {
         // B5 Rule A Miri regression: `mr = 0x3FFF_FFF0` wraps `mr << 2` in i32
         // to `-64`; checked unsigned arithmetic must reject it cleanly.
@@ -6061,7 +6162,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "mi coordinates out of bounds")]
     fn upd_state_cyclic_refresh_rejects_negative_mi_row() {
         // B5 Rule A Miri regression: negative `mr` must panic before reaching
         // `av1_cyclic_refresh_update_segment`.
@@ -6089,7 +6190,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "mi coordinates out of bounds")]
     fn upd_state_cfl_and_seg_costs_rejects_negative_mi_row() {
         // B5 Rule A Miri regression: negative `mr` must panic before calling
         // `get_segment_id`.
@@ -6148,7 +6249,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "IsTplEligible: invalid")]
     fn is_tpl_eligible_panics_on_null_ppi() {
         // B5 Rule A Miri regression: `IsTplEligible` must panic cleanly when
         // `cpi.ppi` is null.
@@ -6161,7 +6262,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "ReadTpl: pos out of bounds")]
     fn read_tpl_sample_rejects_overflow_pos() {
         // Rule A Miri probe: `i32::MAX` or negative `pos` must panic before indexing.
         // SAFETY: All structs are zero-initialized and dropped on unwind.
@@ -6181,7 +6282,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "ReadSsimFactor: index out of bounds")]
     fn read_ssim_factor_rejects_oob() {
         // Rule A Miri probe: out-of-bounds SSIM index must panic cleanly.
         // SAFETY: All structs are zero-initialized and dropped on unwind.
@@ -6197,7 +6298,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "Save/RestoreContext: invalid args")]
     fn restore_context_rejects_negative_coords() {
         // Rule A Miri probe: negative coords must panic before pointer indexing.
         // SAFETY: All structs are zero-initialized and dropped on unwind.
@@ -6339,6 +6440,7 @@ mod tests {
                 ctx.mic.bsize = BLOCK_16X16;
                 let mut local_tx = [tx_val; 16];
                 ctx.tx_type_map = local_tx.as_mut_ptr();
+                ctx.num_4x4_blk = 16;
                 td.mb.e_mbd.mi = grid_p.0.add(col as usize);
                 td.mb.e_mbd.tx_type_map_stride = 4;
                 td.mb.e_mbd.mb_to_right_edge = 128;
@@ -6419,7 +6521,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "null")]
     fn efu_bm_rejects_null_mi_deref() {
         // Finding #8 Rule A probe: non-null `xd.mi` pointing to a null
         // `*mut MB_MODE_INFO` must panic cleanly before dereferencing.
@@ -6435,7 +6537,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "rng")]
     fn efu_bm_txd_oob_panics() {
         // Blocker #5 Rule A direct interpreter probe under `overflow-checks = false`.
         // SAFETY: All structs are zero-initialized and dropped on unwind.
@@ -6450,7 +6552,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "yv oob")]
     fn efu_bm_srcb_oob_panics() {
         // Blocker #5 Rule A direct interpreter probe under `overflow-checks = false`.
         // SAFETY: All structs are zero-initialized and dropped on unwind.
@@ -6466,5 +6568,222 @@ mod tests {
             let mut env = super::env::UtilsEnv::new(super::env::p_cpi(&raw mut *cpi));
             let _ = super::efu_bm(&mut env, super::EfuBM::SrcB(0, usize::MAX, 1));
         }
+    }
+}
+
+/// Zeroed test allocations that are reached through raw pointers only and freed on drop,
+/// also when a test unwinds.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct Arena(::core::cell::RefCell<Vec<(*mut u8, std::alloc::Layout)>>);
+
+#[cfg(test)]
+impl Arena {
+    pub(crate) fn zeroed<T>(&self, n: usize) -> *mut T {
+        let size = (::core::mem::size_of::<T>() * n).max(1);
+        let layout =
+            std::alloc::Layout::from_size_align(size, ::core::mem::align_of::<T>().max(32))
+                .expect("test layout");
+        // SAFETY: `layout` has a nonzero size.
+        let p = unsafe { std::alloc::alloc_zeroed(layout) };
+        assert!(!p.is_null());
+        self.0.borrow_mut().push((p, layout));
+        p.cast()
+    }
+}
+
+#[cfg(test)]
+impl Drop for Arena {
+    fn drop(&mut self) {
+        for (p, layout) in self.0.get_mut().drain(..) {
+            // SAFETY: allocated by `zeroed` with this layout and freed once.
+            unsafe { std::alloc::dealloc(p, layout) };
+        }
+    }
+}
+
+#[cfg(test)]
+mod bad_arguments {
+    use super::*;
+
+    struct Fx {
+        cpi: *mut AV1_COMP,
+        td: *mut ThreadData,
+        tile: *mut TileDataEnc,
+        sb: *mut SB_FIRST_PASS_STATS,
+    }
+
+    /// A 128x128 monochrome frame with 64x64 superblocks and one tile.
+    fn fx(a: &Arena) -> Fx {
+        let (seq, cpi, td) = (a.zeroed::<SequenceHeader>(1), a.zeroed(1), a.zeroed(1));
+        // SAFETY: all pointers come from the arena and are valid when zeroed.
+        unsafe {
+            (*seq).sb_size = BLOCK_64X64;
+            (*seq).mib_size = 16;
+            (*seq).mib_size_log2 = 4;
+            (*seq).monochrome = 1;
+            let (cpi, td): (*mut AV1_COMP, *mut ThreadData) = (cpi, td);
+            let rows = a.zeroed::<*mut TXFM_CONTEXT>(1);
+            *rows = a.zeroed(64);
+            (*cpi).common.seq_params = seq;
+            (*cpi).common.above_contexts.txfm = rows;
+            (*cpi).common.above_contexts.num_tile_rows = 1;
+            (*cpi).common.above_contexts.num_mi_cols = 64;
+            let mp = &raw mut (*cpi).common.mi_params;
+            ((*mp).mi_rows, (*mp).mi_cols) = (32, 32);
+            ((*mp).mi_stride, (*mp).mi_alloc_stride) = (32, 32);
+            ((*mp).mi_grid_size, (*mp).mi_alloc_size) = (1024, 1024);
+            (*mp).mi_alloc_bsize = BLOCK_4X4;
+            (*mp).mi_alloc = a.zeroed(1024);
+            (*mp).mi_grid_base = a.zeroed(1024);
+            (*mp).tx_type_map = a.zeroed(1024);
+            (*td).counts = a.zeroed(1);
+            (*td).mb.e_mbd.tile.mi_col_end = 32;
+            for p in 0..3 {
+                (*td).mb.e_mbd.above_entropy_context[p] = a.zeroed(64);
+            }
+            (*td).mb.e_mbd.above_partition_context = a.zeroed(64);
+            Fx {
+                cpi,
+                td,
+                tile: a.zeroed(1),
+                sb: a.zeroed(1),
+            }
+        }
+    }
+
+    fn cpi_env(a: &Arena) -> env::UtilsEnv<'_> {
+        // SAFETY: `fx` builds a valid compressor in the arena.
+        unsafe { env::UtilsEnv::new(env::p_cpi(fx(a).cpi)) }
+    }
+
+    fn mode_info_env(a: &Arena) -> env::UtilsEnv<'_> {
+        // SAFETY: `fx` builds valid mode info arrays in the arena.
+        unsafe { env::UtilsEnv::new(env::p_rmbmi(&raw mut (*fx(a).cpi).common.mi_params)) }
+    }
+
+    fn td_env(a: &Arena) -> env::UtilsEnv<'_> {
+        let f = fx(a);
+        // SAFETY: `fx` builds a valid compressor and thread data in the arena.
+        unsafe { env::UtilsEnv::new(env::p_ctd(f.cpi, f.td)) }
+    }
+
+    #[test]
+    fn backup_and_restore_sb_state_keep_td_reachable() {
+        // `BackupSbSetup` must not derive `left_txfm_context` from a temporary `&mut`: later
+        // accesses through `td` would invalidate it under Stacked Borrows.
+        let a = Arena::default();
+        let f = fx(&a);
+        // SAFETY: the fixture is valid and single threaded.
+        unsafe {
+            (*f.td).mb.e_mbd.left_txfm_context_buffer[0] = 7;
+            av1_backup_sb_state(f.sb, f.cpi, f.td, f.tile, 0, 0);
+            (*f.td).mb.e_mbd.left_txfm_context_buffer[0] = 1;
+            av1_restore_sb_state(f.sb, f.cpi, f.td, f.tile, 0, 0);
+            assert_eq!((*f.td).mb.e_mbd.left_txfm_context_buffer[0], 7);
+            av1_backup_sb_state(f.sb, f.cpi, f.td, f.tile, 16, 16);
+        }
+    }
+
+    /// Each request is sent straight to the interpreter: the check must be there, not in the caller.
+    macro_rules! rejects {
+        ($($name:ident, $msg:literal, $body:expr;)*) => {$(
+            #[test]
+            #[should_panic(expected = $msg)]
+            fn $name() {
+                let a = Arena::default();
+                // SAFETY: the arena outlives the environment built over it.
+                unsafe { ($body)(&a) };
+            }
+        )*};
+    }
+
+    rejects! {
+        get_partition_negative_row, "Part OOB", |a| {
+            cpi_env(a).op(env::UOp::GetPartition(-1, 0, BLOCK_16X16))
+        };
+        fixed_part_cell_outside_grid, "idx", |a: &Arena| {
+            let f = fx(a);
+            let mib = (*f.cpi).common.mi_params.mi_grid_base.add(16 * 32);
+            env::UtilsEnv::new(env::p_fpart(f.cpi, a.zeroed::<TileInfo>(1), mib))
+                .op(env::UOp::FixedPartSetCell(0, 0, 16, 0, BLOCK_16X16))
+        };
+        cyclic_refresh_negative_row, "seg", |a: &Arena| {
+            let f = fx(a);
+            let cr = a.zeroed::<CYCLIC_REFRESH>(1);
+            (*cr).map = a.zeroed(1024);
+            (*f.cpi).cyclic_refresh = cr;
+            let grid = (*f.cpi).common.mi_params.mi_grid_base;
+            *grid = (*f.cpi).common.mi_params.mi_alloc;
+            (*f.td).mb.e_mbd.mi = grid;
+            efu_ffi(
+                &mut env::UtilsEnv::new(env::p_ctd(f.cpi, f.td)),
+                EfuF::CycRef((-1, 0, BLOCK_16X16, 0, 0, 0, 0)),
+            )
+        };
+        copy_mvs_outside_frame, "CopyMvs OOB", |a: &Arena| {
+            let f = fx(a);
+            let fb = a.zeroed::<RefCntBuffer>(1);
+            (*fb).mvs = a.zeroed(256);
+            (*f.cpi).common.cur_frame = fb;
+            let p = env::p_ctd(f.cpi, f.td).with_ctx(a.zeroed(1));
+            efu_ffi(&mut env::UtilsEnv::new(p), EfuF::CopyMvs(1000, 0, 2, 2))
+        };
+        source_chroma_row_outside_border, "yv oob", |a: &Arena| {
+            // 64x64 4:2:0, luma border 32, so chroma is 32x32 with border 16.
+            let (f, yv) = (fx(a), a.zeroed::<YV12_BUFFER_CONFIG>(1));
+            (*yv).c2rust_unnamed.widths = [64, 32];
+            (*yv).c2rust_unnamed_0.heights = [64, 32];
+            (*yv).c2rust_unnamed_3.strides = [128, 64];
+            (*yv).border = 32;
+            ((*yv).subsampling_x, (*yv).subsampling_y) = (1, 1);
+            (*yv).c2rust_unnamed_4.buffers[2] = a.zeroed::<u8>(64 * 64).add(16 * 64 + 16);
+            (*f.cpi).source = yv;
+            efu_bm(
+                &mut env::UtilsEnv::new(env::p_cpi(f.cpi)),
+                EfuBM::SrcB(2, 60 * 64, 16),
+            );
+        };
+        above_context_without_tile_bounds, "col", |a: &Arena| {
+            let f = fx(a);
+            (*f.td).mb.e_mbd.tile.mi_col_end = 0;
+            let e = env::UtilsEnv::new(env::p_x(&raw mut (*f.td).mb));
+            efu_ro(&e, EfuBR::Ap(0, 32));
+        };
+        above_txfm_past_certified_length, "At OOB", |a| {
+            efu_ro(&td_env(a), EfuBR::At(32));
+        };
+        left_txfm_past_certified_length, "Lt OOB", |a| {
+            efu_ro(&td_env(a), EfuBR::Lt(33));
+        };
+        gf_index_past_group, "Gf", |a| {
+            efu_ro(&cpi_env(a), EfuBR::Gf(250));
+        };
+        tpl_frame_past_group, "Tf OOB", |a| {
+            efu_ro(&cpi_env(a), EfuBR::Tf(usize::MAX));
+        };
+        grid_pointer_negative, "idx", |a: &Arena| {
+            let f = fx(a);
+            let mib = (*f.cpi).common.mi_params.mi_grid_base;
+            let p = env::p_fpart(f.cpi, a.zeroed::<TileInfo>(1), mib);
+            efu_ffi(&mut env::UtilsEnv::new(p), EfuF::FixPtr(-1, 0))
+        };
+        fixed_block_size_invalid, "FixBs", |a| efu_ffi(&mut td_env(a), EfuF::FixBs(0, 250));
+        zero_grid_past_end, "rng", |a| efu_ffi(&mut mode_info_env(a), EfuF::ZeroGrid(1020, 10));
+        zero_tx_past_end, "rng", |a| efu_ffi(&mut mode_info_env(a), EfuF::ZeroTx(1020, 10));
+        zero_alloc_past_end, "rng", |a| efu_ffi(&mut mode_info_env(a), EfuF::ZeroAlloc(-1, 1));
+        interp_context_direction, "InterpCtx OOB", |a| {
+            efu_ffi(&mut td_env(a), EfuF::InterpCtx(2))
+        };
+        segment_cost_outside_frame, "seg", |a| {
+            efu_ffi(&mut td_env(a), EfuF::SegE(BLOCK_16X16, 1000, 0))
+        };
+        backup_txfm_outside_row, "idx", |a: &Arena| {
+            let f = fx(a);
+            efu_ffi(
+                &mut env::UtilsEnv::new(env::p_bak(f.cpi, f.td, f.sb, f.tile)),
+                EfuF::BakTxfm(0, 0, 1000),
+            )
+        };
     }
 }

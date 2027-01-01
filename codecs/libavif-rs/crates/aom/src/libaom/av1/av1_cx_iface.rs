@@ -4572,17 +4572,15 @@ fn cx_idx(i: usize, cap: usize) -> usize {
 
 #[inline(always)]
 fn cx_hbd_off(h: i32, w: i32, stride: i32, row: i32, len: usize) -> isize {
-    let st = ((stride / 2) as isize).checked_mul(2).unwrap_or(-1);
+    // A bottom-up image has a negative stride, so a negative offset is valid input.
+    let st = (stride / 2) as isize * 2;
     let max_l = usize::try_from(w)
         .ok()
         .and_then(|v| v.checked_mul(2))
         .unwrap_or(0);
-    let off = isize::try_from(row)
-        .ok()
-        .and_then(|v| v.checked_mul(st))
-        .unwrap_or(-1);
-    cx_chk(row < h && len <= max_l && off >= 0, "HbdRow OOB");
-    off
+    let off = (row as isize).checked_mul(st);
+    cx_chk((0..h).contains(&row) && len <= max_l, "HbdRow OOB");
+    off.unwrap_or_else(|| env::fail_cx("HbdRow OOB"))
 }
 
 #[inline(always)]
@@ -4611,6 +4609,17 @@ fn cx_brw<'a, 'b>(e: &'a mut env::CxEnv<'_>, req: env::B<'b>) -> env::BO<'a> {
         B::Par(i) | B::ParErrP(i) => {
             cx_chk(!c.is_null() && *i < MAX_PARALLEL_FRAMES as usize, "par OOB")
         }
+        B::Pw0(nfp, _) => cx_chk(
+            !c.is_null() && (0..=MAX_PARALLEL_FRAMES).contains(nfp),
+            "nfp OOB",
+        ),
+        B::SOpCnt(n) => cx_chk(!c.is_null() && (0..32).contains(n), "op cnt OOB"),
+        B::WrErr(b, _) => cx_chk(!c.is_null() && b.contains(&0), "err detail"),
+        B::HasPar(i) => cx_chk(!c.is_null() && *i < MAX_PARALLEL_FRAMES as usize, "par OOB"),
+        B::BindStr(_, _, mode) => cx_chk(
+            !c.is_null() && e.s.bound.is_none() && *mode <= 2,
+            "string bound",
+        ),
         B::Lc(n) => cx_chk(
             !c.is_null() && *n <= MAX_NUM_OPERATING_POINTS as usize,
             "lc OOB",
@@ -4661,11 +4670,17 @@ fn cx_brw<'a, 'b>(e: &'a mut env::CxEnv<'_>, req: env::B<'b>) -> env::BO<'a> {
             B::Pw2(a) => O::S((*cx_nn(p)).number_temporal_layers = a),
             B::Pw3(a, b) => O::S(((*cx_nn(p)).seq_params_locked, (*p).b_calculate_psnr) = (a, b)),
             B::Pw4(a, b) => O::S(((*cx_nn(p)).b_freeze_internal_state, (*p).frames_left) = (a, b)),
-            B::SCpi => O::CpiP(&mut (*cx_nn(p)).cpi),
-            B::SLap => O::CpiP(&mut (*cx_nn(p)).cpi_lap),
-            B::SPar => O::ParP(&mut (*cx_nn(p)).parallel_cpi),
-            B::SMt => O::Mt(&mut (*cx_nn(p)).p_mt_info),
-            B::SSeq => O::SeqM(&mut (*cx_nn(p)).seq_params),
+            B::HasPar(i) => O::B(!(*cx_nn(p)).parallel_cpi[i].is_null()),
+            B::BindMain => {
+                (*cx_nn(p)).cpi = (*p).parallel_cpi[0];
+                e.s.cur_cpi = (*p).cpi;
+                O::S(())
+            }
+            B::Mt => O::I2(
+                (*cx_nn(p)).p_mt_info.num_workers,
+                (*p).p_mt_info.prev_num_enc_workers,
+            ),
+            B::SOpCnt(n) => O::S((*cx_nn(p)).seq_params.operating_points_cnt_minus_1 = n),
             B::SGf => O::Gf(&(*cx_nn(p)).gf_group),
             B::HasP => O::B(!p.is_null()),
             B::HasC => O::B2(!(*cx_nn(p)).cpi.is_null(), !(*p).cpi_lap.is_null()),
@@ -4719,6 +4734,10 @@ fn cx_brw<'a, 'b>(e: &'a mut env::CxEnv<'_>, req: env::B<'b>) -> env::BO<'a> {
             }
             B::HbdRow(l, row, len) => {
                 let im = e.p.img;
+                cx_chk(
+                    (*im).fmt & AOM_IMG_FMT_HIGHBITDEPTH as u32 != 0,
+                    "HbdRow fmt",
+                );
                 let off = cx_hbd_off(
                     aom_img_plane_height(im, l as i32),
                     aom_img_plane_width(im, l as i32),
@@ -4767,7 +4786,10 @@ fn cx_brw<'a, 'b>(e: &'a mut env::CxEnv<'_>, req: env::B<'b>) -> env::BO<'a> {
             B::BindStr(ex, id, mode) => {
                 let sl_ = str_ctrl_slot(id);
                 let np_ = match mode {
-                    0 => ::core::ptr::null(),
+                    0 => {
+                        cx_chk(sl_.an, "string not nullable");
+                        ::core::ptr::null()
+                    }
                     1 => sl_.def,
                     _ => {
                         let t = cx_nn(e.s.tmp_str);
@@ -4777,6 +4799,7 @@ fn cx_brw<'a, 'b>(e: &'a mut env::CxEnv<'_>, req: env::B<'b>) -> env::BO<'a> {
                 };
                 (
                     (e.s.old_str, e.s.new_str) = ((sl_.get)(&(*c).extra_cfg), np_),
+                    e.s.bound = Some(id),
                     (sl_.set)(ex, np_),
                 );
                 O::S(())
@@ -4788,7 +4811,6 @@ fn cx_brw<'a, 'b>(e: &'a mut env::CxEnv<'_>, req: env::B<'b>) -> env::BO<'a> {
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn cx_ffi<'b>(e: &mut env::CxEnv<'_>, call: env::F<'b>) -> env::FO {
     use ::core::ptr::{copy, copy_nonoverlapping as cpy, null_mut as nm};
-    use ::core::slice::from_raw_parts_mut as slm;
     use aom_calloc as cal;
     use aom_codec_pkt_list_add as pka;
     use aom_free as af;
@@ -4873,11 +4895,30 @@ fn cx_ffi<'b>(e: &mut env::CxEnv<'_>, call: env::F<'b>) -> env::FO {
         F::EnsureCxBuf(sl_, _) => {
             cx_chk(!c.is_null() && *sl_ < MAX_PARALLEL_FRAMES as usize, "slot")
         }
-        F::FreeWorkers(n) | F::FreeTileTctx(n) => cx_chk(
+        F::FreeWorkers(n) | F::Rttd(n, _) => cx_chk(
             !c.is_null() && (0..=MAX_PARALLEL_FRAMES).contains(n),
             "nfp OOB",
         ),
-        F::AllocOptCopy(_, _, ol, al, out) => cx_chk(*ol <= *al && out.len() >= *ol, "opt len"),
+        F::Cw(nw, _) => cx_chk(
+            !c.is_null() && (1..=MAX_NUM_THREADS as i32).contains(nw),
+            "workers OOB",
+        ),
+        F::Alc(n) => cx_chk(!c.is_null() && (1..=32).contains(n), "layers OOB"),
+        F::AllocStrCopy(src, len) => cx_chk(!c.is_null() && *len > src.len(), "string len"),
+        F::RetireStr(id) => cx_chk(!c.is_null() && e.s.bound == Some(*id), "string not bound"),
+        F::La(a) => cx_chk(
+            !c.is_null()
+                && a.0 > 0
+                && a.1 > 0
+                && [a.2, a.3, a.4].iter().all(|v| (0..=1).contains(v))
+                && a.6 >= 0
+                && (a.7 == 0 || (a.7 > 0 && a.7 & (a.7 - 1) == 0)),
+            "lookahead args",
+        ),
+        F::Ciw(_, h, x, y) => cx_chk(
+            !c.is_null() && [h, x, y].iter().all(|v| (0..=1).contains(*v)),
+            "initial width args",
+        ),
         _ => cx_chk(!c.is_null(), "null ctx"),
     }
     let (mut i, mut b, mut r, mut bs, mut q) = (0i32, false, AOM_CODEC_OK, BLOCK_128X128, nm());
@@ -4907,6 +4948,47 @@ fn cx_ffi<'b>(e: &mut env::CxEnv<'_>, call: env::F<'b>) -> env::FO {
                 T::Lap => (*cx_nn(p)).cpi_lap,
                 T::Cur => cur,
             })
+        };
+        // Worker arrays are only reachable through `mt_info`; `FreeWorkers` nulls every copy.
+        let enc_ok = |x: *mut AV1_COMP| {
+            // A single-threaded encode runs without worker arrays.
+            let mt = &(*x).mt_info;
+            let single = mt.num_workers <= 1 && mt.num_mod_workers.iter().all(|n| *n <= 1);
+            cx_chk(
+                single || (!mt.workers.is_null() && !mt.tile_thr_data.is_null()),
+                "no workers",
+            );
+            cx_chk(
+                ((*x).gf_frame_index as usize) < MAX_STATIC_GF_GROUP_LENGTH as usize,
+                "gf index OOB",
+            );
+            x
+        };
+        let layers_ok = |x: *mut AV1_COMP| {
+            let (sl, tl) = (
+                (*x).svc.number_spatial_layers,
+                (*x).svc.number_temporal_layers,
+            );
+            cx_chk(
+                sl > 0
+                    && tl > 0
+                    && sl
+                        .checked_mul(tl)
+                        .is_some_and(|n| n <= (*x).svc.num_allocated_layers)
+                    && !(*x).svc.layer_context.is_null(),
+                "layers not allocated",
+            );
+            cx_chk((*cx_nn((*x).common.error)).setjmp != 0, "no error scope");
+            x
+        };
+        let free_tctx = |p: *mut AV1_PRIMARY, n: i32| {
+            for j in 0..n as usize {
+                let pc = (*p).parallel_cpi[j];
+                if !pc.is_null() {
+                    let tc = ::core::mem::replace(&mut (*pc).td.tctx, nm());
+                    af(tc.cast());
+                }
+            }
         };
         match call {
             F::ChgSeq(ch) => ccs(cx_nn(p), ox, ch),
@@ -4977,8 +5059,8 @@ fn cx_ffi<'b>(e: &mut env::CxEnv<'_>, call: env::F<'b>) -> env::FO {
             F::Sssp => ssp(cx_nn(p)),
             F::Fscr => fsc(mc()),
             F::Alc(nl) => b = alc(mc(), nl),
-            F::Ulcc(bw) => ulc(mc(), bw),
-            F::Ilc => ilc(mc()),
+            F::Ulcc(bw) => ulc(layers_ok(mc()), bw),
+            F::Ilc => ilc(layers_ok(mc())),
             F::Ph(k) => i = ph(e.p.img, k),
             F::Pw(k) => i = pw(e.p.img, k),
             F::EnsureCxBuf(slot, sz) => {
@@ -4995,6 +5077,8 @@ fn cx_ffi<'b>(e: &mut env::CxEnv<'_>, call: env::F<'b>) -> env::FO {
                 if !(*dp).is_null() && *ds >= sz {
                     b = true;
                 } else {
+                    // `cpi_data` may still point into the buffer that is released here.
+                    ((*cd).cx_data, (*cd).cx_data_sz) = (nm(), 0);
                     (free((*dp).cast()), (*dp, *ds) = (nm(), 0));
                     if !df.is_null() {
                         *df = 0;
@@ -5008,17 +5092,9 @@ fn cx_ffi<'b>(e: &mut env::CxEnv<'_>, call: env::F<'b>) -> env::FO {
             F::AllocStrCopy(src, len) => {
                 let t = am(len).cast::<u8>();
                 if !t.is_null() {
-                    let n = src.len().min(len);
-                    cpy(src.as_ptr(), t, n);
-                    if n < len {
-                        *t.add(n) = 0;
-                    }
+                    (cpy(src.as_ptr(), t, src.len()), *t.add(src.len()) = 0);
                     (e.s.tmp_str, b) = (t, true);
                 }
-            }
-            F::FreeTmpStr => {
-                let t = e.s.tmp_str;
-                (e.s.tmp_str = nm(), af(t.cast()));
             }
             F::RetireStr(id) => {
                 let sl_ = str_ctrl_slot(id);
@@ -5030,23 +5106,8 @@ fn cx_ffi<'b>(e: &mut env::CxEnv<'_>, call: env::F<'b>) -> env::FO {
                 ) {
                     af(fp as *mut c_void);
                 }
-                (e.s.tmp_str, e.s.old_str, e.s.new_str) =
-                    (nm(), ::core::ptr::null(), ::core::ptr::null());
-            }
-            F::AllocOptCopy(nb, vb, ol, al, out) => {
-                let op = am(al).cast::<u8>();
-                if !op.is_null() {
-                    let os = slm(op, al);
-                    (
-                        core::write_option_arg(os, nb, vb),
-                        out[..ol].copy_from_slice(&os[..ol]),
-                        (e.s.opt_buf, b) = (op, true),
-                    );
-                }
-            }
-            F::FreeOpt => {
-                let op = e.s.opt_buf;
-                (e.s.opt_buf = nm(), af(op.cast()));
+                (e.s.bound, e.s.old_str, e.s.new_str) =
+                    (None, ::core::ptr::null(), ::core::ptr::null());
             }
             F::Ssfm => sfm(mc()),
             F::Aef(t, fl) => aef(cp(t), fl),
@@ -5072,8 +5133,28 @@ fn cx_ffi<'b>(e: &mut env::CxEnv<'_>, call: env::F<'b>) -> env::FO {
                 (*cx_nn(p)).lookahead = li(a.0, a.1, a.2, a.3, a.4, a.5, a.6, a.7, a.8, a.9, a.10)
             }
             F::Ciw(t, h, x, y) => r = ciw(cp(t), h, x, y),
-            F::Rrf(fl, ts, te) => i = rrf(mc(), fl, &raw mut e.s.sd, ts, te),
-            F::Fpcnw => i = fpw(mc()),
+            F::Rrf(fl, ts, te) => {
+                let (m, la) = (mc(), cx_nn((*p).lookahead));
+                cx_chk(
+                    (0..(*la).max_sz).contains(&(*la).write_idx),
+                    "lookahead idx",
+                );
+                let slot = &raw const (*cx_nn((*la).buf).add((*la).write_idx as usize)).img;
+                // The copy into the slot uses the sample size of the source.
+                if ((*slot).flags ^ e.s.sd.flags) & YV12_FLAG_HIGHBITDEPTH != 0 {
+                    ies(
+                        &raw mut (*p).error,
+                        AOM_CODEC_INVALID_PARAM,
+                        Some(b"Input sample size must not change between frames"),
+                    );
+                    env::fail_cx("sample size");
+                }
+                i = rrf(m, fl, &raw mut e.s.sd, ts, te);
+            }
+            F::Fpcnw => {
+                i = fpw(mc());
+                (*p).p_mt_info.num_mod_workers[MOD_FP as usize] = i;
+            }
             F::Cnwm => cnw(mc()),
             F::Gmnw => i = gmw(mc()),
             F::FreeWorkers(nfp) => {
@@ -5084,28 +5165,27 @@ fn cx_ffi<'b>(e: &mut env::CxEnv<'_>, call: env::F<'b>) -> env::FO {
                     af(ttd.cast()),
                     af(wrk.cast()),
                 );
-                for j in 0..nfp as usize {
-                    let pc = (*p).parallel_cpi[j];
-                    if !pc.is_null() {
-                        let tc = (*pc).td.tctx;
-                        (*pc).td.tctx = nm();
-                        af(tc.cast());
+                free_tctx(p, nfp);
+                for x in (*p)
+                    .parallel_cpi
+                    .into_iter()
+                    .chain([(*p).cpi, (*p).cpi_lap])
+                {
+                    if !x.is_null() {
+                        ((*x).mt_info.workers, (*x).mt_info.tile_thr_data) = (nm(), nm());
                     }
                 }
             }
-            F::FreeTileTctx(nfp) => {
-                ftd(cx_nn(p));
-                for j in 0..nfp as usize {
-                    let pc = (*p).parallel_cpi[j];
-                    if !pc.is_null() {
-                        let tc = (*pc).td.tctx;
-                        (*pc).td.tctx = nm();
-                        af(tc.cast());
-                    }
-                }
+            F::Rttd(nfp, fp) => {
+                cx_chk((*cx_nn(p)).error.setjmp != 0, "no error scope");
+                cx_nn((*p).p_mt_info.tile_thr_data);
+                (ftd(p), free_tctx(p, nfp), itd(p, fp));
             }
-            F::Cw(nw) => cw(cx_nn(p), nw),
-            F::Ittd(fp) => itd(cx_nn(p), fp),
+            F::Cw(nw, fp) => {
+                cx_chk((*cx_nn(p)).error.setjmp != 0, "no error scope");
+                cx_chk((*p).p_mt_info.num_workers == 0, "workers exist");
+                (cw(p, nw), itd(p, fp));
+            }
             F::Gnma => i = gnw(&raw mut (*cx_nn(p)).p_mt_info, MOD_ENC),
             F::Ifmt(t) => ifm(cx_nn(p), cp(t)),
             F::Imts(t, fp) => ims(cp(t), fp),
@@ -5113,7 +5193,7 @@ fn cx_ffi<'b>(e: &mut env::CxEnv<'_>, call: env::F<'b>) -> env::FO {
             F::Racc(t) => rac(cp(t)),
             F::RunLap => {
                 let (lp, mut ld) = (
-                    cp(T::Lap),
+                    enc_ok(cp(T::Lap)),
                     core::zeroed_comp_data(&raw const (*c).timestamp_ratio, e.p.img.is_null()),
                 );
                 if gcd(lp, &raw mut ld) > AOM_CODEC_OK as i32 {
@@ -5121,11 +5201,40 @@ fn cx_ffi<'b>(e: &mut env::CxEnv<'_>, call: env::F<'b>) -> env::FO {
                 }
                 peu(lp, &raw mut ld);
             }
-            F::Gcd(t) => i = gcd(cp(t), cd),
-            F::Cpf => cpf(cx_nn(p), cd),
-            F::Gpfed => e.s.cur_cpi = gpf(cx_nn(p), cd),
+            F::Gcd(t) => {
+                let x = enc_ok(cp(t));
+                // Without a lookahead no frame was received, so nothing is written.
+                cx_chk(
+                    !(*cd).cx_data.is_null() || (*cx_nn(p)).lookahead.is_null(),
+                    "no cx_data",
+                );
+                i = gcd(x, cd);
+                e.s.encoded = if i == AOM_CODEC_OK as i32 { x } else { nm() };
+            }
+            F::Cpf => {
+                let x = enc_ok(mc());
+                (cx_nn((*cd).cx_data), e.s.encoded = nm());
+                for j in 1..(*p).num_fp_contexts as usize {
+                    (
+                        enc_ok(cx_nn((*p).parallel_cpi[j])),
+                        cx_nn((*p).parallel_frames_data[j - 1].cx_data),
+                    );
+                }
+                (cpf(p, cd), e.s.encoded = x);
+            }
+            F::Gpfed => {
+                (enc_ok(mc()), cx_nn((*cd).cx_data));
+                // The size check of the callee reports through `error`.
+                cx_chk((*p).error.setjmp != 0, "no error scope");
+                e.s.cur_cpi = gpf(p, cd);
+                e.s.encoded = e.s.cur_cpi;
+            }
             F::Iscd => isd(cx_nn(p)),
-            F::Peu(t) => peu(cp(t), cd),
+            F::Peu(t) => {
+                let x = cp(t);
+                cx_chk(x == e.s.encoded, "no encoded frame");
+                (peu(x, cd), e.s.encoded = nm());
+            }
             F::WriteTd(mv_off, len_sz) => {
                 let (cx_p, cap, fsz, cur_) = (
                     cx_nn((*c).cx_data),
@@ -5135,7 +5244,7 @@ fn cx_ffi<'b>(e: &mut env::CxEnv<'_>, call: env::F<'b>) -> env::FO {
                 );
                 (
                     cx_add_ok(fsz, mv_off, cap),
-                    cx_add_ok(1, len_sz, cap),
+                    cx_add_ok(1, len_sz.max(1), cap),
                     copy(cx_p, cx_p.add(mv_off), fsz),
                 );
                 let h = woh(
@@ -5150,6 +5259,7 @@ fn cx_ffi<'b>(e: &mut env::CxEnv<'_>, call: env::F<'b>) -> env::FO {
                 b = h == 1 && wuo(0, cx_p.add(1), len_sz) == 0;
             }
             F::Anxb => {
+                cx_chk((*cd).frame_size <= (*cd).cx_data_sz, "Anxb OOB");
                 b = anxb(
                     cx_nn((*cd).cx_data),
                     (*cd).cx_data_sz,
@@ -5168,38 +5278,11 @@ fn cx_ffi<'b>(e: &mut env::CxEnv<'_>, call: env::F<'b>) -> env::FO {
                     b = wuo(sz, d, len_sz) == 0,
                 );
             }
-            F::AddPkt(pk) => _ = pka(pl, pk),
-            F::Dcbp(T::Lap) => {
-                let target = ::core::mem::replace(&mut (*cx_nn(p)).cpi_lap, nm());
-                if e.s.cur_cpi == target {
-                    e.s.cur_cpi = nm();
-                }
-                dcb(target, bl);
+            F::AddPkt(pk) => {
+                cx_chk((*c).pkt_list.alloc.head.max <= 256, "pkt list");
+                _ = pka(pl, pk);
             }
-            F::Dcbp(T::Parallel(j)) => {
-                let idx = cx_idx(j, MAX_PARALLEL_FRAMES as usize);
-                let target = ::core::mem::replace(&mut (*cx_nn(p)).parallel_cpi[idx], nm());
-                if e.s.cur_cpi == target {
-                    e.s.cur_cpi = nm();
-                }
-                dcb(target, bp);
-            }
-            F::Dcbp(T::Main) => {
-                let target = ::core::mem::replace(&mut (*cx_nn(p)).cpi, nm());
-                if e.s.cur_cpi == target {
-                    e.s.cur_cpi = nm();
-                }
-                dcb(target, bp);
-            }
-            F::Dcbp(T::Cur) => {
-                let target = ::core::mem::replace(&mut e.s.cur_cpi, nm());
-                dcb(cx_nn(target), bp);
-            }
-            F::Rpc => {
-                let pr = ::core::mem::replace(&mut (*c).ppi, nm());
-                rpc(cx_nn(pr));
-            }
-            F::FreeCtxBufs => {
+            F::Destroy => {
                 free(::core::mem::replace(&mut (*c).cx_data, nm()).cast());
                 (*c).cx_data_sz = 0;
                 let slots = core::extra_cfg_string_slots(&(*c).extra_cfg);
@@ -5218,15 +5301,23 @@ fn cx_ffi<'b>(e: &mut env::CxEnv<'_>, call: env::F<'b>) -> env::FO {
                             free(q.cast());
                         }
                     }
+                    for j in 0..MAX_PARALLEL_FRAMES as usize {
+                        dcb(::core::mem::replace(&mut (*p).parallel_cpi[j], nm()), bp);
+                    }
+                    (*p).cpi = nm();
+                    let lap = ::core::mem::replace(&mut (*p).cpi_lap, nm());
+                    if !lap.is_null() {
+                        dcb(lap, bl);
+                    }
+                    ((*c).ppi = nm(), rpc(p));
                 }
-            }
-            F::DestroyCtx => {
                 let (tl, ts, fsb) = (
                     ::core::mem::replace(&mut (*c).stats_buf_context.total_left_stats, nm()),
                     ::core::mem::replace(&mut (*c).stats_buf_context.total_stats, nm()),
                     ::core::mem::replace(&mut (*c).frame_stats_buffer, nm()),
                 );
                 e.p.ctx = nm();
+                e.s = env::CxScratch::zero(true);
                 (af(tl.cast()), af(ts.cast()), af(fsb.cast()), af(c.cast()));
             }
             F::GetRefImg(idx, dst) => match grf(&raw mut (*mc()).common, idx) {
@@ -5519,11 +5610,10 @@ mod env {
         Pw2(u32),
         Pw3(i32, i32),
         Pw4(i32, i32),
-        SCpi,
-        SLap,
-        SPar,
-        SMt,
-        SSeq,
+        HasPar(usize),
+        BindMain,
+        Mt,
+        SOpCnt(i32),
         SGf,
         HasP,
         HasC,
@@ -5569,10 +5659,6 @@ mod env {
                 &'a mut RTC_REF,
             ),
         ),
-        CpiP(&'a mut *mut AV1_COMP),
-        ParP(&'a mut [*mut AV1_COMP; 4]),
-        Mt(&'a mut PrimaryMultiThreadInfo),
-        SeqM(&'a mut SequenceHeader),
         Gf(&'a GF_GROUP),
         F64(f64),
         Sl(&'a [u8]),
@@ -5605,10 +5691,7 @@ mod env {
         Pw(i32),
         EnsureCxBuf(usize, usize),
         AllocStrCopy(&'b [u8], usize),
-        FreeTmpStr,
         RetireStr(u8),
-        AllocOptCopy(&'b [u8], &'b [u8], usize, usize, &'b mut [u8]),
-        FreeOpt,
         Ssfm,
         Aef(CpiTarget, aom_enc_frame_flags_t),
         Sgs,
@@ -5625,9 +5708,8 @@ mod env {
         Cnwm,
         Gmnw,
         FreeWorkers(i32),
-        FreeTileTctx(i32),
-        Cw(i32),
-        Ittd(i32),
+        Rttd(i32, i32),
+        Cw(i32, i32),
         Gnma,
         Ifmt(CpiTarget),
         Imts(CpiTarget, i32),
@@ -5643,10 +5725,7 @@ mod env {
         Anxb,
         PrependAnnexb(usize, usize, bool),
         AddPkt(&'b mut aom_codec_cx_pkt_t),
-        Dcbp(CpiTarget),
-        Rpc,
-        FreeCtxBufs,
-        DestroyCtx,
+        Destroy,
         GetRefImg(i32, &'b mut aom_image_t),
         GetNewFrame(&'b mut aom_image_t),
         CopyNewFrameExt,
@@ -5707,12 +5786,15 @@ mod env {
         pub(super) tmp_str: *mut u8,
         pub(super) old_str: *const c_char,
         pub(super) new_str: *const c_char,
-        pub(super) opt_buf: *mut u8,
+        /// Slot whose `old_str`/`new_str` still have to be retired.
+        pub(super) bound: Option<u8>,
+        /// Compressor with an encoded frame that `F::Peu` has not consumed yet.
+        pub(super) encoded: *mut AV1_COMP,
     }
 
     impl CxScratch {
         #[inline(always)]
-        fn zero(flush: bool) -> Self {
+        pub(super) fn zero(flush: bool) -> Self {
             Self {
                 cur_cpi: np::<AV1_COMP>().cast_mut(),
                 cpi_data: core::zeroed_comp_data(np(), flush),
@@ -5721,7 +5803,8 @@ mod env {
                 tmp_str: ::core::ptr::null_mut(),
                 old_str: ::core::ptr::null(),
                 new_str: ::core::ptr::null(),
-                opt_buf: ::core::ptr::null_mut(),
+                bound: None,
+                encoded: ::core::ptr::null_mut(),
             }
         }
     }
@@ -5735,6 +5818,14 @@ mod env {
         // SAFETY: `c` must point to a valid, exclusively owned `aom_codec_alg_priv` for `'a`,
         // `i` must be null or a valid readable `aom_image_t`, and `g` must be null
         // or a valid readable `aom_codec_enc_cfg_t` for `'a`.
+        // Every non-null pointer stored in `c`, its `ppi` and their compressors must be valid for
+        // what libaom stores there: `cx_data`/`parallel_frames_data` cover their `*_sz` bytes, the
+        // `extra_cfg` strings are NUL-terminated and, when they differ from the defaults, owned by
+        // `aom_malloc`; `svc.layer_context` has `num_allocated_layers` entries; worker arrays cover
+        // `num_workers`; both `rc_twopass_stats_in` buffers are aligned for `FIRSTPASS_STATS` and
+        // cover `sz` bytes; and the planes of `i` cover every row of its display size. A closure
+        // passed to `with_ctx`/`with_cpi`/`with_ppi` must keep this true. The interpreters
+        // (`cx_brw`, `cx_ffi`) check everything that depends on arguments or on the call order.
         #[inline]
         pub(super) unsafe fn new(
             c: *mut aom_codec_alg_priv,
@@ -5752,7 +5843,7 @@ mod env {
 
         // SAFETY: `c` must point to a valid, exclusively owned `aom_codec_alg_priv` for `'a`,
         // and any non-null pointer inside `ext` must point to a valid initialized argument
-        // (including valid inner plane/map buffers) for `'a`.
+        // (including valid inner plane/map buffers) for `'a`. The state requirements of `new` apply.
         #[inline]
         pub(super) unsafe fn new_ext(c: *mut aom_codec_alg_priv, ext: ExtPtr) -> Self {
             let (p, s) = (CxPtrs::new(c, np(), np(), ext), CxScratch::zero(true));
@@ -5791,31 +5882,7 @@ mod env {
             if self.p.ctx.is_null() {
                 return;
             }
-            cx_ffi(&mut self, F::FreeCtxBufs);
-            let (has_ppi, _, has_lap) = self.ppi_info();
-            if has_ppi {
-                for i in 0..MAX_PARALLEL_FRAMES as usize {
-                    cx_ffi(&mut self, F::Dcbp(CpiTarget::Parallel(i)));
-                    let BO::ParP(pc) = cx_brw(&mut self, B::SPar) else {
-                        unreachable!()
-                    };
-                    pc[i] = ::core::ptr::null_mut();
-                }
-                let BO::CpiP(mc) = cx_brw(&mut self, B::SCpi) else {
-                    unreachable!()
-                };
-                *mc = ::core::ptr::null_mut();
-                if has_lap {
-                    cx_ffi(&mut self, F::Dcbp(CpiTarget::Lap));
-                    let BO::CpiP(lp) = cx_brw(&mut self, B::SLap) else {
-                        unreachable!()
-                    };
-                    *lp = ::core::ptr::null_mut();
-                }
-                cx_ffi(&mut self, F::Rpc);
-                self.with_ctx(|c| c.ppi = ::core::ptr::null_mut());
-            }
-            cx_ffi(&mut self, F::DestroyCtx);
+            cx_ffi(&mut self, F::Destroy);
         }
 
         #[inline(always)]
@@ -5990,10 +6057,10 @@ mod env {
                     if i >= MAX_PARALLEL_FRAMES as usize {
                         fail_cx("parallel target OOB");
                     }
-                    let BO::ParP(pc) = cx_brw(self, B::SPar) else {
+                    let BO::B(ok) = cx_brw(self, B::HasPar(i)) else {
                         unreachable!()
                     };
-                    !pc[i].is_null()
+                    ok
                 }
             };
             if !ok {
@@ -6093,10 +6160,13 @@ mod env {
             let Some((ol, al)) = core::option_arg_lens(nb.len(), vb.len()) else {
                 return AOM_CODEC_MEM_ERROR;
             };
-            let mut opt_copy = vec![0u8; ol];
-            if !cx_ffi(self, F::AllocOptCopy(nb, vb, ol, al, &mut opt_copy)).b {
+            let mut opt_copy = Vec::new();
+            if opt_copy.try_reserve_exact(al).is_err() {
                 return AOM_CODEC_MEM_ERROR;
             }
+            opt_copy.resize(al, 0u8);
+            core::write_option_arg(&mut opt_copy, nb, vb);
+            opt_copy.truncate(ol);
             let (mut ex, mut cfg) = self.with_ctx(|c| (c.extra_cfg, c.cfg));
             cx_brw(self, B::ClrErr0);
             let (mut detail, mut err_buf) =
@@ -6131,9 +6201,9 @@ mod env {
                 let b = core::make_err_buf(&err_buf);
                 cx_brw(self, B::WrErr(&b, false));
             }
-            let r = if err != AOM_CODEC_OK || !is_empty(self) {
-                if pend.is_some() {
-                    cx_ffi(self, F::FreeTmpStr);
+            if err != AOM_CODEC_OK || !is_empty(self) {
+                if let Some(id) = pend {
+                    cx_ffi(self, F::RetireStr(id));
                 }
                 cx_brw(self, B::LinkPpiErr(true));
                 if err != AOM_CODEC_OK {
@@ -6152,9 +6222,7 @@ mod env {
                     }
                     res
                 }
-            };
-            cx_ffi(self, F::FreeOpt);
-            r
+            }
         }
 
         pub(super) fn ctrl_get_reference(
@@ -6265,17 +6333,7 @@ mod env {
                         };
                         pc.twopass_frame.stats_in = start;
                         if idx == 0 {
-                            let p0 = {
-                                let BO::ParP(par) = cx_brw(self, B::SPar) else {
-                                    unreachable!()
-                                };
-                                par[0]
-                            };
-                            let BO::CpiP(mc) = cx_brw(self, B::SCpi) else {
-                                unreachable!()
-                            };
-                            *mc = p0;
-                            self.s.cur_cpi = p0;
+                            cx_brw(self, B::BindMain);
                         }
                     }
                     CxOut::Err(r)
@@ -6283,10 +6341,10 @@ mod env {
                 CxOp::ComputeNumFp(p0) => {
                     let ok = if p0 {
                         self.ensure_ppi();
-                        let BO::ParP(par) = cx_brw(self, B::SPar) else {
+                        let BO::B(ok) = cx_brw(self, B::HasPar(0)) else {
                             unreachable!()
                         };
-                        !par[0].is_null()
+                        ok
                     } else {
                         self.ensure_ppi().0
                     };
@@ -6347,10 +6405,7 @@ mod env {
                         *p.seq_params_locked != 0
                     });
                     if chg {
-                        let BO::SeqM(sp) = cx_brw(self, B::SSeq) else {
-                            unreachable!()
-                        };
-                        sp.operating_points_cnt_minus_1 = (nsl * ntl - 1) as i32;
+                        cx_brw(self, B::SOpCnt((nsl * ntl - 1) as i32));
                         cx_ffi(self, F::Sssp);
                         cx_ffi(self, F::Fscr);
                     }
@@ -6388,10 +6443,7 @@ mod env {
                     if !self.ensure_ppi().0 {
                         fail_cx("InitSvcUnlocked: null cpi");
                     }
-                    let BO::SeqM(sp) = cx_brw(self, B::SSeq) else {
-                        unreachable!()
-                    };
-                    sp.operating_points_cnt_minus_1 = cnt;
+                    cx_brw(self, B::SOpCnt(cnt));
                     cx_ffi(self, F::Ilc);
                     cx_brw(self, B::ZeroSj);
                     CxOut::Unit
@@ -6557,20 +6609,12 @@ mod env {
                         fail_cx("WorkerPrepQuery: null cpi");
                     }
                     cx_brw(self, B::PrepCxData(pend));
-                    let cur_w = {
-                        let BO::Mt(mt) = cx_brw(self, B::SMt) else {
-                            unreachable!()
-                        };
-                        mt.num_workers
+                    let BO::I2(cur_w, _) = cx_brw(self, B::Mt) else {
+                        unreachable!()
                     };
                     let fp_f = i32::from(self.with_cpi(|_, c| c.oxcf.pass == AOM_RC_FIRST_PASS));
                     let nw = if fp_f != 0 {
-                        let v = cx_ffi(self, F::Fpcnw).i;
-                        let BO::Mt(mt) = cx_brw(self, B::SMt) else {
-                            unreachable!()
-                        };
-                        mt.num_mod_workers[MOD_FP as usize] = v;
-                        v
+                        cx_ffi(self, F::Fpcnw).i
                     } else {
                         cx_ffi(self, F::Cnwm);
                         cx_ffi(self, F::Gmnw).i
@@ -6591,23 +6635,18 @@ mod env {
                 }
                 CxOp::CreateAndInitWorkers(nw, fp_f) => {
                     self.ensure_ppi();
-                    cx_ffi(self, F::Cw(nw));
-                    cx_ffi(self, F::Ittd(fp_f));
+                    cx_ffi(self, F::Cw(nw, fp_f));
                     CxOut::Unit
                 }
                 CxOp::CheckEncWorkers => {
                     self.ensure_ppi();
-                    let prev = {
-                        let BO::Mt(mt) = cx_brw(self, B::SMt) else {
-                            unreachable!()
-                        };
-                        mt.prev_num_enc_workers
+                    let BO::I2(_, prev) = cx_brw(self, B::Mt) else {
+                        unreachable!()
                     };
                     CxOut::EncWorkerCheck(prev, cx_ffi(self, F::Gnma).i)
                 }
                 CxOp::ReinitTileThreadData(nfp, fp_f) => {
-                    cx_ffi(self, F::FreeTileTctx(nfp));
-                    cx_ffi(self, F::Ittd(fp_f));
+                    cx_ffi(self, F::Rttd(nfp, fp_f));
                     CxOut::Unit
                 }
                 CxOp::InitFrameMt(t, sync) => {
@@ -8392,6 +8431,23 @@ pub extern "C-unwind" fn aom_codec_av1_cx() -> *const aom_codec_iface_t {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::av1::encoder::encodeframe_utils::Arena;
+
+    /// Zeroed context with a primary and a main compressor.
+    fn ctx(a: &Arena) -> *mut aom_codec_alg_priv {
+        let (c, p) = (
+            a.zeroed::<aom_codec_alg_priv>(1),
+            a.zeroed::<AV1_PRIMARY>(1),
+        );
+        let m = a.zeroed::<AV1_COMP>(1);
+        // SAFETY: arena allocations, valid when zeroed.
+        unsafe {
+            ((*c).ppi, (*p).cpi, (*m).ppi) = (p, m, p);
+            (*m).common.seq_params = &raw mut (*p).seq_params;
+            (*m).common.error = a.zeroed(1);
+        }
+        c
+    }
 
     fn finish_string_update(
         plan: core::StringUpdatePlan,
@@ -9016,7 +9072,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "av1_cx_iface: with_cpi: null ppi/cpi")]
     fn cx_env_with_cpi_panics_on_null_cpi() {
         // B5 Rule A Miri regression: `with_cpi` must never form a null `&mut AV1_COMP`.
         // SAFETY: Stack/Box structs are zero-initialized and dropped on unwind.
@@ -9034,7 +9090,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "av1_cx_iface: with_ppi: null ppi")]
     fn cx_env_with_ppi_panics_on_null_ppi() {
         // B5 Rule A Miri regression: `with_ppi` must never dereference a null `ppi`.
         // SAFETY: Box struct is zero-initialized and dropped on unwind.
@@ -9050,7 +9106,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "av1_cx_iface: ValidateImgMeta: null img")]
     fn cx_op_validate_img_meta_panics_on_null_img() {
         // B5 Rule A Miri regression: `ValidateImgMeta` must panic cleanly when
         // `CxEnv::new` was given a null `img`.
@@ -9067,7 +9123,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "av1_cx_iface: null ppi")]
     fn cx_op_check_cbr_update_allowed_panics_on_null_ppi() {
         // B5 Rule A Miri regression: `CheckCbrUpdateAllowed` must panic cleanly
         // when `ctx.ppi` is null instead of dereferencing a null pointer.
@@ -9084,7 +9140,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "av1_cx_iface: AdvCxPtr OOB")]
     fn cx_op_advance_cx_ptr_rejects_oob() {
         // SAFETY: Box struct is zero-initialized and dropped on unwind.
         unsafe {
@@ -9099,7 +9155,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "av1_cx_iface: OOB")]
     fn cx_op_prepend_annexb_rejects_overflow() {
         // SAFETY: Box structs are zero-initialized and dropped on unwind.
         unsafe {
@@ -9119,7 +9175,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "av1_cx_iface: stats sz")]
     fn cx_op_init_primary_rejects_oob_stats_sz() {
         // SAFETY: Box struct is zero-initialized and dropped on unwind.
         unsafe {
@@ -9180,54 +9236,125 @@ mod tests {
     }
 
     #[test]
-    fn cx_env_gcd_peu_timestamp_ratio_and_stats_buf_ctx_miri() {
-        // Blocker #2 & Finding #6 Miri SB+TB regression:
-        // 1) `timestamp_ratio` stored in `cpi_data` via `&raw const (*c).timestamp_ratio`
-        //    must stay readable after subsequent `&mut *c` (`with_ctx`) borrows.
-        // 2) `cpi_data` pointer derived inside `cx_ffi` (`&raw mut e.s.cpi_data`) does
-        //    not alias with `&mut self` (tested via `B::InitCur`, `B::PrepCxData`,
-        //    `B::AdvCxPtr`, and `F::Anxb`).
-        // 3) `stats_buf_context` pointer derived via `&raw mut (*c).stats_buf_context`
-        //    stays valid after subsequent `with_ctx` mutations.
-        // SAFETY: All structs are zero-initialized and live for the test.
+    fn cpi_data_pointers_survive_ctx_borrows_and_annexb_rewrites_miri() {
+        // `timestamp_ratio` and `cx_data` in `cpi_data` are derived from raw `ctx`, so they must
+        // stay usable after `with_ctx` has handed out `&mut` borrows in between. The bitstream
+        // requests `WriteTd`, `Anxb` and `PrependAnnexb` then really write through them.
+        // `Gcd`, `Peu` and the `stats_buf_ctx` store need a complete encoder: the natively run
+        // encode tests below cover them.
+        use super::env::{B, F};
+        let a = Arena::default();
+        // SAFETY: arena allocations, valid when zeroed.
         unsafe {
-            let mut cpi = box_zeroed::<AV1_COMP>();
-            let mut ppi = box_zeroed::<AV1_PRIMARY>();
-            ppi.cpi = &raw mut *cpi;
-            let mut cx_buf = [0u8; 32];
-            let mut priv_ctx = box_zeroed::<aom_codec_alg_priv>();
-            priv_ctx.ppi = &raw mut *ppi;
-            priv_ctx.timestamp_ratio = aom_rational64_t { num: 1000, den: 30 };
-            priv_ctx.cx_data = cx_buf.as_mut_ptr();
-            priv_ctx.cx_data_sz = cx_buf.len();
-
-            let mut env = super::env::CxEnv::new(
-                &raw mut *priv_ctx,
-                ::core::ptr::null(),
-                ::core::ptr::null(),
-            );
-            super::cx_brw(&mut env, super::env::B::InitCur(false));
-            // Mutate `ctx` via `with_ctx` after `InitCur` — under SB, if `timestamp_ratio`
-            // had been derived from a temporary `&mut`, reading through `cpi_data.timestamp_ratio`
-            // would immediately trigger UB!
+            let c = ctx(&a);
+            (*c).timestamp_ratio = aom_rational64_t { num: 1000, den: 30 };
+            (*c).cx_data = a.zeroed::<u8>(32);
+            (*c).cx_data_sz = 32;
+            let mut env = super::env::CxEnv::new(c, np(), np());
             env.with_ctx(|c| c.pending_cx_data_sz = 4);
             let tr = *env.s.cpi_data.timestamp_ratio;
             assert_eq!((tr.num, tr.den), (1000, 30));
 
-            super::cx_brw(&mut env, super::env::B::PrepCxData(4));
+            super::cx_brw(&mut env, B::PrepCxData(4));
             assert_eq!(env.s.cpi_data.cx_data_sz, 28);
-            super::cx_brw(&mut env, super::env::B::AdvCxPtr(4));
+            super::cx_brw(&mut env, B::AdvCxPtr(4));
             assert_eq!(env.s.cpi_data.cx_data_sz, 24);
-            // `timestamp_ratio` must still be readable after `AdvCxPtr`.
-            let tr2 = *env.s.cpi_data.timestamp_ratio;
-            assert_eq!((tr2.num, tr2.den), (1000, 30));
+            env.with_ctx(|c| c.pending_cx_data_sz = 0);
+            let tr = *env.s.cpi_data.timestamp_ratio;
+            assert_eq!((tr.num, tr.den), (1000, 30));
 
-            // Derive `stats_buf_ctx` directly from raw `ctx`, mutate unrelated `ctx` field,
-            // then access through `stats_buf_ctx` (Finding #6).
-            let raw_c = &raw mut *priv_ctx;
-            (*ppi).twopass.stats_buf_ctx = &raw mut (*raw_c).stats_buf_context;
-            (*raw_c).cx_data_sz = 16;
-            (*(*ppi).twopass.stats_buf_ctx).stats_in_start = ::core::ptr::null_mut();
+            super::cx_brw(&mut env, B::PrepCxData(0));
+            assert!(super::cx_ffi(&mut env, F::WriteTd(2, 1)).b);
+            env.s.cpi_data.frame_size = 2;
+            env.with_ctx(|c| c.pending_cx_data_sz = 2);
+            assert!(super::cx_ffi(&mut env, F::Anxb).b);
+            let n = env.s.cpi_data.frame_size;
+            assert!(super::cx_ffi(&mut env, F::PrependAnnexb(n, 1, false)).b);
+            let out = ::core::slice::from_raw_parts((*c).cx_data, 3);
+            // frame_unit_size, obu_length, temporal delimiter header without a size field
+            assert_eq!(out, [2, 1, 0x10]);
+        }
+    }
+
+    /// Encodes one 64x64 10-bit 4:2:0 frame; `bottom_up` stores the same picture with the planes
+    /// pointing at the last row and negative strides.
+    #[cfg(not(miri))]
+    fn encode_i42016(bottom_up: bool) -> Vec<u8> {
+        use crate::aom::aom_encoder::{enc_config_default, enc_encode, enc_next_packet, enc_open};
+        use crate::aom::aom_image::{aom_img_alloc_with_cb, aom_img_free};
+        let mut cfg = enc_config_default(AOM_USAGE_REALTIME).expect("default rt cfg");
+        (cfg.0.g_w, cfg.0.g_h, cfg.0.g_threads, cfg.0.g_lag_in_frames) = (64, 64, 1, 0);
+        (cfg.0.g_bit_depth, cfg.0.g_input_bit_depth) = (AOM_BITS_10, 10);
+        let mut ctx = enc_open(&cfg.0, AOM_CODEC_USE_HIGHBITDEPTH as _).expect("open");
+        // SAFETY: the image is allocated here and every row is written inside its plane.
+        unsafe {
+            let img = aom_img_alloc_with_cb(
+                ::core::ptr::null_mut(),
+                AOM_IMG_FMT_I42016,
+                64,
+                64,
+                1,
+                None,
+                ::core::ptr::null_mut(),
+            );
+            assert!(!img.is_null());
+            for p in 0..3 {
+                let n = if p == 0 { 64_i32 } else { 32 };
+                let st = (*img).stride[p];
+                for y in 0..n {
+                    let at = if bottom_up { n - 1 - y } else { y };
+                    let row = (*img).planes[p].offset((st * at) as isize).cast::<u16>();
+                    for x in 0..n {
+                        *row.add(x as usize) = ((x * 7 + y * 13 + p as i32 * 50) & 1023) as u16;
+                    }
+                }
+                if bottom_up {
+                    (*img).planes[p] = (*img).planes[p].offset((st * (n - 1)) as isize);
+                    (*img).stride[p] = -st;
+                }
+            }
+            let res = enc_encode(&mut ctx, Some(&*img), 0, 1, 0);
+            aom_img_free(img);
+            res.expect("encode");
+        }
+        let mut out = Vec::new();
+        while let Some(pkt) = enc_next_packet(&mut ctx) {
+            if let crate::api::Packet::Frame(f) = pkt {
+                out.extend_from_slice(f.data);
+            }
+        }
+        out
+    }
+
+    #[cfg(not(miri))]
+    #[test]
+    fn bottom_up_high_bitdepth_image_encodes_like_top_down() {
+        let top_down = encode_i42016(false);
+        assert!(!top_down.is_empty());
+        assert_eq!(encode_i42016(true), top_down);
+    }
+
+    #[test]
+    fn hbd_rows_are_read_through_a_negative_stride() {
+        use super::env::{B, BO};
+        let a = Arena::default();
+        // SAFETY: arena allocations; the plane covers 4 rows of 8 bytes.
+        unsafe {
+            let (c, im, px) = (ctx(&a), a.zeroed::<aom_image_t>(1), a.zeroed::<u8>(32));
+            for i in 0..32 {
+                *px.add(i) = i as u8;
+            }
+            (*im).fmt = AOM_IMG_FMT_I42016;
+            ((*im).d_w, (*im).d_h, (*im).w, (*im).h) = (4, 4, 4, 4);
+            ((*im).x_chroma_shift, (*im).y_chroma_shift) = (1, 1);
+            ((*im).planes[0], (*im).stride[0]) = (px.add(24), -8);
+            let mut env = super::env::CxEnv::new(c, im, np());
+            for row in 0..4 {
+                let BO::Sl(s) = super::cx_brw(&mut env, B::HbdRow(0, row, 8)) else {
+                    unreachable!()
+                };
+                assert_eq!(s[0], 24 - 8 * row as u8);
+            }
         }
     }
 
@@ -9298,7 +9425,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "av1_cx_iface: null")]
     fn cx_brw_zero_sj_rejects_null_common_error() {
         // Finding #8 Rule A probe: `B::ZeroSj` must panic cleanly if `common.error` is null.
         // SAFETY: Zeroed structs dropped on unwind.
@@ -9318,7 +9445,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "av1_cx_iface: Eos OOB")]
     fn cx_brw_eos_rejects_oob() {
         // Blocker #5 Rule A direct interpreter probe under `overflow-checks = false`.
         // SAFETY: Zeroed struct dropped on unwind.
@@ -9339,7 +9466,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "av1_cx_iface: AdvCxPtr OOB")]
     fn cx_brw_adv_cx_ptr_oob_panics() {
         // Blocker #5 Rule A probe: advancing `cpi_data.cx_data` past `cx_data_sz` must panic
         // even under `overflow-checks = false`.
@@ -9359,7 +9486,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "av1_cx_iface: sd not ready")]
     fn cx_ffi_rrf_before_img2yuv_panics() {
         // Blocker #5 Rule A probe: calling `F::Rrf` before `F::Img2Yuv` initializes `sd` panics.
         // SAFETY: Zeroed structs dropped on unwind.
@@ -9379,7 +9506,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "av1_cx_iface: lc OOB")]
     fn cx_brw_lc_oob_panics() {
         // Blocker #5 Rule A probe: requesting more `layer_context` entries than allocated panics.
         // SAFETY: Zeroed structs dropped on unwind.
@@ -9399,5 +9526,143 @@ mod tests {
             );
             let _ = super::cx_brw(&mut env, super::env::B::Lc(2));
         }
+    }
+
+    fn env_of(a: &Arena) -> super::env::CxEnv<'_> {
+        // SAFETY: `ctx` builds a valid context in the arena.
+        unsafe { super::env::CxEnv::new(ctx(a), np(), np()) }
+    }
+
+    /// Each request is sent straight to the interpreter: the check must be there, not in the
+    /// caller.
+    macro_rules! rejects {
+        ($($name:ident, $msg:literal, $body:expr;)*) => {$(
+            #[test]
+            #[should_panic(expected = $msg)]
+            fn $name() {
+                use super::env::{CpiTarget, B, F};
+                let _ = (CpiTarget::Main, B::Ctx, F::Cnwm);
+                let a = Arena::default();
+                // SAFETY: the arena outlives the environment built over it.
+                unsafe { ($body)(&a) };
+            }
+        )*};
+    }
+
+    rejects! {
+        prepend_after_buffer_was_regrown, "null", |a| {
+            let mut e = env_of(a);
+            cx_ffi(&mut e, F::EnsureCxBuf(0, 32));
+            cx_brw(&mut e, B::PrepCxData(0));
+            cx_ffi(&mut e, F::EnsureCxBuf(0, 64));
+            let (p, sz) = (e.s.cpi_data.cx_data, e.s.cpi_data.cx_data_sz);
+            e.with_ctx(|c| {
+                // SAFETY: allocated by `EnsureCxBuf`, freed before the expected panic.
+                free(::core::mem::replace(&mut c.cx_data, ::core::ptr::null_mut()).cast());
+            });
+            assert!(p.is_null() && sz == 0);
+            cx_ffi(&mut e, F::PrependAnnexb(4, 1, false));
+        };
+        hbd_row_below_image, "HbdRow OOB", |a: &Arena| {
+            let im = a.zeroed::<aom_image_t>(1);
+            ((*im).fmt, (*im).d_h, (*im).d_w) = (AOM_IMG_FMT_I42016, 4, 4);
+            ((*im).planes[0], (*im).stride[0]) = (a.zeroed(32), 8);
+            cx_brw(&mut E::new(ctx(a), im, np()), B::HbdRow(0, 4, 8));
+        };
+        hbd_row_too_long, "HbdRow OOB", |a: &Arena| {
+            let im = a.zeroed::<aom_image_t>(1);
+            ((*im).fmt, (*im).d_h, (*im).d_w) = (AOM_IMG_FMT_I42016, 4, 4);
+            ((*im).planes[0], (*im).stride[0]) = (a.zeroed(32), 8);
+            cx_brw(&mut E::new(ctx(a), im, np()), B::HbdRow(0, 0, 10));
+        };
+        hbd_row_of_low_bitdepth_image, "HbdRow fmt", |a: &Arena| {
+            let im = a.zeroed::<aom_image_t>(1);
+            ((*im).fmt, (*im).d_h, (*im).d_w) = (AOM_IMG_FMT_I420, 4, 4);
+            ((*im).planes[0], (*im).stride[0]) = (a.zeroed(16), 4);
+            cx_brw(&mut E::new(ctx(a), im, np()), B::HbdRow(0, 0, 8));
+        };
+        string_copy_without_room_for_nul, "string len", |a| {
+            cx_ffi(&mut env_of(a), F::AllocStrCopy(b"abc", 3));
+        };
+        retire_unbound_string, "string not bound", |a| {
+            cx_ffi(&mut env_of(a), F::RetireStr(1));
+        };
+        bind_second_string, "string bound", |a| {
+            let mut e = env_of(a);
+            let mut ex = e.with_ctx(|c| c.extra_cfg);
+            cx_brw(&mut e, B::BindStr(&mut ex, 1, 1));
+            cx_brw(&mut e, B::BindStr(&mut ex, 2, 1));
+        };
+        no_worker_threads, "workers OOB", |a| {
+            cx_ffi(&mut env_of(a), F::Cw(0, 0));
+        };
+        too_many_worker_threads, "workers OOB", |a| {
+            cx_ffi(&mut env_of(a), F::Cw(65, 0));
+        };
+        worker_creation_outside_error_scope, "no error scope", |a| {
+            cx_ffi(&mut env_of(a), F::Cw(2, 0));
+        };
+        frame_contexts_past_end, "nfp OOB", |a| {
+            cx_ffi(&mut env_of(a), F::FreeWorkers(5));
+        };
+        frame_context_count_past_end, "nfp OOB", |a| {
+            cx_brw(&mut env_of(a), B::Pw0(5, 0));
+        };
+        encode_after_workers_were_freed, "no workers", |a| {
+            let mut e = env_of(a);
+            e.with_cpi(|_, c| c.mt_info.num_mod_workers = [2; 12]);
+            cx_ffi(&mut e, F::Gcd(CpiTarget::Main));
+        };
+        encode_past_gf_group, "gf index OOB", |a| {
+            let mut e = env_of(a);
+            e.with_cpi(|_, c| c.gf_frame_index = 250);
+            cx_ffi(&mut e, F::Gcd(CpiTarget::Main));
+        };
+        update_without_encoded_frame, "no encoded frame", |a| {
+            cx_ffi(&mut env_of(a), F::Peu(CpiTarget::Main));
+        };
+        parallel_frame_without_buffer, "null", |a| {
+            cx_ffi(&mut env_of(a), F::Gpfed);
+        };
+        raw_frame_without_lookahead, "null", |a: &Arena| {
+            let im = a.zeroed::<aom_image_t>(1);
+            let mut e = E::new(ctx(a), im, np());
+            cx_ffi(&mut e, F::Img2Yuv);
+            cx_ffi(&mut e, F::Rrf(0, 0, 1));
+        };
+        lookahead_without_size, "lookahead args", |a| {
+            let args = (0, 64, 1, 1, 0, 1, 64, 0, 0, false, false);
+            cx_ffi(&mut env_of(a), F::La(args));
+        };
+        initial_width_subsampling, "initial width args", |a| {
+            cx_ffi(&mut env_of(a), F::Ciw(CpiTarget::Main, 0, 2, 1));
+        };
+        layers_not_allocated, "layers not allocated", |a| {
+            cx_ffi(&mut env_of(a), F::Ulcc(1000));
+        };
+        temporal_delimiter_past_buffer, "av1_cx_iface: OOB", |a: &Arena| {
+            let c = ctx(a);
+            ((*c).cx_data, (*c).cx_data_sz) = (a.zeroed(4), 4);
+            let mut e = E::new(c, np(), np());
+            cx_brw(&mut e, B::PrepCxData(0));
+            e.s.cpi_data.frame_size = 3;
+            cx_ffi(&mut e, F::WriteTd(2, 1));
+        };
+        annexb_frame_past_buffer, "Anxb OOB", |a: &Arena| {
+            let c = ctx(a);
+            ((*c).cx_data, (*c).cx_data_sz) = (a.zeroed(4), 4);
+            let mut e = E::new(c, np(), np());
+            cx_brw(&mut e, B::PrepCxData(0));
+            e.s.cpi_data.frame_size = 5;
+            cx_ffi(&mut e, F::Anxb);
+        };
+        packet_list_capacity, "pkt list", |a: &Arena| {
+            let mut e = env_of(a);
+            e.with_ctx(|c| c.pkt_list.alloc.head.max = 257);
+            cx_ffi(&mut e, F::AddPkt(&mut *a.zeroed(1)));
+        };
+        parallel_compressor_past_end, "par OOB", |a| {
+            cx_brw(&mut env_of(a), B::Par(4));
+        };
     }
 }
