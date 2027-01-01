@@ -31,10 +31,10 @@ use crate::av1::encoder::av1_fwd_txfm2d::{
 };
 use crate::simd::aom_dsp__x86__transpose_sse2::transpose_32bit_4x4;
 use crate::simd::aom_dsp__x86__txfm_common_sse2::mm_reverse_epi16;
-use crate::simd::av1__common__x86__av1_txfm_sse4::av1_round_shift_rect_array_32_sse4_1;
-use crate::simd::av1__common__x86__highbd_txfm_utility_sse4::transpose_8nx8n;
+use crate::simd::av1__common__x86__av1_txfm_sse4::av1_round_shift_rect_array_32_sse4_1 as rs32;
+use crate::simd::av1__common__x86__highbd_txfm_utility_sse4::transpose_8nx8n as tr8n;
 use crate::simd::av1__encoder__x86__av1_txfm1d_sse4::{
-    av1_fdct32_sse4_1, av1_fdct64_sse4_1, av1_idtx32_sse4_1,
+    av1_fdct32_sse4_1 as fd32, av1_fdct64_sse4_1 as fd64, av1_idtx32_sse4_1 as id32,
 };
 
 // From aom_dsp/txfm_common.h and av1/common/enums.h. The constants are `int`
@@ -82,157 +82,114 @@ const NewSqrt2Bits: i32 = 12;
 // 2^12 * sqrt(2)
 const NewSqrt2: i32 = 5793;
 
-#[inline]
-unsafe fn _sh2(tx: i32) -> [i8; 2] {
-    // SAFETY: Caller guarantees `tx` is a valid `TX_SIZE` index with at least 2 shift entries.
-    let s = av1_fwd_txfm_shift_ls[tx as usize];
-    [*s, *s.add(1)]
-}
-
-#[inline]
-unsafe fn _sh3(tx: i32) -> [i8; 3] {
-    // SAFETY: Caller guarantees `tx` is a valid `TX_SIZE` index with at least 3 shift entries.
-    let s = av1_fwd_txfm_shift_ls[tx as usize];
-    [*s, *s.add(1), *s.add(2)]
-}
-
-#[inline]
-#[target_feature(enable = "sse4.1")]
-unsafe fn _rs_io() -> impl Fn(&[__m128i], &mut [__m128i], i32, i32) {
-    // SAFETY: Caller guarantees SSE4.1 is available and invoked slice lengths cover `n`.
-    |i, o, n, sh| av1_round_shift_rect_array_32_sse4_1(i.as_ptr(), o.as_mut_ptr(), n, sh, NewSqrt2)
-}
-
-#[inline]
-#[target_feature(enable = "sse4.1")]
-unsafe fn _rs_inp() -> impl Fn(&mut [__m128i], i32, i32) {
-    // SAFETY: Caller guarantees SSE4.1 is available and invoked slice lengths cover `n`.
-    |b, n, sh| {
-        let p = b.as_mut_ptr();
-        av1_round_shift_rect_array_32_sse4_1(p.cast_const(), p, n, sh, NewSqrt2)
-    }
-}
-
-#[inline]
-#[target_feature(enable = "sse4.1")]
-unsafe fn _rs_out(dst: *mut i32) -> impl Fn(&[__m128i], usize, i32, i32) {
-    // SAFETY: Caller guarantees SSE4.1 is available and `dst` is a 16-byte aligned writable output buffer.
-    let o = dst.cast::<__m128i>();
-    move |s, off, n, sh| {
-        av1_round_shift_rect_array_32_sse4_1(s.as_ptr(), o.add(off), n, sh, NewSqrt2)
-    }
-}
-
-#[inline]
-#[target_feature(enable = "sse4.1")]
-unsafe fn _t8n<const N: usize>() -> impl Fn(&[__m128i; N], &mut [__m128i; N], i32, i32) {
-    // SAFETY: Caller guarantees SSE4.1 is available and `N` covers the `c x r` transpose block.
-    |s, d, c, r| transpose_8nx8n(s.as_ptr(), d.as_mut_ptr(), c, r)
-}
-
-#[inline]
-#[target_feature(enable = "sse4.1")]
-unsafe fn _t8n_out<const N: usize>(dst: *mut i32) -> impl Fn(&[__m128i; N], i32, i32) {
-    // SAFETY: Caller guarantees SSE4.1 is available and `dst` is a 16-byte aligned writable buffer for `c x r`.
-    let o = dst.cast::<__m128i>();
-    move |s, c, r| transpose_8nx8n(s.as_ptr(), o, c, r)
-}
-
-#[inline]
-#[target_feature(enable = "sse4.1")]
-unsafe fn _tx32_inp<const N: usize>(tx: TX_TYPE) -> impl Fn(&mut [__m128i; N], usize, i32, i32) {
-    // SAFETY: Caller guarantees SSE4.1 is available and `N` covers the strided 32-point transform.
-    move |b, i, bit, n| {
-        let p = b.as_mut_ptr().add(i);
-        if tx as i32 == DCT_DCT {
-            av1_fdct32_sse4_1(p, p, bit, n)
-        } else {
-            av1_idtx32_sse4_1(p, p, bit, n)
+macro_rules! _sse4_tx_ops {
+    () => {
+        #[inline]
+        unsafe fn _sh<const N: usize>(tx: i32) -> [i8; N] {
+            // SAFETY: Caller guarantees `tx` is a valid `TX_SIZE` index with at least `N` shift entries.
+            core::ptr::read(av1_fwd_txfm_shift_ls[tx as usize].cast::<[i8; N]>())
         }
-    }
-}
-
-#[inline]
-#[target_feature(enable = "sse4.1")]
-unsafe fn _tx32_from<const N: usize>(
-    src: *mut i32,
-    tx: TX_TYPE,
-) -> impl Fn(&mut [__m128i; N], usize, i32, i32) {
-    // SAFETY: Caller guarantees SSE4.1 is available and `src` is a 16-byte aligned readable buffer.
-    let s = src.cast::<__m128i>();
-    move |d, i, bit, n| {
-        if tx as i32 == DCT_DCT {
-            av1_fdct32_sse4_1(s.add(i), d.as_mut_ptr().add(i), bit, n)
-        } else {
-            av1_idtx32_sse4_1(s.add(i), d.as_mut_ptr().add(i), bit, n)
+        #[inline]
+        #[target_feature(enable = "sse4.1")]
+        unsafe fn _rs_io() -> impl Fn(&[__m128i], &mut [__m128i], i32, i32) {
+            // SAFETY: Caller guarantees SSE4.1 is available and invoked slice lengths cover `n`.
+            |i, o, n, s| rs32(i.as_ptr(), o.as_mut_ptr(), n, s, NewSqrt2)
         }
-    }
-}
-
-#[inline]
-#[target_feature(enable = "sse4.1")]
-unsafe fn _tx32_on(buf: *mut i32, tx: TX_TYPE) -> impl Fn(usize, i32, i32) {
-    // SAFETY: Caller guarantees SSE4.1 is available and `buf` is a 16-byte aligned writable buffer.
-    let p0 = buf.cast::<__m128i>();
-    move |i, bit, n| {
-        let p = p0.add(i);
-        if tx as i32 == DCT_DCT {
-            av1_fdct32_sse4_1(p, p, bit, n)
-        } else {
-            av1_idtx32_sse4_1(p, p, bit, n)
+        #[inline]
+        #[target_feature(enable = "sse4.1")]
+        unsafe fn _rs_inp() -> impl Fn(&mut [__m128i], i32, i32) {
+            // SAFETY: Caller guarantees SSE4.1 is available and invoked slice lengths cover `n`.
+            |b, n, s| rs32(b.as_ptr(), b.as_mut_ptr(), n, s, NewSqrt2)
         }
-    }
+        #[inline]
+        #[target_feature(enable = "sse4.1")]
+        unsafe fn _rs_out(d: *mut i32) -> impl Fn(&[__m128i], usize, i32, i32) {
+            // SAFETY: Caller guarantees SSE4.1 is available and `d` is a 16-byte aligned writable output buffer.
+            move |s, o, n, sh| rs32(s.as_ptr(), d.cast::<__m128i>().add(o), n, sh, NewSqrt2)
+        }
+        #[inline]
+        #[target_feature(enable = "sse4.1")]
+        unsafe fn _t8n<const N: usize>() -> impl Fn(&[__m128i; N], &mut [__m128i; N], i32, i32) {
+            // SAFETY: Caller guarantees SSE4.1 is available and `N` covers the `c x r` transpose block.
+            |s, d, c, r| tr8n(s.as_ptr(), d.as_mut_ptr(), c, r)
+        }
+        #[inline]
+        #[target_feature(enable = "sse4.1")]
+        unsafe fn _t8n_out<const N: usize>(d: *mut i32) -> impl Fn(&[__m128i; N], i32, i32) {
+            // SAFETY: Caller guarantees SSE4.1 is available and `d` is a 16-byte aligned writable buffer for `c x r`.
+            move |s, c, r| tr8n(s.as_ptr(), d.cast::<__m128i>(), c, r)
+        }
+        #[inline]
+        #[target_feature(enable = "sse4.1")]
+        unsafe fn _tx32_inp<const N: usize>(
+            tx: TX_TYPE,
+        ) -> impl Fn(&mut [__m128i; N], usize, i32, i32) {
+            // SAFETY: Caller guarantees SSE4.1 is available and `N` covers the strided 32-point transform.
+            let f = if tx as i32 == DCT_DCT { fd32 } else { id32 };
+            move |b, i, bit, n| f(b.as_mut_ptr().add(i), b.as_mut_ptr().add(i), bit, n)
+        }
+        #[inline]
+        #[target_feature(enable = "sse4.1")]
+        unsafe fn _tx32_from<const N: usize>(
+            s: *mut i32,
+            tx: TX_TYPE,
+        ) -> impl Fn(&mut [__m128i; N], usize, i32, i32) {
+            // SAFETY: Caller guarantees SSE4.1 is available and `s` is a 16-byte aligned readable buffer.
+            let f = if tx as i32 == DCT_DCT { fd32 } else { id32 };
+            move |d, i, bit, n| f(s.cast::<__m128i>().add(i), d.as_mut_ptr().add(i), bit, n)
+        }
+        #[inline]
+        #[target_feature(enable = "sse4.1")]
+        unsafe fn _tx32_on(b: *mut i32, tx: TX_TYPE) -> impl Fn(usize, i32, i32) {
+            // SAFETY: Caller guarantees SSE4.1 is available and `b` is a 16-byte aligned writable buffer.
+            let (f, p) = (
+                if tx as i32 == DCT_DCT { fd32 } else { id32 },
+                b.cast::<__m128i>(),
+            );
+            move |i, bit, n| f(p.add(i), p.add(i), bit, n)
+        }
+        #[inline]
+        #[target_feature(enable = "sse4.1")]
+        unsafe fn _fdct64_inp<const N: usize>() -> impl Fn(&mut [__m128i; N], usize, i8, i32) {
+            // SAFETY: Caller guarantees SSE4.1 is available and `N` covers the strided 64-point transform.
+            |b, i, bit, n| fd64(b.as_mut_ptr().add(i), b.as_mut_ptr().add(i), bit, n, n)
+        }
+        #[inline]
+        #[target_feature(enable = "sse4.1")]
+        unsafe fn _fdct64_from<const N: usize>(
+            s: *mut i32,
+        ) -> impl Fn(&mut [__m128i; N], usize, i8, i32) {
+            // SAFETY: Caller guarantees SSE4.1 is available and `s` is a 16-byte aligned readable buffer.
+            let p = s.cast::<__m128i>();
+            move |d, i, bit, n| fd64(p.add(i), d.as_mut_ptr().add(i), bit, n, n)
+        }
+        #[inline]
+        #[target_feature(enable = "sse4.1")]
+        unsafe fn _fdct64_io<const N: usize>(
+        ) -> impl Fn(&mut [__m128i; N], &mut [__m128i; N], usize, i8, i32) {
+            // SAFETY: Caller guarantees SSE4.1 is available and `N` covers the strided 64-point transform.
+            |s, d, i, bit, n| fd64(s.as_mut_ptr().add(i), d.as_mut_ptr().add(i), bit, n, n)
+        }
+        #[inline]
+        #[target_feature(enable = "sse4.1")]
+        unsafe fn _fdct64_to<const N: usize>(d: *mut i32) -> impl Fn(&mut [__m128i; N], usize, i8) {
+            // SAFETY: Caller guarantees SSE4.1 is available and `d` is a 16-byte aligned writable buffer.
+            let p = d.cast::<__m128i>();
+            move |s, i, bit| fd64(s.as_mut_ptr().add(i), p.add(i), bit, 4, 4)
+        }
+        #[inline]
+        unsafe fn _cp_from<const N: usize>(s: *const i32) -> impl Fn(&mut [__m128i; N]) {
+            // SAFETY: Caller guarantees `s` is aligned and readable for `N` `__m128i` vectors.
+            move |d| core::ptr::copy_nonoverlapping(s.cast::<__m128i>(), d.as_mut_ptr(), N)
+        }
+        #[inline]
+        unsafe fn _cp_to<const N: usize>(d: *mut i32) -> impl Fn(&[__m128i; N]) {
+            // SAFETY: Caller guarantees `d` is aligned and writable for `N` `__m128i` vectors.
+            move |s| core::ptr::copy_nonoverlapping(s.as_ptr(), d.cast::<__m128i>(), N)
+        }
+    };
 }
-
-#[inline]
-#[target_feature(enable = "sse4.1")]
-unsafe fn _fdct64_inp<const N: usize>() -> impl Fn(&mut [__m128i; N], usize, i8, i32) {
-    // SAFETY: Caller guarantees SSE4.1 is available and `N` covers the strided 64-point transform.
-    |b, i, bit, n| {
-        let p = b.as_mut_ptr().add(i);
-        av1_fdct64_sse4_1(p, p, bit, n, n)
-    }
-}
-
-#[inline]
-#[target_feature(enable = "sse4.1")]
-unsafe fn _fdct64_from<const N: usize>(
-    src: *mut i32,
-) -> impl Fn(&mut [__m128i; N], usize, i8, i32) {
-    // SAFETY: Caller guarantees SSE4.1 is available and `src` is a 16-byte aligned readable buffer.
-    let s = src.cast::<__m128i>();
-    move |d, i, bit, n| av1_fdct64_sse4_1(s.add(i), d.as_mut_ptr().add(i), bit, n, n)
-}
-
-#[inline]
-#[target_feature(enable = "sse4.1")]
-unsafe fn _fdct64_io<const N: usize>(
-) -> impl Fn(&mut [__m128i; N], &mut [__m128i; N], usize, i8, i32) {
-    // SAFETY: Caller guarantees SSE4.1 is available and `N` covers the strided 64-point transform.
-    |s, d, i, bit, n| av1_fdct64_sse4_1(s.as_mut_ptr().add(i), d.as_mut_ptr().add(i), bit, n, n)
-}
-
-#[inline]
-#[target_feature(enable = "sse4.1")]
-unsafe fn _fdct64_to<const N: usize>(dst: *mut i32) -> impl Fn(&mut [__m128i; N], usize, i8) {
-    // SAFETY: Caller guarantees SSE4.1 is available and `dst` is a 16-byte aligned writable buffer.
-    let o = dst.cast::<__m128i>();
-    move |s, i, bit| av1_fdct64_sse4_1(s.as_mut_ptr().add(i), o.add(i), bit, 4, 4)
-}
-
-#[inline]
-unsafe fn _cp_from<const N: usize>(src: *const i32) -> impl Fn(&mut [__m128i; N]) {
-    // SAFETY: Caller guarantees `src` is aligned and readable for `N` `__m128i` vectors.
-    let s = src.cast::<__m128i>();
-    move |d| core::ptr::copy_nonoverlapping(s, d.as_mut_ptr(), N)
-}
-
-#[inline]
-unsafe fn _cp_to<const N: usize>(dst: *mut i32) -> impl Fn(&[__m128i; N]) {
-    // SAFETY: Caller guarantees `dst` is aligned and writable for `N` `__m128i` vectors.
-    let o = dst.cast::<__m128i>();
-    move |s| core::ptr::copy_nonoverlapping(s.as_ptr(), o, N)
-}
+_sse4_tx_ops!();
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
@@ -602,17 +559,13 @@ fn av1_fwd_txfm2d_4x4_body(
 pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_4x4_sse4_1(
     input: *const i16,
     coeff: *mut i32,
-    input_stride: i32,
+    stride: i32,
     tx_type: TX_TYPE,
     _bd: i32,
 ) {
-    // SAFETY: Caller guarantees SSE4.1 is available, `input` has 4 readable rows of 4 `i16`s at `input_stride`, and `coeff` points to 16 aligned writable `i32`s.
+    // SAFETY: Caller guarantees SSE4.1 is available and `input`/`coeff` satisfy the transform contract for `av1_fwd_txfm2d_4x4_sse4_1`.
     av1_fwd_txfm2d_4x4_body(
-        (
-            input_stride,
-            tx_type,
-            *av1_fwd_txfm_shift_ls[TX_4X4 as usize],
-        ),
+        (stride, tx_type, _sh::<1>(TX_4X4)[0]),
         _rdu(input),
         _wra(coeff),
     );
@@ -1066,7 +1019,7 @@ fn txfm2d_8x8_core(
 #[inline]
 #[target_feature(enable = "sse4.1")]
 fn av1_fwd_txfm2d_8x8_body(
-    (stride, tx_type, shift0, shift1): (i32, TX_TYPE, i8, i8),
+    (stride, tx_type, [shift0, shift1]): (i32, TX_TYPE, [i8; 2]),
     load_in: impl Fn(isize) -> __m128i,
     store_out: impl Fn(isize, __m128i),
 ) {
@@ -1101,9 +1054,8 @@ pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_8x8_sse4_1(
     tx_type: TX_TYPE,
     _bd: i32,
 ) {
-    // SAFETY: Caller guarantees SSE4.1 is available, `input` has 8 aligned readable rows of 8 `i16`s at `stride`, and `coeff` points to 64 aligned writable `i32`s.
-    let s = av1_fwd_txfm_shift_ls[TX_8X8 as usize];
-    av1_fwd_txfm2d_8x8_body((stride, tx_type, *s, *s.add(1)), _rda(input), _wra(coeff));
+    // SAFETY: Caller guarantees SSE4.1 is available and `input`/`coeff` satisfy the transform contract for `av1_fwd_txfm2d_8x8_sse4_1`.
+    av1_fwd_txfm2d_8x8_body((stride, tx_type, _sh(TX_8X8)), _rda(input), _wra(coeff));
 }
 
 // Hybrid Transform 16x16
@@ -1979,7 +1931,7 @@ fn txfm2d_16x16_core(
 #[inline]
 #[target_feature(enable = "sse4.1")]
 fn av1_fwd_txfm2d_16x16_body(
-    (stride, tx_type, shift0, shift1): (i32, TX_TYPE, i8, i8),
+    (stride, tx_type, [shift0, shift1]): (i32, TX_TYPE, [i8; 2]),
     load_in: impl Fn(isize) -> __m128i,
     store_out: impl Fn(isize, __m128i),
 ) {
@@ -2022,9 +1974,8 @@ pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_16x16_sse4_1(
     tx_type: TX_TYPE,
     _bd: i32,
 ) {
-    // SAFETY: Caller guarantees SSE4.1 is available, `input` has 16 aligned readable rows of 16 `i16`s at `stride`, and `coeff` points to 256 aligned writable `i32`s.
-    let s = av1_fwd_txfm_shift_ls[TX_16X16 as usize];
-    av1_fwd_txfm2d_16x16_body((stride, tx_type, *s, *s.add(1)), _rda(input), _wra(coeff));
+    // SAFETY: Caller guarantees SSE4.1 is available and `input`/`coeff` satisfy the transform contract for `av1_fwd_txfm2d_16x16_sse4_1`.
+    av1_fwd_txfm2d_16x16_body((stride, tx_type, _sh(TX_16X16)), _rda(input), _wra(coeff));
 }
 
 #[inline]
@@ -2215,9 +2166,9 @@ pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_16x8_sse4_1(
     tx_type: TX_TYPE,
     _bd: i32,
 ) {
-    // SAFETY: Caller guarantees SSE4.1 is available, `input` has 8 aligned readable rows of 16 `i16`s at `stride`, and `coeff` points to 128 aligned writable `i32`s.
+    // SAFETY: Caller guarantees SSE4.1 is available and `input`/`coeff` satisfy the transform contract for `av1_fwd_txfm2d_16x8_sse4_1`.
     av1_fwd_txfm2d_16x8_body(
-        (stride, tx_type, _sh3(TX_16X8)),
+        (stride, tx_type, _sh(TX_16X8)),
         _rda(input),
         _wra(coeff),
         _rs_io(),
@@ -2272,9 +2223,9 @@ pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_8x16_sse4_1(
     tx_type: TX_TYPE,
     _bd: i32,
 ) {
-    // SAFETY: Caller guarantees SSE4.1 is available, `input` has 16 aligned readable rows of 8 `i16`s at `stride`, and `coeff` points to 128 writable `i32`s.
+    // SAFETY: Caller guarantees SSE4.1 is available and `input`/`coeff` satisfy the transform contract for `av1_fwd_txfm2d_8x16_sse4_1`.
     av1_fwd_txfm2d_8x16_body(
-        (stride, tx_type, _sh3(TX_8X16)),
+        (stride, tx_type, _sh(TX_8X16)),
         _rda(input),
         _wru(coeff),
         _rs_inp(),
@@ -2341,9 +2292,9 @@ pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_4x16_sse4_1(
     tx_type: TX_TYPE,
     _bd: i32,
 ) {
-    // SAFETY: Caller guarantees SSE4.1 is available, `input` has 16 readable rows of 4 `i16`s at `stride`, and `coeff` points to 64 aligned writable `i32`s.
+    // SAFETY: Caller guarantees SSE4.1 is available and `input`/`coeff` satisfy the transform contract for `av1_fwd_txfm2d_4x16_sse4_1`.
     av1_fwd_txfm2d_4x16_body(
-        (stride, tx_type, _sh2(TX_4X16)),
+        (stride, tx_type, _sh(TX_4X16)),
         _rdu(input),
         _wra(coeff),
         _t8n(),
@@ -2398,8 +2349,8 @@ pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_16x4_sse4_1(
     tx_type: TX_TYPE,
     _bd: i32,
 ) {
-    // SAFETY: Caller guarantees SSE4.1 is available, `input` has 4 readable rows of 16 `i16`s at `stride`, and `coeff` points to 64 aligned writable `i32`s.
-    av1_fwd_txfm2d_16x4_body((stride, tx_type, _sh2(TX_16X4)), _rdu(input), _wra(coeff));
+    // SAFETY: Caller guarantees SSE4.1 is available and `input`/`coeff` satisfy the transform contract for `av1_fwd_txfm2d_16x4_sse4_1`.
+    av1_fwd_txfm2d_16x4_body((stride, tx_type, _sh(TX_16X4)), _rdu(input), _wra(coeff));
 }
 
 #[inline]
@@ -2465,9 +2416,9 @@ pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_16x32_sse4_1(
     tx_type: TX_TYPE,
     _bd: i32,
 ) {
-    // SAFETY: Caller guarantees SSE4.1 is available, `input` has 32 aligned readable rows of 16 `i16`s at `stride`, and `coeff` points to 512 aligned writable `i32`s.
+    // SAFETY: Caller guarantees SSE4.1 is available and `input`/`coeff` satisfy the transform contract for `av1_fwd_txfm2d_16x32_sse4_1`.
     av1_fwd_txfm2d_16x32_body(
-        (stride, tx_type, _sh3(TX_16X32)),
+        (stride, tx_type, _sh(TX_16X32)),
         _rda(input),
         _tx32_inp(tx_type),
         _t8n_out(coeff),
@@ -2533,9 +2484,9 @@ pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_32x64_sse4_1(
     _tx_type: TX_TYPE,
     _bd: i32,
 ) {
-    // SAFETY: Caller guarantees SSE4.1 is available, `input` has 64 readable rows of 32 `i16`s at `stride`, and `coeff` points to 1024 aligned writable `i32`s.
+    // SAFETY: Caller guarantees SSE4.1 is available and `input`/`coeff` satisfy the transform contract for `av1_fwd_txfm2d_32x64_sse4_1`.
     av1_fwd_txfm2d_32x64_body(
-        (stride, _sh3(TX_32X64)),
+        (stride, _sh(TX_32X64)),
         _rdu(input),
         _fdct64_inp(),
         _t8n_out(coeff),
@@ -2631,9 +2582,9 @@ pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_64x32_sse4_1(
     _tx_type: TX_TYPE,
     _bd: i32,
 ) {
-    // SAFETY: Caller guarantees SSE4.1 is available, `input` has 32 readable rows of 64 `i16`s at `stride`, and `coeff` points to 2048 aligned writable `i32`s.
+    // SAFETY: Caller guarantees SSE4.1 is available and `input`/`coeff` satisfy the transform contract for `av1_fwd_txfm2d_64x32_sse4_1`.
     av1_fwd_txfm2d_64x32_body(
-        (stride, _sh3(TX_64X32)),
+        (stride, _sh(TX_64X32)),
         _rdu(input),
         _tx32_inp(DCT_DCT as u8),
         _t8n_out(coeff),
@@ -2684,9 +2635,9 @@ pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_32x16_sse4_1(
     tx_type: TX_TYPE,
     _bd: i32,
 ) {
-    // SAFETY: Caller guarantees SSE4.1 is available, `input` has 16 readable rows of 32 `i16`s at `stride`, and `coeff` points to 512 aligned writable `i32`s.
+    // SAFETY: Caller guarantees SSE4.1 is available and `input`/`coeff` satisfy the transform contract for `av1_fwd_txfm2d_32x16_sse4_1`.
     av1_fwd_txfm2d_32x16_body(
-        (stride, tx_type, _sh3(TX_32X16)),
+        (stride, tx_type, _sh(TX_32X16)),
         _rdu(input),
         _t8n_out(coeff),
         _tx32_from(coeff, tx_type),
@@ -2750,9 +2701,9 @@ pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_8x32_sse4_1(
     tx_type: TX_TYPE,
     _bd: i32,
 ) {
-    // SAFETY: Caller guarantees SSE4.1 is available, `input` has 32 aligned readable rows of 8 `i16`s at `stride`, and `coeff` points to 256 aligned writable `i32`s.
+    // SAFETY: Caller guarantees SSE4.1 is available and `input`/`coeff` satisfy the transform contract for `av1_fwd_txfm2d_8x32_sse4_1`.
     av1_fwd_txfm2d_8x32_body(
-        (stride, tx_type, _sh2(TX_8X32)),
+        (stride, tx_type, _sh(TX_8X32)),
         _rda(input),
         _tx32_inp(tx_type),
         _t8n(),
@@ -2801,9 +2752,9 @@ pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_32x8_sse4_1(
     tx_type: TX_TYPE,
     _bd: i32,
 ) {
-    // SAFETY: Caller guarantees SSE4.1 is available, `input` has 8 readable rows of 32 `i16`s at `stride`, and `coeff` points to 256 aligned writable `i32`s.
+    // SAFETY: Caller guarantees SSE4.1 is available and `input`/`coeff` satisfy the transform contract for `av1_fwd_txfm2d_32x8_sse4_1`.
     av1_fwd_txfm2d_32x8_body(
-        (stride, tx_type, _sh2(TX_32X8)),
+        (stride, tx_type, _sh(TX_32X8)),
         _rdu(input),
         _t8n_out(coeff),
         _tx32_on(coeff, tx_type),
@@ -2870,9 +2821,9 @@ pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_4x8_sse4_1(
     tx_type: TX_TYPE,
     _bd: i32,
 ) {
-    // SAFETY: Caller guarantees SSE4.1 is available, `input` has 8 readable rows of 4 `i16`s at `stride`, and `coeff` points to 32 aligned writable `i32`s.
+    // SAFETY: Caller guarantees SSE4.1 is available and `input`/`coeff` satisfy the transform contract for `av1_fwd_txfm2d_4x8_sse4_1`.
     av1_fwd_txfm2d_4x8_body(
-        (stride, tx_type, _sh3(TX_4X8)),
+        (stride, tx_type, _sh(TX_4X8)),
         _rdu(input),
         _wra(coeff),
         _rs_inp(),
@@ -2930,9 +2881,9 @@ pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_8x4_sse4_1(
     tx_type: TX_TYPE,
     _bd: i32,
 ) {
-    // SAFETY: Caller guarantees SSE4.1 is available, `input` has 4 readable rows of 8 `i16`s at `stride`, and `coeff` points to 32 aligned writable `i32`s.
+    // SAFETY: Caller guarantees SSE4.1 is available and `input`/`coeff` satisfy the transform contract for `av1_fwd_txfm2d_8x4_sse4_1`.
     av1_fwd_txfm2d_8x4_body(
-        (stride, tx_type, _sh3(TX_8X4)),
+        (stride, tx_type, _sh(TX_8X4)),
         _rdu(input),
         _wra(coeff),
         _rs_inp(),
@@ -2998,9 +2949,9 @@ pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_16x64_sse4_1(
     tx_type: TX_TYPE,
     _bd: i32,
 ) {
-    // SAFETY: Caller guarantees SSE4.1 is available, `input` has 64 readable rows of 16 `i16`s at `stride`, and `coeff` points to 1024 aligned writable `i32`s.
+    // SAFETY: Caller guarantees SSE4.1 is available and `input`/`coeff` satisfy the transform contract for `av1_fwd_txfm2d_16x64_sse4_1`.
     av1_fwd_txfm2d_16x64_body(
-        (stride, tx_type, _sh2(TX_16X64)),
+        (stride, tx_type, _sh(TX_16X64)),
         _rdu(input),
         _fdct64_io(),
         _t8n(),
@@ -3094,9 +3045,9 @@ pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_64x16_sse4_1(
     tx_type: TX_TYPE,
     _bd: i32,
 ) {
-    // SAFETY: Caller guarantees SSE4.1 is available, `input` has 16 readable rows of 64 `i16`s at `stride`, and `coeff` points to 1024 aligned writable `i32`s.
+    // SAFETY: Caller guarantees SSE4.1 is available and `input`/`coeff` satisfy the transform contract for `av1_fwd_txfm2d_64x16_sse4_1`.
     av1_fwd_txfm2d_64x16_body(
-        (stride, tx_type, _sh2(TX_64X16)),
+        (stride, tx_type, _sh(TX_64X16)),
         _rdu(input),
         _t8n(),
         _fdct64_to(coeff),
@@ -3120,9 +3071,9 @@ fn av1_fwht4x4_sse4_1_body<
     _F2: Fn(isize) -> i64,
     _F3: Fn(isize, __m128i),
 >(
+    _op3: impl Fn(isize, isize),
     (_op2, _op4, _op0): (_F0, _F1, _F2),
     (_op1, stride): (_F3, i32),
-    _op3: impl Fn(isize, isize),
 ) {
     let mut in_: [__m128i; 4] = [_mm_setzero_si128(); 4];
     in_[0] = _mm_cvtsi64_si128(_op0(((0 * stride) as isize) * 2_isize));
@@ -3188,9 +3139,9 @@ pub unsafe extern "C-unwind" fn av1_fwht4x4_sse4_1(
     let mut op = [_mm_setzero_si128(); 4];
     let _p_op = op.as_mut_ptr();
     av1_fwht4x4_sse4_1_body(
+        _c2(_p_op.cast_const(), _p_op, transpose_32bit_4x4),
         (_rd(_p_op.cast_const()), _wru_b(output), _rdu_b(input)),
         (_wr(_p_op), stride),
-        |o0, o1| unsafe { transpose_32bit_4x4(_p_op.offset(o0) as *const _, _p_op.offset(o1)) },
     );
 }
 

@@ -99,13 +99,14 @@ fn horver_correlation_4x4_ref_body(
 #[inline]
 #[target_feature(enable = "avx2")]
 fn av1_get_horver_correlation_full_avx2_body<
-    _F0: Fn(usize, isize) -> f32,
-    _F1: Fn(usize, isize, f32),
-    _F2: Fn(isize) -> i16,
+    _F0: Fn(isize) -> i64,
+    _F1: Fn(usize, isize) -> f32,
+    _F2: Fn(usize, isize, f32),
+    _F3: Fn(isize) -> i16,
 >(
-    (_op5, _op4, stride): (_F0, _F1, i32),
-    (_op2, height, width): (_F2, i32, i32),
-    _op0: impl Fn(isize) -> i64,
+    (_op0, _op5): (_F0, _F1),
+    (_op4, _op2, stride, height): (_F2, _F3, i32, i32),
+    width: i32,
     _op1: impl Fn(&mut [i32], isize, __m256i),
     _op3: impl Fn(f32) -> f32,
 ) {
@@ -327,9 +328,9 @@ pub unsafe extern "C-unwind" fn av1_get_horver_correlation_full_avx2(
 ) {
     // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`diff`, `hcorr`, `vcorr`) are valid for the region and alignment accessed by `av1_get_horver_correlation_full_avx2`.
     av1_get_horver_correlation_full_avx2_body(
-        (_rdm_n([hcorr, vcorr]), _wr_n([hcorr, vcorr]), stride),
-        (_rd(diff), height, width),
-        |o0| unsafe { loadu_int64(diff.offset(o0) as *const _) },
+        (_c1_r(diff, loadu_int64), _rdm_n([hcorr, vcorr])),
+        (_wr_n([hcorr, vcorr]), _rd(diff), stride, height),
+        width,
         |a0, o0, a1| unsafe { yy_storeu_256(a0.as_mut_ptr().offset(o0) as *mut _, a1) },
         |a0| unsafe { sqrtf(a0) },
     );

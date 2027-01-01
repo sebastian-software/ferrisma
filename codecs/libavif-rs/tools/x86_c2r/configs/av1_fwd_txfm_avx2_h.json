@@ -86,7 +86,12 @@
  "public": [],
  "public_all": true,
  "rtcd": [],
- "skip": [],
+ "skip": [
+  "btf_32_avx2_type0",
+  "btf_32_avx2_type1",
+  "btf_32_avx2_type0_new",
+  "btf_32_avx2_type1_new"
+ ],
  "source": "upstream/aom/av1/encoder/x86/av1_fwd_txfm_avx2.h",
  "structs": {
   "TXFM_2D_FLIP_CFG": {

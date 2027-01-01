@@ -68,21 +68,30 @@ fn load_levels_4x4x5_sse2_ref_body(
     level[4] = _op0(_op1(2_isize), stride);
 }
 
-#[inline]
-#[target_feature(enable = "sse2")]
-unsafe fn load_levels_4x4x5_sse2_ref(
-    src: *const u8,
-    stride: i32,
-    offsets: *const isize,
-    level: &mut [__m128i; 5],
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`src`, `offsets`) are valid for the region and alignment accessed by `load_levels_4x4x5_sse2_ref`.
-    load_levels_4x4x5_sse2_ref_body(
-        (stride, level),
-        |o0, a1| unsafe { load_8bit_4x4_to_1_reg_sse2(src.offset(o0) as *const _, a1) },
-        _rd(offsets),
-    );
+macro_rules! _w_encodetxb_sse2_0 {
+    ($name:ident, $a0:ident, $a1:ident) => {
+        #[inline]
+        #[target_feature(enable = "sse2")]
+        unsafe fn $name(
+            src: *const u8,
+            stride: i32,
+            offsets: *const isize,
+            level: &mut [__m128i; 5],
+        ) {
+            // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            $a0(
+                (stride, level),
+                |o0, a1| unsafe { $a1(src.offset(o0) as *const _, a1) },
+                _rd(offsets),
+            );
+        }
+    };
 }
+_w_encodetxb_sse2_0!(
+    load_levels_4x4x5_sse2_ref,
+    load_levels_4x4x5_sse2_ref_body,
+    load_8bit_4x4_to_1_reg_sse2
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -98,21 +107,11 @@ fn load_levels_8x2x5_sse2_ref_body(
     level[4] = _op0(_op1(2_isize), stride);
 }
 
-#[inline]
-#[target_feature(enable = "sse2")]
-unsafe fn load_levels_8x2x5_sse2_ref(
-    src: *const u8,
-    stride: i32,
-    offsets: *const isize,
-    level: &mut [__m128i; 5],
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`src`, `offsets`) are valid for the region and alignment accessed by `load_levels_8x2x5_sse2_ref`.
-    load_levels_8x2x5_sse2_ref_body(
-        (stride, level),
-        |o0, a1| unsafe { load_8bit_8x2_to_1_reg_sse2(src.offset(o0) as *const _, a1) },
-        _rd(offsets),
-    );
-}
+_w_encodetxb_sse2_0!(
+    load_levels_8x2x5_sse2_ref,
+    load_levels_8x2x5_sse2_ref_body,
+    load_8bit_8x2_to_1_reg_sse2
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -165,8 +164,8 @@ fn get_coeff_contexts_kernel_sse2_core(level: &mut [__m128i; 5]) -> __m128i {
 fn get_4_nz_map_contexts_2d_body(
     width: i32,
     _op0: impl Fn(isize, i32, isize, &mut [__m128i; 5]),
-    _op1: impl Fn(isize, __m128i),
-    _op2: impl Fn(isize, i8),
+    mut _op1: impl FnMut(isize, __m128i),
+    mut _op2: impl FnMut(isize, i8),
 ) {
     let mut levels: isize = 0;
     let stride: i32 = 4 + TX_PAD_HOR;
@@ -199,29 +198,10 @@ fn get_4_nz_map_contexts_2d_body(
 
 #[inline]
 #[target_feature(enable = "sse2")]
-unsafe fn get_4_nz_map_contexts_2d(
-    mut levels: *const u8,
-    width: i32,
-    offsets: *const isize,
-    coeff_contexts: *mut i8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`levels`, `offsets`, `coeff_contexts`) are valid for the region and alignment accessed by `get_4_nz_map_contexts_2d`.
-    get_4_nz_map_contexts_2d_body(
-        width,
-        |o0, a1, o2, a3| unsafe {
-            load_levels_4x4x5_sse2_ref(levels.offset(o0), a1, offsets.offset(o2), a3)
-        },
-        _wra(coeff_contexts),
-        _wr(coeff_contexts),
-    );
-}
-
-#[inline]
-#[target_feature(enable = "sse2")]
 fn get_4_nz_map_contexts_ver_body(
     width: i32,
     _op0: impl Fn(isize, i32, isize, &mut [__m128i; 5]),
-    _op1: impl Fn(isize, __m128i),
+    mut _op1: impl FnMut(isize, __m128i),
 ) {
     let mut levels: isize = 0;
     let mut coeff_contexts: isize = 0;
@@ -264,28 +244,10 @@ fn get_4_nz_map_contexts_ver_body(
 
 #[inline]
 #[target_feature(enable = "sse2")]
-unsafe fn get_4_nz_map_contexts_ver(
-    mut levels: *const u8,
-    width: i32,
-    offsets: *const isize,
-    mut coeff_contexts: *mut i8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`levels`, `offsets`, `coeff_contexts`) are valid for the region and alignment accessed by `get_4_nz_map_contexts_ver`.
-    get_4_nz_map_contexts_ver_body(
-        width,
-        |o0, a1, o2, a3| unsafe {
-            load_levels_4x4x5_sse2_ref(levels.offset(o0), a1, offsets.offset(o2), a3)
-        },
-        _wra(coeff_contexts),
-    );
-}
-
-#[inline]
-#[target_feature(enable = "sse2")]
 fn get_4_nz_map_contexts_hor_body(
     width: i32,
     _op0: impl Fn(isize, i32, isize, &mut [__m128i; 5]),
-    _op1: impl Fn(isize, __m128i),
+    mut _op1: impl FnMut(isize, __m128i),
 ) {
     let mut levels: isize = 0;
     let mut coeff_contexts: isize = 0;
@@ -330,29 +292,11 @@ fn get_4_nz_map_contexts_hor_body(
 
 #[inline]
 #[target_feature(enable = "sse2")]
-unsafe fn get_4_nz_map_contexts_hor(
-    mut levels: *const u8,
-    width: i32,
-    offsets: *const isize,
-    mut coeff_contexts: *mut i8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`levels`, `offsets`, `coeff_contexts`) are valid for the region and alignment accessed by `get_4_nz_map_contexts_hor`.
-    get_4_nz_map_contexts_hor_body(
-        width,
-        |o0, a1, o2, a3| unsafe {
-            load_levels_4x4x5_sse2_ref(levels.offset(o0), a1, offsets.offset(o2), a3)
-        },
-        _wra(coeff_contexts),
-    );
-}
-
-#[inline]
-#[target_feature(enable = "sse2")]
 fn get_8_coeff_contexts_2d_body(
     width: i32,
     _op0: impl Fn(isize, i32, isize, &mut [__m128i; 5]),
-    _op1: impl Fn(isize, __m128i),
-    _op2: impl Fn(isize, i8),
+    mut _op1: impl FnMut(isize, __m128i),
+    mut _op2: impl FnMut(isize, i8),
 ) {
     let mut levels: isize = 0;
     let stride: i32 = 8 + TX_PAD_HOR;
@@ -399,29 +343,10 @@ fn get_8_coeff_contexts_2d_body(
 
 #[inline]
 #[target_feature(enable = "sse2")]
-unsafe fn get_8_coeff_contexts_2d(
-    mut levels: *const u8,
-    width: i32,
-    offsets: *const isize,
-    coeff_contexts: *mut i8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`levels`, `offsets`, `coeff_contexts`) are valid for the region and alignment accessed by `get_8_coeff_contexts_2d`.
-    get_8_coeff_contexts_2d_body(
-        width,
-        |o0, a1, o2, a3| unsafe {
-            load_levels_8x2x5_sse2_ref(levels.offset(o0), a1, offsets.offset(o2), a3)
-        },
-        _wra(coeff_contexts),
-        _wr(coeff_contexts),
-    );
-}
-
-#[inline]
-#[target_feature(enable = "sse2")]
 fn get_8_coeff_contexts_ver_body(
     width: i32,
     _op0: impl Fn(isize, i32, isize, &mut [__m128i; 5]),
-    _op1: impl Fn(isize, __m128i),
+    mut _op1: impl FnMut(isize, __m128i),
 ) {
     let mut levels: isize = 0;
     let mut coeff_contexts: isize = 0;
@@ -464,28 +389,10 @@ fn get_8_coeff_contexts_ver_body(
 
 #[inline]
 #[target_feature(enable = "sse2")]
-unsafe fn get_8_coeff_contexts_ver(
-    mut levels: *const u8,
-    width: i32,
-    offsets: *const isize,
-    mut coeff_contexts: *mut i8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`levels`, `offsets`, `coeff_contexts`) are valid for the region and alignment accessed by `get_8_coeff_contexts_ver`.
-    get_8_coeff_contexts_ver_body(
-        width,
-        |o0, a1, o2, a3| unsafe {
-            load_levels_8x2x5_sse2_ref(levels.offset(o0), a1, offsets.offset(o2), a3)
-        },
-        _wra(coeff_contexts),
-    );
-}
-
-#[inline]
-#[target_feature(enable = "sse2")]
 fn get_8_coeff_contexts_hor_body(
     width: i32,
     _op0: impl Fn(isize, i32, isize, &mut [__m128i; 5]),
-    _op1: impl Fn(isize, __m128i),
+    mut _op1: impl FnMut(isize, __m128i),
 ) {
     let mut levels: isize = 0;
     let mut coeff_contexts: isize = 0;
@@ -530,29 +437,11 @@ fn get_8_coeff_contexts_hor_body(
 
 #[inline]
 #[target_feature(enable = "sse2")]
-unsafe fn get_8_coeff_contexts_hor(
-    mut levels: *const u8,
-    width: i32,
-    offsets: *const isize,
-    mut coeff_contexts: *mut i8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`levels`, `offsets`, `coeff_contexts`) are valid for the region and alignment accessed by `get_8_coeff_contexts_hor`.
-    get_8_coeff_contexts_hor_body(
-        width,
-        |o0, a1, o2, a3| unsafe {
-            load_levels_8x2x5_sse2_ref(levels.offset(o0), a1, offsets.offset(o2), a3)
-        },
-        _wra(coeff_contexts),
-    );
-}
-
-#[inline]
-#[target_feature(enable = "sse2")]
 fn get_16n_coeff_contexts_2d_body(
     (real_width, real_height, width, height): (i32, i32, i32, i32),
     _op0: impl Fn(isize, i32, isize, &mut [__m128i; 5]),
-    _op1: impl Fn(isize, __m128i),
-    _op2: impl Fn(isize, i8),
+    mut _op1: impl FnMut(isize, __m128i),
+    mut _op2: impl FnMut(isize, i8),
 ) {
     let mut levels: isize = 0;
     let stride: i32 = height + TX_PAD_HOR;
@@ -637,32 +526,10 @@ fn get_16n_coeff_contexts_2d_body(
 
 #[inline]
 #[target_feature(enable = "sse2")]
-unsafe fn get_16n_coeff_contexts_2d(
-    mut levels: *const u8,
-    real_width: i32,
-    real_height: i32,
-    width: i32,
-    height: i32,
-    offsets: *const isize,
-    coeff_contexts: *mut i8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`levels`, `offsets`, `coeff_contexts`) are valid for the region and alignment accessed by `get_16n_coeff_contexts_2d`.
-    get_16n_coeff_contexts_2d_body(
-        (real_width, real_height, width, height),
-        |o0, a1, o2, a3| unsafe {
-            load_levels_16x1x5_sse2_ref(levels.offset(o0), a1, offsets.offset(o2), a3)
-        },
-        _wra(coeff_contexts),
-        _wr(coeff_contexts),
-    );
-}
-
-#[inline]
-#[target_feature(enable = "sse2")]
 fn get_16n_coeff_contexts_ver_body(
     (width, height): (i32, i32),
     _op0: impl Fn(isize, i32, isize, &mut [__m128i; 5]),
-    _op1: impl Fn(isize, __m128i),
+    mut _op1: impl FnMut(isize, __m128i),
 ) {
     let mut levels: isize = 0;
     let mut coeff_contexts: isize = 0;
@@ -732,29 +599,10 @@ fn get_16n_coeff_contexts_ver_body(
 
 #[inline]
 #[target_feature(enable = "sse2")]
-unsafe fn get_16n_coeff_contexts_ver(
-    mut levels: *const u8,
-    width: i32,
-    height: i32,
-    offsets: *const isize,
-    mut coeff_contexts: *mut i8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`levels`, `offsets`, `coeff_contexts`) are valid for the region and alignment accessed by `get_16n_coeff_contexts_ver`.
-    get_16n_coeff_contexts_ver_body(
-        (width, height),
-        |o0, a1, o2, a3| unsafe {
-            load_levels_16x1x5_sse2_ref(levels.offset(o0), a1, offsets.offset(o2), a3)
-        },
-        _wra(coeff_contexts),
-    );
-}
-
-#[inline]
-#[target_feature(enable = "sse2")]
 fn get_16n_coeff_contexts_hor_body(
     (width, height): (i32, i32),
     _op0: impl Fn(isize, i32, isize, &mut [__m128i; 5]),
-    _op1: impl Fn(isize, __m128i),
+    mut _op1: impl FnMut(isize, __m128i),
 ) {
     let mut levels: isize = 0;
     let mut coeff_contexts: isize = 0;
@@ -791,39 +639,19 @@ fn get_16n_coeff_contexts_hor_body(
     }
 }
 
-#[inline]
-#[target_feature(enable = "sse2")]
-unsafe fn get_16n_coeff_contexts_hor(
-    mut levels: *const u8,
-    width: i32,
-    height: i32,
-    offsets: *const isize,
-    mut coeff_contexts: *mut i8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`levels`, `offsets`, `coeff_contexts`) are valid for the region and alignment accessed by `get_16n_coeff_contexts_hor`.
-    get_16n_coeff_contexts_hor_body(
-        (width, height),
-        |o0, a1, o2, a3| unsafe {
-            load_levels_16x1x5_sse2_ref(levels.offset(o0), a1, offsets.offset(o2), a3)
-        },
-        _wra(coeff_contexts),
-    );
-}
-
 // Note: levels[] must be in the range [0, 127], inclusive.
 #[inline]
 #[target_feature(enable = "sse2")]
-fn av1_get_nz_map_contexts_sse2_body<_F0: Fn(isize, i8), _F1: Fn(isize) -> i16>(
-    (_op0, _op10, tx_class, tx_size, eob): (_F0, _F1, u8, u8, i32),
-    _op1: impl Fn(i32, &[isize], isize),
-    _op2: impl Fn(i32, &[isize], isize),
-    _op3: impl Fn(i32, i32, i32, i32, &[isize], isize),
-    _op4: impl Fn(i32, &[isize], isize),
-    _op5: impl Fn(i32, &[isize], isize),
-    _op6: impl Fn(i32, i32, &[isize], isize),
-    _op7: impl Fn(i32, &[isize], isize),
-    _op8: impl Fn(i32, &[isize], isize),
-    _op9: impl Fn(i32, i32, &[isize], isize),
+fn av1_get_nz_map_contexts_sse2_body<
+    _F0: Fn(isize, __m128i),
+    _F1: Fn(isize, i8),
+    _F2: Fn(isize) -> i16,
+>(
+    (_op2, _op0, _op5): (_F0, _F1, _F2),
+    (tx_class, tx_size, eob): (u8, u8, i32),
+    _op1: impl Fn(isize, i32, &[isize], isize, &mut [__m128i; 5]),
+    _op3: impl Fn(isize, i32, &[isize], isize, &mut [__m128i; 5]),
+    _op4: impl Fn(isize, i32, &[isize], isize, &mut [__m128i; 5]),
 ) {
     let last_idx: i32 = eob - 1;
     if !(last_idx != 0) {
@@ -843,26 +671,32 @@ fn av1_get_nz_map_contexts_sse2_body<_F0: Fn(isize, i8), _F1: Fn(isize) -> i16>(
         offsets[1] = (1 * stride + 1) as isize;
         offsets[2] = (2 * stride + 0) as isize;
         if height == 4 {
-            _op1(width, &offsets[..], 0_isize);
-        } else if height == 8 {
-            _op2(width, &offsets[..], 0_isize);
-        } else if height == 16 {
-            _op3(
-                real_width,
-                real_height,
+            get_4_nz_map_contexts_2d_body(
                 width,
-                height,
-                &offsets[..],
-                0_isize,
+                |o0, a1, o2, a3| _op1(o0, a1, &offsets[..], o2, a3),
+                &_op2,
+                &_op0,
+            );
+        } else if height == 8 {
+            get_8_coeff_contexts_2d_body(
+                width,
+                |o0, a1, o2, a3| _op3(o0, a1, &offsets[..], o2, a3),
+                &_op2,
+                &_op0,
+            );
+        } else if height == 16 {
+            get_16n_coeff_contexts_2d_body(
+                (real_width, real_height, width, height),
+                |o0, a1, o2, a3| _op4(o0, a1, &offsets[..], o2, a3),
+                &_op2,
+                &_op0,
             );
         } else {
-            _op3(
-                real_width,
-                real_height,
-                width,
-                height,
-                &offsets[..],
-                0_isize,
+            get_16n_coeff_contexts_2d_body(
+                (real_width, real_height, width, height),
+                |o0, a1, o2, a3| _op4(o0, a1, &offsets[..], o2, a3),
+                &_op2,
+                &_op0,
             );
         }
     } else if (tx_class as i32) == TX_CLASS_HORIZ as i32 {
@@ -870,11 +704,23 @@ fn av1_get_nz_map_contexts_sse2_body<_F0: Fn(isize, i8), _F1: Fn(isize) -> i16>(
         offsets[1] = (3 * stride) as isize;
         offsets[2] = (4 * stride) as isize;
         if height == 4 {
-            _op4(width, &offsets[..], 0_isize);
+            get_4_nz_map_contexts_hor_body(
+                width,
+                |o0, a1, o2, a3| _op1(o0, a1, &offsets[..], o2, a3),
+                &_op2,
+            );
         } else if height == 8 {
-            _op5(width, &offsets[..], 0_isize);
+            get_8_coeff_contexts_hor_body(
+                width,
+                |o0, a1, o2, a3| _op3(o0, a1, &offsets[..], o2, a3),
+                &_op2,
+            );
         } else {
-            _op6(width, height, &offsets[..], 0_isize);
+            get_16n_coeff_contexts_hor_body(
+                (width, height),
+                |o0, a1, o2, a3| _op4(o0, a1, &offsets[..], o2, a3),
+                &_op2,
+            );
         }
     } else {
         // TX_CLASS_VERT
@@ -882,15 +728,27 @@ fn av1_get_nz_map_contexts_sse2_body<_F0: Fn(isize, i8), _F1: Fn(isize) -> i16>(
         offsets[1] = 3;
         offsets[2] = 4;
         if height == 4 {
-            _op7(width, &offsets[..], 0_isize);
+            get_4_nz_map_contexts_ver_body(
+                width,
+                |o0, a1, o2, a3| _op1(o0, a1, &offsets[..], o2, a3),
+                &_op2,
+            );
         } else if height == 8 {
-            _op8(width, &offsets[..], 0_isize);
+            get_8_coeff_contexts_ver_body(
+                width,
+                |o0, a1, o2, a3| _op3(o0, a1, &offsets[..], o2, a3),
+                &_op2,
+            );
         } else {
-            _op9(width, height, &offsets[..], 0_isize);
+            get_16n_coeff_contexts_ver_body(
+                (width, height),
+                |o0, a1, o2, a3| _op4(o0, a1, &offsets[..], o2, a3),
+                &_op2,
+            );
         }
     }
     let bhl: i32 = get_txb_bhl(tx_size);
-    let pos: i32 = _op10(last_idx as isize) as i32;
+    let pos: i32 = _op5(last_idx as isize) as i32;
     if last_idx <= (width << bhl) / 8 {
         _op0(pos as isize, 1);
     } else if last_idx <= (width << bhl) / 4 {
@@ -911,41 +769,16 @@ pub unsafe extern "C-unwind" fn av1_get_nz_map_contexts_sse2(
 ) {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`levels`, `scan`, `coeff_contexts`) are valid for the region and alignment accessed by `av1_get_nz_map_contexts_sse2`.
     av1_get_nz_map_contexts_sse2_body(
-        (_wr(coeff_contexts), _rd(scan), tx_class, tx_size, eob),
-        |a1, a2, o2| unsafe {
-            get_4_nz_map_contexts_2d(levels, a1, a2.as_ptr().offset(o2), coeff_contexts)
+        (_wra(coeff_contexts), _wr(coeff_contexts), _rd(scan)),
+        (tx_class, tx_size, eob),
+        |o0, a1, a2, o2, a3| unsafe {
+            load_levels_4x4x5_sse2_ref(levels.offset(o0), a1, a2.as_ptr().offset(o2), a3)
         },
-        |a1, a2, o2| unsafe {
-            get_8_coeff_contexts_2d(levels, a1, a2.as_ptr().offset(o2), coeff_contexts)
+        |o0, a1, a2, o2, a3| unsafe {
+            load_levels_8x2x5_sse2_ref(levels.offset(o0), a1, a2.as_ptr().offset(o2), a3)
         },
-        |a1, a2, a3, a4, a5, o5| unsafe {
-            get_16n_coeff_contexts_2d(
-                levels,
-                a1,
-                a2,
-                a3,
-                a4,
-                a5.as_ptr().offset(o5),
-                coeff_contexts,
-            )
-        },
-        |a1, a2, o2| unsafe {
-            get_4_nz_map_contexts_hor(levels, a1, a2.as_ptr().offset(o2), coeff_contexts)
-        },
-        |a1, a2, o2| unsafe {
-            get_8_coeff_contexts_hor(levels, a1, a2.as_ptr().offset(o2), coeff_contexts)
-        },
-        |a1, a2, a3, o3| unsafe {
-            get_16n_coeff_contexts_hor(levels, a1, a2, a3.as_ptr().offset(o3), coeff_contexts)
-        },
-        |a1, a2, o2| unsafe {
-            get_4_nz_map_contexts_ver(levels, a1, a2.as_ptr().offset(o2), coeff_contexts)
-        },
-        |a1, a2, o2| unsafe {
-            get_8_coeff_contexts_ver(levels, a1, a2.as_ptr().offset(o2), coeff_contexts)
-        },
-        |a1, a2, a3, o3| unsafe {
-            get_16n_coeff_contexts_ver(levels, a1, a2, a3.as_ptr().offset(o3), coeff_contexts)
+        |o0, a1, a2, o2, a3| unsafe {
+            load_levels_16x1x5_sse2_ref(levels.offset(o0), a1, a2.as_ptr().offset(o2), a3)
         },
     );
 }

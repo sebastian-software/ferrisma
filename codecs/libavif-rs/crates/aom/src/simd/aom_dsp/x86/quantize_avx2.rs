@@ -263,28 +263,33 @@ fn aom_quantize_b_avx2_body<
     _op9(0_isize, accumulate_eob256(v_eobmax) as u16);
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_quantize_b_avx2(
-    mut coeff_ptr: *const i32,
-    n_coeffs: isize,
-    zbin_ptr: *const i16,
-    round_ptr: *const i16,
-    quant_ptr: *const i16,
-    quant_shift_ptr: *const i16,
-    mut qcoeff_ptr: *mut i32,
-    mut dqcoeff_ptr: *mut i32,
-    dequant_ptr: *const i16,
-    eob_ptr: *mut u16,
-    scan: *const i16,
-    mut iscan: *const i16,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`coeff_ptr`, `zbin_ptr`, `round_ptr`, `quant_ptr`, `quant_shift_ptr`, `qcoeff_ptr`, `dqcoeff_ptr`, `dequant_ptr`, `eob_ptr`, `scan`, `iscan`) are valid for the region and alignment accessed by `aom_quantize_b_avx2`.
-    aom_quantize_b_avx2_body(
-        (_wra_bn([qcoeff_ptr, dqcoeff_ptr]), _rda_b(coeff_ptr)),
-        (_rdu_b(iscan), _wr(eob_ptr), n_coeffs),
-        _rda_bn([zbin_ptr, round_ptr, quant_ptr, dequant_ptr, quant_shift_ptr]),
-    );
+macro_rules! _w_quantize_avx2_0 {
+    ($name:ident, $a0:ident) => {
+        #[target_feature(enable = "avx2")]
+        pub unsafe extern "C-unwind" fn $name(
+            mut coeff_ptr: *const i32,
+            n_coeffs: isize,
+            zbin_ptr: *const i16,
+            round_ptr: *const i16,
+            quant_ptr: *const i16,
+            quant_shift_ptr: *const i16,
+            mut qcoeff_ptr: *mut i32,
+            mut dqcoeff_ptr: *mut i32,
+            dequant_ptr: *const i16,
+            eob_ptr: *mut u16,
+            scan: *const i16,
+            mut iscan: *const i16,
+        ) {
+            // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            $a0(
+                (_wra_bn([qcoeff_ptr, dqcoeff_ptr]), _rda_b(coeff_ptr)),
+                (_rdu_b(iscan), _wr(eob_ptr), n_coeffs),
+                _rda_bn([zbin_ptr, round_ptr, quant_ptr, dequant_ptr, quant_shift_ptr]),
+            );
+        }
+    };
 }
+_w_quantize_avx2_0!(aom_quantize_b_avx2, aom_quantize_b_avx2_body);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -462,28 +467,7 @@ fn aom_quantize_b_32x32_avx2_body<
     };
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_quantize_b_32x32_avx2(
-    coeff_ptr: *const i32,
-    n_coeffs: isize,
-    zbin_ptr: *const i16,
-    round_ptr: *const i16,
-    quant_ptr: *const i16,
-    quant_shift_ptr: *const i16,
-    qcoeff_ptr: *mut i32,
-    dqcoeff_ptr: *mut i32,
-    dequant_ptr: *const i16,
-    eob_ptr: *mut u16,
-    scan: *const i16,
-    iscan: *const i16,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`coeff_ptr`, `zbin_ptr`, `round_ptr`, `quant_ptr`, `quant_shift_ptr`, `qcoeff_ptr`, `dqcoeff_ptr`, `dequant_ptr`, `eob_ptr`, `scan`, `iscan`) are valid for the region and alignment accessed by `aom_quantize_b_32x32_avx2`.
-    aom_quantize_b_32x32_avx2_body(
-        (_wra_bn([qcoeff_ptr, dqcoeff_ptr]), _rda_b(coeff_ptr)),
-        (_rdu_b(iscan), _wr(eob_ptr), n_coeffs),
-        _rda_bn([zbin_ptr, round_ptr, quant_ptr, dequant_ptr, quant_shift_ptr]),
-    );
-}
+_w_quantize_avx2_0!(aom_quantize_b_32x32_avx2, aom_quantize_b_32x32_avx2_body);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -516,25 +500,4 @@ fn aom_quantize_b_64x64_avx2_body<
     };
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_quantize_b_64x64_avx2(
-    coeff_ptr: *const i32,
-    n_coeffs: isize,
-    zbin_ptr: *const i16,
-    round_ptr: *const i16,
-    quant_ptr: *const i16,
-    quant_shift_ptr: *const i16,
-    qcoeff_ptr: *mut i32,
-    dqcoeff_ptr: *mut i32,
-    dequant_ptr: *const i16,
-    eob_ptr: *mut u16,
-    scan: *const i16,
-    iscan: *const i16,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`coeff_ptr`, `zbin_ptr`, `round_ptr`, `quant_ptr`, `quant_shift_ptr`, `qcoeff_ptr`, `dqcoeff_ptr`, `dequant_ptr`, `eob_ptr`, `scan`, `iscan`) are valid for the region and alignment accessed by `aom_quantize_b_64x64_avx2`.
-    aom_quantize_b_64x64_avx2_body(
-        (_wra_bn([qcoeff_ptr, dqcoeff_ptr]), _rda_b(coeff_ptr)),
-        (_rdu_b(iscan), _wr(eob_ptr), n_coeffs),
-        _rda_bn([zbin_ptr, round_ptr, quant_ptr, dequant_ptr, quant_shift_ptr]),
-    );
-}
+_w_quantize_avx2_0!(aom_quantize_b_64x64_avx2, aom_quantize_b_64x64_avx2_body);

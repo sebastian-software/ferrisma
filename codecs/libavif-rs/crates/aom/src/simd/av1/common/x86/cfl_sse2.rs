@@ -77,8 +77,8 @@ fn subtract_average_sse2_body(
     (width, height, round_offset, num_pel_log2): (i32, i32, i32, i32),
     _op0: impl Fn(isize) -> i64,
     _op1: impl Fn(isize) -> __m128i,
-    _op2: impl Fn(isize, i64),
-    _op3: impl Fn(isize, __m128i),
+    mut _op2: impl FnMut(isize, i64),
+    mut _op3: impl FnMut(isize, __m128i),
 ) {
     let zeros: __m128i = _mm_setzero_si128();
     let round_offset_epi32: __m128i = _mm_set1_epi32(round_offset);
@@ -188,89 +188,42 @@ unsafe fn subtract_average_sse2(
     );
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn cfl_subtract_average_4x4_sse2(src: *const u16, dst: *mut i16) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`src`, `dst`) are valid for the region and alignment accessed by `cfl_subtract_average_4x4_sse2`.
-    subtract_average_sse2(src, dst, 4, 4, 8, 4);
+macro_rules! _w_cfl_sse2_0 {
+    ($name:ident, $a0:literal, $a1:literal, $a2:literal, $a3:literal) => {
+        #[target_feature(enable = "sse2")]
+        pub unsafe extern "C-unwind" fn $name(src: *const u16, dst: *mut i16) {
+            // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            subtract_average_sse2(src, dst, $a0, $a1, $a2, $a3);
+        }
+    };
 }
+_w_cfl_sse2_0!(cfl_subtract_average_4x4_sse2, 4, 4, 8, 4);
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn cfl_subtract_average_4x8_sse2(src: *const u16, dst: *mut i16) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`src`, `dst`) are valid for the region and alignment accessed by `cfl_subtract_average_4x8_sse2`.
-    subtract_average_sse2(src, dst, 4, 8, 16, 5);
-}
+_w_cfl_sse2_0!(cfl_subtract_average_4x8_sse2, 4, 8, 16, 5);
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn cfl_subtract_average_4x16_sse2(src: *const u16, dst: *mut i16) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`src`, `dst`) are valid for the region and alignment accessed by `cfl_subtract_average_4x16_sse2`.
-    subtract_average_sse2(src, dst, 4, 16, 32, 6);
-}
+_w_cfl_sse2_0!(cfl_subtract_average_4x16_sse2, 4, 16, 32, 6);
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn cfl_subtract_average_8x4_sse2(src: *const u16, dst: *mut i16) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`src`, `dst`) are valid for the region and alignment accessed by `cfl_subtract_average_8x4_sse2`.
-    subtract_average_sse2(src, dst, 8, 4, 16, 5);
-}
+_w_cfl_sse2_0!(cfl_subtract_average_8x4_sse2, 8, 4, 16, 5);
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn cfl_subtract_average_8x8_sse2(src: *const u16, dst: *mut i16) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`src`, `dst`) are valid for the region and alignment accessed by `cfl_subtract_average_8x8_sse2`.
-    subtract_average_sse2(src, dst, 8, 8, 32, 6);
-}
+_w_cfl_sse2_0!(cfl_subtract_average_8x8_sse2, 8, 8, 32, 6);
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn cfl_subtract_average_8x16_sse2(src: *const u16, dst: *mut i16) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`src`, `dst`) are valid for the region and alignment accessed by `cfl_subtract_average_8x16_sse2`.
-    subtract_average_sse2(src, dst, 8, 16, 64, 7);
-}
+_w_cfl_sse2_0!(cfl_subtract_average_8x16_sse2, 8, 16, 64, 7);
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn cfl_subtract_average_8x32_sse2(src: *const u16, dst: *mut i16) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`src`, `dst`) are valid for the region and alignment accessed by `cfl_subtract_average_8x32_sse2`.
-    subtract_average_sse2(src, dst, 8, 32, 128, 8);
-}
+_w_cfl_sse2_0!(cfl_subtract_average_8x32_sse2, 8, 32, 128, 8);
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn cfl_subtract_average_16x4_sse2(src: *const u16, dst: *mut i16) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`src`, `dst`) are valid for the region and alignment accessed by `cfl_subtract_average_16x4_sse2`.
-    subtract_average_sse2(src, dst, 16, 4, 32, 6);
-}
+_w_cfl_sse2_0!(cfl_subtract_average_16x4_sse2, 16, 4, 32, 6);
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn cfl_subtract_average_16x8_sse2(src: *const u16, dst: *mut i16) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`src`, `dst`) are valid for the region and alignment accessed by `cfl_subtract_average_16x8_sse2`.
-    subtract_average_sse2(src, dst, 16, 8, 64, 7);
-}
+_w_cfl_sse2_0!(cfl_subtract_average_16x8_sse2, 16, 8, 64, 7);
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn cfl_subtract_average_16x16_sse2(src: *const u16, dst: *mut i16) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`src`, `dst`) are valid for the region and alignment accessed by `cfl_subtract_average_16x16_sse2`.
-    subtract_average_sse2(src, dst, 16, 16, 128, 8);
-}
+_w_cfl_sse2_0!(cfl_subtract_average_16x16_sse2, 16, 16, 128, 8);
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn cfl_subtract_average_16x32_sse2(src: *const u16, dst: *mut i16) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`src`, `dst`) are valid for the region and alignment accessed by `cfl_subtract_average_16x32_sse2`.
-    subtract_average_sse2(src, dst, 16, 32, 256, 9);
-}
+_w_cfl_sse2_0!(cfl_subtract_average_16x32_sse2, 16, 32, 256, 9);
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn cfl_subtract_average_32x8_sse2(src: *const u16, dst: *mut i16) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`src`, `dst`) are valid for the region and alignment accessed by `cfl_subtract_average_32x8_sse2`.
-    subtract_average_sse2(src, dst, 32, 8, 128, 8);
-}
+_w_cfl_sse2_0!(cfl_subtract_average_32x8_sse2, 32, 8, 128, 8);
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn cfl_subtract_average_32x16_sse2(src: *const u16, dst: *mut i16) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`src`, `dst`) are valid for the region and alignment accessed by `cfl_subtract_average_32x16_sse2`.
-    subtract_average_sse2(src, dst, 32, 16, 256, 9);
-}
+_w_cfl_sse2_0!(cfl_subtract_average_32x16_sse2, 32, 16, 256, 9);
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn cfl_subtract_average_32x32_sse2(src: *const u16, dst: *mut i16) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`src`, `dst`) are valid for the region and alignment accessed by `cfl_subtract_average_32x32_sse2`.
-    subtract_average_sse2(src, dst, 32, 32, 512, 10);
-}
+_w_cfl_sse2_0!(cfl_subtract_average_32x32_sse2, 32, 32, 512, 10);
 
 #[inline]
 #[target_feature(enable = "sse2")]
