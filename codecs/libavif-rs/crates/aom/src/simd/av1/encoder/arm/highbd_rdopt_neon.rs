@@ -22,6 +22,7 @@ fn highbd_block_error_neon_impl(
     dqcoeff: &[tran_low_t],
     bd: i32,
 ) -> (i64, i64) {
+    debug_assert!(coeff.len() >= 16 && coeff.len() % 16 == 0);
     let mut err_u64 = vdupq_n_u64(0);
     let mut ssz_s64 = vdupq_n_s64(0);
 
@@ -58,12 +59,8 @@ pub unsafe extern "C-unwind" fn av1_highbd_block_error_neon(
     ssz: *mut i64,
     bd: i32,
 ) -> i64 {
-    debug_assert!(block_size >= 16);
-    debug_assert!(block_size % 16 == 0);
-    let len = block_size as usize;
-    let coeff_slice = core::slice::from_raw_parts(coeff, len);
-    let dqcoeff_slice = core::slice::from_raw_parts(dqcoeff, len);
-    let (err, ssz_val) = highbd_block_error_neon_impl(coeff_slice, dqcoeff_slice, bd);
+    let n = block_size as usize;
+    let (err, ssz_val) = highbd_block_error_neon_impl(core::slice::from_raw_parts(coeff, n), core::slice::from_raw_parts(dqcoeff, n), bd);
     *ssz = ssz_val;
     err
 }

@@ -29,6 +29,9 @@ use crate::av1::common::av1_txfm::{
 };
 use crate::av1::common::common_data::{tx_size_high, tx_size_wide};
 use crate::av1::common::idct::av1_inv_txfm_add_c;
+use crate::simd::aom_dsp__arm__mem_neon::{
+    expect_dims_mut, ld_u8x16, load_u8x8, row_mut_arr, st_u8x16, st_u8x8, Plane2DMut,
+};
 use crate::simd::aom_dsp__arm__transpose_neon::transpose_arrays_s16_8x8;
 use crate::simd::av1__common__arm__av1_txfm_neon::{load_s32x4, round_shift_array_slice};
 use crate::simd::av1__common__inv_txfm_tables::{
@@ -3948,11 +3951,9 @@ fn lowbd_inv_txfm2d_small_core<
     }
 }
 
-// SAFETY: caller guarantees `input` points to `N` (`W * H`) initialized `i32`
-// coefficients and `output` covers `H` rows of `W` initialized, writable `u8`
-// pixels at row stride `stride`.
 #[inline]
-unsafe fn lowbd_inv_txfm2d_add_small<
+#[target_feature(enable = "neon")]
+fn lowbd_inv_txfm2d_add_small<
     const W: usize,
     const H: usize,
     const N: usize,
@@ -3960,13 +3961,13 @@ unsafe fn lowbd_inv_txfm2d_add_small<
     const ROW_SHIFT: bool,
     const STAGE_COUNT: usize,
 >(
-    input: *const i32,
-    output: *mut u8,
-    stride: i32,
+    input: &[i32],
+    mut output: Plane2DMut<'_, u8>,
     tx_type: TX_TYPE,
     shift: [i8; 2],
 ) {
-    let input_arr = &*(input as *const [i32; N]);
+    expect_dims_mut(&output, W, H);
+    let input_arr: &[i32; N] = input[..N].try_into().unwrap();
     let mut out_res = [[0i32; H]; W];
     lowbd_inv_txfm2d_small_core::<W, H, N, RECT_SCALE, ROW_SHIFT, STAGE_COUNT>(
         input_arr,
@@ -3974,12 +3975,10 @@ unsafe fn lowbd_inv_txfm2d_add_small<
         shift,
         &mut out_res,
     );
-    let s = stride as isize;
     for r in 0..H {
-        let row_ptr = output.offset((r as isize) * s);
+        let row = row_mut_arr::<u8, W>(&mut output, r);
         for c in 0..W {
-            let p = row_ptr.add(c);
-            *p = clip_pixel((*p as i32) + out_res[c][r]);
+            row[c] = clip_pixel((row[c] as i32) + out_res[c][r]);
         }
     }
 }
@@ -4019,41 +4018,36 @@ fn lowbd_inv_txfm2d_sized_core<
     }
 }
 
-// SAFETY: caller guarantees `input` points to an initialized
-// `min(32, W) * min(32, H)` block of `i32` coefficients, and `output` covers
-// `H` rows of `W` initialized, writable `u8` pixels at row stride `stride`.
 #[inline]
-unsafe fn lowbd_inv_txfm2d_add_sized<
+#[target_feature(enable = "neon")]
+fn lowbd_inv_txfm2d_add_sized<
     const W: usize,
     const H: usize,
     const W_DIV8: usize,
     const STRIDE: usize,
 >(
     input: &[i32],
-    output: *mut u8,
-    stride: i32,
+    mut output: Plane2DMut<'_, u8>,
     tx_type: TX_TYPE,
     tx_size: TX_SIZE,
     eob: i32,
     shift: [i8; 2],
 ) {
-    let s = stride as isize;
+    expect_dims_mut(&output, W, H);
     if eob == 1 && (tx_type as i32) == DCT_DCT {
         let rect_scale = get_rect_tx_log_ratio(W as i32, H as i32).abs() == 1;
         let dc = lowbd_inv_txfm2d_dc_only_core(input[0], rect_scale, shift);
         if W >= 16 {
-            for col in 0..(W >> 4) {
-                let col_out = output.add(16 * col);
-                for i in 0..H {
-                    let row_ptr = col_out.offset((i as isize) * s);
-                    vst1q_u8(row_ptr, lowbd_get_recon_16x16_neon(vld1q_u8(row_ptr), dc, dc));
+            for r in 0..H {
+                for chunk in row_mut_arr::<u8, W>(&mut output, r).as_chunks_mut::<16>().0 {
+                    st_u8x16(chunk, lowbd_get_recon_16x16_neon(ld_u8x16(chunk), dc, dc));
                 }
             }
         } else if W == 8 {
-            for i in 0..H {
-                let row_ptr = output.offset((i as isize) * s);
-                let pred = vreinterpretq_s16_u16(vmovl_u8(vld1_u8(row_ptr)));
-                vst1_u8(row_ptr, vqmovun_s16(vaddq_s16(pred, dc)));
+            for r in 0..H {
+                let row = row_mut_arr::<u8, 8>(&mut output, r);
+                let pred = vreinterpretq_s16_u16(vmovl_u8(load_u8x8(row)));
+                st_u8x8(row, vqmovun_s16(vaddq_s16(pred, dc)));
             }
         }
         return;
@@ -4062,27 +4056,63 @@ unsafe fn lowbd_inv_txfm2d_add_sized<
     let mut b = [[vdupq_n_s16(0); H]; W_DIV8];
     let ud_flip =
         lowbd_inv_txfm2d_sized_core::<W, H, W_DIV8, STRIDE>(input, tx_type, tx_size, eob, shift, &mut b);
-    let (base, step) = if ud_flip != 0 {
-        (output.offset(((H - 1) as isize) * s), -s)
-    } else {
-        (output, s)
-    };
     if W >= 16 {
-        for col in 0..(W >> 4) {
-            let col_out = base.add(16 * col);
-            let (c0, c1) = (&b[2 * col], &b[2 * col + 1]);
-            for i in 0..H {
-                let row_ptr = col_out.offset((i as isize) * step);
-                vst1q_u8(row_ptr, lowbd_get_recon_16x16_neon(vld1q_u8(row_ptr), c0[i], c1[i]));
+        for r in 0..H {
+            let bi = if ud_flip != 0 { H - 1 - r } else { r };
+            for (col, chunk) in row_mut_arr::<u8, W>(&mut output, r)
+                .as_chunks_mut::<16>()
+                .0
+                .iter_mut()
+                .enumerate()
+            {
+                st_u8x16(
+                    chunk,
+                    lowbd_get_recon_16x16_neon(ld_u8x16(chunk), b[2 * col][bi], b[2 * col + 1][bi]),
+                );
             }
         }
     } else if W == 8 {
         let c0 = &b[0];
-        for i in 0..H {
-            let row_ptr = base.offset((i as isize) * step);
-            let pred = vreinterpretq_s16_u16(vmovl_u8(vld1_u8(row_ptr)));
-            vst1_u8(row_ptr, vqmovun_s16(vaddq_s16(pred, c0[i])));
+        for r in 0..H {
+            let bi = if ud_flip != 0 { H - 1 - r } else { r };
+            let row = row_mut_arr::<u8, 8>(&mut output, r);
+            let pred = vreinterpretq_s16_u16(vmovl_u8(load_u8x8(row)));
+            st_u8x8(row, vqmovun_s16(vaddq_s16(pred, c0[bi])));
         }
+    }
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn lowbd_inv_txfm2d_add_plane(
+    input_slice: &[i32],
+    output: Plane2DMut<'_, u8>,
+    tx_type: TX_TYPE,
+    tx_size: TX_SIZE,
+    eob: i32,
+    shift: [i8; 2],
+) {
+    match tx_size as i32 {
+        TX_4X4 => lowbd_inv_txfm2d_add_small::<4, 4, 16, false, false, 7>(input_slice, output, tx_type, shift),
+        TX_4X8 => lowbd_inv_txfm2d_add_small::<4, 8, 32, true, false, 8>(input_slice, output, tx_type, shift),
+        TX_8X4 => lowbd_inv_txfm2d_add_small::<8, 4, 32, true, false, 8>(input_slice, output, tx_type, shift),
+        TX_4X16 => lowbd_inv_txfm2d_add_small::<4, 16, 64, false, true, 10>(input_slice, output, tx_type, shift),
+        TX_16X4 => lowbd_inv_txfm2d_add_small::<16, 4, 64, false, true, 10>(input_slice, output, tx_type, shift),
+        TX_8X8 => lowbd_inv_txfm2d_add_sized::<8, 8, 1, 8>(input_slice, output, tx_type, tx_size, eob, shift),
+        TX_8X16 => lowbd_inv_txfm2d_add_sized::<8, 16, 1, 16>(input_slice, output, tx_type, tx_size, eob, shift),
+        TX_16X8 => lowbd_inv_txfm2d_add_sized::<16, 8, 2, 8>(input_slice, output, tx_type, tx_size, eob, shift),
+        TX_16X16 => lowbd_inv_txfm2d_add_sized::<16, 16, 2, 16>(input_slice, output, tx_type, tx_size, eob, shift),
+        TX_8X32 => lowbd_inv_txfm2d_add_sized::<8, 32, 1, 32>(input_slice, output, tx_type, tx_size, eob, shift),
+        TX_32X8 => lowbd_inv_txfm2d_add_sized::<32, 8, 4, 8>(input_slice, output, tx_type, tx_size, eob, shift),
+        TX_16X32 => lowbd_inv_txfm2d_add_sized::<16, 32, 2, 32>(input_slice, output, tx_type, tx_size, eob, shift),
+        TX_32X16 => lowbd_inv_txfm2d_add_sized::<32, 16, 4, 16>(input_slice, output, tx_type, tx_size, eob, shift),
+        TX_32X32 => lowbd_inv_txfm2d_add_sized::<32, 32, 4, 32>(input_slice, output, tx_type, tx_size, eob, shift),
+        TX_16X64 => lowbd_inv_txfm2d_add_sized::<16, 64, 2, 32>(input_slice, output, tx_type, tx_size, eob, shift),
+        TX_64X16 => lowbd_inv_txfm2d_add_sized::<64, 16, 8, 16>(input_slice, output, tx_type, tx_size, eob, shift),
+        TX_32X64 => lowbd_inv_txfm2d_add_sized::<32, 64, 4, 32>(input_slice, output, tx_type, tx_size, eob, shift),
+        TX_64X32 => lowbd_inv_txfm2d_add_sized::<64, 32, 8, 32>(input_slice, output, tx_type, tx_size, eob, shift),
+        TX_64X64 => lowbd_inv_txfm2d_add_sized::<64, 64, 8, 32>(input_slice, output, tx_type, tx_size, eob, shift),
+        _ => debug_assert!(false),
     }
 }
 
@@ -4100,45 +4130,10 @@ pub unsafe extern "C-unwind" fn av1_lowbd_inv_txfm2d_add_neon(
     tx_size: TX_SIZE,
     eob: i32,
 ) {
-    let col = tx_size_wide[tx_size as usize];
-    let row = tx_size_high[tx_size as usize];
-    let input_len = (AOMMIN(32, col) * AOMMIN(32, row)) as usize;
-    let input_slice = core::slice::from_raw_parts(input, input_len);
-    let shift_ptr = av1_inv_txfm_shift_ls[tx_size as usize];
-    let shift = [*shift_ptr, *shift_ptr.add(1)];
-
-    match tx_size as i32 {
-        TX_4X4 => lowbd_inv_txfm2d_add_small::<4, 4, 16, false, false, 7>(
-            input, output, stride, tx_type, shift,
-        ),
-        TX_4X8 => lowbd_inv_txfm2d_add_small::<4, 8, 32, true, false, 8>(
-            input, output, stride, tx_type, shift,
-        ),
-        TX_8X4 => lowbd_inv_txfm2d_add_small::<8, 4, 32, true, false, 8>(
-            input, output, stride, tx_type, shift,
-        ),
-        TX_4X16 => lowbd_inv_txfm2d_add_small::<4, 16, 64, false, true, 10>(
-            input, output, stride, tx_type, shift,
-        ),
-        TX_16X4 => lowbd_inv_txfm2d_add_small::<16, 4, 64, false, true, 10>(
-            input, output, stride, tx_type, shift,
-        ),
-        TX_8X8 => lowbd_inv_txfm2d_add_sized::<8, 8, 1, 8>(input_slice, output, stride, tx_type, tx_size, eob, shift),
-        TX_8X16 => lowbd_inv_txfm2d_add_sized::<8, 16, 1, 16>(input_slice, output, stride, tx_type, tx_size, eob, shift),
-        TX_16X8 => lowbd_inv_txfm2d_add_sized::<16, 8, 2, 8>(input_slice, output, stride, tx_type, tx_size, eob, shift),
-        TX_16X16 => lowbd_inv_txfm2d_add_sized::<16, 16, 2, 16>(input_slice, output, stride, tx_type, tx_size, eob, shift),
-        TX_8X32 => lowbd_inv_txfm2d_add_sized::<8, 32, 1, 32>(input_slice, output, stride, tx_type, tx_size, eob, shift),
-        TX_32X8 => lowbd_inv_txfm2d_add_sized::<32, 8, 4, 8>(input_slice, output, stride, tx_type, tx_size, eob, shift),
-        TX_16X32 => lowbd_inv_txfm2d_add_sized::<16, 32, 2, 32>(input_slice, output, stride, tx_type, tx_size, eob, shift),
-        TX_32X16 => lowbd_inv_txfm2d_add_sized::<32, 16, 4, 16>(input_slice, output, stride, tx_type, tx_size, eob, shift),
-        TX_32X32 => lowbd_inv_txfm2d_add_sized::<32, 32, 4, 32>(input_slice, output, stride, tx_type, tx_size, eob, shift),
-        TX_16X64 => lowbd_inv_txfm2d_add_sized::<16, 64, 2, 32>(input_slice, output, stride, tx_type, tx_size, eob, shift),
-        TX_64X16 => lowbd_inv_txfm2d_add_sized::<64, 16, 8, 16>(input_slice, output, stride, tx_type, tx_size, eob, shift),
-        TX_32X64 => lowbd_inv_txfm2d_add_sized::<32, 64, 4, 32>(input_slice, output, stride, tx_type, tx_size, eob, shift),
-        TX_64X32 => lowbd_inv_txfm2d_add_sized::<64, 32, 8, 32>(input_slice, output, stride, tx_type, tx_size, eob, shift),
-        TX_64X64 => lowbd_inv_txfm2d_add_sized::<64, 64, 8, 32>(input_slice, output, stride, tx_type, tx_size, eob, shift),
-        _ => debug_assert!(false),
-    }
+    let (col, row) = (tx_size_wide[tx_size as usize], tx_size_high[tx_size as usize]);
+    let in_s = core::slice::from_raw_parts(input, (AOMMIN(32, col) * AOMMIN(32, row)) as usize);
+    let sp = av1_inv_txfm_shift_ls[tx_size as usize];
+    lowbd_inv_txfm2d_add_plane(in_s, Plane2DMut::from_raw(output, stride as isize, col as usize, row as usize), tx_type, tx_size, eob, [*sp, *sp.add(1)]);
 }
 
 // SAFETY: caller guarantees `txfm_param` points to a valid `TxfmParam`,
@@ -4153,19 +4148,130 @@ pub unsafe extern "C-unwind" fn av1_inv_txfm_add_neon(
     stride: i32,
     txfm_param: *const TxfmParam,
 ) {
-    if (*txfm_param).lossless == 0 {
-        // The original's GCC 14 / pre-Armv7 C fallback does not apply to
-        // AArch64.
-        let tx_type: TX_TYPE = (*txfm_param).tx_type;
-        av1_lowbd_inv_txfm2d_add_neon(
-            dqcoeff,
-            dst,
-            stride,
-            tx_type,
-            (*txfm_param).tx_size,
-            (*txfm_param).eob,
-        );
+    let p = &*txfm_param;
+    if p.lossless == 0 {
+        av1_lowbd_inv_txfm2d_add_neon(dqcoeff, dst, stride, p.tx_type, p.tx_size, p.eob);
     } else {
         av1_inv_txfm_add_c(dqcoeff, dst, stride, txfm_param);
+    }
+}
+
+#[cfg(test)]
+mod concurrent_plane_tests {
+    use super::*;
+    use std::sync::{Arc, Barrier};
+
+    #[derive(Clone, Copy)]
+    struct SendMutPtr<T>(*mut T);
+    // SAFETY: test threads access strictly disjoint column ranges of the shared buffer.
+    unsafe impl<T> Send for SendMutPtr<T> {}
+
+    #[test]
+    #[cfg(not(miri))] // Miri does not implement `llvm.aarch64.neon.srshl.v4i32` (`vrshlq_s32`).
+    fn concurrent_neighbor_av1_lowbd_inv_txfm2d_add_4x4() {
+        const STRIDE: usize = 16;
+        const H: usize = 4;
+        let mut frame = vec![100u8; STRIDE * H];
+        let mut coeff0 = [0i32; 16];
+        coeff0[0] = 64;
+        let mut coeff1 = [0i32; 16];
+        coeff1[0] = -64;
+        let base = frame.as_mut_ptr();
+        let p0 = SendMutPtr(base);
+        // SAFETY: `4 < STRIDE`, disjoint neighbor columns `[4..8)`.
+        let p1 = SendMutPtr(unsafe { base.add(4) });
+        let barrier = Arc::new(Barrier::new(2));
+
+        let b0 = barrier.clone();
+        let t0 = std::thread::spawn(move || {
+            let p = p0;
+            b0.wait();
+            // SAFETY: thread exclusively accesses columns `[0..4)` across `0..4`.
+            unsafe {
+                av1_lowbd_inv_txfm2d_add_neon(
+                    coeff0.as_ptr(),
+                    p.0,
+                    STRIDE as i32,
+                    DCT_DCT as TX_TYPE,
+                    TX_4X4 as TX_SIZE,
+                    1,
+                );
+            }
+        });
+
+        let b1 = barrier;
+        let t1 = std::thread::spawn(move || {
+            let p = p1;
+            b1.wait();
+            // SAFETY: thread exclusively accesses columns `[4..8)` across `0..4`.
+            unsafe {
+                av1_lowbd_inv_txfm2d_add_neon(
+                    coeff1.as_ptr(),
+                    p.0,
+                    STRIDE as i32,
+                    DCT_DCT as TX_TYPE,
+                    TX_4X4 as TX_SIZE,
+                    1,
+                );
+            }
+        });
+
+        t0.join().unwrap();
+        t1.join().unwrap();
+
+        for y in 0..H {
+            assert!(frame[y * STRIDE] > 100);
+            assert!(frame[y * STRIDE + 4] < 100);
+        }
+    }
+
+    /// Row views of a positive-stride and a negative-stride `Plane2DMut` on
+    /// neighboring blocks do not conflict. This covers the views only: Miri has
+    /// no `vrshlq_s32`, so `concurrent_neighbor_av1_lowbd_inv_txfm2d_add_4x4`
+    /// runs the kernel.
+    #[test]
+    fn miri_concurrent_plane_row_views_with_negative_stride() {
+        const STRIDE: usize = 16;
+        const H: usize = 4;
+        let mut frame = vec![100u8; STRIDE * H];
+        let base = frame.as_mut_ptr();
+        let p0 = SendMutPtr(base);
+        // SAFETY: last row col `[4..8)` for negative-stride bottom-up `Plane2DMut`.
+        let p1 = SendMutPtr(unsafe { base.add((H - 1) * STRIDE + 4) });
+        let barrier = Arc::new(Barrier::new(2));
+
+        let b0 = barrier.clone();
+        let t0 = std::thread::spawn(move || {
+            let p = p0;
+            b0.wait();
+            // SAFETY: same plane as `av1_lowbd_inv_txfm2d_add_neon` builds, over `[0..4)`.
+            let mut plane = unsafe { Plane2DMut::from_raw(p.0, STRIDE as isize, 4, H) };
+            for y in 0..H {
+                for px in plane.row_mut(y) {
+                    *px = px.saturating_add(10);
+                }
+            }
+        });
+
+        let b1 = barrier;
+        let t1 = std::thread::spawn(move || {
+            let p = p1;
+            b1.wait();
+            // SAFETY: the bottom-up plane covers disjoint columns `[4..8)`.
+            let mut plane = unsafe { Plane2DMut::from_raw(p.0, -(STRIDE as isize), 4, H) };
+            for y in 0..H {
+                for px in plane.row_mut(y) {
+                    *px = px.saturating_sub(10);
+                }
+            }
+        });
+
+        t0.join().unwrap();
+        t1.join().unwrap();
+
+        for y in 0..H {
+            assert_eq!(&frame[y * STRIDE..y * STRIDE + 4], &[110; 4]);
+            assert_eq!(&frame[y * STRIDE + 4..y * STRIDE + 8], &[90; 4]);
+        }
     }
 }
