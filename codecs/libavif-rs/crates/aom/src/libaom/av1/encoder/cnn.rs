@@ -2405,7 +2405,7 @@ mod env {
                         let off = o0.at(Use::Rows, c, y, 0, o0.w);
                         let (tab, ch, n) = self.input;
                         check(c < ch && !tab.is_null(), "cnn input channel OOB");
-                        check(n - off >= o0.w, "cnn input row OOB");
+                        check(off <= n && n - off >= o0.w, "cnn input row OOB");
                         let s = *tab.add(c);
                         check(!s.is_null(), "cnn null input plane");
                         let (d, s) = (plane(o0, c).add(off), s.add(off));
@@ -2467,6 +2467,7 @@ mod env {
         /// uses its own copy of the weights of
         /// `av1_intra_mode_cnn_partition_cnn_config` and one input channel for
         /// 5x5 filters.
+        // SAFETY: the caller keeps the contract above; the checks here cover the rest.
         pub(super) unsafe fn exec_kernel(&self, op: KernelOp<'_>) {
             check(!self.busy.get(), "cnn env re-entered");
             let kernel = |o: &CONVOLVE_OPS, cstep, channel_step| {
