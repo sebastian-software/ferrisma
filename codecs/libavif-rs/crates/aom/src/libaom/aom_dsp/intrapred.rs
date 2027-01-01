@@ -23,10 +23,19 @@ mod env {
     use core::marker::PhantomData;
     use core::mem::MaybeUninit;
 
-    pub(super) struct DstBlock<'a, T, const W: usize, const H: usize> {
-        dst: *mut T,
-        stride: isize,
-        _marker: PhantomData<&'a mut [MaybeUninit<T>]>,
+    pub(super) struct DstBlock<'a, T, const W: usize, const H: usize>(
+        *mut T,
+        isize,
+        PhantomData<&'a mut [MaybeUninit<T>]>,
+    );
+
+    #[inline(always)]
+    fn validate_dst<T, const W: usize, const H: usize>(dst: *mut T, stride: isize) {
+        assert!(W > 0 && H > 0 && !dst.is_null() && dst.is_aligned());
+        let _ = ((H - 1) as isize)
+            .checked_mul(stride)
+            .and_then(|o| o.checked_add(W as isize))
+            .expect("stride overflow");
     }
 
     impl<'a, T, const W: usize, const H: usize> DstBlock<'a, T, W, H> {
@@ -35,26 +44,17 @@ mod env {
         // separated by `stride` elements for `'a`, without aliasing any input.
         #[inline(always)]
         pub(super) unsafe fn new(dst: *mut T, stride: isize) -> Self {
-            assert!(W > 0 && H > 0 && !dst.is_null() && dst.is_aligned());
-            let _ = ((H - 1) as isize)
-                .checked_mul(stride)
-                .and_then(|o| o.checked_add(W as isize))
-                .expect("stride overflow");
-            Self {
-                dst,
-                stride,
-                _marker: PhantomData,
-            }
+            validate_dst::<T, W, H>(dst, stride);
+            Self(dst, stride, PhantomData)
         }
 
         #[inline(always)]
         pub(super) fn row_mut(&mut self, r: usize) -> &mut [MaybeUninit<T>] {
             assert!(r < H);
+            let off = r as isize * self.1;
             // SAFETY: `r < H` is checked above; `DstBlock::new` validated non-null,
             // aligned `dst` covering `H` rows of `W` writable elements at `stride`.
-            unsafe {
-                core::slice::from_raw_parts_mut(self.dst.offset(r as isize * self.stride).cast(), W)
-            }
+            unsafe { core::slice::from_raw_parts_mut(self.0.offset(off).cast(), W) }
         }
     }
 }

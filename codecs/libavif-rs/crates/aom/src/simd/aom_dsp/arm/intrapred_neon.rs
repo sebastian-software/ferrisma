@@ -18,6 +18,7 @@
 #![allow(unused_variables, dead_code, clippy::all)]
 
 use core::arch::aarch64::*;
+use core::mem::MaybeUninit;
 
 use crate::simd::aom_dsp__arm__mem_neon::*;
 
@@ -33,9 +34,7 @@ pub(crate) fn load_u8x8_arr(s: &[u8; 8]) -> uint8x8_t {
 #[inline]
 #[target_feature(enable = "neon")]
 pub(crate) fn load_u8x16_arr(s: &[u8; 16]) -> uint8x16_t {
-    let lo = u64::from_ne_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]]);
-    let hi = u64::from_ne_bytes([s[8], s[9], s[10], s[11], s[12], s[13], s[14], s[15]]);
-    vreinterpretq_u8_u64(vcombine_u64(vcreate_u64(lo), vcreate_u64(hi)))
+    ld_u8x16(s)
 }
 
 #[inline]
@@ -159,28 +158,28 @@ fn dc_rect_value(bw: i32, bh: i32, sum_al: uint16x8_t, shift1: i32, multiplier: 
     calculate_dc_from_sum(bw, bh, vaddlvq_u16(sum_al), shift1, multiplier)
 }
 
-// Thin unsafe load/store boundary helpers for DC, V, and H predictors.
-#[inline(always)]
-unsafe fn dc_load_partial_sum(ptr: *const u8, n: i32) -> uint16x8_t {
-    // SAFETY: caller guarantees `ptr` points to `n` readable `u8` elements.
+// Safe slice load/store helpers for DC, V, and H predictors.
+#[inline]
+#[target_feature(enable = "neon")]
+fn dc_load_partial_sum_slice(s: &[u8], n: i32) -> uint16x8_t {
     match n {
-        4 => dc_sum_4_vec(load_u8_4x1(ptr)),
-        8 => dc_sum_8_vec(vld1_u8(ptr)),
-        16 => dc_partial_sum_16_vec(vld1q_u8(ptr)),
-        32 => dc_partial_sum_32_vec(vld1q_u8(ptr), vld1q_u8(ptr.add(16))),
+        4 => dc_sum_4_vec(ld_u8x4_at(s, 0)),
+        8 => dc_sum_8_vec(ld_u8x8_at(s, 0)),
+        16 => dc_partial_sum_16_vec(ld_u8x16_at(s, 0)),
+        32 => dc_partial_sum_32_vec(ld_u8x16_at(s, 0), ld_u8x16_at(s, 16)),
         _ => dc_partial_sum_64_vec(
-            vld1q_u8(ptr),
-            vld1q_u8(ptr.add(16)),
-            vld1q_u8(ptr.add(32)),
-            vld1q_u8(ptr.add(48)),
+            ld_u8x16_at(s, 0),
+            ld_u8x16_at(s, 16),
+            ld_u8x16_at(s, 32),
+            ld_u8x16_at(s, 48),
         ),
     }
 }
 
-#[inline(always)]
-unsafe fn dc_load_full_sum(ptr: *const u8, n: i32) -> uint16x8_t {
-    // SAFETY: caller guarantees `ptr` points to `n` readable `u8` elements.
-    let partial = dc_load_partial_sum(ptr, n);
+#[inline]
+#[target_feature(enable = "neon")]
+fn dc_load_full_sum_slice(s: &[u8], n: i32) -> uint16x8_t {
+    let partial = dc_load_partial_sum_slice(s, n);
     if n >= 16 {
         horizontal_add_and_broadcast_u16x8(partial)
     } else {
@@ -188,32 +187,72 @@ unsafe fn dc_load_full_sum(ptr: *const u8, n: i32) -> uint16x8_t {
     }
 }
 
-#[inline(always)]
-unsafe fn fill_narrow_u8(dst: *mut u8, stride: isize, w: i32, h: i32, val: uint8x8_t) {
-    // SAFETY: caller guarantees `dst` points to `h` writable rows of `w` (`4` or `8`) bytes.
+#[inline]
+#[target_feature(enable = "neon")]
+fn fill_narrow_u8_plane(
+    dst: &mut Plane2DMut<'_, MaybeUninit<u8>>,
+    w: usize,
+    h: usize,
+    val: uint8x8_t,
+) {
     if w == 4 {
-        for i in 0..h {
-            store_u8_4x1(dst.offset(i as isize * stride), val);
+        for y in 0..h {
+            st_u8x4_uninit(row_mut_arr(dst, y), val);
         }
     } else {
-        for i in 0..h {
-            vst1_u8(dst.offset(i as isize * stride), val);
+        for y in 0..h {
+            st_u8x8_uninit(row_mut_arr(dst, y), val);
         }
     }
 }
 
-#[inline(always)]
-unsafe fn fill_wide_u8(dst: *mut u8, stride: isize, w: i32, h: i32, val: uint8x16_t) {
-    // SAFETY: caller guarantees `dst` points to `h` writable rows of `w` (`16`/`32`/`64`) bytes.
-    for i in 0..h {
-        let row = dst.offset(i as isize * stride);
-        vst1q_u8(row, val);
-        if w >= 32 {
-            vst1q_u8(row.add(16), val);
+#[inline]
+#[target_feature(enable = "neon")]
+fn fill_wide_u8_plane(
+    dst: &mut Plane2DMut<'_, MaybeUninit<u8>>,
+    w: usize,
+    h: usize,
+    val: uint8x16_t,
+) {
+    match w {
+        16 => {
+            for y in 0..h {
+                st_u8x16_uninit(row_mut_arr(dst, y), val);
+            }
         }
-        if w == 64 {
-            vst1q_u8(row.add(32), val);
-            vst1q_u8(row.add(48), val);
+        32 => {
+            for y in 0..h {
+                for c in row_mut_arr::<_, 32>(dst, y).as_chunks_mut::<16>().0 {
+                    st_u8x16_uninit(c, val);
+                }
+            }
+        }
+        _ => {
+            for y in 0..h {
+                for c in row_mut_arr::<_, 64>(dst, y).as_chunks_mut::<16>().0 {
+                    st_u8x16_uninit(c, val);
+                }
+            }
+        }
+    }
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn dc_square_plane<const N: usize, const SHIFT: i32>(
+    mut dst: Plane2DMut<'_, MaybeUninit<u8>>,
+    above: &[u8],
+    left: &[u8],
+) {
+    match N {
+        4 => fill_narrow_u8_plane(&mut dst, 4, 4, dc_square_4_vec(ld_u8x4_at(above, 0), ld_u8x4_at(left, 0))),
+        8 => fill_narrow_u8_plane(&mut dst, 8, 8, dc_square_8_vec(ld_u8x8_at(above, 0), ld_u8x8_at(left, 0))),
+        _ => {
+            let dc = dc_square_wide_vec::<SHIFT>(
+                dc_load_partial_sum_slice(above, N as i32),
+                dc_load_partial_sum_slice(left, N as i32),
+            );
+            fill_wide_u8_plane(&mut dst, N, N, dc);
         }
     }
 }
@@ -221,36 +260,7 @@ unsafe fn fill_wide_u8(dst: *mut u8, stride: isize, w: i32, h: i32, val: uint8x1
 //------------------------------------------------------------------------------
 // DC square & rectangular entry points
 
-// SAFETY: caller guarantees `dst` points to `$h` writable rows of `$w` `u8`
-// elements at `stride`, `above` points to `$w` readable `u8` elements, and
-// `left` points to `$h` readable `u8` elements.
 macro_rules! dc_square_predictor {
-    ($name:ident, 4, $shift:literal) => {
-        // SAFETY: caller guarantees `dst` points to 4 writable rows of 4 `u8`
-        // elements at `stride`, and `above`/`left` each point to 4 readable `u8`s.
-        pub unsafe extern "C-unwind" fn $name(
-            dst: *mut u8,
-            stride: isize,
-            above: *const u8,
-            left: *const u8,
-        ) {
-            let dc = dc_square_4_vec(load_u8_4x1(above), load_u8_4x1(left));
-            fill_narrow_u8(dst, stride, 4, 4, dc);
-        }
-    };
-    ($name:ident, 8, $shift:literal) => {
-        // SAFETY: caller guarantees `dst` points to 8 writable rows of 8 `u8`
-        // elements at `stride`, and `above`/`left` each point to 8 readable `u8`s.
-        pub unsafe extern "C-unwind" fn $name(
-            dst: *mut u8,
-            stride: isize,
-            above: *const u8,
-            left: *const u8,
-        ) {
-            let dc = dc_square_8_vec(vld1_u8(above), vld1_u8(left));
-            fill_narrow_u8(dst, stride, 8, 8, dc);
-        }
-    };
     ($name:ident, $n:literal, $shift:literal) => {
         // SAFETY: caller guarantees `dst` points to `$n` writable rows of `$n` `u8`
         // elements at `stride`, and `above`/`left` each point to `$n` readable `u8`s.
@@ -260,11 +270,8 @@ macro_rules! dc_square_predictor {
             above: *const u8,
             left: *const u8,
         ) {
-            let dc = dc_square_wide_vec::<$shift>(
-                dc_load_partial_sum(above, $n),
-                dc_load_partial_sum(left, $n),
-            );
-            fill_wide_u8(dst, stride, $n, $n, dc);
+            let d = Plane2DMut::from_raw(dst.cast(), stride, $n, $n);
+            dc_square_plane::<$n, $shift>(d, core::slice::from_raw_parts(above, $n), core::slice::from_raw_parts(left, $n));
         }
     };
 }
@@ -277,34 +284,27 @@ dc_square_predictor!(aom_dc_predictor_64x64_neon, 64, 7);
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn dc_rect_dispatch<const W: i32, const H: i32, const SHIFT: i32, const MULT: i32>(
-    mut load_a4: impl FnMut() -> uint8x8_t,
-    mut load_l4: impl FnMut() -> uint8x8_t,
-    mut load_a8: impl FnMut() -> uint8x8_t,
-    mut load_l8: impl FnMut() -> uint8x8_t,
-    mut load_a16: impl FnMut() -> uint8x16_t,
-    mut load_l16: impl FnMut() -> uint8x16_t,
-    mut load_ap: impl FnMut(i32) -> uint16x8_t,
-    mut load_lp: impl FnMut(i32) -> uint16x8_t,
-    mut fill_narrow: impl FnMut(uint8x8_t),
-    mut fill_wide: impl FnMut(uint8x16_t),
+fn dc_rect_plane<const W: usize, const H: usize, const SHIFT: i32, const MULT: i32>(
+    mut dst: Plane2DMut<'_, MaybeUninit<u8>>,
+    above: &[u8],
+    left: &[u8],
 ) {
     let sum_al = match (W, H) {
-        (4, 8) => vaddl_u8(load_a4(), load_l8()),
-        (8, 4) => vaddl_u8(load_a8(), load_l4()),
-        (4, 16) => vaddw_u8(dc_partial_sum_16_vec(load_l16()), load_a4()),
-        (16, 4) => vaddw_u8(dc_partial_sum_16_vec(load_a16()), load_l4()),
-        (8, 16) => vaddw_u8(dc_partial_sum_16_vec(load_l16()), load_a8()),
-        (16, 8) => vaddw_u8(dc_partial_sum_16_vec(load_a16()), load_l8()),
-        (8, 32) => vaddw_u8(load_lp(32), load_a8()),
-        (32, 8) => vaddw_u8(load_ap(32), load_l8()),
-        _ => vaddq_u16(load_ap(W), load_lp(H)),
+        (4, 8) => vaddl_u8(ld_u8x4_at(above, 0), ld_u8x8_at(left, 0)),
+        (8, 4) => vaddl_u8(ld_u8x8_at(above, 0), ld_u8x4_at(left, 0)),
+        (4, 16) => vaddw_u8(dc_partial_sum_16_vec(ld_u8x16_at(left, 0)), ld_u8x4_at(above, 0)),
+        (16, 4) => vaddw_u8(dc_partial_sum_16_vec(ld_u8x16_at(above, 0)), ld_u8x4_at(left, 0)),
+        (8, 16) => vaddw_u8(dc_partial_sum_16_vec(ld_u8x16_at(left, 0)), ld_u8x8_at(above, 0)),
+        (16, 8) => vaddw_u8(dc_partial_sum_16_vec(ld_u8x16_at(above, 0)), ld_u8x8_at(left, 0)),
+        (8, 32) => vaddw_u8(dc_load_partial_sum_slice(left, 32), ld_u8x8_at(above, 0)),
+        (32, 8) => vaddw_u8(dc_load_partial_sum_slice(above, 32), ld_u8x8_at(left, 0)),
+        _ => vaddq_u16(dc_load_partial_sum_slice(above, W as i32), dc_load_partial_sum_slice(left, H as i32)),
     };
-    let dc = dc_rect_value(W, H, sum_al, SHIFT, MULT);
+    let dc = dc_rect_value(W as i32, H as i32, sum_al, SHIFT, MULT);
     if W <= 8 {
-        fill_narrow(vdup_n_u8(dc));
+        fill_narrow_u8_plane(&mut dst, W, H, vdup_n_u8(dc));
     } else {
-        fill_wide(vdupq_n_u8(dc));
+        fill_wide_u8_plane(&mut dst, W, H, vdupq_n_u8(dc));
     }
 }
 
@@ -319,14 +319,8 @@ macro_rules! dc_rect_predictor {
             above: *const u8,
             left: *const u8,
         ) {
-            dc_rect_dispatch::<$w, $h, $shift, $mult>(
-                || load_u8_4x1(above), || load_u8_4x1(left),
-                || vld1_u8(above), || vld1_u8(left),
-                || vld1q_u8(above), || vld1q_u8(left),
-                |n| dc_load_partial_sum(above, n), |n| dc_load_partial_sum(left, n),
-                |v| fill_narrow_u8(dst, stride, $w, $h, v),
-                |v| fill_wide_u8(dst, stride, $w, $h, v),
-            );
+            let d = Plane2DMut::from_raw(dst.cast(), stride, $w, $h);
+            dc_rect_plane::<$w, $h, $shift, $mult>(d, core::slice::from_raw_parts(above, $w), core::slice::from_raw_parts(left, $h));
         }
     };
 }
@@ -346,6 +340,16 @@ dc_rect_predictor!(aom_dc_predictor_64x16_neon, 64, 16, 4, DC_MULTIPLIER_1X4);
 dc_rect_predictor!(aom_dc_predictor_32x64_neon, 32, 64, 5, DC_MULTIPLIER_1X2);
 dc_rect_predictor!(aom_dc_predictor_64x32_neon, 64, 32, 5, DC_MULTIPLIER_1X2);
 
+#[inline]
+#[target_feature(enable = "neon")]
+fn dc_128_plane<const W: usize, const H: usize>(mut dst: Plane2DMut<'_, MaybeUninit<u8>>) {
+    if W <= 8 {
+        fill_narrow_u8_plane(&mut dst, W, H, vdup_n_u8(0x80));
+    } else {
+        fill_wide_u8_plane(&mut dst, W, H, vdupq_n_u8(0x80));
+    }
+}
+
 macro_rules! dc_predictor_128 {
     ($name:ident, $w:literal, $h:literal) => {
         // SAFETY: caller guarantees `dst` points to `$h` writable rows of `$w`
@@ -356,11 +360,7 @@ macro_rules! dc_predictor_128 {
             _above: *const u8,
             _left: *const u8,
         ) {
-            if $w <= 8 {
-                fill_narrow_u8(dst, stride, $w, $h, vdup_n_u8(0x80));
-            } else {
-                fill_wide_u8(dst, stride, $w, $h, vdupq_n_u8(0x80));
-            }
+            dc_128_plane::<$w, $h>(Plane2DMut::from_raw(dst.cast(), stride, $w, $h));
         }
     };
 }
@@ -385,6 +385,20 @@ dc_predictor_128!(aom_dc_128_predictor_32x16_neon, 32, 16);
 dc_predictor_128!(aom_dc_128_predictor_32x64_neon, 32, 64);
 dc_predictor_128!(aom_dc_128_predictor_64x32_neon, 64, 32);
 
+#[inline]
+#[target_feature(enable = "neon")]
+fn dc_single_plane<const W: usize, const H: usize, const N: i32, const SHIFT: i32>(
+    mut dst: Plane2DMut<'_, MaybeUninit<u8>>,
+    edge: &[u8],
+) {
+    let sum = dc_load_full_sum_slice(edge, N);
+    if W <= 8 {
+        fill_narrow_u8_plane(&mut dst, W, H, dc_single_narrow_vec::<SHIFT>(sum));
+    } else {
+        fill_wide_u8_plane(&mut dst, W, H, dc_single_wide_vec::<SHIFT>(sum));
+    }
+}
+
 macro_rules! dc_predictor_left {
     ($name:ident, $w:literal, $h:literal, $shift:literal) => {
         // SAFETY: caller guarantees `dst` points to `$h` writable rows of `$w`
@@ -395,12 +409,7 @@ macro_rules! dc_predictor_left {
             _above: *const u8,
             left: *const u8,
         ) {
-            let sum = dc_load_full_sum(left, $h);
-            if $w <= 8 {
-                fill_narrow_u8(dst, stride, $w, $h, dc_single_narrow_vec::<$shift>(sum));
-            } else {
-                fill_wide_u8(dst, stride, $w, $h, dc_single_wide_vec::<$shift>(sum));
-            }
+            dc_single_plane::<$w, $h, $h, $shift>(Plane2DMut::from_raw(dst.cast(), stride, $w, $h), core::slice::from_raw_parts(left, $h));
         }
     };
 }
@@ -435,12 +444,7 @@ macro_rules! dc_predictor_top {
             above: *const u8,
             _left: *const u8,
         ) {
-            let sum = dc_load_full_sum(above, $w);
-            if $w <= 8 {
-                fill_narrow_u8(dst, stride, $w, $h, dc_single_narrow_vec::<$shift>(sum));
-            } else {
-                fill_wide_u8(dst, stride, $w, $h, dc_single_wide_vec::<$shift>(sum));
-            }
+            dc_single_plane::<$w, $h, $w, $shift>(Plane2DMut::from_raw(dst.cast(), stride, $w, $h), core::slice::from_raw_parts(above, $w));
         }
     };
 }
@@ -470,29 +474,40 @@ dc_predictor_top!(aom_dc_top_predictor_64x32_neon, 64, 32, 6);
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn v_predictor_dispatch<const W: i32, const H: i32>(
-    mut load_4: impl FnMut() -> uint8x8_t,
-    mut load_8: impl FnMut() -> uint8x8_t,
-    mut load_16: impl FnMut(usize) -> uint8x16_t,
-    mut store_narrow: impl FnMut(uint8x8_t),
-    mut store_16: impl FnMut(i32, usize, uint8x16_t),
+fn v_predictor_plane<const W: usize, const H: usize>(
+    mut dst: Plane2DMut<'_, MaybeUninit<u8>>,
+    above: &[u8],
 ) {
     match W {
-        4 => store_narrow(load_4()),
-        8 => store_narrow(load_8()),
+        4 => fill_narrow_u8_plane(&mut dst, 4, H, ld_u8x4_at(above, 0)),
+        8 => fill_narrow_u8_plane(&mut dst, 8, H, ld_u8x8_at(above, 0)),
         16 => {
-            let d0 = load_16(0);
-            for r in 0..H { store_16(r, 0, d0); }
+            let d0 = ld_u8x16_at(above, 0);
+            for y in 0..H {
+                st_u8x16_uninit(row_mut_arr(&mut dst, y), d0);
+            }
         }
         32 => {
-            let (d0, d1) = (load_16(0), load_16(16));
-            for r in 0..H { store_16(r, 0, d0); store_16(r, 16, d1); }
+            let (d0, d1) = (ld_u8x16_at(above, 0), ld_u8x16_at(above, 16));
+            for y in 0..H {
+                let (c, _) = row_mut_arr::<_, 32>(&mut dst, y).as_chunks_mut::<16>();
+                st_u8x16_uninit(&mut c[0], d0);
+                st_u8x16_uninit(&mut c[1], d1);
+            }
         }
         _ => {
-            let (d0, d1, d2, d3) = (load_16(0), load_16(16), load_16(32), load_16(48));
-            for r in 0..H {
-                store_16(r, 0, d0); store_16(r, 16, d1);
-                store_16(r, 32, d2); store_16(r, 48, d3);
+            let (d0, d1, d2, d3) = (
+                ld_u8x16_at(above, 0),
+                ld_u8x16_at(above, 16),
+                ld_u8x16_at(above, 32),
+                ld_u8x16_at(above, 48),
+            );
+            for y in 0..H {
+                let (c, _) = row_mut_arr::<_, 64>(&mut dst, y).as_chunks_mut::<16>();
+                st_u8x16_uninit(&mut c[0], d0);
+                st_u8x16_uninit(&mut c[1], d1);
+                st_u8x16_uninit(&mut c[2], d2);
+                st_u8x16_uninit(&mut c[3], d3);
             }
         }
     }
@@ -508,13 +523,7 @@ macro_rules! v_predictor_nxm {
             above: *const u8,
             _left: *const u8,
         ) {
-            v_predictor_dispatch::<$w, $h>(
-                || load_u8_4x1(above),
-                || vld1_u8(above),
-                |c| vld1q_u8(above.add(c)),
-                |v| fill_narrow_u8(dst, stride, $w, $h, v),
-                |r, c, v| vst1q_u8(dst.offset(r as isize * stride).add(c), v),
-            );
+            v_predictor_plane::<$w, $h>(Plane2DMut::from_raw(dst.cast(), stride, $w, $h), core::slice::from_raw_parts(above, $w));
         }
     };
 }
@@ -594,73 +603,27 @@ fn h_broadcast_8_wide(d0: uint8x8_t) -> [uint8x16_t; 8] {
     ]
 }
 
-#[inline(always)]
-unsafe fn h_store_narrow_chunk<const N: usize>(
-    dst: *mut u8,
-    stride: isize,
-    w: i32,
-    rows: [uint8x8_t; N],
-) {
-    // SAFETY: caller guarantees `dst` points to `N` writable rows of `w` (`4` or `8`) bytes.
-    if w == 4 {
-        for r in 0..N {
-            store_u8_4x1(dst.offset(r as isize * stride), rows[r]);
-        }
-    } else {
-        for r in 0..N {
-            vst1_u8(dst.offset(r as isize * stride), rows[r]);
-        }
-    }
-}
-
-#[inline(always)]
-unsafe fn h_store_wide_chunk<const N: usize>(
-    dst: *mut u8,
-    stride: isize,
-    w: i32,
-    rows: [uint8x16_t; N],
-) {
-    // SAFETY: caller guarantees `dst` points to `N` writable rows of `w` (`16`/`32`/`64`) bytes.
-    for r in 0..N {
-        let row = dst.offset(r as isize * stride);
-        let v = rows[r];
-        vst1q_u8(row, v);
-        if w >= 32 {
-            vst1q_u8(row.add(16), v);
-        }
-        if w == 64 {
-            vst1q_u8(row.add(32), v);
-            vst1q_u8(row.add(48), v);
-        }
-    }
-}
-
 #[inline]
 #[target_feature(enable = "neon")]
-fn h_predictor_dispatch<const W: i32, const H: usize>(
-    mut load_4: impl FnMut() -> uint8x8_t,
-    mut load_8: impl FnMut() -> uint8x8_t,
-    mut load_16: impl FnMut(usize) -> uint8x16_t,
-    mut store_n4: impl FnMut(usize, [uint8x8_t; 4]),
-    mut store_n8: impl FnMut(usize, [uint8x8_t; 8]),
-    mut store_w4: impl FnMut(usize, [uint8x16_t; 4]),
-    mut store_w8: impl FnMut(usize, [uint8x16_t; 8]),
+fn h_predictor_plane<const W: usize, const H: usize>(
+    mut dst: Plane2DMut<'_, MaybeUninit<u8>>,
+    left: &[u8],
 ) {
-    if H == 4 {
-        let d0 = load_4();
-        if W <= 8 { store_n4(0, h_broadcast_4_narrow(d0)); } else { store_w4(0, h_broadcast_4_wide(d0)); }
-    } else if H == 8 {
-        let d0 = load_8();
-        if W <= 8 { store_n8(0, h_broadcast_8_narrow(d0)); } else { store_w8(0, h_broadcast_8_wide(d0)); }
-    } else {
-        for g in 0..(H / 16) {
-            let d0 = load_16(g * 16);
-            if W <= 8 {
-                store_n8(g * 16, h_broadcast_8_narrow(vget_low_u8(d0)));
-                store_n8(g * 16 + 8, h_broadcast_8_narrow(vget_high_u8(d0)));
+    let left_arr: &[u8; H] = array_ref(left, 0);
+    // Four rows per step, as no AV1 block is less than four rows high.
+    const { assert!(H % 4 == 0) };
+    for (i, l) in left_arr.as_chunks::<4>().0.iter().enumerate() {
+        let rows = h_broadcast_4_wide(ld_u8x4(l));
+        for k in 0..4 {
+            let row = row_mut_arr::<_, W>(&mut dst, 4 * i + k);
+            if W == 4 {
+                st_u8x4_uninit(array_mut(row, 0), vget_low_u8(rows[k]));
+            } else if W == 8 {
+                st_u8x8_uninit(array_mut(row, 0), vget_low_u8(rows[k]));
             } else {
-                store_w8(g * 16, h_broadcast_8_wide(vget_low_u8(d0)));
-                store_w8(g * 16 + 8, h_broadcast_8_wide(vget_high_u8(d0)));
+                for c in row.as_chunks_mut::<16>().0 {
+                    st_u8x16_uninit(c, rows[k]);
+                }
             }
         }
     }
@@ -676,15 +639,7 @@ macro_rules! h_predictor_nxm {
             _above: *const u8,
             left: *const u8,
         ) {
-            h_predictor_dispatch::<$w, $h>(
-                || load_u8_4x1(left),
-                || vld1_u8(left),
-                |off| vld1q_u8(left.add(off)),
-                |r, v| h_store_narrow_chunk(dst.offset(r as isize * stride), stride, $w, v),
-                |r, v| h_store_narrow_chunk(dst.offset(r as isize * stride), stride, $w, v),
-                |r, v| h_store_wide_chunk(dst.offset(r as isize * stride), stride, $w, v),
-                |r, v| h_store_wide_chunk(dst.offset(r as isize * stride), stride, $w, v),
-            );
+            h_predictor_plane::<$w, $h>(Plane2DMut::from_raw(dst.cast(), stride, $w, $h), core::slice::from_raw_parts(left, $h));
         }
     };
 }
@@ -910,29 +865,86 @@ fn smooth_wide_impl<const N: usize>(
 
 #[inline]
 #[target_feature(enable = "neon")]
-#[allow(clippy::too_many_arguments)]
-fn smooth_dispatch<const W: usize, const H: usize>(
-    tr: u8,
+fn smooth_plane<const W: usize, const H: usize>(
+    mut dst: Plane2DMut<'_, MaybeUninit<u8>>,
+    above: &[u8; W],
     left: &[u8; H],
-    mut load_a4: impl FnMut() -> uint8x8_t,
-    mut load_a8: impl FnMut() -> uint8x8_t,
-    mut load_a16: impl FnMut(usize) -> uint8x16_t,
-    store_4: impl FnMut(usize, uint8x8_t),
-    store_8: impl FnMut(usize, uint8x8_t),
-    store_16: impl FnMut(usize, usize, uint8x16_t),
 ) {
+    let tr = above[W - 1];
+    let weights_y = smooth_weights_y(H);
+    let top_right_v = vdup_n_u8(tr);
+    let bottom_left_v = vdup_n_u8(left[H - 1]);
     match W {
-        4 => smooth_4xh_impl(load_a4(), tr, left, store_4),
-        8 => smooth_8xh_impl(load_a8(), tr, left, store_8),
-        16 => smooth_wide_impl([load_a16(0)], tr, &[SMOOTH_WEIGHTS_16], left, store_16),
-        32 => smooth_wide_impl([load_a16(0), load_a16(16)], tr, &SMOOTH_WEIGHTS_32, left, store_16),
-        _ => smooth_wide_impl(
-            [load_a16(0), load_a16(16), load_a16(32), load_a16(48)],
-            tr,
-            &SMOOTH_WEIGHTS_64,
-            left,
-            store_16,
-        ),
+        4 => {
+            let top_v = ld_u8x4_at(above, 0);
+            let weights_x_v = load_u8x4_arr(&SMOOTH_WEIGHTS_4);
+            let scaled_weights_x = negate_s8(weights_x_v);
+            let weighted_tr = vmull_u8(scaled_weights_x, top_right_v);
+            for y in 0..H {
+                let left_v = vdup_n_u8(left[y]);
+                let weights_y_v = vdup_n_u8(weights_y[y]);
+                let scaled_weights_y = negate_s8(weights_y_v);
+                let weighted_bl = vmull_u8(scaled_weights_y, bottom_left_v);
+                let weighted_top_bl = vmlal_u8(weighted_bl, weights_y_v, top_v);
+                let weighted_left_tr = vmlal_u8(weighted_tr, weights_x_v, left_v);
+                let avg = vhaddq_u16(weighted_top_bl, weighted_left_tr);
+                st_u8x4_uninit(row_mut_arr(&mut dst, y), vrshrn_n_u16::<SMOOTH_WEIGHT_LOG2_SCALE>(avg));
+            }
+        }
+        8 => {
+            let top_v = ld_u8x8_at(above, 0);
+            let weights_x_v = load_u8x8_arr(&SMOOTH_WEIGHTS_8);
+            let scaled_weights_x = negate_s8(weights_x_v);
+            let weighted_tr = vmull_u8(scaled_weights_x, top_right_v);
+            for y in 0..H {
+                let left_v = vdup_n_u8(left[y]);
+                let weights_y_v = vdup_n_u8(weights_y[y]);
+                let scaled_weights_y = negate_s8(weights_y_v);
+                let result = calculate_weights_and_pred(
+                    top_v,
+                    left_v,
+                    weighted_tr,
+                    bottom_left_v,
+                    weights_x_v,
+                    scaled_weights_y,
+                    weights_y_v,
+                );
+                st_u8x8_uninit(row_mut_arr(&mut dst, y), result);
+            }
+        }
+        _ => {
+            let wx_slice: &[[u8; 16]] = match W {
+                16 => core::slice::from_ref(&SMOOTH_WEIGHTS_16),
+                32 => &SMOOTH_WEIGHTS_32,
+                _ => &SMOOTH_WEIGHTS_64,
+            };
+            for y in 0..H {
+                let left_v = vdup_n_u8(left[y]);
+                let weights_y_v = vdup_n_u8(weights_y[y]);
+                let scaled_weights_y = negate_s8(weights_y_v);
+                let weighted_bl = vmull_u8(scaled_weights_y, bottom_left_v);
+                let row = row_mut_arr::<_, W>(&mut dst, y);
+                for ((ac, wx), dc) in above
+                    .as_chunks::<16>()
+                    .0
+                    .iter()
+                    .zip(wx_slice.iter())
+                    .zip(row.as_chunks_mut::<16>().0.iter_mut())
+                {
+                    let wx_v = load_u8x16_arr(wx);
+                    let pred = calculate_weights_and_predq(
+                        ld_u8x16(ac),
+                        left_v,
+                        top_right_v,
+                        weights_y_v,
+                        wx_v,
+                        negate_s8q(wx_v),
+                        weighted_bl,
+                    );
+                    st_u8x16_uninit(dc, pred);
+                }
+            }
+        }
     }
 }
 
@@ -947,16 +959,7 @@ macro_rules! smooth_nxm {
             above: *const u8,
             left: *const u8,
         ) {
-            smooth_dispatch::<$w, $h>(
-                *above.add($w - 1),
-                &*(left as *const [u8; $h]),
-                || load_u8_4x1(above),
-                || vld1_u8(above),
-                |c| vld1q_u8(above.add(c)),
-                |y, v| store_u8_4x1(dst.offset(y as isize * y_stride), v),
-                |y, v| vst1_u8(dst.offset(y as isize * y_stride), v),
-                |y, c, v| vst1q_u8(dst.offset(y as isize * y_stride + c as isize), v),
-            );
+            smooth_plane::<$w, $h>(Plane2DMut::from_raw(dst.cast(), y_stride, $w, $h), &*above.cast(), &*left.cast());
         }
     };
 }
@@ -1041,22 +1044,22 @@ fn smooth_v_wide_impl<const N: usize>(
 
 #[inline]
 #[target_feature(enable = "neon")]
-#[allow(clippy::too_many_arguments)]
-fn smooth_v_dispatch<const W: usize, const H: usize>(
+fn smooth_v_plane<const W: usize, const H: usize>(
+    mut dst: Plane2DMut<'_, MaybeUninit<u8>>,
+    above: &[u8; W],
     bl: u8,
-    mut load_a4: impl FnMut() -> uint8x8_t,
-    mut load_a8: impl FnMut() -> uint8x8_t,
-    mut load_a16: impl FnMut(usize) -> uint8x16_t,
-    store_4: impl FnMut(usize, uint8x8_t),
-    store_8: impl FnMut(usize, uint8x8_t),
-    store_16: impl FnMut(usize, usize, uint8x16_t),
 ) {
     match W {
-        4 => smooth_v_narrow_impl(load_a4(), bl, H, store_4),
-        8 => smooth_v_narrow_impl(load_a8(), bl, H, store_8),
-        16 => smooth_v_wide_impl([load_a16(0)], bl, H, store_16),
-        32 => smooth_v_wide_impl([load_a16(0), load_a16(16)], bl, H, store_16),
-        _ => smooth_v_wide_impl([load_a16(0), load_a16(16), load_a16(32), load_a16(48)], bl, H, store_16),
+        4 => smooth_v_narrow_impl(ld_u8x4_at(above, 0), bl, H, |y, v| st_u8x4_uninit(row_mut_arr(&mut dst, y), v)),
+        8 => smooth_v_narrow_impl(ld_u8x8_at(above, 0), bl, H, |y, v| st_u8x8_uninit(row_mut_arr(&mut dst, y), v)),
+        16 => smooth_v_wide_impl([ld_u8x16_at(above, 0)], bl, H, |y, c, v| st_u8x16_uninit(row_mut_arr_at(&mut dst, y, c), v)),
+        32 => smooth_v_wide_impl([ld_u8x16_at(above, 0), ld_u8x16_at(above, 16)], bl, H, |y, c, v| st_u8x16_uninit(row_mut_arr_at(&mut dst, y, c), v)),
+        _ => smooth_v_wide_impl(
+            [ld_u8x16_at(above, 0), ld_u8x16_at(above, 16), ld_u8x16_at(above, 32), ld_u8x16_at(above, 48)],
+            bl,
+            H,
+            |y, c, v| st_u8x16_uninit(row_mut_arr_at(&mut dst, y, c), v),
+        ),
     }
 }
 
@@ -1071,15 +1074,7 @@ macro_rules! smooth_v_nxm {
             above: *const u8,
             left: *const u8,
         ) {
-            smooth_v_dispatch::<$w, $h>(
-                *left.add($h - 1),
-                || load_u8_4x1(above),
-                || vld1_u8(above),
-                |c| vld1q_u8(above.add(c)),
-                |y, v| store_u8_4x1(dst.offset(y as isize * y_stride), v),
-                |y, v| vst1_u8(dst.offset(y as isize * y_stride), v),
-                |y, c, v| vst1q_u8(dst.offset(y as isize * y_stride + c as isize), v),
-            );
+            smooth_v_plane::<$w, $h>(Plane2DMut::from_raw(dst.cast(), y_stride, $w, $h), &*above.cast(), *left.add($h - 1));
         }
     };
 }
@@ -1174,19 +1169,17 @@ fn smooth_h_wide_impl<const N: usize>(
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn smooth_h_dispatch<const W: usize, const H: usize>(
+fn smooth_h_plane<const W: usize, const H: usize>(
+    mut dst: Plane2DMut<'_, MaybeUninit<u8>>,
     tr: u8,
     left: &[u8; H],
-    store_4: impl FnMut(usize, uint8x8_t),
-    store_8: impl FnMut(usize, uint8x8_t),
-    store_16: impl FnMut(usize, usize, uint8x16_t),
 ) {
     match W {
-        4 => smooth_h_narrow_impl(tr, load_u8x4_arr(&SMOOTH_WEIGHTS_4), left, store_4),
-        8 => smooth_h_narrow_impl(tr, load_u8x8_arr(&SMOOTH_WEIGHTS_8), left, store_8),
-        16 => smooth_h_wide_impl(tr, &[SMOOTH_WEIGHTS_16], left, store_16),
-        32 => smooth_h_wide_impl(tr, &SMOOTH_WEIGHTS_32, left, store_16),
-        _ => smooth_h_wide_impl(tr, &SMOOTH_WEIGHTS_64, left, store_16),
+        4 => smooth_h_narrow_impl(tr, load_u8x4_arr(&SMOOTH_WEIGHTS_4), left, |y, v| st_u8x4_uninit(row_mut_arr(&mut dst, y), v)),
+        8 => smooth_h_narrow_impl(tr, load_u8x8_arr(&SMOOTH_WEIGHTS_8), left, |y, v| st_u8x8_uninit(row_mut_arr(&mut dst, y), v)),
+        16 => smooth_h_wide_impl(tr, &[SMOOTH_WEIGHTS_16], left, |y, c, v| st_u8x16_uninit(row_mut_arr_at(&mut dst, y, c), v)),
+        32 => smooth_h_wide_impl(tr, &SMOOTH_WEIGHTS_32, left, |y, c, v| st_u8x16_uninit(row_mut_arr_at(&mut dst, y, c), v)),
+        _ => smooth_h_wide_impl(tr, &SMOOTH_WEIGHTS_64, left, |y, c, v| st_u8x16_uninit(row_mut_arr_at(&mut dst, y, c), v)),
     }
 }
 
@@ -1201,13 +1194,7 @@ macro_rules! smooth_h_nxm {
             above: *const u8,
             left: *const u8,
         ) {
-            smooth_h_dispatch::<$w, $h>(
-                *above.add($w - 1),
-                &*(left as *const [u8; $h]),
-                |y, v| store_u8_4x1(dst.offset(y as isize * y_stride), v),
-                |y, v| vst1_u8(dst.offset(y as isize * y_stride), v),
-                |y, c, v| vst1q_u8(dst.offset(y as isize * y_stride + c as isize), v),
-            );
+            smooth_h_plane::<$w, $h>(Plane2DMut::from_raw(dst.cast(), y_stride, $w, $h), *above.add($w - 1), &*left.cast());
         }
     };
 }
@@ -1347,23 +1334,23 @@ fn paeth16_plus_x_h_impl<const N: usize>(
 
 #[inline]
 #[target_feature(enable = "neon")]
-#[allow(clippy::too_many_arguments)]
-fn paeth_dispatch<const W: usize, const H: usize>(
+fn paeth_plane<const W: usize, const H: usize>(
+    mut dst: Plane2DMut<'_, MaybeUninit<u8>>,
     tl: u8,
+    above: &[u8; W],
     left: &[u8; H],
-    mut load_a4: impl FnMut() -> uint8x8_t,
-    mut load_a8: impl FnMut() -> uint8x8_t,
-    mut load_a16: impl FnMut(usize) -> uint8x16_t,
-    store_4: impl FnMut(usize, uint8x8_t),
-    store_8: impl FnMut(usize, uint8x8_t),
-    store_16: impl FnMut(usize, usize, uint8x16_t),
 ) {
     match W {
-        4 => paeth_4or8_x_h_impl(tl, load_a4(), left, store_4),
-        8 => paeth_4or8_x_h_impl(tl, load_a8(), left, store_8),
-        16 => paeth16_plus_x_h_impl(tl, [load_a16(0)], left, store_16),
-        32 => paeth16_plus_x_h_impl(tl, [load_a16(0), load_a16(16)], left, store_16),
-        _ => paeth16_plus_x_h_impl(tl, [load_a16(0), load_a16(16), load_a16(32), load_a16(48)], left, store_16),
+        4 => paeth_4or8_x_h_impl(tl, ld_u8x4_at(above, 0), left, |y, v| st_u8x4_uninit(row_mut_arr(&mut dst, y), v)),
+        8 => paeth_4or8_x_h_impl(tl, ld_u8x8_at(above, 0), left, |y, v| st_u8x8_uninit(row_mut_arr(&mut dst, y), v)),
+        16 => paeth16_plus_x_h_impl(tl, [ld_u8x16_at(above, 0)], left, |y, c, v| st_u8x16_uninit(row_mut_arr_at(&mut dst, y, c), v)),
+        32 => paeth16_plus_x_h_impl(tl, [ld_u8x16_at(above, 0), ld_u8x16_at(above, 16)], left, |y, c, v| st_u8x16_uninit(row_mut_arr_at(&mut dst, y, c), v)),
+        _ => paeth16_plus_x_h_impl(
+            tl,
+            [ld_u8x16_at(above, 0), ld_u8x16_at(above, 16), ld_u8x16_at(above, 32), ld_u8x16_at(above, 48)],
+            left,
+            |y, c, v| st_u8x16_uninit(row_mut_arr_at(&mut dst, y, c), v),
+        ),
     }
 }
 
@@ -1379,16 +1366,7 @@ macro_rules! paeth_nxm {
             above: *const u8,
             left: *const u8,
         ) {
-            paeth_dispatch::<$w, $h>(
-                *above.offset(-1),
-                &*(left as *const [u8; $h]),
-                || load_u8_4x1(above),
-                || vld1_u8(above),
-                |c| vld1q_u8(above.add(c)),
-                |y, v| store_u8_4x1(dst.offset(y as isize * stride), v),
-                |y, v| vst1_u8(dst.offset(y as isize * stride), v),
-                |y, c, v| vst1q_u8(dst.offset(y as isize * stride + c as isize), v),
-            );
+            paeth_plane::<$w, $h>(Plane2DMut::from_raw(dst.cast(), stride, $w, $h), *above.offset(-1), &*above.cast(), &*left.cast());
         }
     };
 }
@@ -1454,8 +1432,7 @@ static BASE_MASK_HI: [[u8; 16]; 33] = base_mask_hi_table();
 #[target_feature(enable = "neon")]
 fn load_base_mask_u8x8(n: i32) -> uint8x8_t {
     debug_assert!((0..=32).contains(&n));
-    let m = &BASE_MASK_LO[(n as usize).min(32)];
-    load_u8x8_arr(&[m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7]])
+    load_u8x8_arr(array_ref(&BASE_MASK_LO[(n as usize).min(32)], 0))
 }
 
 #[inline]
@@ -1701,48 +1678,52 @@ fn dr_prediction_z1_64xh_impl(
     }
 }
 
+#[inline(always)]
+fn dr_z1_above_len(bw: i32, bh: i32, upsample_above: i32) -> usize {
+    match bw {
+        4 | 8 if upsample_above == 0 => (bw + bh + 7) as usize,
+        4 | 8 => (2 * (bw + bh - 1) + 14) as usize,
+        16 | 32 => (bw + bh + 15) as usize,
+        64 => (64 + bh) as usize,
+        _ => 0,
+    }
+}
+
 #[inline]
 #[target_feature(enable = "neon")]
-#[allow(clippy::too_many_arguments)]
-fn dr_prediction_z1_dispatch(
+fn dr_prediction_z1_plane(
+    mut dst: Plane2DMut<'_, MaybeUninit<u8>>,
     bw: i32,
     bh: i32,
+    above: &[u8],
     upsample_above: i32,
     dx: i32,
-    load_a1: impl Fn(isize) -> u8 + Copy,
-    load_a8: impl Fn(isize) -> uint8x8_t + Copy,
-    load_a8x2: impl Fn(isize) -> uint8x8x2_t + Copy,
-    load_a16: impl Fn(isize) -> uint8x16_t + Copy,
-    store_4: impl Fn(usize, uint8x8_t) + Copy,
-    store_8: impl Fn(usize, uint8x8_t) + Copy,
-    store_16: impl Fn(usize, usize, uint8x16_t) + Copy,
 ) {
     let max_base_x = ((bw + bh) - 1) << upsample_above;
-    let load_large_pair = |base: isize| (load_a16(base), load_a16(base + 1));
-
     match bw {
         4 => {
-            let amax = load_a1(max_base_x as isize);
+            let amax = above[max_base_x as usize];
             if upsample_above != 0 {
-                dr_prediction_z1_small_impl::<true>(4, bh, amax, dx, load_a8x2, store_4);
+                dr_prediction_z1_small_impl::<true>(4, bh, amax, dx, |o| ld2_u8_at(above, o as usize), |r, v| st_u8x4_uninit(row_mut_arr(&mut dst, r), v));
             } else {
-                dr_prediction_z1_small_impl::<false>(4, bh, amax, dx, |b| uint8x8x2_t(load_a8(b), load_a8(b + 1)), store_4);
+                dr_prediction_z1_small_impl::<false>(4, bh, amax, dx, |b| ld_u8x8_pair_at(above, b as usize), |r, v| st_u8x4_uninit(row_mut_arr(&mut dst, r), v));
             }
         }
         8 => {
-            let amax = load_a1(max_base_x as isize);
+            let amax = above[max_base_x as usize];
             if upsample_above != 0 {
-                dr_prediction_z1_small_impl::<true>(8, bh, amax, dx, load_a8x2, store_8);
+                dr_prediction_z1_small_impl::<true>(8, bh, amax, dx, |o| ld2_u8_at(above, o as usize), |r, v| st_u8x8_uninit(row_mut_arr(&mut dst, r), v));
             } else {
-                dr_prediction_z1_small_impl::<false>(8, bh, amax, dx, |b| uint8x8x2_t(load_a8(b), load_a8(b + 1)), store_8);
+                dr_prediction_z1_small_impl::<false>(8, bh, amax, dx, |b| ld_u8x8_pair_at(above, b as usize), |r, v| st_u8x8_uninit(row_mut_arr(&mut dst, r), v));
             }
         }
-        16 => dr_prediction_z1_large_impl(16, bh, load_a1(((16 + bh) - 1) as isize), dx, load_large_pair, |r, v| store_16(r, 0, v)),
-        32 => dr_prediction_z1_32xh_impl(bh, load_a1(((32 + bh) - 1) as isize), dx, load_large_pair, |r, v0, v1| {
-            store_16(r, 0, v0);
-            store_16(r, 1, v1);
+        16 => dr_prediction_z1_large_impl(16, bh, above[((16 + bh) - 1) as usize], dx, |b| ld_u8x16_pair_at(above, b as usize), |r, v| st_u8x16_uninit(row_mut_arr(&mut dst, r), v)),
+        32 => dr_prediction_z1_32xh_impl(bh, above[((32 + bh) - 1) as usize], dx, |b| ld_u8x16_pair_at(above, b as usize), |r, v0, v1| {
+            let (c, _) = row_mut_arr::<_, 32>(&mut dst, r).as_chunks_mut::<16>();
+            st_u8x16_uninit(&mut c[0], v0);
+            st_u8x16_uninit(&mut c[1], v1);
         }),
-        64 => dr_prediction_z1_64xh_impl(bh, load_a1(((64 + bh) - 1) as isize), dx, load_a16, store_16),
+        64 => dr_prediction_z1_64xh_impl(bh, above[((64 + bh) - 1) as usize], dx, |o| ld_u8x16_at(above, o as usize), |r, c, v| st_u8x16_uninit(row_mut_arr_at(&mut dst, r, c * 16), v)),
         _ => {}
     }
 }
@@ -1750,11 +1731,8 @@ fn dr_prediction_z1_dispatch(
 // Directional prediction, zone 1: 0 < angle < 90
 // SAFETY: caller guarantees `bw` is in `{4, 8, 16, 32, 64}`, `bh > 0`, `dx > 0`,
 // `upsample_above` is in `{0, 1}` (`0` for `bw >= 16`), `dst` points to `bh`
-// writable rows of `bw` `u8`s at `stride`, and `above` is readable over:
-// - `[0, bw + bh + 7)` when `bw in {4, 8}` and `upsample_above == 0`,
-// - `[0, 2 * (bw + bh - 1) + 14)` when `bw in {4, 8}` and `upsample_above == 1`,
-// - `[0, bw + bh + 15)` when `bw in {16, 32}`,
-// - `[0, 64 + bh)` when `bw == 64`.
+// writable rows of `bw` `u8`s at `stride`, and `above` is readable over
+// `[0, dr_z1_above_len(bw, bh, upsample_above))`.
 pub unsafe extern "C-unwind" fn av1_dr_prediction_z1_neon(
     dst: *mut u8,
     stride: isize,
@@ -1766,19 +1744,9 @@ pub unsafe extern "C-unwind" fn av1_dr_prediction_z1_neon(
     dx: i32,
     _dy: i32,
 ) {
-    dr_prediction_z1_dispatch(
-        bw,
-        bh,
-        upsample_above,
-        dx,
-        |o| *above.offset(o),
-        |o| vld1_u8(above.offset(o)),
-        |o| vld2_u8(above.offset(o)),
-        |o| vld1q_u8(above.offset(o)),
-        |r, v| store_u8_4x1(dst.offset(stride * r as isize), v),
-        |r, v| vst1_u8(dst.offset(stride * r as isize), v),
-        |r, c, v| vst1q_u8(dst.offset(stride * r as isize + (c * 16) as isize), v),
-    );
+    let d = Plane2DMut::from_raw(dst.cast(), stride, bw as usize, bh as usize);
+    let a = core::slice::from_raw_parts(above, dr_z1_above_len(bw, bh, upsample_above));
+    dr_prediction_z1_plane(d, bw, bh, a, upsample_above, dx);
 }
 
 /* ---------------------P R E D I C T I O N   Z 2--------------------------- */
@@ -2105,28 +2073,36 @@ fn dr_prediction_z2_WxH_impl(
     }
 }
 
+#[inline(always)]
+fn dr_z2_spans(bw: i32, upsample_above: i32) -> (isize, usize, isize, usize) {
+    match bw {
+        4 if upsample_above == 0 => (-4, 8, -2, 18),
+        4 => (-8, 15, -2, 18),
+        8 if upsample_above == 0 => (-8, 16, -2, 34),
+        8 => (-16, 31, -2, 34),
+        _ => (-16, bw as usize + 16, -1, 65),
+    }
+}
+
 #[inline]
 #[target_feature(enable = "neon")]
 #[allow(clippy::too_many_arguments)]
-fn dr_prediction_z2_dispatch(
+fn dr_prediction_z2_plane(
+    mut dst: Plane2DMut<'_, MaybeUninit<u8>>,
     bw: i32,
     bh: i32,
+    above: &[u8],
+    above_bias: isize,
+    left: &[u8],
+    left_bias: isize,
     upsample_above: i32,
     upsample_left: i32,
     dx: i32,
     dy: i32,
-    mut load_a4: impl FnMut(isize) -> uint8x8_t,
-    mut load_a8: impl FnMut(isize) -> uint8x8_t,
-    mut load_a8x2: impl FnMut(isize) -> uint8x8x2_t,
-    mut load_a16: impl FnMut(isize) -> uint8x16_t,
-    mut load_l16: impl FnMut(isize) -> uint8x16_t,
-    store_4: impl FnMut(usize, uint8x8_t),
-    store_8: impl FnMut(usize, uint8x8_t),
-    store_16: impl FnMut(usize, isize, uint8x16_t),
 ) {
     debug_assert!(dx > 0);
     debug_assert!(dy > 0);
-
+    let load_l16 = |o: isize| ld_u8x16_at(left, (o - left_bias) as usize);
     match bw {
         4 => dr_prediction_z2_4xH_impl(
             bh,
@@ -2138,12 +2114,16 @@ fn dr_prediction_z2_dispatch(
             dy,
             |bx| {
                 if upsample_above != 0 {
-                    (load_a8(bx), vdup_n_u8(0), vdup_n_u8(0))
+                    (ld_u8x8_at(above, (bx - above_bias) as usize), vdup_n_u8(0), vdup_n_u8(0))
                 } else {
-                    (vdup_n_u8(0), load_a4(bx), load_a4(bx + 1))
+                    (
+                        vdup_n_u8(0),
+                        ld_u8x4_at(above, (bx - above_bias) as usize),
+                        ld_u8x4_at(above, (bx + 1 - above_bias) as usize),
+                    )
                 }
             },
-            store_4,
+            |r, v| st_u8x4_uninit(row_mut_arr(&mut dst, r), v),
         ),
         8 => dr_prediction_z2_8xH_impl(
             bh,
@@ -2156,13 +2136,16 @@ fn dr_prediction_z2_dispatch(
             dy,
             |bx| {
                 if upsample_above != 0 {
-                    let t = load_a8x2(bx);
+                    let t = ld2_u8_at(above, (bx - above_bias) as usize);
                     (t.0, t.1)
                 } else {
-                    (load_a8(bx), load_a8(bx + 1))
+                    (
+                        ld_u8x8_at(above, (bx - above_bias) as usize),
+                        ld_u8x8_at(above, (bx + 1 - above_bias) as usize),
+                    )
                 }
             },
-            store_8,
+            |r, v| st_u8x8_uninit(row_mut_arr(&mut dst, r), v),
         ),
         _ => dr_prediction_z2_WxH_impl(
             bw,
@@ -2174,8 +2157,13 @@ fn dr_prediction_z2_dispatch(
             load_l16(48),
             dx,
             dy,
-            |o| (load_a16(o), load_a16(o + 1)),
-            store_16,
+            |o| {
+                (
+                    ld_u8x16_at(above, (o - above_bias) as usize),
+                    ld_u8x16_at(above, (o + 1 - above_bias) as usize),
+                )
+            },
+            |r, c, v| st_u8x16_uninit(row_mut_arr_at(&mut dst, r, c as usize), v),
         ),
     }
 }
@@ -2184,13 +2172,7 @@ fn dr_prediction_z2_dispatch(
 // SAFETY: caller guarantees `dx > 0`, `dy > 0`, `upsample_above` and
 // `upsample_left` are in `{0, 1}` (both `0` for `bw >= 16`), `dst` points to
 // `bh` writable rows of `bw` `u8`s at `stride`, and `above`/`left` are readable
-// over the exact spans below (note `left` is independent of `bh` and
-// `upsample_left`):
-// - `bw == 4`: `left` `[-2, 16)`; `above` `[-4, 4)` (`upsample_above == 0`) or
-//   `[-8, 7)` (`upsample_above == 1`),
-// - `bw == 8`: `left` `[-2, 32)`; `above` `[-8, 8)` (`upsample_above == 0`) or
-//   `[-16, 15)` (`upsample_above == 1`),
-// - `bw >= 16`: `left` `[-1, 64)`; `above` `[-16, bw)`.
+// over the exact spans in `dr_z2_spans`.
 pub unsafe extern "C-unwind" fn av1_dr_prediction_z2_neon(
     dst: *mut u8,
     stride: isize,
@@ -2203,22 +2185,10 @@ pub unsafe extern "C-unwind" fn av1_dr_prediction_z2_neon(
     dx: i32,
     dy: i32,
 ) {
-    dr_prediction_z2_dispatch(
-        bw,
-        bh,
-        upsample_above,
-        upsample_left,
-        dx,
-        dy,
-        |o| load_unaligned_u8_4x1(above.offset(o)),
-        |o| vld1_u8(above.offset(o)),
-        |o| vld2_u8(above.offset(o)),
-        |o| vld1q_u8(above.offset(o)),
-        |o| vld1q_u8(left.offset(o)),
-        |r, v| store_u8_4x1(dst.offset(r as isize * stride), v),
-        |r, v| vst1_u8(dst.offset(r as isize * stride), v),
-        |r, c, v| vst1q_u8(dst.offset(r as isize * stride + c), v),
-    );
+    let (ab, alen, lb, llen) = dr_z2_spans(bw, upsample_above);
+    let d = Plane2DMut::from_raw(dst.cast(), stride, bw as usize, bh as usize);
+    let (a, l) = (core::slice::from_raw_parts(above.offset(ab), alen), core::slice::from_raw_parts(left.offset(lb), llen));
+    dr_prediction_z2_plane(d, bw, bh, a, ab, l, lb, upsample_above, upsample_left, dx, dy);
 }
 
 /* ---------------------P R E D I C T I O N   Z 3--------------------------- */
@@ -2787,76 +2757,89 @@ fn dr_prediction_z3_64_height_impl<const W_BLKS: usize>(
     }
 }
 
+#[inline(always)]
+fn dr_z3_left_len(bw: i32, bh: i32, upsample_left: i32) -> usize {
+    match bh {
+        4 | 8 if upsample_left == 0 => (bw + bh + 7) as usize,
+        4 | 8 => (2 * (bw + bh - 1) + 14) as usize,
+        16 | 32 => (bw + bh + 15) as usize,
+        64 => (bw + 64) as usize,
+        _ => 0,
+    }
+}
+
 #[inline]
 #[target_feature(enable = "neon")]
-#[allow(clippy::too_many_arguments)]
-fn dr_prediction_z3_dispatch(
+fn dr_prediction_z3_plane(
+    mut dst: Plane2DMut<'_, MaybeUninit<u8>>,
     bw: i32,
     bh: i32,
+    left: &[u8],
     upsample_left: i32,
     dy: i32,
-    load_l1: impl Fn(isize) -> u8 + Copy,
-    load_l8: impl Fn(isize) -> uint8x8_t + Copy,
-    load_l8x2: impl Fn(isize) -> uint8x8x2_t + Copy,
-    load_l16: impl Fn(isize) -> uint8x16_t + Copy,
-    store_4x2: impl Fn(usize, uint8x8_t) + Copy,
-    store_4x4: impl Fn(usize, uint8x16_t) + Copy,
-    store_8: impl Fn(usize, uint8x8_t) + Copy,
-    store_16: impl Fn(usize, usize, uint8x16_t) + Copy,
 ) {
-    let max_base_y_up = ((bw + bh) - 1) << upsample_left;
-    let max_base_y = (bw + bh) - 1;
-    let load_small_u0 = move |base: isize| uint8x8x2_t(load_l8(base), load_l8(base + 1));
-    let load_large_pair = move |base: isize| (load_l16(base), load_l16(base + 1));
+    let max_base_y_up = (((bw + bh) - 1) << upsample_left) as usize;
+    let max_base_y = ((bw + bh) - 1) as usize;
+    let load_u0 = |b: isize| ld_u8x8_pair_at(left, b as usize);
+    let load_u1 = |b: isize| ld2_u8_at(left, b as usize);
+    let load_pair = |b: isize| ld_u8x16_pair_at(left, b as usize);
+    let load_16 = |b: isize| ld_u8x16_at(left, b as usize);
 
     match (bw, bh) {
         (4, 4) => {
-            let lmax = load_l1(max_base_y_up as isize);
-            if upsample_left != 0 { dr_prediction_z3_4x4_impl::<true>(lmax, dy, load_l8x2, store_4x2); }
-            else { dr_prediction_z3_4x4_impl::<false>(lmax, dy, load_small_u0, store_4x2); }
+            let lmax = left[max_base_y_up];
+            let store = |r: usize, v| st_u8x4_x2_uninit_plane(&mut dst, r, v);
+            if upsample_left != 0 { dr_prediction_z3_4x4_impl::<true>(lmax, dy, load_u1, store); }
+            else { dr_prediction_z3_4x4_impl::<false>(lmax, dy, load_u0, store); }
         }
         (4, 8) => {
-            let lmax = load_l1(max_base_y_up as isize);
-            if upsample_left != 0 { dr_prediction_z3_4x8_impl::<true>(lmax, dy, load_l8x2, store_4x2); }
-            else { dr_prediction_z3_4x8_impl::<false>(lmax, dy, load_small_u0, store_4x2); }
+            let lmax = left[max_base_y_up];
+            let store = |r: usize, v| st_u8x4_x2_uninit_plane(&mut dst, r, v);
+            if upsample_left != 0 { dr_prediction_z3_4x8_impl::<true>(lmax, dy, load_u1, store); }
+            else { dr_prediction_z3_4x8_impl::<false>(lmax, dy, load_u0, store); }
         }
-        (4, 16) => dr_prediction_z3_4x16_impl(load_l1(max_base_y as isize), dy, load_large_pair, store_4x4),
+        (4, 16) => dr_prediction_z3_4x16_impl(left[max_base_y], dy, load_pair, |r, v| st_u8x4_x4_uninit_plane(&mut dst, r, v)),
         (8, 4) => {
-            let lmax = load_l1(max_base_y_up as isize);
-            if upsample_left != 0 { dr_prediction_z3_8x4_impl::<true>(lmax, dy, load_l8x2, store_8); }
-            else { dr_prediction_z3_8x4_impl::<false>(lmax, dy, load_small_u0, store_8); }
+            let lmax = left[max_base_y_up];
+            let store = |r: usize, v| st_u8x8_uninit(row_mut_arr(&mut dst, r), v);
+            if upsample_left != 0 { dr_prediction_z3_8x4_impl::<true>(lmax, dy, load_u1, store); }
+            else { dr_prediction_z3_8x4_impl::<false>(lmax, dy, load_u0, store); }
         }
         (8, 8) => {
-            let lmax = load_l1(max_base_y_up as isize);
-            if upsample_left != 0 { dr_prediction_z3_8x8_impl::<true>(lmax, dy, load_l8x2, store_8); }
-            else { dr_prediction_z3_8x8_impl::<false>(lmax, dy, load_small_u0, store_8); }
+            let lmax = left[max_base_y_up];
+            let store = |r: usize, v| st_u8x8_uninit(row_mut_arr(&mut dst, r), v);
+            if upsample_left != 0 { dr_prediction_z3_8x8_impl::<true>(lmax, dy, load_u1, store); }
+            else { dr_prediction_z3_8x8_impl::<false>(lmax, dy, load_u0, store); }
         }
-        (8, 16) => dr_prediction_z3_8x16_impl(load_l1(max_base_y as isize), dy, load_large_pair, store_8),
-        (8, 32) => dr_prediction_z3_8x32_impl(load_l1(max_base_y as isize), dy, load_large_pair, store_8),
+        (8, 16) => dr_prediction_z3_8x16_impl(left[max_base_y], dy, load_pair, |r, v| st_u8x8_uninit(row_mut_arr(&mut dst, r), v)),
+        (8, 32) => dr_prediction_z3_8x32_impl(left[max_base_y], dy, load_pair, |r, v| st_u8x8_uninit(row_mut_arr(&mut dst, r), v)),
         (16, 4) => {
-            let lmax = load_l1(max_base_y_up as isize);
-            if upsample_left != 0 { dr_prediction_z3_16x4_impl::<true>(lmax, dy, load_l8x2, store_16); }
-            else { dr_prediction_z3_16x4_impl::<false>(lmax, dy, load_small_u0, store_16); }
+            let lmax = left[max_base_y_up];
+            let store = |r: usize, c: usize, v| st_u8x16_uninit(row_mut_arr_at(&mut dst, r, c), v);
+            if upsample_left != 0 { dr_prediction_z3_16x4_impl::<true>(lmax, dy, load_u1, store); }
+            else { dr_prediction_z3_16x4_impl::<false>(lmax, dy, load_u0, store); }
         }
         (16, 8) => {
-            let lmax = load_l1(max_base_y_up as isize);
-            if upsample_left != 0 { dr_prediction_z3_16x8_impl::<true>(lmax, dy, load_l8x2, store_16); }
-            else { dr_prediction_z3_16x8_impl::<false>(lmax, dy, load_small_u0, store_16); }
+            let lmax = left[max_base_y_up];
+            let store = |r: usize, c: usize, v| st_u8x16_uninit(row_mut_arr_at(&mut dst, r, c), v);
+            if upsample_left != 0 { dr_prediction_z3_16x8_impl::<true>(lmax, dy, load_u1, store); }
+            else { dr_prediction_z3_16x8_impl::<false>(lmax, dy, load_u0, store); }
         }
-        (16, 16) => dr_prediction_z3_16x16_impl(load_l1(max_base_y as isize), dy, load_large_pair, store_16),
-        (16, 32) => dr_prediction_z3_16x32_impl(load_l1(max_base_y as isize), dy, load_large_pair, store_16),
-        (16, 64) => dr_prediction_z3_64_height_impl::<1>(load_l1(max_base_y as isize), dy, load_l16, store_16),
+        (16, 16) => dr_prediction_z3_16x16_impl(left[max_base_y], dy, load_pair, |r, c, v| st_u8x16_uninit(row_mut_arr_at(&mut dst, r, c), v)),
+        (16, 32) => dr_prediction_z3_16x32_impl(left[max_base_y], dy, load_pair, |r, c, v| st_u8x16_uninit(row_mut_arr_at(&mut dst, r, c), v)),
+        (16, 64) => dr_prediction_z3_64_height_impl::<1>(left[max_base_y], dy, load_16, |r, c, v| st_u8x16_uninit(row_mut_arr_at(&mut dst, r, c), v)),
         (32, 8) => {
-            let lmax = load_l1(max_base_y_up as isize);
-            if upsample_left != 0 { dr_prediction_z3_32x8_impl::<true>(lmax, dy, load_l8x2, store_16); }
-            else { dr_prediction_z3_32x8_impl::<false>(lmax, dy, load_small_u0, store_16); }
+            let lmax = left[max_base_y_up];
+            let store = |r: usize, c: usize, v| st_u8x16_uninit(row_mut_arr_at(&mut dst, r, c), v);
+            if upsample_left != 0 { dr_prediction_z3_32x8_impl::<true>(lmax, dy, load_u1, store); }
+            else { dr_prediction_z3_32x8_impl::<false>(lmax, dy, load_u0, store); }
         }
-        (32, 16) => dr_prediction_z3_32x16_impl(load_l1(max_base_y as isize), dy, load_large_pair, store_16),
-        (32, 32) => dr_prediction_z3_32x32_impl(load_l1(max_base_y as isize), dy, load_large_pair, store_16),
-        (32, 64) => dr_prediction_z3_64_height_impl::<2>(load_l1(max_base_y as isize), dy, load_l16, store_16),
-        (64, 16) => dr_prediction_z3_64x16_impl(load_l1(max_base_y as isize), dy, load_large_pair, store_16),
-        (64, 32) => dr_prediction_z3_64x32_impl(load_l1(max_base_y as isize), dy, load_large_pair, store_16),
-        (64, 64) => dr_prediction_z3_64_height_impl::<4>(load_l1(max_base_y as isize), dy, load_l16, store_16),
+        (32, 16) => dr_prediction_z3_32x16_impl(left[max_base_y], dy, load_pair, |r, c, v| st_u8x16_uninit(row_mut_arr_at(&mut dst, r, c), v)),
+        (32, 32) => dr_prediction_z3_32x32_impl(left[max_base_y], dy, load_pair, |r, c, v| st_u8x16_uninit(row_mut_arr_at(&mut dst, r, c), v)),
+        (32, 64) => dr_prediction_z3_64_height_impl::<2>(left[max_base_y], dy, load_16, |r, c, v| st_u8x16_uninit(row_mut_arr_at(&mut dst, r, c), v)),
+        (64, 16) => dr_prediction_z3_64x16_impl(left[max_base_y], dy, load_pair, |r, c, v| st_u8x16_uninit(row_mut_arr_at(&mut dst, r, c), v)),
+        (64, 32) => dr_prediction_z3_64x32_impl(left[max_base_y], dy, load_pair, |r, c, v| st_u8x16_uninit(row_mut_arr_at(&mut dst, r, c), v)),
+        (64, 64) => dr_prediction_z3_64_height_impl::<4>(left[max_base_y], dy, load_16, |r, c, v| st_u8x16_uninit(row_mut_arr_at(&mut dst, r, c), v)),
         _ => debug_assert!(false),
     }
 }
@@ -2864,11 +2847,8 @@ fn dr_prediction_z3_dispatch(
 // Directional prediction, zone 3: 180 < angle < 270
 // SAFETY: caller guarantees `dx == 1`, `dy > 0`, `upsample_left` is in `{0, 1}`
 // (`0` for `bh >= 16`), `(bw, bh)` is a valid AV1 block size, `dst` points to
-// `bh` writable rows of `bw` `u8`s at `stride`, and `left` is readable over:
-// - `[0, bw + bh + 7)` when `bh in {4, 8}` and `upsample_left == 0`,
-// - `[0, 2 * (bw + bh - 1) + 14)` when `bh in {4, 8}` and `upsample_left == 1`,
-// - `[0, bw + bh + 15)` when `bh in {16, 32}`,
-// - `[0, bw + 64)` when `bh == 64`.
+// `bh` writable rows of `bw` `u8`s at `stride`, and `left` is readable over
+// `[0, dr_z3_left_len(bw, bh, upsample_left))`.
 pub unsafe extern "C-unwind" fn av1_dr_prediction_z3_neon(
     dst: *mut u8,
     stride: isize,
@@ -2881,18 +2861,64 @@ pub unsafe extern "C-unwind" fn av1_dr_prediction_z3_neon(
     dy: i32,
 ) {
     debug_assert!(dx == 1 && dy > 0);
-    dr_prediction_z3_dispatch(
-        bw,
-        bh,
-        upsample_left,
-        dy,
-        move |o| *left.offset(o),
-        move |o| vld1_u8(left.offset(o)),
-        move |o| vld2_u8(left.offset(o)),
-        move |o| vld1q_u8(left.offset(o)),
-        move |r, v| store_u8x4_strided_x2(dst.offset(stride * r as isize), stride, v),
-        move |r, v| store_u8x4_strided_x4(dst.offset(stride * r as isize), stride, v),
-        move |r, v| vst1_u8(dst.offset(stride * r as isize), v),
-        move |r, c, v| vst1q_u8(dst.offset(stride * r as isize + c as isize), v),
-    );
+    let d = Plane2DMut::from_raw(dst.cast(), stride, bw as usize, bh as usize);
+    let l = core::slice::from_raw_parts(left, dr_z3_left_len(bw, bh, upsample_left));
+    dr_prediction_z3_plane(d, bw, bh, l, upsample_left, dy);
+}
+
+#[cfg(test)]
+mod concurrent_plane_tests {
+    use super::*;
+    use std::sync::{Arc, Barrier};
+
+    #[derive(Clone, Copy)]
+    struct SendMutPtr<T>(*mut T);
+    // SAFETY: test threads access strictly disjoint column ranges of the shared buffer.
+    unsafe impl<T> Send for SendMutPtr<T> {}
+
+    #[test]
+    fn miri_concurrent_neighbor_dc_128_and_v_predictor() {
+        const STRIDE: usize = 16;
+        const H: usize = 4;
+        let mut frame = vec![0u8; STRIDE * H];
+        let above = [10u8, 20, 30, 40];
+        let base = frame.as_mut_ptr();
+        let p0 = SendMutPtr(base);
+        // SAFETY: `4 < STRIDE`, disjoint neighbor columns `[4..8)`.
+        let p1 = SendMutPtr(unsafe { base.add(4) });
+        let barrier = Arc::new(Barrier::new(2));
+
+        let b0 = barrier.clone();
+        let t0 = std::thread::spawn(move || {
+            let p = p0;
+            b0.wait();
+            // SAFETY: thread exclusively writes columns `[0..4)` across `0..4`.
+            unsafe {
+                aom_dc_128_predictor_4x4_neon(
+                    p.0,
+                    STRIDE as isize,
+                    core::ptr::null(),
+                    core::ptr::null(),
+                );
+            }
+        });
+
+        let b1 = barrier;
+        let t1 = std::thread::spawn(move || {
+            let p = p1;
+            b1.wait();
+            // SAFETY: thread exclusively writes columns `[4..8)` across `0..4`.
+            unsafe {
+                aom_v_predictor_4x4_neon(p.0, STRIDE as isize, above.as_ptr(), core::ptr::null());
+            }
+        });
+
+        t0.join().unwrap();
+        t1.join().unwrap();
+
+        for y in 0..H {
+            assert_eq!(&frame[y * STRIDE..y * STRIDE + 4], &[0x80; 4]);
+            assert_eq!(&frame[y * STRIDE + 4..y * STRIDE + 8], &above);
+        }
+    }
 }

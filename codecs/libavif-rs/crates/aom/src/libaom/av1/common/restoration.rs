@@ -18,6 +18,7 @@ use crate::aom::aom_codec::aom_internal_error;
 use crate::aom_dsp::aom_dsp_common::clip_pixel_highbd;
 use crate::aom_mem::aom_mem::{aom_free, aom_memalign};
 use crate::aom_ports::mem::CONVERT_TO_SHORTPTR;
+use crate::av1::common::alloccommon::av1_alloc_restoration_buffers;
 use crate::av1::common::av1_rtcd::{
     av1_apply_selfguided_restoration, av1_highbd_wiener_convolve_add_src,
     av1_wiener_convolve_add_src,
@@ -422,7 +423,8 @@ mod raw_rst {
         dst_stride: i32,
         highbd: bool,
         bstr: isize,
-        rsb_max_rows: isize,
+        /// Samples in each stripe boundary buffer.
+        rsb_len: isize,
         ab_ptr: *const u8,
         bl_ptr: *const u8,
     }
@@ -575,23 +577,14 @@ mod raw_rst {
             highbd: bool,
             r: Option<&RestorationStripeBoundaries>,
         ) -> UnitDims {
-            let (bstr, rsb_max_rows, ab_ptr, bl_ptr) = match r {
+            let (bstr, rsb_len, ab_ptr, bl_ptr) = match r {
                 None => (0, 0, core::ptr::null(), core::ptr::null()),
-                Some(r) => {
-                    let bs = r.stripe_boundary_stride as isize;
-                    let elem = if highbd { 2isize } else { 1isize };
-                    let rows = if bs > 0 {
-                        (r.stripe_boundary_size as isize) / (bs * elem)
-                    } else {
-                        0
-                    };
-                    (
-                        bs,
-                        rows.max(0),
-                        r.stripe_boundary_above.cast_const(),
-                        r.stripe_boundary_below.cast_const(),
-                    )
-                }
+                Some(r) => (
+                    r.stripe_boundary_stride as isize,
+                    r.stripe_boundary_size as isize / if highbd { 2 } else { 1 },
+                    r.stripe_boundary_above.cast_const(),
+                    r.stripe_boundary_below.cast_const(),
+                ),
             };
             UnitDims {
                 lim,
@@ -600,7 +593,7 @@ mod raw_rst {
                 dst_stride,
                 highbd,
                 bstr,
-                rsb_max_rows,
+                rsb_len,
                 ab_ptr,
                 bl_ptr,
             }
@@ -867,9 +860,14 @@ mod raw_rst {
                 (i64::from(lim.v_start) + i64::from(h) + i64::from(RESTORATION_BORDER)) as isize,
             );
             let (bx, r0) = (lim.h_start as isize, rsb_row as isize);
+            // The rows can be longer than the stride, see `STRIPE_BOUNDARY_PADDING`.
             let valid_rsb = r0 >= 0
-                && r0.checked_add(2).is_some_and(|e| e <= ud.rsb_max_rows)
-                && bx.checked_add(lw).is_some_and(|e| e <= ud.bstr);
+                && bx >= 0
+                && ud.bstr > 0
+                && (r0 + 1)
+                    .checked_mul(ud.bstr)
+                    .and_then(|row| row.checked_add(bx + lw))
+                    .is_some_and(|end| end <= ud.rsb_len);
             let (dp, rl) = (T::decode_mut(self.data8), self.rlbs);
             let dg: *const T = core::ptr::NonNull::dangling().as_ptr();
             let dsp = rspan(
@@ -1206,7 +1204,6 @@ mod raw_rst {
                         && !sr.is_null()
                         && bstr > 0
                         && bstr == b.stripe_boundary_stride
-                        && i64::from(up_w) + 2 * eh <= i64::from(bstr)
                         && min_elem >= 0
                         && max_elem <= total_elems
                 );
@@ -3046,19 +3043,51 @@ fn finish_cdef_boundary_safe<T: Copy>(
     );
 }
 
+/// Width of a plane in the stripe boundaries.
+fn boundary_width(s: &raw_rst::FrameSnap<'_>, plane: i32) -> i32 {
+    if s.superres_scaled {
+        let ss_x = i32::from(plane > 0 && s.seq.subsampling_x != 0);
+        (s.superres_upscaled_width + ss_x) >> ss_x
+    } else {
+        s.crop_w[usize::from(plane > 0)]
+    }
+}
+
+/// Whether the last stripe of every plane fits into the stripe boundary buffers.
+fn boundaries_fit(env: &mut raw_rst::FrameEnv) -> bool {
+    env.with_snap(|s| {
+        let bytes = if s.seq.use_highbitdepth != 0 { 2 } else { 1 };
+        (0..s.num_planes).all(|plane| {
+            let is_uv = plane > 0;
+            let (_, plane_h) = upsampled_plane_size(
+                s.superres_upscaled_width,
+                s.height,
+                s.seq.subsampling_x,
+                s.seq.subsampling_y,
+                i32::from(is_uv),
+            );
+            let ss_y = i32::from(is_uv && s.seq.subsampling_y != 0);
+            let stripe_height = RESTORATION_PROC_UNIT_SIZE >> ss_y;
+            let stripe_off = RESTORATION_UNIT_OFFSET >> ss_y;
+            let stripes = (plane_h + stripe_off + stripe_height - 1) / stripe_height;
+            let b = &s.rst_info[plane as usize].boundaries;
+            let last_row = i64::from(RESTORATION_CTX_VERT) * i64::from(stripes) - 1;
+            let row_len = boundary_width(&s, plane) + 2 * RESTORATION_EXTRA_HORZ;
+            let end = last_row * i64::from(b.stripe_boundary_stride) + i64::from(row_len);
+            !b.stripe_boundary_above.is_null()
+                && !b.stripe_boundary_below.is_null()
+                && b.stripe_boundary_stride > 0
+                && end * bytes <= i64::from(b.stripe_boundary_size)
+        })
+    })
+}
+
 fn save_boundary_lines_safe(env: &mut raw_rst::FrameEnv, after_cdef: i32) {
-    let (num_planes, hbd, sr, superres_w) = env.with_snap(|s| {
-        (
-            s.num_planes,
-            s.seq.use_highbitdepth != 0,
-            s.superres_scaled,
-            s.superres_upscaled_width,
-        )
-    });
+    let (num_planes, hbd, sr) =
+        env.with_snap(|s| (s.num_planes, s.seq.use_highbitdepth != 0, s.superres_scaled));
     for plane in 0..num_planes {
         let (ss_y, plane_h, plane_height, crop_h, up_w, sstr, bstr) = env.with_snap(|s| {
             let is_uv = usize::from(plane > 0);
-            let ss_x = i32::from(is_uv != 0 && s.seq.subsampling_x != 0);
             let ss_y = i32::from(is_uv != 0 && s.seq.subsampling_y != 0);
             let (_, plane_h) = upsampled_plane_size(
                 s.superres_upscaled_width,
@@ -3068,12 +3097,7 @@ fn save_boundary_lines_safe(env: &mut raw_rst::FrameEnv, after_cdef: i32) {
                 is_uv as i32,
             );
             let plane_height = (s.height + ((1 << ss_y) >> 1)) >> ss_y;
-            let src_w = s.crop_w[is_uv];
-            let up_w = if sr {
-                (superres_w + ss_x) >> ss_x
-            } else {
-                src_w
-            };
+            let up_w = boundary_width(&s, plane);
             (
                 ss_y,
                 plane_h,
@@ -3141,6 +3165,11 @@ pub unsafe extern "C-unwind" fn av1_loop_restoration_save_boundary_lines(
     after_cdef: i32,
 ) {
     let mut env = raw_rst::FrameEnv::new(frame as *mut _, cm, core::ptr::null_mut());
+    // The encoder does not allocate the buffers again for a new size if the last frame was
+    // lossless. The original then writes behind them if the new frame needs more.
+    if after_cdef == 0 && !boundaries_fit(&mut env) {
+        av1_alloc_restoration_buffers(cm, true);
+    }
     save_boundary_lines_safe(&mut env, after_cdef);
 }
 
@@ -3449,6 +3478,106 @@ mod tests {
                 );
             }
             assert_eq!(frame, orig, "opt={opt}");
+        }
+    }
+
+    /// After a size change the rows can be longer than the stride, so the second one ends behind
+    /// `2 * stride`. The buffer is `missing` samples too short for that.
+    fn read_boundary_rows_longer_than_stride(missing: usize) {
+        const W: usize = 8;
+        const PAD: usize = RESTORATION_EXTRA_HORZ as usize;
+        const ROW: usize = W + 2 * PAD;
+        const BORDER: usize = RESTORATION_BORDER as usize;
+        const STRIDE: usize = 10;
+        let limits = RestorationTileLimits {
+            h_start: 0,
+            h_end: W as i32,
+            v_start: RESTORATION_BORDER,
+            v_end: RESTORATION_BORDER + W as i32,
+        };
+        let mut frame = [0u8; (W + 2 * BORDER) * ROW];
+        let buffer_len = STRIDE + ROW - missing;
+        let mut above: Vec<u8> = (1..).take(buffer_len).collect();
+        let rsb = RestorationStripeBoundaries {
+            stripe_boundary_above: above.as_mut_ptr(),
+            stripe_boundary_below: above.as_mut_ptr(),
+            stripe_boundary_size: buffer_len as i32,
+            stripe_boundary_stride: STRIDE as i32,
+        };
+        let mut rlbs = MaybeUninit::<RestorationLineBuffers>::uninit();
+        // SAFETY: `frame` has `RESTORATION_BORDER` rows above and below and `PAD` columns on each
+        // side, and `rsb` describes the real length of `above`.
+        unsafe {
+            setup_processing_stripe_boundary(
+                &limits,
+                &raw const rsb,
+                0,
+                0,
+                W as i32,
+                frame.as_mut_ptr().add(PAD),
+                ROW as i32,
+                rlbs.as_mut_ptr(),
+                true,
+                false,
+                0,
+            );
+        }
+        for (row, start) in [(BORDER - 2, 0), (BORDER - 1, STRIDE)] {
+            assert_eq!(frame[row * ROW..][..ROW], above[start..][..ROW]);
+        }
+    }
+
+    #[test]
+    fn boundary_rows_can_be_longer_than_the_stride() {
+        read_boundary_rows_longer_than_stride(0);
+    }
+
+    #[test]
+    #[should_panic(expected = "y < self.end_y")]
+    fn boundary_rows_must_end_inside_the_buffer() {
+        read_boundary_rows_longer_than_stride(1);
+    }
+
+    /// The buffers of a 64x128 frame have six rows with a stride of 96, so 576 bytes in the
+    /// original. The last row of a wider frame can also use the padding behind them.
+    #[test]
+    fn stripe_boundaries_fit_up_to_the_end_of_the_padding() {
+        use crate::av1::common::alloccommon::{
+            av1_alloc_restoration_buffers, av1_free_restoration_buffers,
+        };
+
+        // SAFETY: zeroed POD structs; the buffers are allocated for `cm` and freed once.
+        unsafe {
+            let mut cm: Box<AV1_COMMON> = Box::new_zeroed().assume_init();
+            let mut seq: SequenceHeader = MaybeUninit::zeroed().assume_init();
+            let mut error: aom_internal_error_info = MaybeUninit::zeroed().assume_init();
+            let mut frame: YV12_BUFFER_CONFIG = MaybeUninit::zeroed().assume_init();
+            (seq.monochrome, error.setjmp) = (1, 1);
+            (cm.seq_params, cm.error) = (&raw mut seq, &raw mut error);
+            (cm.width, cm.superres_upscaled_width) = (64, 64);
+            (cm.height, cm.superres_upscaled_height) = (128, 128);
+            cm.mi_params.mi_rows = 32;
+            av1_alloc_restoration_buffers(&raw mut *cm, false);
+            let b = &cm.rst_info[0].boundaries;
+            assert_eq!(
+                (b.stripe_boundary_stride, b.stripe_boundary_size),
+                (96, 576 + 32)
+            );
+            for (width, fits) in [
+                (64, true),
+                (88, true),
+                (89, true),
+                (120, true),
+                (121, false),
+            ] {
+                (cm.width, cm.superres_upscaled_width) = (width, width);
+                frame.c2rust_unnamed_1.crop_widths = [width; 2];
+                frame.c2rust_unnamed_2.crop_heights = [128; 2];
+                let mut env =
+                    raw_rst::FrameEnv::new(&raw mut frame, &raw mut *cm, core::ptr::null_mut());
+                assert_eq!(boundaries_fit(&mut env), fits, "{width}");
+            }
+            av1_free_restoration_buffers(&raw mut *cm);
         }
     }
 

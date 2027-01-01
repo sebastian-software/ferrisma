@@ -12,12 +12,13 @@
 // Ported from upstream/aom/aom_dsp/variance.c.
 // Safe Rust cores with minimal `extern "C-unwind"` RTCD shims.
 
-use core::slice::{from_raw_parts as sl, from_raw_parts_mut as slm};
-
 use crate::aom_ports::mem::CONVERT_TO_SHORTPTR as sp;
 
 mod env {
     use core::marker::PhantomData;
+    use core::slice::{from_raw_parts as sl, from_raw_parts_mut as slm};
+
+    use super::{core_impl as C, sp};
 
     /// A read-only 2D strided plane view of `height` rows, each `width` elements wide.
     ///
@@ -25,12 +26,17 @@ mod env {
     /// zero, `< width`, or negative) without forming references over inter-row
     /// padding or trailing padding past the final row.
     #[derive(Clone, Copy)]
-    pub(crate) struct Plane2D<'a, T> {
-        base: *const T,
-        stride: isize,
-        width: usize,
-        height: usize,
-        _marker: PhantomData<&'a T>,
+    pub(crate) struct Plane2D<'a, T>(*const T, isize, usize, usize, PhantomData<&'a T>);
+
+    #[inline(always)]
+    fn validate_plane<T>(base: *const T, stride: isize, width: usize, height: usize) {
+        if height > 0 && width > 0 {
+            assert!(!base.is_null() && base.is_aligned());
+            assert!(isize::try_from(height - 1)
+                .ok()
+                .and_then(|m| m.checked_mul(stride))
+                .is_some());
+        }
     }
 
     impl<'a, T> Plane2D<'a, T> {
@@ -44,47 +50,818 @@ mod env {
             width: usize,
             height: usize,
         ) -> Self {
-            if height > 0 && width > 0 {
-                assert!(!base.is_null() && base.is_aligned());
-                assert!(isize::try_from(height - 1)
-                    .ok()
-                    .and_then(|m| m.checked_mul(stride))
-                    .is_some());
-            }
-            Self {
-                base,
-                stride,
-                width,
-                height,
-                _marker: PhantomData,
-            }
+            validate_plane(base, stride, width, height);
+            Self(base, stride, width, height, PhantomData)
         }
 
         #[inline(always)]
         pub(crate) fn width(&self) -> usize {
-            self.width
+            self.2
         }
 
         #[inline(always)]
         pub(crate) fn height(&self) -> usize {
-            self.height
+            self.3
         }
 
         /// Returns row `y` as a slice of `self.width` elements.
         #[inline(always)]
         pub(crate) fn row(&self, y: usize) -> &'a [T] {
-            assert!(y < self.height);
-            if self.width == 0 {
+            assert!(y < self.3);
+            if self.2 == 0 {
                 return &[];
             }
+            let off = (y as isize) * self.1;
             // SAFETY: `y < self.height` is checked above; `Plane2D::from_raw`
-            // guarantees that `base.offset((y as isize) * stride)` points to
-            // `self.width` initialized, aligned, readable elements for `'a`.
+            // guarantees that `base.offset(off)` points to `self.width`
+            // initialized, aligned, readable elements for `'a`.
+            unsafe { sl(self.0.offset(off), self.2) }
+        }
+    }
+
+    pub(super) enum VarStep {
+        P8,
+        P16,
+        Wr(u32),
+    }
+    pub(super) enum VarOut<'a> {
+        U8(Plane2D<'a, u8>, Plane2D<'a, u8>),
+        U16(Plane2D<'a, u16>, Plane2D<'a, u16>),
+        None,
+    }
+
+    pub(super) struct VarMse<const W: usize, const H: usize, const BD: u32, const MSE: bool>(
+        *const u8,
+        isize,
+        *const u8,
+        isize,
+        *mut u32,
+    );
+
+    impl<const W: usize, const H: usize, const BD: u32, const MSE: bool> VarMse<W, H, BD, MSE> {
+        // SAFETY: caller guarantees `a`/`b` cover `W x H` at `as_`/`bs` (for `BD`) and `sse` is writable.
+        #[inline(always)]
+        pub(super) unsafe fn new(
+            a: *const u8,
+            as_: i32,
+            b: *const u8,
+            bs: i32,
+            sse: *mut u32,
+        ) -> Self {
+            Self(a, as_ as isize, b, bs as isize, sse)
+        }
+
+        #[inline(always)]
+        pub(super) fn step(&mut self, s: VarStep) -> VarOut<'_> {
+            match s {
+                VarStep::P8 => assert_eq!(BD, 0),
+                VarStep::P16 => assert_ne!(BD, 0, "16-bit planes need a high bit depth"),
+                VarStep::Wr(_) => assert!(!self.4.is_null() && self.4.is_aligned()),
+            }
+            // SAFETY: `VarMse::new` guarantees `a`/`b` cover `W x H` for `BD` and `sse` is writable;
+            // `BD` and `sse` non-null/alignment were checked above and `&mut self` prevents aliasing.
             unsafe {
-                core::slice::from_raw_parts(
-                    self.base.offset((y as isize) * self.stride),
-                    self.width,
-                )
+                match s {
+                    VarStep::P8 => VarOut::U8(
+                        Plane2D::from_raw(self.0, self.1, W, H),
+                        Plane2D::from_raw(self.2, self.3, W, H),
+                    ),
+                    VarStep::P16 => VarOut::U16(
+                        Plane2D::from_raw(sp(self.0), self.1, W, H),
+                        Plane2D::from_raw(sp(self.2), self.3, W, H),
+                    ),
+                    VarStep::Wr(v) => {
+                        self.4.write(v);
+                        VarOut::None
+                    }
+                }
+            }
+        }
+
+        #[inline(always)]
+        pub(super) fn run(mut self) -> u32 {
+            let (var, sv) = if BD == 0 {
+                let VarOut::U8(pa, pb) = self.step(VarStep::P8) else {
+                    unreachable!()
+                };
+                C::var_or_mse::<W, H, MSE>(pa, pb)
+            } else {
+                let VarOut::U16(pa, pb) = self.step(VarStep::P16) else {
+                    unreachable!()
+                };
+                C::highbd_var_or_mse::<W, H, BD, MSE>(pa, pb)
+            };
+            self.step(VarStep::Wr(sv));
+            var
+        }
+    }
+
+    pub(super) enum SubOp {
+        Sub(*const u8, i32, i32, i32, *const u8, i32, *mut u32),
+        Avg(
+            *const u8,
+            i32,
+            i32,
+            i32,
+            *const u8,
+            i32,
+            *mut u32,
+            *const u8,
+        ),
+        Msk(
+            *const u8,
+            i32,
+            i32,
+            i32,
+            *const u8,
+            i32,
+            *const u8,
+            *const u8,
+            i32,
+            i32,
+            *mut u32,
+        ),
+        Obmc(*const u8, i32, *const i32, *const i32, *mut u32),
+        Osub(*const u8, i32, i32, i32, *const i32, *const i32, *mut u32),
+    }
+
+    pub(super) enum SubReq {
+        Read,
+        Wr(u32),
+    }
+    pub(super) enum SubGot<'a> {
+        Sub8(Plane2D<'a, u8>, Plane2D<'a, u8>),
+        Sub16(Plane2D<'a, u16>, Plane2D<'a, u16>),
+        Avg8(Plane2D<'a, u8>, Plane2D<'a, u8>, &'a [u8]),
+        Avg16(Plane2D<'a, u16>, Plane2D<'a, u16>, &'a [u16]),
+        Msk8(Plane2D<'a, u8>, Plane2D<'a, u8>, &'a [u8], Plane2D<'a, u8>),
+        Msk16(
+            Plane2D<'a, u16>,
+            Plane2D<'a, u16>,
+            &'a [u16],
+            Plane2D<'a, u8>,
+        ),
+        Obmc8(Plane2D<'a, u8>, &'a [i32], &'a [i32]),
+        Obmc16(Plane2D<'a, u16>, &'a [i32], &'a [i32]),
+        None,
+    }
+
+    pub(super) struct SubCall<const W: usize, const H: usize, const BD: u32>(SubOp);
+
+    impl<const W: usize, const H: usize, const BD: u32> SubCall<W, H, BD> {
+        // SAFETY: caller guarantees all pointers in `op` satisfy the selected subpel/OBMC preconditions.
+        #[inline(always)]
+        pub(super) unsafe fn new(op: SubOp) -> Self {
+            Self(op)
+        }
+
+        #[inline(always)]
+        pub(super) fn step(&mut self, req: SubReq) -> SubGot<'_> {
+            let (w1, h1, wh) = (
+                W + 1,
+                H + 1,
+                W.checked_mul(H).expect("subpel area overflow"),
+            );
+            enum R {
+                Sub8(*const u8, isize, *const u8, isize),
+                Sub16(*const u16, isize, *const u16, isize),
+                Avg8(*const u8, isize, *const u8, isize, *const u8),
+                Avg16(*const u16, isize, *const u16, isize, *const u16),
+                Msk8(
+                    *const u8,
+                    isize,
+                    *const u8,
+                    isize,
+                    *const u8,
+                    *const u8,
+                    isize,
+                ),
+                Msk16(
+                    *const u16,
+                    isize,
+                    *const u16,
+                    isize,
+                    *const u16,
+                    *const u8,
+                    isize,
+                ),
+                Obmc8(*const u8, isize, usize, usize, *const i32, *const i32),
+                Obmc16(*const u16, isize, usize, usize, *const i32, *const i32),
+                Wr(*mut u32, u32),
+            }
+            let chk_sl = |p: *const u8| assert!(wh == 0 || !p.is_null());
+            let chk_sl16 = |p: *const u16| assert!(wh == 0 || (!p.is_null() && p.is_aligned()));
+            let chk_i32 = |p: *const i32| assert!(wh == 0 || (!p.is_null() && p.is_aligned()));
+            let r = match (&self.0, req) {
+                (SubOp::Sub(a, sa, _, _, b, sb, _), SubReq::Read) if BD == 0 => {
+                    R::Sub8(*a, *sa as isize, *b, *sb as isize)
+                }
+                (SubOp::Sub(a, sa, _, _, b, sb, _), SubReq::Read) => {
+                    R::Sub16(sp(*a), *sa as isize, sp(*b), *sb as isize)
+                }
+                (SubOp::Avg(a, sa, _, _, b, sb, _, sc), SubReq::Read) if BD == 0 => {
+                    chk_sl(*sc);
+                    R::Avg8(*a, *sa as isize, *b, *sb as isize, *sc)
+                }
+                (SubOp::Avg(a, sa, _, _, b, sb, _, sc), SubReq::Read) => {
+                    let sc16 = sp(*sc).cast_const();
+                    chk_sl16(sc16);
+                    R::Avg16(sp(*a), *sa as isize, sp(*b), *sb as isize, sc16)
+                }
+                (SubOp::Msk(a, sa, _, _, b, sb, sc, m, ms, ..), SubReq::Read) if BD == 0 => {
+                    chk_sl(*sc);
+                    R::Msk8(*a, *sa as isize, *b, *sb as isize, *sc, *m, *ms as isize)
+                }
+                (SubOp::Msk(a, sa, _, _, b, sb, sc, m, ms, ..), SubReq::Read) => {
+                    let sc16 = sp(*sc).cast_const();
+                    chk_sl16(sc16);
+                    R::Msk16(
+                        sp(*a),
+                        *sa as isize,
+                        sp(*b),
+                        *sb as isize,
+                        sc16,
+                        *m,
+                        *ms as isize,
+                    )
+                }
+                (SubOp::Obmc(p, s, w, m, _), SubReq::Read) if BD == 0 => {
+                    (chk_i32(*w), chk_i32(*m));
+                    R::Obmc8(*p, *s as isize, W, H, *w, *m)
+                }
+                (SubOp::Obmc(p, s, w, m, _), SubReq::Read) => {
+                    (chk_i32(*w), chk_i32(*m));
+                    R::Obmc16(sp(*p), *s as isize, W, H, *w, *m)
+                }
+                (SubOp::Osub(a, s, _, _, w, m, _), SubReq::Read) if BD == 0 => {
+                    (chk_i32(*w), chk_i32(*m));
+                    R::Obmc8(*a, *s as isize, w1, h1, *w, *m)
+                }
+                (SubOp::Osub(a, s, _, _, w, m, _), SubReq::Read) => {
+                    (chk_i32(*w), chk_i32(*m));
+                    R::Obmc16(sp(*a), *s as isize, w1, h1, *w, *m)
+                }
+                (
+                    SubOp::Sub(.., sse)
+                    | SubOp::Avg(_, _, _, _, _, _, sse, _)
+                    | SubOp::Msk(.., sse)
+                    | SubOp::Obmc(.., sse)
+                    | SubOp::Osub(.., sse),
+                    SubReq::Wr(v),
+                ) => {
+                    assert!(!sse.is_null() && sse.is_aligned());
+                    R::Wr(*sse, v)
+                }
+            };
+            // SAFETY: `SubCall::new` guarantees raw pointers in `self.0` cover their required extents for `BD`;
+            // alignment/non-null checks ran above and `&mut self` prevents aliasing across calls.
+            unsafe {
+                let p8 = |p, s, w, h| Plane2D::<u8>::from_raw(p, s, w, h);
+                let p16 = |p, s, w, h| Plane2D::<u16>::from_raw(p, s, w, h);
+                match r {
+                    R::Sub8(a, sa, b, sb) => SubGot::Sub8(p8(a, sa, w1, h1), p8(b, sb, W, H)),
+                    R::Sub16(a, sa, b, sb) => SubGot::Sub16(p16(a, sa, w1, h1), p16(b, sb, W, H)),
+                    R::Avg8(a, sa, b, sb, sc) => {
+                        SubGot::Avg8(p8(a, sa, w1, h1), p8(b, sb, W, H), sl(sc, wh))
+                    }
+                    R::Avg16(a, sa, b, sb, sc) => {
+                        SubGot::Avg16(p16(a, sa, w1, h1), p16(b, sb, W, H), sl(sc, wh))
+                    }
+                    R::Msk8(a, sa, b, sb, sc, m, ms) => SubGot::Msk8(
+                        p8(a, sa, w1, h1),
+                        p8(b, sb, W, H),
+                        sl(sc, wh),
+                        p8(m, ms, W, H),
+                    ),
+                    R::Msk16(a, sa, b, sb, sc, m, ms) => SubGot::Msk16(
+                        p16(a, sa, w1, h1),
+                        p16(b, sb, W, H),
+                        sl(sc, wh),
+                        p8(m, ms, W, H),
+                    ),
+                    R::Obmc8(a, sa, aw, ah, w, m) => {
+                        SubGot::Obmc8(p8(a, sa, aw, ah), sl(w, wh), sl(m, wh))
+                    }
+                    R::Obmc16(a, sa, aw, ah, w, m) => {
+                        SubGot::Obmc16(p16(a, sa, aw, ah), sl(w, wh), sl(m, wh))
+                    }
+                    R::Wr(p, v) => (p.write(v), SubGot::None).1,
+                }
+            }
+        }
+
+        #[inline(always)]
+        pub(super) fn run(mut self) -> u32 {
+            let (xo, yo, inv, is_obmc) = match self.0 {
+                SubOp::Sub(_, _, xo, yo, ..) | SubOp::Avg(_, _, xo, yo, ..) => {
+                    (xo as usize, yo as usize, false, false)
+                }
+                SubOp::Msk(_, _, xo, yo, _, _, _, _, _, inv, _) => {
+                    (xo as usize, yo as usize, inv != 0, false)
+                }
+                SubOp::Obmc(..) => (0, 0, false, true),
+                SubOp::Osub(_, _, xo, yo, ..) => (xo as usize, yo as usize, false, false),
+            };
+            let r = match self.step(SubReq::Read) {
+                SubGot::Sub8(a, b) => C::sub_pixel_variance_block::<W, H>(a, xo, yo, b),
+                SubGot::Sub16(a, b) => C::highbd_sub_pixel_variance_block::<W, H, BD>(a, xo, yo, b),
+                SubGot::Avg8(a, b, sc) => C::sub_pixel_avg_variance_block::<W, H>(a, xo, yo, b, sc),
+                SubGot::Avg16(a, b, sc) => {
+                    C::highbd_sub_pixel_avg_variance_block::<W, H, BD>(a, xo, yo, b, sc)
+                }
+                SubGot::Msk8(a, b, sc, m) => {
+                    C::masked_sub_pixel_variance_block::<W, H>(a, xo, yo, b, sc, m, inv)
+                }
+                SubGot::Msk16(a, b, sc, m) => {
+                    C::highbd_masked_sub_pixel_variance_block::<W, H, BD>(a, xo, yo, b, sc, m, inv)
+                }
+                SubGot::Obmc8(a, w, m) if is_obmc => C::obmc_variance_block::<W, H>(a, w, m),
+                SubGot::Obmc16(a, w, m) if is_obmc => {
+                    C::highbd_obmc_variance_block::<W, H, BD>(a, w, m)
+                }
+                SubGot::Obmc8(a, w, m) => C::obmc_sub_pixel_variance_block::<W, H>(a, xo, yo, w, m),
+                SubGot::Obmc16(a, w, m) => {
+                    C::highbd_obmc_sub_pixel_variance_block::<W, H, BD>(a, xo, yo, w, m)
+                }
+                SubGot::None => unreachable!(),
+            };
+            self.step(SubReq::Wr(r.1));
+            r.0
+        }
+    }
+
+    pub(super) enum MiscOp {
+        MbSs(*const i16),
+        SseOdd8(*const u8, i32, *const u8, i32, i32, i32),
+        SseOdd16(*const u8, i32, *const u8, i32, i32, i32),
+        Quad8(
+            *const u8,
+            i32,
+            *const u8,
+            i32,
+            *mut u32,
+            *mut i32,
+            *mut u32,
+            *mut i32,
+            *mut u32,
+        ),
+        Dual16(
+            *const u8,
+            i32,
+            *const u8,
+            i32,
+            *mut u32,
+            *mut u32,
+            *mut i32,
+            *mut u32,
+        ),
+        Comp8(
+            *mut u8,
+            *const u8,
+            i32,
+            i32,
+            *const u8,
+            i32,
+            *const u8,
+            i32,
+            i32,
+        ),
+        Comp16(
+            *mut u8,
+            *const u8,
+            i32,
+            i32,
+            *const u8,
+            i32,
+            *const u8,
+            i32,
+            i32,
+        ),
+        Bil(*const u16, *mut u16, u32, isize, u32, u32, *const u8),
+        MseWxh(*mut u8, i32, *mut u16, i32, i32, i32),
+        Mse16xh(*mut u8, i32, *mut u16, i32, i32),
+        MseWxhHbd(*mut u16, i32, *mut u16, i32, i32, i32),
+        Stat8(*const u8, i32, i32, i32),
+        Stat16(*const u16, i32, i32, i32),
+    }
+
+    pub(super) enum MiscNeed {
+        Read,
+        WrQuad([u32; 4], [i32; 4], [u32; 4], u32, i32),
+        WrDual([u32; 2], [u32; 2], u32, i32),
+    }
+    pub(super) enum MiscGot<'a> {
+        None,
+        MbSs(&'a [i16; 256]),
+        P8(Plane2D<'a, u8>),
+        P16(Plane2D<'a, u16>),
+        Pair8(Plane2D<'a, u8>, Plane2D<'a, u8>),
+        Pair16(Plane2D<'a, u16>, Plane2D<'a, u16>),
+        Pair816(Plane2D<'a, u8>, Plane2D<'a, u16>),
+        Mse16(Plane2D<'a, u8>, &'a [u16], usize, usize),
+        Comp8In(&'a mut [u8], &'a [u8], Option<(Plane2D<'a, u8>, bool)>),
+        Comp8Out(
+            &'a mut [core::mem::MaybeUninit<u8>],
+            &'a [u8],
+            Plane2D<'a, u8>,
+            Option<(Plane2D<'a, u8>, bool)>,
+        ),
+        Comp16In(&'a mut [u16], &'a [u16], Option<(Plane2D<'a, u8>, bool)>),
+        Comp16Out(
+            &'a mut [core::mem::MaybeUninit<u16>],
+            &'a [u16],
+            Plane2D<'a, u16>,
+            Option<(Plane2D<'a, u8>, bool)>,
+        ),
+        Bil(
+            Plane2D<'a, u16>,
+            Plane2D<'a, u16>,
+            &'a mut [core::mem::MaybeUninit<u16>],
+            [u8; 2],
+        ),
+    }
+
+    pub(super) struct MiscCall(MiscOp);
+
+    impl MiscCall {
+        // SAFETY: caller guarantees all raw pointers in `op` satisfy the operation's preconditions.
+        #[inline(always)]
+        pub(super) unsafe fn new(op: MiscOp) -> Self {
+            Self(op)
+        }
+
+        #[inline(always)]
+        pub(super) fn step(&mut self, n: MiscNeed) -> MiscGot<'_> {
+            enum R {
+                None,
+                MbSs(*const i16),
+                P8(*const u8, isize, usize, usize),
+                P16(*const u16, isize, usize, usize),
+                Pair8(*const u8, isize, *const u8, isize, usize, usize),
+                Pair16(*const u16, isize, *const u16, isize, usize, usize),
+                Pair816(*const u8, isize, *const u16, isize, usize, usize),
+                Mse16(*const u8, isize, *const u16, usize, usize, usize, usize),
+                Comp8In(
+                    *mut u8,
+                    *const u8,
+                    usize,
+                    *const u8,
+                    isize,
+                    usize,
+                    usize,
+                    bool,
+                ),
+                Comp8Out(
+                    *mut u8,
+                    *const u8,
+                    *const u8,
+                    isize,
+                    usize,
+                    *const u8,
+                    isize,
+                    usize,
+                    usize,
+                    bool,
+                ),
+                Comp16In(
+                    *mut u16,
+                    *const u16,
+                    usize,
+                    *const u8,
+                    isize,
+                    usize,
+                    usize,
+                    bool,
+                ),
+                Comp16Out(
+                    *mut u16,
+                    *const u16,
+                    *const u16,
+                    isize,
+                    usize,
+                    *const u8,
+                    isize,
+                    usize,
+                    usize,
+                    bool,
+                ),
+                Bil(
+                    *const u16,
+                    isize,
+                    isize,
+                    *mut u16,
+                    usize,
+                    usize,
+                    usize,
+                    *const u8,
+                ),
+                WrQ(
+                    *mut u32,
+                    *mut i32,
+                    *mut u32,
+                    *mut u32,
+                    *mut i32,
+                    [u32; 4],
+                    [i32; 4],
+                    [u32; 4],
+                    u32,
+                    i32,
+                ),
+                WrD(
+                    *mut u32,
+                    *mut u32,
+                    *mut u32,
+                    *mut i32,
+                    [u32; 2],
+                    [u32; 2],
+                    u32,
+                    i32,
+                ),
+            }
+            let r = match (&self.0, n) {
+                (MiscOp::MbSs(a), MiscNeed::Read) => {
+                    assert!(!a.is_null() && a.is_aligned());
+                    R::MbSs(*a)
+                }
+                (MiscOp::SseOdd8(a, sa, b, sb, w, h), MiscNeed::Read) => R::Pair8(
+                    *a,
+                    *sa as isize,
+                    *b,
+                    *sb as isize,
+                    (*w).max(0) as usize,
+                    (*h).max(0) as usize,
+                ),
+                (MiscOp::SseOdd16(a, sa, b, sb, w, h), MiscNeed::Read) => R::Pair16(
+                    sp(*a),
+                    *sa as isize,
+                    sp(*b),
+                    *sb as isize,
+                    (*w).max(0) as usize,
+                    (*h).max(0) as usize,
+                ),
+                (MiscOp::Quad8(a, sa, b, sb, ..), MiscNeed::Read) => {
+                    R::Pair8(*a, *sa as isize, *b, *sb as isize, 32, 8)
+                }
+                (MiscOp::Dual16(a, sa, b, sb, ..), MiscNeed::Read) => {
+                    R::Pair8(*a, *sa as isize, *b, *sb as isize, 32, 16)
+                }
+                (MiscOp::MseWxh(d, ds, b, bs, w, h), MiscNeed::Read) => R::Pair816(
+                    *d,
+                    *ds as isize,
+                    *b,
+                    *bs as isize,
+                    (*w).max(0) as usize,
+                    (*h).max(0) as usize,
+                ),
+                (MiscOp::Mse16xh(d, ds, s, w, h), MiscNeed::Read) => {
+                    if *w > 0 && *h > 0 && (16 / *w as usize) > 0 {
+                        let (wu, hu) = (*w as usize, *h as usize);
+                        let cols = (16 / wu) * wu;
+                        let len = cols.checked_mul(hu).expect("mse16xh area overflow");
+                        assert!(!s.is_null() && s.is_aligned());
+                        R::Mse16(*d, *ds as isize, *s, cols, hu, len, wu)
+                    } else {
+                        R::None
+                    }
+                }
+                (MiscOp::MseWxhHbd(d, ds, b, bs, w, h), MiscNeed::Read) => R::Pair16(
+                    *d,
+                    *ds as isize,
+                    *b,
+                    *bs as isize,
+                    (*w).max(0) as usize,
+                    (*h).max(0) as usize,
+                ),
+                (MiscOp::Stat8(a, s, bw, bh), MiscNeed::Read) => R::P8(
+                    *a,
+                    *s as isize,
+                    (*bw).max(0) as usize,
+                    (*bh).max(0) as usize,
+                ),
+                (MiscOp::Stat16(a, s, bw, bh), MiscNeed::Read) => R::P16(
+                    *a,
+                    *s as isize,
+                    (*bw).max(0) as usize,
+                    (*bh).max(0) as usize,
+                ),
+                (MiscOp::Comp8(cp, p, w, h, rf, rs, m, ms, inv), MiscNeed::Read) => {
+                    if *w > 0 && *h > 0 {
+                        let (wu, hu) = (*w as usize, *h as usize);
+                        let l = wu.checked_mul(hu).expect("comp8 area overflow");
+                        assert!(!cp.is_null() && !p.is_null());
+                        if core::ptr::eq(*cp, *rf) && *rs == *w {
+                            R::Comp8In(*cp, *p, l, *m, *ms as isize, wu, hu, *inv != 0)
+                        } else {
+                            R::Comp8Out(
+                                *cp,
+                                *p,
+                                *rf,
+                                *rs as isize,
+                                l,
+                                *m,
+                                *ms as isize,
+                                wu,
+                                hu,
+                                *inv != 0,
+                            )
+                        }
+                    } else {
+                        R::None
+                    }
+                }
+                (MiscOp::Comp16(cp, p, w, h, rf, rs, m, ms, inv), MiscNeed::Read) => {
+                    if *w > 0 && *h > 0 {
+                        let (wu, hu) = (*w as usize, *h as usize);
+                        let l = wu.checked_mul(hu).expect("comp16 area overflow");
+                        let (cp16, p16, r16) = (sp(*cp), sp(*p).cast_const(), sp(*rf));
+                        assert!(
+                            !cp16.is_null()
+                                && cp16.is_aligned()
+                                && !p16.is_null()
+                                && p16.is_aligned()
+                        );
+                        if core::ptr::eq(cp16, r16) && *rs == *w {
+                            R::Comp16In(cp16, p16, l, *m, *ms as isize, wu, hu, *inv != 0)
+                        } else {
+                            R::Comp16Out(
+                                cp16,
+                                p16,
+                                r16,
+                                *rs as isize,
+                                l,
+                                *m,
+                                *ms as isize,
+                                wu,
+                                hu,
+                                *inv != 0,
+                            )
+                        }
+                    } else {
+                        R::None
+                    }
+                }
+                (MiscOp::Bil(s, o, sppl, st, oh, ow, f), MiscNeed::Read) => {
+                    if *ow != 0 && *oh != 0 {
+                        let (wu, hu) = (*ow as usize, *oh as usize);
+                        let l = wu.checked_mul(hu).expect("bil area overflow");
+                        assert!(!s.is_null() && !o.is_null() && o.is_aligned() && !f.is_null());
+                        R::Bil(*s, *st, *sppl as isize, *o, wu, hu, l, *f)
+                    } else {
+                        R::None
+                    }
+                }
+                (
+                    MiscOp::Quad8(_, _, _, _, s8, m8, ts, tm, v8),
+                    MiscNeed::WrQuad(s, m, v, ds, dm),
+                ) => {
+                    assert!(
+                        !s8.is_null()
+                            && !m8.is_null()
+                            && !v8.is_null()
+                            && !ts.is_null()
+                            && !tm.is_null()
+                    );
+                    R::WrQ(*s8, *m8, *v8, *ts, *tm, s, m, v, ds, dm)
+                }
+                (MiscOp::Dual16(_, _, _, _, s16, ts, tm, v16), MiscNeed::WrDual(s, v, ds, dm)) => {
+                    assert!(!s16.is_null() && !v16.is_null() && !ts.is_null() && !tm.is_null());
+                    R::WrD(*s16, *v16, *ts, *tm, s, v, ds, dm)
+                }
+                _ => panic!("mismatched MiscNeed for MiscOp"),
+            };
+            // SAFETY: `MiscCall::new` guarantees raw pointers in `self.0` satisfy the operation's preconditions;
+            // all dimensions, non-null/alignment, and in-place checks ran above and `&mut self` prevents aliasing.
+            unsafe {
+                let p8 = |p, s, w, h| Plane2D::<u8>::from_raw(p, s, w, h);
+                let p16 = |p, s, w, h| Plane2D::<u16>::from_raw(p, s, w, h);
+                let mk =
+                    |m: *const u8, ms, w, h, inv| (!m.is_null()).then(|| (p8(m, ms, w, h), inv));
+                match r {
+                    R::None => MiscGot::None,
+                    R::MbSs(a) => MiscGot::MbSs(&*(a as *const [i16; 256])),
+                    R::P8(p, s, w, h) => MiscGot::P8(p8(p, s, w, h)),
+                    R::P16(p, s, w, h) => MiscGot::P16(p16(p, s, w, h)),
+                    R::Pair8(a, sa, b, sb, w, h) => {
+                        MiscGot::Pair8(p8(a, sa, w, h), p8(b, sb, w, h))
+                    }
+                    R::Pair16(a, sa, b, sb, w, h) => {
+                        MiscGot::Pair16(p16(a, sa, w, h), p16(b, sb, w, h))
+                    }
+                    R::Pair816(a, sa, b, sb, w, h) => {
+                        MiscGot::Pair816(p8(a, sa, w, h), p16(b, sb, w, h))
+                    }
+                    R::Mse16(d, ds, s, cols, hu, len, wu) => {
+                        MiscGot::Mse16(p8(d, ds, cols, hu), sl(s, len), wu, hu)
+                    }
+                    R::Comp8In(cp, p, l, m, ms, w, h, inv) => {
+                        MiscGot::Comp8In(slm(cp, l), sl(p, l), mk(m, ms, w, h, inv))
+                    }
+                    R::Comp8Out(cp, p, rf, rs, l, m, ms, w, h, inv) => MiscGot::Comp8Out(
+                        slm(cp.cast(), l),
+                        sl(p, l),
+                        p8(rf, rs, w, h),
+                        mk(m, ms, w, h, inv),
+                    ),
+                    R::Comp16In(cp, p, l, m, ms, w, h, inv) => {
+                        MiscGot::Comp16In(slm(cp, l), sl(p, l), mk(m, ms, w, h, inv))
+                    }
+                    R::Comp16Out(cp, p, rf, rs, l, m, ms, w, h, inv) => MiscGot::Comp16Out(
+                        slm(cp.cast(), l),
+                        sl(p, l),
+                        p16(rf, rs, w, h),
+                        mk(m, ms, w, h, inv),
+                    ),
+                    R::Bil(s, st, sppl, o, w, h, l, f) => MiscGot::Bil(
+                        p16(s, sppl, w, h),
+                        p16(s.offset(st), sppl, w, h),
+                        slm(o.cast(), l),
+                        [*f, *f.add(1)],
+                    ),
+                    R::WrQ(s8, m8, v8, ts, tm, s, m, v, ds, dm) => {
+                        (
+                            s8.cast::<[u32; 4]>().write(s),
+                            m8.cast::<[i32; 4]>().write(m),
+                            v8.cast::<[u32; 4]>().write(v),
+                        );
+                        (*ts = (*ts).wrapping_add(ds), *tm = (*tm).wrapping_add(dm));
+                        MiscGot::None
+                    }
+                    R::WrD(s16, v16, ts, tm, s, v, ds, dm) => {
+                        (
+                            s16.cast::<[u32; 2]>().write(s),
+                            v16.cast::<[u32; 2]>().write(v),
+                        );
+                        (*ts = (*ts).wrapping_add(ds), *tm = (*tm).wrapping_add(dm));
+                        MiscGot::None
+                    }
+                }
+            }
+        }
+
+        #[inline(always)]
+        pub(super) fn exec(mut self) -> u64 {
+            enum Post {
+                Ret(u64),
+                Quad([u32; 4], [i32; 4], [u32; 4], u32, i32),
+                Dual([u32; 2], [u32; 2], u32, i32),
+            }
+            let kind = match self.0 {
+                MiscOp::SseOdd8(..) => 0,
+                MiscOp::SseOdd16(..) => 1,
+                MiscOp::MseWxhHbd(..) => 2,
+                MiscOp::Quad8(..) => 3,
+                MiscOp::Dual16(..) => 4,
+                _ => 5,
+            };
+            let post = match self.step(MiscNeed::Read) {
+                MiscGot::None => Post::Ret(0),
+                MiscGot::MbSs(arr) => Post::Ret(C::get_mb_ss(arr) as u64),
+                MiscGot::P8(p) => Post::Ret(C::calc_variance_stat(p) as u64),
+                MiscGot::P16(p) => Post::Ret(C::calc_variance_stat(p) as u64),
+                MiscGot::Pair8(a, b) if kind == 0 => Post::Ret(C::variance_dyn(a, b).0 as u64),
+                MiscGot::Pair8(a, b) if kind == 3 => {
+                    let (s, m, v, ds, dm) = C::var_sse_sum_8x8_quad(a, b);
+                    Post::Quad(s, m, v, ds, dm)
+                }
+                MiscGot::Pair8(a, b) => {
+                    let (s, v, ds, dm) = C::var_sse_sum_16x16_dual(a, b);
+                    Post::Dual(s, v, ds, dm)
+                }
+                MiscGot::Pair16(a, b) if kind == 1 => Post::Ret(C::highbd_variance64_dyn(a, b).0),
+                MiscGot::Pair16(a, b) => Post::Ret(C::mse_wxh_16bit_highbd(a, b)),
+                MiscGot::Pair816(a, b) => Post::Ret(C::mse_wxh_16bit(a, b)),
+                MiscGot::Mse16(a, s, wu, hu) => Post::Ret(C::mse_16xh_16bit(a, s, wu, hu)),
+                MiscGot::Comp8In(dst, pred, msk) => {
+                    C::comp_pred_u8_in(dst, pred, msk);
+                    Post::Ret(0)
+                }
+                MiscGot::Comp8Out(dst, pred, rf, msk) => {
+                    C::comp_pred_u8_out(dst, pred, rf, msk);
+                    Post::Ret(0)
+                }
+                MiscGot::Comp16In(dst, pred, msk) => {
+                    C::comp_pred_u16_in(dst, pred, msk);
+                    Post::Ret(0)
+                }
+                MiscGot::Comp16Out(dst, pred, rf, msk) => {
+                    C::comp_pred_u16_out(dst, pred, rf, msk);
+                    Post::Ret(0)
+                }
+                MiscGot::Bil(a, b, o, fl) => {
+                    C::highbd_bil_pass_planes(a, b, o, fl);
+                    Post::Ret(0)
+                }
+            };
+            match post {
+                Post::Ret(v) => v,
+                Post::Quad(s, m, v, ds, dm) => {
+                    self.step(MiscNeed::WrQuad(s, m, v, ds, dm));
+                    0
+                }
+                Post::Dual(s, v, ds, dm) => {
+                    self.step(MiscNeed::WrDual(s, v, ds, dm));
+                    0
+                }
             }
         }
     }
@@ -1049,14 +1826,55 @@ mod core_impl {
             highbd_variance_block::<W, H, BD>(pa, pb)
         }
     }
+
+    #[inline]
+    pub(super) fn comp_pred_u8_in(d: &mut [u8], p: &[u8], m: Option<(Plane2D<'_, u8>, bool)>) {
+        match m {
+            Some((mp, inv)) => comp_mask_pred_in_place(d, p, mp, inv),
+            None => comp_avg_pred_in_place(d, p),
+        }
+    }
+
+    #[inline]
+    pub(super) fn comp_pred_u8_out(
+        d: &mut [MaybeUninit<u8>],
+        p: &[u8],
+        r: Plane2D<'_, u8>,
+        m: Option<(Plane2D<'_, u8>, bool)>,
+    ) {
+        match m {
+            Some((mp, inv)) => comp_mask_pred_out(d, p, r, mp, inv),
+            None => comp_avg_pred_out(d, p, r),
+        }
+    }
+
+    #[inline]
+    pub(super) fn comp_pred_u16_in(d: &mut [u16], p: &[u16], m: Option<(Plane2D<'_, u8>, bool)>) {
+        match m {
+            Some((mp, inv)) => highbd_comp_mask_pred_in_place(d, p, mp, inv),
+            None => highbd_comp_avg_pred_in_place(d, p),
+        }
+    }
+
+    #[inline]
+    pub(super) fn comp_pred_u16_out(
+        d: &mut [MaybeUninit<u16>],
+        p: &[u16],
+        r: Plane2D<'_, u16>,
+        m: Option<(Plane2D<'_, u8>, bool)>,
+    ) {
+        match m {
+            Some((mp, inv)) => highbd_comp_mask_pred_out(d, p, r, mp, inv),
+            None => highbd_comp_avg_pred_out(d, p, r),
+        }
+    }
 }
 
-use core_impl as C;
-use Plane2D as P;
+use env::{MiscCall as M, MiscOp as MO, SubCall as S, SubOp as SO, VarMse as VM};
 
 // SAFETY: caller guarantees `a` points to 256 initialized, readable, aligned `i16` values.
 pub unsafe extern "C-unwind" fn aom_get_mb_ss_c(a: *const i16) -> u32 {
-    C::get_mb_ss(&*(a as *const [i16; 256]))
+    M::new(MO::MbSs(a)).exec() as u32
 }
 
 // SAFETY: caller guarantees `a` and `b` point to valid strided 2D buffers of `w x h` bytes.
@@ -1068,15 +1886,7 @@ pub unsafe extern "C-unwind" fn aom_sse_odd_size(
     w: i32,
     h: i32,
 ) -> u32 {
-    if w <= 0 || h <= 0 {
-        return 0;
-    }
-    let (w, h) = (w as usize, h as usize);
-    C::variance_dyn(
-        P::from_raw(a, as_ as isize, w, h),
-        P::from_raw(b, bs as isize, w, h),
-    )
-    .0
+    M::new(MO::SseOdd8(a, as_, b, bs, w, h)).exec() as u32
 }
 
 // SAFETY: caller guarantees `a` and `b` point to valid 32x8 strided byte buffers,
@@ -1092,16 +1902,7 @@ pub unsafe extern "C-unwind" fn aom_get_var_sse_sum_8x8_quad_c(
     tm: *mut i32,
     v8: *mut u32,
 ) {
-    let (s, m, v, ds, dm) = C::var_sse_sum_8x8_quad(
-        P::from_raw(a, as_ as isize, 32, 8),
-        P::from_raw(b, bs as isize, 32, 8),
-    );
-    (
-        s8.cast::<[u32; 4]>().write(s),
-        m8.cast::<[i32; 4]>().write(m),
-        v8.cast::<[u32; 4]>().write(v),
-    );
-    (*ts, *tm) = ((*ts).wrapping_add(ds), (*tm).wrapping_add(dm));
+    M::new(MO::Quad8(a, as_, b, bs, s8, m8, ts, tm, v8)).exec();
 }
 
 // SAFETY: caller guarantees `a` and `b` point to valid 32x16 strided byte buffers,
@@ -1116,20 +1917,10 @@ pub unsafe extern "C-unwind" fn aom_get_var_sse_sum_16x16_dual_c(
     tm: *mut i32,
     v16: *mut u32,
 ) {
-    let (s, v, ds, dm) = C::var_sse_sum_16x16_dual(
-        P::from_raw(a, as_ as isize, 32, 16),
-        P::from_raw(b, bs as isize, 32, 16),
-    );
-    (
-        s16.cast::<[u32; 2]>().write(s),
-        v16.cast::<[u32; 2]>().write(v),
-    );
-    (*ts, *tm) = ((*ts).wrapping_add(ds), (*tm).wrapping_add(dm));
+    M::new(MO::Dual16(a, as_, b, bs, s16, ts, tm, v16)).exec();
 }
 
-// SAFETY: caller guarantees `p` points to `w * h` readable bytes, `r` points to a
-// `w x h` strided byte buffer, and `cp` points to `w * h` writable bytes (disjoint
-// or equal to `r` with `rs == w`).
+// SAFETY: caller guarantees `p`, `r`, and `cp` satisfy 8-bit average prediction preconditions.
 pub unsafe extern "C-unwind" fn aom_comp_avg_pred_c(
     cp: *mut u8,
     p: *const u8,
@@ -1138,20 +1929,7 @@ pub unsafe extern "C-unwind" fn aom_comp_avg_pred_c(
     r: *const u8,
     rs: i32,
 ) {
-    if w <= 0 || h <= 0 {
-        return;
-    }
-    let (wu, hu) = (w as usize, h as usize);
-    let ps = sl(p, wu * hu);
-    if core::ptr::eq(cp, r) && rs == w {
-        C::comp_avg_pred_in_place(slm(cp, wu * hu), ps);
-    } else {
-        C::comp_avg_pred_out(
-            slm(cp.cast(), wu * hu),
-            ps,
-            P::from_raw(r, rs as isize, wu, hu),
-        );
-    }
+    M::new(MO::Comp8(cp, p, w, h, r, rs, core::ptr::null(), 0, 0)).exec();
 }
 
 // SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` high-bitdepth
@@ -1164,20 +1942,11 @@ pub unsafe extern "C-unwind" fn aom_highbd_sse_odd_size(
     w: i32,
     h: i32,
 ) -> u64 {
-    if w <= 0 || h <= 0 {
-        return 0;
-    }
-    let (w, h) = (w as usize, h as usize);
-    C::highbd_variance64_dyn(
-        P::from_raw(sp(a), as_ as isize, w, h),
-        P::from_raw(sp(b), bs as isize, w, h),
-    )
-    .0
+    M::new(MO::SseOdd16(a, as_, b, bs, w, h)).exec()
 }
 
-// SAFETY: caller guarantees `s8` is a valid `CONVERT_TO_BYTEPTR` handle readable
-// at `s` and `s.offset(step)` over `ow x oh` at stride `sppl`, `out` is `ow * oh`
-// writable disjoint `u16`s, and `f` points to 2 readable bytes.
+// SAFETY: caller guarantees `s8` is a valid `CONVERT_TO_BYTEPTR` handle covering `ow x oh` `u16`s
+// at `s8` and `s8 + step`, `out` is disjoint `ow * oh` `u16`s, and `f` points to 2 bytes.
 pub unsafe extern "C-unwind" fn aom_highbd_var_filter_block2d_bil_first_pass(
     s8: *const u8,
     out: *mut u16,
@@ -1187,21 +1956,11 @@ pub unsafe extern "C-unwind" fn aom_highbd_var_filter_block2d_bil_first_pass(
     ow: u32,
     f: *const u8,
 ) {
-    let (w, h, st, s) = (ow as usize, oh as usize, sppl as isize, sp(s8).cast_const());
-    if w == 0 || h == 0 {
-        return;
-    }
-    C::highbd_bil_pass_planes(
-        P::from_raw(s, st, w, h),
-        P::from_raw(s.offset(step as isize), st, w, h),
-        slm(out.cast(), w * h),
-        [*f, *f.add(1)],
-    );
+    M::new(MO::Bil(sp(s8), out, sppl, step as isize, oh, ow, f)).exec();
 }
 
-// SAFETY: caller guarantees `s` is readable at `s` and `s.offset(step)` over
-// `ow x oh` at stride `sppl`, `out` is `ow * oh` writable disjoint `u16`s, and
-// `f` points to 2 readable bytes.
+// SAFETY: caller guarantees `s` covers `ow x oh` `u16`s at `s` and `s + step`,
+// `out` is disjoint `ow * oh` `u16`s, and `f` points to 2 bytes.
 pub unsafe extern "C-unwind" fn aom_highbd_var_filter_block2d_bil_second_pass(
     s: *const u16,
     out: *mut u16,
@@ -1211,20 +1970,10 @@ pub unsafe extern "C-unwind" fn aom_highbd_var_filter_block2d_bil_second_pass(
     ow: u32,
     f: *const u8,
 ) {
-    let (w, h, st) = (ow as usize, oh as usize, sppl as isize);
-    if w == 0 || h == 0 {
-        return;
-    }
-    C::highbd_bil_pass_planes(
-        P::from_raw(s, st, w, h),
-        P::from_raw(s.offset(step as isize), st, w, h),
-        slm(out.cast(), w * h),
-        [*f, *f.add(1)],
-    );
+    M::new(MO::Bil(s, out, sppl, step as isize, oh, ow, f)).exec();
 }
 
-// SAFETY: caller guarantees `cp8`, `p8`, and `r8` are valid `CONVERT_TO_BYTEPTR`
-// handles for `w x h` `u16` blocks, with `cp8` disjoint or equal to `r8` (`rs == w`).
+// SAFETY: caller guarantees `cp8`, `p8`, and `r8` are valid `CONVERT_TO_BYTEPTR` handles.
 pub unsafe extern "C-unwind" fn aom_highbd_comp_avg_pred_c(
     cp8: *mut u8,
     p8: *const u8,
@@ -1233,24 +1982,10 @@ pub unsafe extern "C-unwind" fn aom_highbd_comp_avg_pred_c(
     r8: *const u8,
     rs: i32,
 ) {
-    if w <= 0 || h <= 0 {
-        return;
-    }
-    let (wu, hu, cp, rp) = (w as usize, h as usize, sp(cp8), sp(r8).cast_const());
-    let ps = sl(sp(p8).cast_const(), wu * hu);
-    if core::ptr::eq(cp, rp) && rs == w {
-        C::highbd_comp_avg_pred_in_place(slm(cp, wu * hu), ps);
-    } else {
-        C::highbd_comp_avg_pred_out(
-            slm(cp.cast(), wu * hu),
-            ps,
-            P::from_raw(rp, rs as isize, wu, hu),
-        );
-    }
+    M::new(MO::Comp16(cp8, p8, w, h, r8, rs, core::ptr::null(), 0, 0)).exec();
 }
 
-// SAFETY: caller guarantees `p`, `r`, and `m` cover `w x h` readable bytes at
-// their strides, and `cp` covers `w * h` writable bytes (disjoint or equal to `r` with `rs == w`).
+// SAFETY: caller guarantees `cp`, `p`, `r`, and `m` satisfy 8-bit masked prediction preconditions.
 pub unsafe extern "C-unwind" fn aom_comp_mask_pred_c(
     cp: *mut u8,
     p: *const u8,
@@ -1262,26 +1997,10 @@ pub unsafe extern "C-unwind" fn aom_comp_mask_pred_c(
     ms: i32,
     inv: i32,
 ) {
-    if w <= 0 || h <= 0 {
-        return;
-    }
-    let (wu, hu) = (w as usize, h as usize);
-    let (ps, mp) = (sl(p, wu * hu), P::from_raw(m, ms as isize, wu, hu));
-    if core::ptr::eq(cp, r) && rs == w {
-        C::comp_mask_pred_in_place(slm(cp, wu * hu), ps, mp, inv != 0);
-    } else {
-        C::comp_mask_pred_out(
-            slm(cp.cast(), wu * hu),
-            ps,
-            P::from_raw(r, rs as isize, wu, hu),
-            mp,
-            inv != 0,
-        );
-    }
+    M::new(MO::Comp8(cp, p, w, h, r, rs, m, ms, inv)).exec();
 }
 
-// SAFETY: caller guarantees `cp8`, `p8`, and `r8` are valid `CONVERT_TO_BYTEPTR`
-// handles and `m` covers `w x h` bytes at `ms`, with `cp8` disjoint or equal to `r8` (`rs == w`).
+// SAFETY: caller guarantees `cp8`, `p8`, `r8`, and `m` satisfy highbd masked prediction preconditions.
 pub unsafe extern "C-unwind" fn aom_highbd_comp_mask_pred_c(
     cp8: *mut u8,
     p8: *const u8,
@@ -1293,25 +2012,7 @@ pub unsafe extern "C-unwind" fn aom_highbd_comp_mask_pred_c(
     ms: i32,
     inv: i32,
 ) {
-    if w <= 0 || h <= 0 {
-        return;
-    }
-    let (wu, hu, cp, rp) = (w as usize, h as usize, sp(cp8), sp(r8).cast_const());
-    let (ps, mp) = (
-        sl(sp(p8).cast_const(), wu * hu),
-        P::from_raw(m, ms as isize, wu, hu),
-    );
-    if core::ptr::eq(cp, rp) && rs == w {
-        C::highbd_comp_mask_pred_in_place(slm(cp, wu * hu), ps, mp, inv != 0);
-    } else {
-        C::highbd_comp_mask_pred_out(
-            slm(cp.cast(), wu * hu),
-            ps,
-            P::from_raw(rp, rs as isize, wu, hu),
-            mp,
-            inv != 0,
-        );
-    }
+    M::new(MO::Comp16(cp8, p8, w, h, r8, rs, m, ms, inv)).exec();
 }
 
 // SAFETY: caller guarantees `d` and `s` point to valid `w x h` strided buffers.
@@ -1323,14 +2024,7 @@ pub unsafe extern "C-unwind" fn aom_mse_wxh_16bit_c(
     w: i32,
     h: i32,
 ) -> u64 {
-    if w <= 0 || h <= 0 {
-        return 0;
-    }
-    let (w, h) = (w as usize, h as usize);
-    C::mse_wxh_16bit(
-        P::from_raw(d, ds as isize, w, h),
-        P::from_raw(s, ss as isize, w, h),
-    )
+    M::new(MO::MseWxh(d, ds, s, ss, w, h)).exec()
 }
 
 // SAFETY: caller guarantees `d` covers `(16 / w) * w` columns by `h` rows at `ds`,
@@ -1342,11 +2036,7 @@ pub unsafe extern "C-unwind" fn aom_mse_16xh_16bit_c(
     w: i32,
     h: i32,
 ) -> u64 {
-    if w <= 0 || h <= 0 || (16 / w as usize) == 0 {
-        return 0;
-    }
-    let (w, h, cols) = (w as usize, h as usize, (16 / w as usize) * w as usize);
-    C::mse_16xh_16bit(P::from_raw(d, ds as isize, cols, h), sl(s, cols * h), w, h)
+    M::new(MO::Mse16xh(d, ds, s, w, h)).exec()
 }
 
 // SAFETY: caller guarantees `d` and `s` point to valid `w x h` strided `u16` buffers.
@@ -1358,14 +2048,7 @@ pub unsafe extern "C-unwind" fn aom_mse_wxh_16bit_highbd_c(
     w: i32,
     h: i32,
 ) -> u64 {
-    if w <= 0 || h <= 0 {
-        return 0;
-    }
-    let (w, h) = (w as usize, h as usize);
-    C::mse_wxh_16bit_highbd(
-        P::from_raw(d, ds as isize, w, h),
-        P::from_raw(s, ss as isize, w, h),
-    )
+    M::new(MO::MseWxhHbd(d, ds, s, ss, w, h)).exec()
 }
 
 // SAFETY: caller guarantees `s` points to a valid `bw x bh` strided byte buffer (<= 128x128).
@@ -1375,11 +2058,7 @@ pub unsafe extern "C-unwind" fn aom_calc_variance_stat_c(
     bw: i32,
     bh: i32,
 ) -> i64 {
-    if bw <= 0 || bh <= 0 {
-        0
-    } else {
-        C::calc_variance_stat(P::from_raw(s, st as isize, bw as usize, bh as usize))
-    }
+    M::new(MO::Stat8(s, st, bw, bh)).exec() as i64
 }
 
 // SAFETY: caller guarantees `s` points to a valid `bw x bh` strided `u16` buffer (<= 128x128).
@@ -1389,1371 +2068,1295 @@ pub unsafe extern "C-unwind" fn aom_highbd_calc_variance_stat_c(
     bw: i32,
     bh: i32,
 ) -> i64 {
-    if bw <= 0 || bh <= 0 {
-        0
-    } else {
-        C::calc_variance_stat(P::from_raw(s, st as isize, bw as usize, bh as usize))
-    }
+    M::new(MO::Stat16(s, st, bw, bh)).exec() as i64
 }
 
-// SAFETY: caller guarantees `a` and `b` point to valid `W x H` strided buffers
-// (byte buffers when `BD == 0`, `CONVERT_TO_BYTEPTR` `u16` handles otherwise)
-// and `sse` is valid for a single `u32` write.
-#[inline(always)]
-unsafe fn var_mse_shim<const W: usize, const H: usize, const BD: u32, const MSE: bool>(
-    a: *const u8,
-    as_: i32,
-    b: *const u8,
-    bs: i32,
-    sse: *mut u32,
-) -> u32 {
-    let r = if BD == 0 {
-        C::var_or_mse::<W, H, MSE>(
-            P::from_raw(a, as_ as isize, W, H),
-            P::from_raw(b, bs as isize, W, H),
-        )
-    } else {
-        C::highbd_var_or_mse::<W, H, BD, MSE>(
-            P::from_raw(sp(a), as_ as isize, W, H),
-            P::from_raw(sp(b), bs as isize, W, H),
-        )
-    };
-    write_sse(sse, r)
-}
-
-// SAFETY: caller guarantees `sse` is valid for a single `u32` write.
-#[inline(always)]
-unsafe fn write_sse(sse: *mut u32, r: (u32, u32)) -> u32 {
-    sse.write(r.1);
-    r.0
-}
-
-// SAFETY: caller guarantees `a` and `b` point to valid 128x128 strided byte buffers
-// and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 128x128 strided buffers
+// matching bit depth 0, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_variance128x128_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<128, 128, 0, false>(a, a_stride, b, b_stride, sse)
+    VM::<128, 128, 0, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` point to valid 128x64 strided byte buffers
-// and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 128x64 strided buffers
+// matching bit depth 0, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_variance128x64_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<128, 64, 0, false>(a, a_stride, b, b_stride, sse)
+    VM::<128, 64, 0, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` point to valid 64x128 strided byte buffers
-// and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 64x128 strided buffers
+// matching bit depth 0, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_variance64x128_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<64, 128, 0, false>(a, a_stride, b, b_stride, sse)
+    VM::<64, 128, 0, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` point to valid 64x64 strided byte buffers
-// and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 64x64 strided buffers
+// matching bit depth 0, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_variance64x64_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<64, 64, 0, false>(a, a_stride, b, b_stride, sse)
+    VM::<64, 64, 0, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` point to valid 64x32 strided byte buffers
-// and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 64x32 strided buffers
+// matching bit depth 0, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_variance64x32_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<64, 32, 0, false>(a, a_stride, b, b_stride, sse)
+    VM::<64, 32, 0, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` point to valid 32x64 strided byte buffers
-// and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 32x64 strided buffers
+// matching bit depth 0, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_variance32x64_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<32, 64, 0, false>(a, a_stride, b, b_stride, sse)
+    VM::<32, 64, 0, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` point to valid 32x32 strided byte buffers
-// and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 32x32 strided buffers
+// matching bit depth 0, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_variance32x32_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<32, 32, 0, false>(a, a_stride, b, b_stride, sse)
+    VM::<32, 32, 0, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` point to valid 32x16 strided byte buffers
-// and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 32x16 strided buffers
+// matching bit depth 0, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_variance32x16_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<32, 16, 0, false>(a, a_stride, b, b_stride, sse)
+    VM::<32, 16, 0, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` point to valid 16x32 strided byte buffers
-// and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 16x32 strided buffers
+// matching bit depth 0, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_variance16x32_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<16, 32, 0, false>(a, a_stride, b, b_stride, sse)
+    VM::<16, 32, 0, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` point to valid 16x16 strided byte buffers
-// and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 16x16 strided buffers
+// matching bit depth 0, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_variance16x16_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<16, 16, 0, false>(a, a_stride, b, b_stride, sse)
+    VM::<16, 16, 0, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` point to valid 16x8 strided byte buffers
-// and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 16x8 strided buffers
+// matching bit depth 0, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_variance16x8_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<16, 8, 0, false>(a, a_stride, b, b_stride, sse)
+    VM::<16, 8, 0, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` point to valid 8x16 strided byte buffers
-// and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 8x16 strided buffers
+// matching bit depth 0, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_variance8x16_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<8, 16, 0, false>(a, a_stride, b, b_stride, sse)
+    VM::<8, 16, 0, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` point to valid 8x8 strided byte buffers
-// and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 8x8 strided buffers
+// matching bit depth 0, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_variance8x8_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<8, 8, 0, false>(a, a_stride, b, b_stride, sse)
+    VM::<8, 8, 0, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` point to valid 8x4 strided byte buffers
-// and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 8x4 strided buffers
+// matching bit depth 0, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_variance8x4_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<8, 4, 0, false>(a, a_stride, b, b_stride, sse)
+    VM::<8, 4, 0, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` point to valid 4x8 strided byte buffers
-// and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 4x8 strided buffers
+// matching bit depth 0, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_variance4x8_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<4, 8, 0, false>(a, a_stride, b, b_stride, sse)
+    VM::<4, 8, 0, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` point to valid 4x4 strided byte buffers
-// and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 4x4 strided buffers
+// matching bit depth 0, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_variance4x4_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<4, 4, 0, false>(a, a_stride, b, b_stride, sse)
+    VM::<4, 4, 0, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` point to valid 4x16 strided byte buffers
-// and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 4x16 strided buffers
+// matching bit depth 0, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_variance4x16_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<4, 16, 0, false>(a, a_stride, b, b_stride, sse)
+    VM::<4, 16, 0, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` point to valid 16x4 strided byte buffers
-// and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 16x4 strided buffers
+// matching bit depth 0, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_variance16x4_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<16, 4, 0, false>(a, a_stride, b, b_stride, sse)
+    VM::<16, 4, 0, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` point to valid 8x32 strided byte buffers
-// and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 8x32 strided buffers
+// matching bit depth 0, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_variance8x32_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<8, 32, 0, false>(a, a_stride, b, b_stride, sse)
+    VM::<8, 32, 0, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` point to valid 32x8 strided byte buffers
-// and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 32x8 strided buffers
+// matching bit depth 0, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_variance32x8_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<32, 8, 0, false>(a, a_stride, b, b_stride, sse)
+    VM::<32, 8, 0, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` point to valid 16x64 strided byte buffers
-// and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 16x64 strided buffers
+// matching bit depth 0, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_variance16x64_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<16, 64, 0, false>(a, a_stride, b, b_stride, sse)
+    VM::<16, 64, 0, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` point to valid 64x16 strided byte buffers
-// and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 64x16 strided buffers
+// matching bit depth 0, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_variance64x16_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<64, 16, 0, false>(a, a_stride, b, b_stride, sse)
+    VM::<64, 16, 0, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 8-bit handles
-// covering 128x128 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 128x128 strided buffers
+// matching bit depth 8, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_8_variance128x128_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<128, 128, 8, false>(a, a_stride, b, b_stride, sse)
+    VM::<128, 128, 8, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 8-bit handles
-// covering 128x64 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 128x64 strided buffers
+// matching bit depth 8, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_8_variance128x64_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<128, 64, 8, false>(a, a_stride, b, b_stride, sse)
+    VM::<128, 64, 8, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 8-bit handles
-// covering 64x128 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 64x128 strided buffers
+// matching bit depth 8, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_8_variance64x128_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<64, 128, 8, false>(a, a_stride, b, b_stride, sse)
+    VM::<64, 128, 8, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 8-bit handles
-// covering 64x64 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 64x64 strided buffers
+// matching bit depth 8, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_8_variance64x64_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<64, 64, 8, false>(a, a_stride, b, b_stride, sse)
+    VM::<64, 64, 8, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 8-bit handles
-// covering 64x32 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 64x32 strided buffers
+// matching bit depth 8, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_8_variance64x32_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<64, 32, 8, false>(a, a_stride, b, b_stride, sse)
+    VM::<64, 32, 8, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 8-bit handles
-// covering 32x64 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 32x64 strided buffers
+// matching bit depth 8, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_8_variance32x64_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<32, 64, 8, false>(a, a_stride, b, b_stride, sse)
+    VM::<32, 64, 8, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 8-bit handles
-// covering 32x32 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 32x32 strided buffers
+// matching bit depth 8, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_8_variance32x32_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<32, 32, 8, false>(a, a_stride, b, b_stride, sse)
+    VM::<32, 32, 8, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 8-bit handles
-// covering 32x16 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 32x16 strided buffers
+// matching bit depth 8, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_8_variance32x16_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<32, 16, 8, false>(a, a_stride, b, b_stride, sse)
+    VM::<32, 16, 8, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 8-bit handles
-// covering 16x32 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 16x32 strided buffers
+// matching bit depth 8, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_8_variance16x32_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<16, 32, 8, false>(a, a_stride, b, b_stride, sse)
+    VM::<16, 32, 8, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 8-bit handles
-// covering 16x16 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 16x16 strided buffers
+// matching bit depth 8, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_8_variance16x16_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<16, 16, 8, false>(a, a_stride, b, b_stride, sse)
+    VM::<16, 16, 8, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 8-bit handles
-// covering 16x8 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 16x8 strided buffers
+// matching bit depth 8, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_8_variance16x8_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<16, 8, 8, false>(a, a_stride, b, b_stride, sse)
+    VM::<16, 8, 8, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 8-bit handles
-// covering 8x16 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 8x16 strided buffers
+// matching bit depth 8, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_8_variance8x16_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<8, 16, 8, false>(a, a_stride, b, b_stride, sse)
+    VM::<8, 16, 8, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 8-bit handles
-// covering 8x8 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 8x8 strided buffers
+// matching bit depth 8, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_8_variance8x8_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<8, 8, 8, false>(a, a_stride, b, b_stride, sse)
+    VM::<8, 8, 8, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 8-bit handles
-// covering 8x4 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 8x4 strided buffers
+// matching bit depth 8, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_8_variance8x4_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<8, 4, 8, false>(a, a_stride, b, b_stride, sse)
+    VM::<8, 4, 8, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 8-bit handles
-// covering 4x8 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 4x8 strided buffers
+// matching bit depth 8, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_8_variance4x8_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<4, 8, 8, false>(a, a_stride, b, b_stride, sse)
+    VM::<4, 8, 8, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 8-bit handles
-// covering 4x4 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 4x4 strided buffers
+// matching bit depth 8, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_8_variance4x4_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<4, 4, 8, false>(a, a_stride, b, b_stride, sse)
+    VM::<4, 4, 8, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 8-bit handles
-// covering 4x16 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 4x16 strided buffers
+// matching bit depth 8, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_8_variance4x16_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<4, 16, 8, false>(a, a_stride, b, b_stride, sse)
+    VM::<4, 16, 8, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 8-bit handles
-// covering 16x4 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 16x4 strided buffers
+// matching bit depth 8, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_8_variance16x4_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<16, 4, 8, false>(a, a_stride, b, b_stride, sse)
+    VM::<16, 4, 8, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 8-bit handles
-// covering 8x32 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 8x32 strided buffers
+// matching bit depth 8, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_8_variance8x32_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<8, 32, 8, false>(a, a_stride, b, b_stride, sse)
+    VM::<8, 32, 8, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 8-bit handles
-// covering 32x8 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 32x8 strided buffers
+// matching bit depth 8, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_8_variance32x8_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<32, 8, 8, false>(a, a_stride, b, b_stride, sse)
+    VM::<32, 8, 8, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 8-bit handles
-// covering 16x64 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 16x64 strided buffers
+// matching bit depth 8, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_8_variance16x64_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<16, 64, 8, false>(a, a_stride, b, b_stride, sse)
+    VM::<16, 64, 8, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 8-bit handles
-// covering 64x16 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 64x16 strided buffers
+// matching bit depth 8, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_8_variance64x16_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<64, 16, 8, false>(a, a_stride, b, b_stride, sse)
+    VM::<64, 16, 8, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 10-bit handles
-// covering 128x128 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 128x128 strided buffers
+// matching bit depth 10, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance128x128_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<128, 128, 10, false>(a, a_stride, b, b_stride, sse)
+    VM::<128, 128, 10, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 10-bit handles
-// covering 128x64 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 128x64 strided buffers
+// matching bit depth 10, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance128x64_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<128, 64, 10, false>(a, a_stride, b, b_stride, sse)
+    VM::<128, 64, 10, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 10-bit handles
-// covering 64x128 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 64x128 strided buffers
+// matching bit depth 10, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance64x128_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<64, 128, 10, false>(a, a_stride, b, b_stride, sse)
+    VM::<64, 128, 10, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 10-bit handles
-// covering 64x64 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 64x64 strided buffers
+// matching bit depth 10, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance64x64_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<64, 64, 10, false>(a, a_stride, b, b_stride, sse)
+    VM::<64, 64, 10, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 10-bit handles
-// covering 64x32 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 64x32 strided buffers
+// matching bit depth 10, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance64x32_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<64, 32, 10, false>(a, a_stride, b, b_stride, sse)
+    VM::<64, 32, 10, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 10-bit handles
-// covering 32x64 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 32x64 strided buffers
+// matching bit depth 10, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance32x64_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<32, 64, 10, false>(a, a_stride, b, b_stride, sse)
+    VM::<32, 64, 10, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 10-bit handles
-// covering 32x32 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 32x32 strided buffers
+// matching bit depth 10, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance32x32_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<32, 32, 10, false>(a, a_stride, b, b_stride, sse)
+    VM::<32, 32, 10, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 10-bit handles
-// covering 32x16 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 32x16 strided buffers
+// matching bit depth 10, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance32x16_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<32, 16, 10, false>(a, a_stride, b, b_stride, sse)
+    VM::<32, 16, 10, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 10-bit handles
-// covering 16x32 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 16x32 strided buffers
+// matching bit depth 10, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance16x32_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<16, 32, 10, false>(a, a_stride, b, b_stride, sse)
+    VM::<16, 32, 10, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 10-bit handles
-// covering 16x16 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 16x16 strided buffers
+// matching bit depth 10, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance16x16_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<16, 16, 10, false>(a, a_stride, b, b_stride, sse)
+    VM::<16, 16, 10, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 10-bit handles
-// covering 16x8 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 16x8 strided buffers
+// matching bit depth 10, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance16x8_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<16, 8, 10, false>(a, a_stride, b, b_stride, sse)
+    VM::<16, 8, 10, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 10-bit handles
-// covering 8x16 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 8x16 strided buffers
+// matching bit depth 10, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance8x16_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<8, 16, 10, false>(a, a_stride, b, b_stride, sse)
+    VM::<8, 16, 10, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 10-bit handles
-// covering 8x8 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 8x8 strided buffers
+// matching bit depth 10, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance8x8_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<8, 8, 10, false>(a, a_stride, b, b_stride, sse)
+    VM::<8, 8, 10, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 10-bit handles
-// covering 8x4 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 8x4 strided buffers
+// matching bit depth 10, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance8x4_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<8, 4, 10, false>(a, a_stride, b, b_stride, sse)
+    VM::<8, 4, 10, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 10-bit handles
-// covering 4x8 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 4x8 strided buffers
+// matching bit depth 10, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance4x8_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<4, 8, 10, false>(a, a_stride, b, b_stride, sse)
+    VM::<4, 8, 10, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 10-bit handles
-// covering 4x4 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 4x4 strided buffers
+// matching bit depth 10, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance4x4_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<4, 4, 10, false>(a, a_stride, b, b_stride, sse)
+    VM::<4, 4, 10, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 10-bit handles
-// covering 4x16 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 4x16 strided buffers
+// matching bit depth 10, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance4x16_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<4, 16, 10, false>(a, a_stride, b, b_stride, sse)
+    VM::<4, 16, 10, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 10-bit handles
-// covering 16x4 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 16x4 strided buffers
+// matching bit depth 10, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance16x4_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<16, 4, 10, false>(a, a_stride, b, b_stride, sse)
+    VM::<16, 4, 10, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 10-bit handles
-// covering 8x32 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 8x32 strided buffers
+// matching bit depth 10, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance8x32_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<8, 32, 10, false>(a, a_stride, b, b_stride, sse)
+    VM::<8, 32, 10, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 10-bit handles
-// covering 32x8 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 32x8 strided buffers
+// matching bit depth 10, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance32x8_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<32, 8, 10, false>(a, a_stride, b, b_stride, sse)
+    VM::<32, 8, 10, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 10-bit handles
-// covering 16x64 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 16x64 strided buffers
+// matching bit depth 10, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance16x64_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<16, 64, 10, false>(a, a_stride, b, b_stride, sse)
+    VM::<16, 64, 10, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 10-bit handles
-// covering 64x16 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 64x16 strided buffers
+// matching bit depth 10, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance64x16_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<64, 16, 10, false>(a, a_stride, b, b_stride, sse)
+    VM::<64, 16, 10, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 12-bit handles
-// covering 128x128 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 128x128 strided buffers
+// matching bit depth 12, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_12_variance128x128_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<128, 128, 12, false>(a, a_stride, b, b_stride, sse)
+    VM::<128, 128, 12, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 12-bit handles
-// covering 128x64 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 128x64 strided buffers
+// matching bit depth 12, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_12_variance128x64_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<128, 64, 12, false>(a, a_stride, b, b_stride, sse)
+    VM::<128, 64, 12, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 12-bit handles
-// covering 64x128 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 64x128 strided buffers
+// matching bit depth 12, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_12_variance64x128_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<64, 128, 12, false>(a, a_stride, b, b_stride, sse)
+    VM::<64, 128, 12, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 12-bit handles
-// covering 64x64 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 64x64 strided buffers
+// matching bit depth 12, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_12_variance64x64_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<64, 64, 12, false>(a, a_stride, b, b_stride, sse)
+    VM::<64, 64, 12, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 12-bit handles
-// covering 64x32 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 64x32 strided buffers
+// matching bit depth 12, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_12_variance64x32_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<64, 32, 12, false>(a, a_stride, b, b_stride, sse)
+    VM::<64, 32, 12, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 12-bit handles
-// covering 32x64 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 32x64 strided buffers
+// matching bit depth 12, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_12_variance32x64_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<32, 64, 12, false>(a, a_stride, b, b_stride, sse)
+    VM::<32, 64, 12, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 12-bit handles
-// covering 32x32 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 32x32 strided buffers
+// matching bit depth 12, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_12_variance32x32_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<32, 32, 12, false>(a, a_stride, b, b_stride, sse)
+    VM::<32, 32, 12, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 12-bit handles
-// covering 32x16 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 32x16 strided buffers
+// matching bit depth 12, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_12_variance32x16_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<32, 16, 12, false>(a, a_stride, b, b_stride, sse)
+    VM::<32, 16, 12, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 12-bit handles
-// covering 16x32 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 16x32 strided buffers
+// matching bit depth 12, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_12_variance16x32_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<16, 32, 12, false>(a, a_stride, b, b_stride, sse)
+    VM::<16, 32, 12, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 12-bit handles
-// covering 16x16 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 16x16 strided buffers
+// matching bit depth 12, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_12_variance16x16_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<16, 16, 12, false>(a, a_stride, b, b_stride, sse)
+    VM::<16, 16, 12, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 12-bit handles
-// covering 16x8 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 16x8 strided buffers
+// matching bit depth 12, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_12_variance16x8_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<16, 8, 12, false>(a, a_stride, b, b_stride, sse)
+    VM::<16, 8, 12, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 12-bit handles
-// covering 8x16 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 8x16 strided buffers
+// matching bit depth 12, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_12_variance8x16_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<8, 16, 12, false>(a, a_stride, b, b_stride, sse)
+    VM::<8, 16, 12, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 12-bit handles
-// covering 8x8 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 8x8 strided buffers
+// matching bit depth 12, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_12_variance8x8_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<8, 8, 12, false>(a, a_stride, b, b_stride, sse)
+    VM::<8, 8, 12, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 12-bit handles
-// covering 8x4 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 8x4 strided buffers
+// matching bit depth 12, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_12_variance8x4_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<8, 4, 12, false>(a, a_stride, b, b_stride, sse)
+    VM::<8, 4, 12, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 12-bit handles
-// covering 4x8 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 4x8 strided buffers
+// matching bit depth 12, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_12_variance4x8_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<4, 8, 12, false>(a, a_stride, b, b_stride, sse)
+    VM::<4, 8, 12, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 12-bit handles
-// covering 4x4 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 4x4 strided buffers
+// matching bit depth 12, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_12_variance4x4_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<4, 4, 12, false>(a, a_stride, b, b_stride, sse)
+    VM::<4, 4, 12, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 12-bit handles
-// covering 4x16 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 4x16 strided buffers
+// matching bit depth 12, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_12_variance4x16_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<4, 16, 12, false>(a, a_stride, b, b_stride, sse)
+    VM::<4, 16, 12, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 12-bit handles
-// covering 16x4 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 16x4 strided buffers
+// matching bit depth 12, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_12_variance16x4_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<16, 4, 12, false>(a, a_stride, b, b_stride, sse)
+    VM::<16, 4, 12, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 12-bit handles
-// covering 8x32 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 8x32 strided buffers
+// matching bit depth 12, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_12_variance8x32_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<8, 32, 12, false>(a, a_stride, b, b_stride, sse)
+    VM::<8, 32, 12, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 12-bit handles
-// covering 32x8 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 32x8 strided buffers
+// matching bit depth 12, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_12_variance32x8_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<32, 8, 12, false>(a, a_stride, b, b_stride, sse)
+    VM::<32, 8, 12, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 12-bit handles
-// covering 16x64 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 16x64 strided buffers
+// matching bit depth 12, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_12_variance16x64_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<16, 64, 12, false>(a, a_stride, b, b_stride, sse)
+    VM::<16, 64, 12, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 12-bit handles
-// covering 64x16 `u16`s at their strides and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 64x16 strided buffers
+// matching bit depth 12, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_12_variance64x16_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<64, 16, 12, false>(a, a_stride, b, b_stride, sse)
+    VM::<64, 16, 12, false>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` point to valid 16x16 strided byte buffers
-// and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 16x16 strided buffers
+// matching bit depth 0, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_mse16x16_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<16, 16, 0, true>(a, a_stride, b, b_stride, sse)
+    VM::<16, 16, 0, true>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` point to valid 16x8 strided byte buffers
-// and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 16x8 strided buffers
+// matching bit depth 0, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_mse16x8_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<16, 8, 0, true>(a, a_stride, b, b_stride, sse)
+    VM::<16, 8, 0, true>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` point to valid 8x16 strided byte buffers
-// and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 8x16 strided buffers
+// matching bit depth 0, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_mse8x16_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<8, 16, 0, true>(a, a_stride, b, b_stride, sse)
+    VM::<8, 16, 0, true>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `a` and `b` point to valid 8x8 strided byte buffers
-// and `sse` is valid for a single `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 8x8 strided buffers
+// matching bit depth 0, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_mse8x8_c(
     a: *const u8,
-    a_stride: i32,
+    a_s: i32,
     b: *const u8,
-    b_stride: i32,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<8, 8, 0, true>(a, a_stride, b, b_stride, sse)
+    VM::<8, 8, 0, true>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `src` and `ref_0` are valid `CONVERT_TO_BYTEPTR` 8-bit
-// handles covering 16x16 `u16`s at their strides and `sse` is valid for a `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 16x16 strided buffers
+// matching bit depth 8, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_8_mse16x16_c(
-    src: *const u8,
-    src_stride: i32,
-    ref_0: *const u8,
-    ref_stride: i32,
+    a: *const u8,
+    a_s: i32,
+    b: *const u8,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<16, 16, 8, true>(src, src_stride, ref_0, ref_stride, sse)
+    VM::<16, 16, 8, true>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `src` and `ref_0` are valid `CONVERT_TO_BYTEPTR` 8-bit
-// handles covering 16x8 `u16`s at their strides and `sse` is valid for a `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 16x8 strided buffers
+// matching bit depth 8, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_8_mse16x8_c(
-    src: *const u8,
-    src_stride: i32,
-    ref_0: *const u8,
-    ref_stride: i32,
+    a: *const u8,
+    a_s: i32,
+    b: *const u8,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<16, 8, 8, true>(src, src_stride, ref_0, ref_stride, sse)
+    VM::<16, 8, 8, true>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `src` and `ref_0` are valid `CONVERT_TO_BYTEPTR` 8-bit
-// handles covering 8x16 `u16`s at their strides and `sse` is valid for a `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 8x16 strided buffers
+// matching bit depth 8, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_8_mse8x16_c(
-    src: *const u8,
-    src_stride: i32,
-    ref_0: *const u8,
-    ref_stride: i32,
+    a: *const u8,
+    a_s: i32,
+    b: *const u8,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<8, 16, 8, true>(src, src_stride, ref_0, ref_stride, sse)
+    VM::<8, 16, 8, true>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `src` and `ref_0` are valid `CONVERT_TO_BYTEPTR` 8-bit
-// handles covering 8x8 `u16`s at their strides and `sse` is valid for a `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 8x8 strided buffers
+// matching bit depth 8, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_8_mse8x8_c(
-    src: *const u8,
-    src_stride: i32,
-    ref_0: *const u8,
-    ref_stride: i32,
+    a: *const u8,
+    a_s: i32,
+    b: *const u8,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<8, 8, 8, true>(src, src_stride, ref_0, ref_stride, sse)
+    VM::<8, 8, 8, true>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `src` and `ref_0` are valid `CONVERT_TO_BYTEPTR` 10-bit
-// handles covering 16x16 `u16`s at their strides and `sse` is valid for a `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 16x16 strided buffers
+// matching bit depth 10, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_10_mse16x16_c(
-    src: *const u8,
-    src_stride: i32,
-    ref_0: *const u8,
-    ref_stride: i32,
+    a: *const u8,
+    a_s: i32,
+    b: *const u8,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<16, 16, 10, true>(src, src_stride, ref_0, ref_stride, sse)
+    VM::<16, 16, 10, true>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `src` and `ref_0` are valid `CONVERT_TO_BYTEPTR` 10-bit
-// handles covering 16x8 `u16`s at their strides and `sse` is valid for a `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 16x8 strided buffers
+// matching bit depth 10, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_10_mse16x8_c(
-    src: *const u8,
-    src_stride: i32,
-    ref_0: *const u8,
-    ref_stride: i32,
+    a: *const u8,
+    a_s: i32,
+    b: *const u8,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<16, 8, 10, true>(src, src_stride, ref_0, ref_stride, sse)
+    VM::<16, 8, 10, true>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `src` and `ref_0` are valid `CONVERT_TO_BYTEPTR` 10-bit
-// handles covering 8x16 `u16`s at their strides and `sse` is valid for a `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 8x16 strided buffers
+// matching bit depth 10, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_10_mse8x16_c(
-    src: *const u8,
-    src_stride: i32,
-    ref_0: *const u8,
-    ref_stride: i32,
+    a: *const u8,
+    a_s: i32,
+    b: *const u8,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<8, 16, 10, true>(src, src_stride, ref_0, ref_stride, sse)
+    VM::<8, 16, 10, true>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `src` and `ref_0` are valid `CONVERT_TO_BYTEPTR` 10-bit
-// handles covering 8x8 `u16`s at their strides and `sse` is valid for a `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 8x8 strided buffers
+// matching bit depth 10, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_10_mse8x8_c(
-    src: *const u8,
-    src_stride: i32,
-    ref_0: *const u8,
-    ref_stride: i32,
+    a: *const u8,
+    a_s: i32,
+    b: *const u8,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<8, 8, 10, true>(src, src_stride, ref_0, ref_stride, sse)
+    VM::<8, 8, 10, true>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `src` and `ref_0` are valid `CONVERT_TO_BYTEPTR` 12-bit
-// handles covering 16x16 `u16`s at their strides and `sse` is valid for a `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 16x16 strided buffers
+// matching bit depth 12, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_12_mse16x16_c(
-    src: *const u8,
-    src_stride: i32,
-    ref_0: *const u8,
-    ref_stride: i32,
+    a: *const u8,
+    a_s: i32,
+    b: *const u8,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<16, 16, 12, true>(src, src_stride, ref_0, ref_stride, sse)
+    VM::<16, 16, 12, true>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `src` and `ref_0` are valid `CONVERT_TO_BYTEPTR` 12-bit
-// handles covering 16x8 `u16`s at their strides and `sse` is valid for a `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 16x8 strided buffers
+// matching bit depth 12, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_12_mse16x8_c(
-    src: *const u8,
-    src_stride: i32,
-    ref_0: *const u8,
-    ref_stride: i32,
+    a: *const u8,
+    a_s: i32,
+    b: *const u8,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<16, 8, 12, true>(src, src_stride, ref_0, ref_stride, sse)
+    VM::<16, 8, 12, true>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `src` and `ref_0` are valid `CONVERT_TO_BYTEPTR` 12-bit
-// handles covering 8x16 `u16`s at their strides and `sse` is valid for a `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 8x16 strided buffers
+// matching bit depth 12, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_12_mse8x16_c(
-    src: *const u8,
-    src_stride: i32,
-    ref_0: *const u8,
-    ref_stride: i32,
+    a: *const u8,
+    a_s: i32,
+    b: *const u8,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<8, 16, 12, true>(src, src_stride, ref_0, ref_stride, sse)
+    VM::<8, 16, 12, true>::new(a, a_s, b, b_s, sse).run()
 }
 
-// SAFETY: caller guarantees `src` and `ref_0` are valid `CONVERT_TO_BYTEPTR` 12-bit
-// handles covering 8x8 `u16`s at their strides and `sse` is valid for a `u32` write.
+// SAFETY: caller guarantees `a` and `b` point to valid 8x8 strided buffers
+// matching bit depth 12, and `sse` is valid for a single `u32` write.
 pub unsafe extern "C-unwind" fn aom_highbd_12_mse8x8_c(
-    src: *const u8,
-    src_stride: i32,
-    ref_0: *const u8,
-    ref_stride: i32,
+    a: *const u8,
+    a_s: i32,
+    b: *const u8,
+    b_s: i32,
     sse: *mut u32,
 ) -> u32 {
-    var_mse_shim::<8, 8, 12, true>(src, src_stride, ref_0, ref_stride, sse)
+    VM::<8, 8, 12, true>::new(a, a_s, b, b_s, sse).run()
 }
 
-macro_rules! define_subpel_obmc_lbd {
-    ($(($sub_fn:ident, $sub_avg_fn:ident, $masked_fn:ident, $obmc_fn:ident, $obmc_sub_fn:ident, $w:expr, $h:expr)),* $(,)?) => {
+macro_rules! define_subpel_obmc {
+    ($bd:expr; $(($sub_fn:ident, $sub_avg_fn:ident, $masked_fn:ident, $obmc_fn:ident, $obmc_sub_fn:ident, $w:expr, $h:expr)),* $(,)?) => {
         $(
-            // SAFETY: caller guarantees `a` covers `($w + 1) x ($h + 1)` bytes at `a_stride`,
-            // `b` covers `$w x $h` bytes at `b_stride`, `xoffset`/`yoffset` are in `0..8`,
-            // and `sse` is valid for a single `u32` write.
+            // SAFETY: caller guarantees `a`/`b` cover `($w+1)x($h+1)` and `$w x $h` for `$bd`,
+            // `xo`/`yo` are in `0..8`, and `sse` is valid for a single `u32` write.
             pub unsafe extern "C-unwind" fn $sub_fn(a: *const u8, a_s: i32, xo: i32, yo: i32, b: *const u8, b_s: i32, sse: *mut u32) -> u32 {
-                write_sse(sse, C::sub_pixel_variance_block::<$w, $h>(P::from_raw(a, a_s as isize, $w + 1, $h + 1), xo as usize, yo as usize, P::from_raw(b, b_s as isize, $w, $h)))
+                S::<$w, $h, $bd>::new(SO::Sub(a, a_s, xo, yo, b, b_s, sse)).run()
             }
 
-            // SAFETY: caller guarantees `a` covers `($w + 1) x ($h + 1)` bytes at `a_s`,
-            // `b` covers `$w x $h` bytes at `b_s`, `sec` covers `$w * $h` bytes,
+            // SAFETY: caller guarantees `a`, `b`, and `sec` cover required extents for `$bd`,
             // `xo`/`yo` are in `0..8`, and `sse` is valid for a single `u32` write.
             pub unsafe extern "C-unwind" fn $sub_avg_fn(a: *const u8, a_s: i32, xo: i32, yo: i32, b: *const u8, b_s: i32, sse: *mut u32, sec: *const u8) -> u32 {
-                write_sse(sse, C::sub_pixel_avg_variance_block::<$w, $h>(P::from_raw(a, a_s as isize, $w + 1, $h + 1), xo as usize, yo as usize, P::from_raw(b, b_s as isize, $w, $h), sl(sec, $w * $h)))
+                S::<$w, $h, $bd>::new(SO::Avg(a, a_s, xo, yo, b, b_s, sse, sec)).run()
             }
 
-            // SAFETY: caller guarantees `s` covers `($w + 1) x ($h + 1)` bytes at `ss`,
-            // `r` and `m` cover `$w x $h` bytes at their strides, `sec` covers
-            // `$w * $h` bytes, `xo`/`yo` are in `0..8`, and `sse` is writable.
+            // SAFETY: caller guarantees `s`, `r`, `sec`, `m` cover required extents for `$bd`,
+            // `xo`/`yo` are in `0..8`, and `sse` is valid for a single `u32` write.
             pub unsafe extern "C-unwind" fn $masked_fn(s: *const u8, ss: i32, xo: i32, yo: i32, r: *const u8, rs: i32, sec: *const u8, m: *const u8, ms: i32, inv: i32, sse: *mut u32) -> u32 {
-                write_sse(sse, C::masked_sub_pixel_variance_block::<$w, $h>(P::from_raw(s, ss as isize, $w + 1, $h + 1), xo as usize, yo as usize, P::from_raw(r, rs as isize, $w, $h), sl(sec, $w * $h), P::from_raw(m, ms as isize, $w, $h), inv != 0))
+                S::<$w, $h, $bd>::new(SO::Msk(s, ss, xo, yo, r, rs, sec, m, ms, inv, sse)).run()
             }
 
-            // SAFETY: caller guarantees `p` covers `$w x $h` bytes at `ps`,
+            // SAFETY: caller guarantees `p` covers `$w x $h` for `$bd`,
             // `w` and `m` each point to `$w * $h` readable `i32`s, and `sse` is writable.
             pub unsafe extern "C-unwind" fn $obmc_fn(p: *const u8, ps: i32, w: *const i32, m: *const i32, sse: *mut u32) -> u32 {
-                write_sse(sse, C::obmc_variance_block::<$w, $h>(P::from_raw(p, ps as isize, $w, $h), sl(w, $w * $h), sl(m, $w * $h)))
+                S::<$w, $h, $bd>::new(SO::Obmc(p, ps, w, m, sse)).run()
             }
 
-            // SAFETY: caller guarantees `p` covers `($w + 1) x ($h + 1)` bytes at `ps`,
-            // `w` and `m` each point to `$w * $h` readable `i32`s, `xo`/`yo`
-            // are in `0..8`, and `sse` is valid for a single `u32` write.
+            // SAFETY: caller guarantees `p` covers `($w+1)x($h+1)` for `$bd`,
+            // `w` and `m` each point to `$w * $h` readable `i32`s, `xo`/`yo` in `0..8`, and `sse` is writable.
             pub unsafe extern "C-unwind" fn $obmc_sub_fn(p: *const u8, ps: i32, xo: i32, yo: i32, w: *const i32, m: *const i32, sse: *mut u32) -> u32 {
-                write_sse(sse, C::obmc_sub_pixel_variance_block::<$w, $h>(P::from_raw(p, ps as isize, $w + 1, $h + 1), xo as usize, yo as usize, sl(w, $w * $h), sl(m, $w * $h)))
+                S::<$w, $h, $bd>::new(SO::Osub(p, ps, xo, yo, w, m, sse)).run()
             }
         )*
     };
 }
 
-macro_rules! define_subpel_obmc_hbd {
-    ($bd:expr; $(($highbd_sub_fn:ident, $highbd_sub_avg_fn:ident, $highbd_masked_fn:ident, $highbd_obmc_fn:ident, $highbd_obmc_sub_fn:ident, $w:expr, $h:expr)),* $(,)?) => {
-        $(
-            // SAFETY: caller guarantees `s` and `d` are valid `CONVERT_TO_BYTEPTR` handles
-            // covering `($w + 1) x ($h + 1)` and `$w x $h` `u16`s respectively, `xo`/`yo`
-            // are in `0..8`, and `sse` is valid for a single `u32` write.
-            pub unsafe extern "C-unwind" fn $highbd_sub_fn(s: *const u8, ss: i32, xo: i32, yo: i32, d: *const u8, ds: i32, sse: *mut u32) -> u32 {
-                write_sse(sse, C::highbd_sub_pixel_variance_block::<$w, $h, $bd>(P::from_raw(sp(s), ss as isize, $w + 1, $h + 1), xo as usize, yo as usize, P::from_raw(sp(d), ds as isize, $w, $h)))
-            }
-
-            // SAFETY: caller guarantees `s`, `d`, and `sec` are valid `CONVERT_TO_BYTEPTR`
-            // handles covering their required `u16` extents, `xo`/`yo` are in `0..8`, and `sse` is writable.
-            pub unsafe extern "C-unwind" fn $highbd_sub_avg_fn(s: *const u8, ss: i32, xo: i32, yo: i32, d: *const u8, ds: i32, sse: *mut u32, sec: *const u8) -> u32 {
-                write_sse(sse, C::highbd_sub_pixel_avg_variance_block::<$w, $h, $bd>(P::from_raw(sp(s), ss as isize, $w + 1, $h + 1), xo as usize, yo as usize, P::from_raw(sp(d), ds as isize, $w, $h), sl(sp(sec).cast_const(), $w * $h)))
-            }
-
-            // SAFETY: caller guarantees `s`, `r`, and `sec` are valid `CONVERT_TO_BYTEPTR`
-            // handles, `m` covers `$w x $h` bytes at `ms`, `xo`/`yo` are in `0..8`, and `sse` is writable.
-            pub unsafe extern "C-unwind" fn $highbd_masked_fn(s: *const u8, ss: i32, xo: i32, yo: i32, r: *const u8, rs: i32, sec: *const u8, m: *const u8, ms: i32, inv: i32, sse: *mut u32) -> u32 {
-                write_sse(sse, C::highbd_masked_sub_pixel_variance_block::<$w, $h, $bd>(P::from_raw(sp(s), ss as isize, $w + 1, $h + 1), xo as usize, yo as usize, P::from_raw(sp(r), rs as isize, $w, $h), sl(sp(sec).cast_const(), $w * $h), P::from_raw(m, ms as isize, $w, $h), inv != 0))
-            }
-
-            // SAFETY: caller guarantees `p` is a valid `CONVERT_TO_BYTEPTR` handle covering
-            // `$w x $h` `u16`s at `ps`, `w` and `m` each point to `$w * $h` readable `i32`s, and `sse` is writable.
-            pub unsafe extern "C-unwind" fn $highbd_obmc_fn(p: *const u8, ps: i32, w: *const i32, m: *const i32, sse: *mut u32) -> u32 {
-                write_sse(sse, C::highbd_obmc_variance_block::<$w, $h, $bd>(P::from_raw(sp(p), ps as isize, $w, $h), sl(w, $w * $h), sl(m, $w * $h)))
-            }
-
-            // SAFETY: caller guarantees `p` is a valid `CONVERT_TO_BYTEPTR` handle covering
-            // `($w + 1) x ($h + 1)` `u16`s at `ps`, `w` and `m` each point to `$w * $h` readable `i32`s, `xo`/`yo` in `0..8`, and `sse` is writable.
-            pub unsafe extern "C-unwind" fn $highbd_obmc_sub_fn(p: *const u8, ps: i32, xo: i32, yo: i32, w: *const i32, m: *const i32, sse: *mut u32) -> u32 {
-                write_sse(sse, C::highbd_obmc_sub_pixel_variance_block::<$w, $h, $bd>(P::from_raw(sp(p), ps as isize, $w + 1, $h + 1), xo as usize, yo as usize, sl(w, $w * $h), sl(m, $w * $h)))
-            }
-        )*
-    };
-}
-
-define_subpel_obmc_lbd!(
+define_subpel_obmc!(
+    0;
     (
         aom_sub_pixel_variance128x128_c,
         aom_sub_pixel_avg_variance128x128_c,
@@ -2954,7 +3557,7 @@ define_subpel_obmc_lbd!(
     ),
 );
 
-define_subpel_obmc_hbd!(
+define_subpel_obmc!(
     8;
 
     (aom_highbd_8_sub_pixel_variance128x128_c, aom_highbd_8_sub_pixel_avg_variance128x128_c, aom_highbd_8_masked_sub_pixel_variance128x128_c, aom_highbd_8_obmc_variance128x128_c, aom_highbd_8_obmc_sub_pixel_variance128x128_c, 128, 128),
@@ -3003,7 +3606,7 @@ define_subpel_obmc_hbd!(
 
 );
 
-define_subpel_obmc_hbd!(
+define_subpel_obmc!(
     10;
 
     (aom_highbd_10_sub_pixel_variance128x128_c, aom_highbd_10_sub_pixel_avg_variance128x128_c, aom_highbd_10_masked_sub_pixel_variance128x128_c, aom_highbd_10_obmc_variance128x128_c, aom_highbd_10_obmc_sub_pixel_variance128x128_c, 128, 128),
@@ -3052,7 +3655,7 @@ define_subpel_obmc_hbd!(
 
 );
 
-define_subpel_obmc_hbd!(
+define_subpel_obmc!(
     12;
 
     (aom_highbd_12_sub_pixel_variance128x128_c, aom_highbd_12_sub_pixel_avg_variance128x128_c, aom_highbd_12_masked_sub_pixel_variance128x128_c, aom_highbd_12_obmc_variance128x128_c, aom_highbd_12_obmc_sub_pixel_variance128x128_c, 128, 128),
@@ -3291,5 +3894,27 @@ mod tests {
     fn plane2d_rejects_stride_overflow() {
         let buf = [0u8; 16];
         let _ = unsafe { Plane2D::from_raw(buf.as_ptr(), isize::MAX, 4, 4) };
+    }
+
+    #[test]
+    #[should_panic(expected = "mismatched MiscNeed for MiscOp")]
+    fn misc_call_rejects_mismatched_write_variant() {
+        let buf = [0u8; 16];
+        // SAFETY: valid 4x4 `Stat8` buffer for `MiscCall::new`.
+        let mut call = unsafe { env::MiscCall::new(env::MiscOp::Stat8(buf.as_ptr(), 4, 4, 4)) };
+        let _ = call.step(env::MiscNeed::WrDual([0; 2], [0; 2], 0, 0));
+    }
+
+    #[test]
+    #[should_panic(expected = "16-bit planes need a high bit depth")]
+    fn var_mse_rejects_wrong_bitdepth_step() {
+        let a = [0u8; 16];
+        let b = [0u8; 16];
+        let mut sse = 0u32;
+        // SAFETY: valid 4x4 u8 buffers for `BD = 0`.
+        let mut call = unsafe {
+            env::VarMse::<4, 4, 0, false>::new(a.as_ptr(), 4, b.as_ptr(), 4, &raw mut sse)
+        };
+        let _ = call.step(env::VarStep::P16);
     }
 }

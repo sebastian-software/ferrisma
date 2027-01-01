@@ -83,6 +83,13 @@ pub(crate) fn compute_cdef_buffer_sizes(
     }
 }
 
+/// Extra bytes behind the stripe boundaries of each plane.
+///
+/// After a change to a wider but lower frame, the encoder can keep the boundary buffers and the
+/// stride of the old size. The last row then ends up to a few bytes behind the buffer. In the
+/// original these bytes are in the padding of `aom_memalign`, which has at most 31 bytes there.
+const STRIPE_BOUNDARY_PADDING: i32 = 32;
+
 #[inline]
 pub(crate) fn restoration_stripe_boundary_layout(
     mi_rows: i32,
@@ -138,6 +145,8 @@ mod env {
     enum AllocKind {
         M(usize),
         A(usize, usize),
+        /// Like `A`, but zeroed.
+        Z(usize, usize),
         C(usize, usize),
     }
 
@@ -246,7 +255,7 @@ mod env {
         assert_setjmp((*e).setjmp, s);
         let p = match k {
             AllocKind::M(n) => aom_malloc(n),
-            AllocKind::A(a, n) => aom_memalign(a, n),
+            AllocKind::A(a, n) | AllocKind::Z(a, n) => aom_memalign(a, n),
             AllocKind::C(n, sz) => aom_calloc(n, sz),
         };
         if p.is_null() {
@@ -254,6 +263,8 @@ mod env {
             ef(e, MEM_ERR, s.dbg.as_ptr(), ALLOC_FILE.as_ptr(), s.line);
             #[cfg(any(miri, not(debug_assertions)))]
             es(e, MEM_ERR, Some(s.rel.to_bytes()));
+        } else if let AllocKind::Z(_, n) = k {
+            p.write_bytes(0, n);
         }
         p
     }
@@ -801,12 +812,13 @@ mod env {
                         {
                             f(c, RstLeaf::Free(2, p));
                             f(c, RstLeaf::Free(3, p));
-                            let k = AllocKind::A(32, sz as usize);
+                            // Zeroed as a safeguard: the filter should only read saved rows.
+                            let k = AllocKind::Z(32, sz as usize);
                             f(c, RstLeaf::Alloc(2, p, k, OOM_ABOVE));
                             f(c, RstLeaf::Alloc(3, p, k, OOM_BELOW));
-                            c.rst_info[p].boundaries.stripe_boundary_size = sz;
                         }
-                        c.rst_info[p].boundaries.stripe_boundary_stride = st;
+                        let b = &mut c.rst_info[p].boundaries;
+                        (b.stripe_boundary_size, b.stripe_boundary_stride) = (sz, st);
                     }
                     RstOp::FreePlane(p) => {
                         f(c, RstLeaf::Free(4, p));
@@ -979,6 +991,7 @@ mod core_impl {
     use super::env::{AboveCtxEnv, AboveOp, CdefEnv, CdefOp, CdefSlot, RstEnv, RstOp};
     use super::{
         align_above_context_mi_cols, compute_cdef_buffer_sizes, restoration_stripe_boundary_layout,
+        STRIPE_BOUNDARY_PADDING,
     };
 
     fn free_cdef_bufs(env: &mut CdefEnv<'_>, worker: Option<usize>, src: bool, cols: [bool; 3]) {
@@ -1102,7 +1115,11 @@ mod core_impl {
                 st.subsampling_x,
                 p as i32,
             );
-            env.exec(RstOp::ReallocPlane(p, stride, buf_size));
+            env.exec(RstOp::ReallocPlane(
+                p,
+                stride,
+                buf_size + STRIPE_BOUNDARY_PADDING,
+            ));
         }
     }
 

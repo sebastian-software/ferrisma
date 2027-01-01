@@ -1210,20 +1210,172 @@ fn cnn_convolve_5x5_channel_neon(
     }
 }
 
+#[derive(Clone, Copy)]
+enum CnnMode {
+    Conv5x5,
+    Conv2x2Large(&'static [f32]),
+    Conv2x2Small(&'static [f32]),
+    Fallback,
+}
+
+#[inline]
+fn cnn_select_mode(cfg: &CNN_LAYER_CONFIG, in_width: i32) -> CnnMode {
+    debug_assert!((cfg.skip_height == 1 && cfg.skip_width == 1) || cfg.maxpool == 0);
+    debug_assert!(cfg.filter_height > 1 || cfg.filter_width > 1);
+    debug_assert!(cfg.pad as i32 == PADDING_VALID as i32);
+    if cfg.filter_width == 5
+        && cfg.filter_height == 5
+        && cfg.skip_width == 4
+        && cfg.skip_height == 4
+    {
+        debug_assert!(cfg.in_channels == 1);
+        CnnMode::Conv5x5
+    } else if cfg.filter_width == 2
+        && cfg.filter_height == 2
+        && cfg.skip_width == 2
+        && cfg.skip_height == 2
+        && (in_width >= 16 || in_width == 8)
+    {
+        let weights: &'static [f32] = if cfg.output_num == LAYER_2_OUTPUT_NUM {
+            &weights_layer_2
+        } else if cfg.output_num == LAYER_3_OUTPUT_NUM {
+            &weights_layer_3
+        } else if cfg.output_num == LAYER_4_OUTPUT_NUM {
+            &weights_layer_4
+        } else {
+            &weights_layer_1
+        };
+        if in_width >= 16 {
+            CnnMode::Conv2x2Large(weights)
+        } else {
+            CnnMode::Conv2x2Small(weights)
+        }
+    } else {
+        CnnMode::Fallback
+    }
+}
+
+#[inline]
+fn cnn_layer_spans(
+    cfg: &CNN_LAYER_CONFIG,
+    mode: CnnMode,
+    in_width: i32,
+    in_height: i32,
+    in_stride: i32,
+    out_stride: i32,
+    start_idx: i32,
+) -> Option<(usize, usize, usize)> {
+    let (in_w, in_h, in_s, out_s) = (
+        in_width as usize,
+        in_height as usize,
+        in_stride as usize,
+        out_stride as usize,
+    );
+    let n_out = (cfg.out_channels - start_idx) as usize;
+    match mode {
+        CnnMode::Conv5x5 => {
+            let out_w = (in_w - 5) / 4 + 1;
+            let out_h = (in_h - 5) / 4 + 1;
+            Some(((in_h - 1) * in_s + in_w, (out_h - 1) * out_s + out_w, n_out))
+        }
+        CnnMode::Conv2x2Large(_) | CnnMode::Conv2x2Small(_) => {
+            let in_ch = cfg.in_channels as usize;
+            let in_len = (in_ch - 1) * (in_h * in_w) + (in_h - 1) * in_s + in_w;
+            let out_w = (in_w - 2) / 2 + 1;
+            let out_h = (in_h - 2) / 2 + 1;
+            Some((in_len, (out_h - 1) * out_s + out_w, n_out))
+        }
+        CnnMode::Fallback => None,
+    }
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn cnn_convolve_channel(
+    mode: CnnMode,
+    in_slice: &[f32],
+    cfg: &CNN_LAYER_CONFIG,
+    in_width: i32,
+    in_height: i32,
+    in_stride: i32,
+    out_stride: i32,
+    bias: f32,
+    out_slice: &mut [MaybeUninit<f32>],
+    c: usize,
+) {
+    let (in_w, in_h, in_s, out_s) = (
+        in_width as usize,
+        in_height as usize,
+        in_stride as usize,
+        out_stride as usize,
+    );
+    let (sw, sh, fw, fh) = (
+        cfg.skip_width as usize,
+        cfg.skip_height as usize,
+        cfg.filter_width as usize,
+        cfg.filter_height as usize,
+    );
+    match mode {
+        CnnMode::Conv5x5 => cnn_convolve_5x5_channel_neon(
+            in_slice,
+            in_w,
+            in_h,
+            in_s,
+            bias,
+            sw,
+            sh,
+            fw,
+            fh,
+            out_slice,
+            out_s,
+            array_ref(&weights_layer_5, c * 25),
+        ),
+        CnnMode::Conv2x2Large(weights) => {
+            let in_ch = cfg.in_channels as usize;
+            let w_step = in_ch * 4;
+            cnn_convolve_2x2_large_channel_neon(
+                in_slice,
+                in_w,
+                in_h,
+                in_s,
+                bias,
+                sw,
+                sh,
+                fw,
+                fh,
+                in_ch,
+                out_slice,
+                out_s,
+                &weights[c * w_step..(c + 1) * w_step],
+            );
+        }
+        CnnMode::Conv2x2Small(weights) => {
+            let in_ch = cfg.in_channels as usize;
+            let w_step = in_ch * 4;
+            cnn_convolve_2x2_channel_neon(
+                in_slice,
+                in_w,
+                in_h,
+                in_s,
+                bias,
+                sw,
+                sh,
+                fw,
+                fh,
+                in_ch,
+                out_slice,
+                out_s,
+                &weights[c * w_step..(c + 1) * w_step],
+            );
+        }
+        CnnMode::Fallback => unreachable!(),
+    }
+}
+
 // Neon variant of av1_cnn_convolve_no_maxpool_padding_valid_c().
 // As per the current encoder, av1_cnn_convolve function gets called for
 // block size equal to 64x64. av1_cnn_convolve() uses layer config values
-// set by av1_intra_mode_cnn_partition_cnn_config. The following are a few
-// details related to each layer's config parameters.
-// Layer_Number in_size out_size filter_wd filter_ht skip_wd skip_ht
-//     0         64x64    16x16      5         5         4       4
-//     1         16x16    8x8        2         2         2       2
-//     2         8x8      4x4        2         2         2       2
-//     3         4x4      2x2        2         2         2       2
-//     4         2x2      1x1        2         2         2       2
-// Here,
-// filter_wd = filter_width and filter_ht = filter_height,
-// skip_wd = skip_width and skip_ht = skip_height.
+// set by av1_intra_mode_cnn_partition_cnn_config.
 // SAFETY: caller guarantees `layer_config` points to a valid `CNN_LAYER_CONFIG`
 // with `start_idx < out_channels`, `bias` points to `out_channels - start_idx`
 // readable `f32` values, `input` points to a base plane pointer covering
@@ -1244,127 +1396,21 @@ pub unsafe extern "C-unwind" fn av1_cnn_convolve_no_maxpool_padding_valid_neon(
     channel_step: i32,
 ) {
     let cfg = &*layer_config;
-    debug_assert!((cfg.skip_height == 1 && cfg.skip_width == 1) || cfg.maxpool == 0);
-    debug_assert!(cfg.filter_height > 1 || cfg.filter_width > 1);
-    debug_assert!(cfg.pad as i32 == PADDING_VALID as i32);
-    debug_assert!(channel_step == 1);
-    debug_assert!(cstep == cfg.in_channels * cfg.out_channels);
-
-    if cfg.filter_width == 5
-        && cfg.filter_height == 5
-        && cfg.skip_width == 4
-        && cfg.skip_height == 4
-    {
-        debug_assert!(cfg.in_channels == 1);
-        let in_w = in_width as usize;
-        let in_h = in_height as usize;
-        let in_s = in_stride as usize;
-        let out_s = out_stride as usize;
-        let out_w = (in_w - 5) / 4 + 1;
-        let out_h = (in_h - 5) / 4 + 1;
-        let in_slice = core::slice::from_raw_parts(*input, (in_h - 1) * in_s + in_w);
-        let out_len = (out_h - 1) * out_s + out_w;
-        let n_out = (cfg.out_channels - start_idx) as usize;
-        for c in 0..n_out {
-            let out_slice = core::slice::from_raw_parts_mut(
-                (*output.add(c)).cast::<MaybeUninit<f32>>(),
-                out_len,
-            );
-            cnn_convolve_5x5_channel_neon(
-                in_slice,
-                in_w,
-                in_h,
-                in_s,
-                *cfg.bias.add(c),
-                cfg.skip_width as usize,
-                cfg.skip_height as usize,
-                cfg.filter_width as usize,
-                cfg.filter_height as usize,
-                out_slice,
-                out_s,
-                array_ref(&weights_layer_5, c * 25),
-            );
-        }
-    } else if cfg.filter_width == 2
-        && cfg.filter_height == 2
-        && cfg.skip_width == 2
-        && cfg.skip_height == 2
-        && (in_width >= 16 || in_width == 8)
-    {
-        let weights: &[f32] = if cfg.output_num == LAYER_2_OUTPUT_NUM {
-            &weights_layer_2
-        } else if cfg.output_num == LAYER_3_OUTPUT_NUM {
-            &weights_layer_3
-        } else if cfg.output_num == LAYER_4_OUTPUT_NUM {
-            &weights_layer_4
-        } else {
-            &weights_layer_1
-        };
-        let in_w = in_width as usize;
-        let in_h = in_height as usize;
-        let in_s = in_stride as usize;
-        let out_s = out_stride as usize;
-        let in_ch = cfg.in_channels as usize;
-        let in_size = in_h * in_w;
-        let in_len = (in_ch - 1) * in_size + (in_h - 1) * in_s + in_w;
-        let in_slice = core::slice::from_raw_parts(*input, in_len);
-        let out_w = (in_w - 2) / 2 + 1;
-        let out_h = (in_h - 2) / 2 + 1;
-        let out_len = (out_h - 1) * out_s + out_w;
-        let w_step = in_ch * 4;
-        let n_out = (cfg.out_channels - start_idx) as usize;
-        for c in 0..n_out {
-            let out_slice = core::slice::from_raw_parts_mut(
-                (*output.add(c)).cast::<MaybeUninit<f32>>(),
-                out_len,
-            );
-            let w_slice = &weights[c * w_step..(c + 1) * w_step];
-            if in_width >= 16 {
-                cnn_convolve_2x2_large_channel_neon(
-                    in_slice,
-                    in_w,
-                    in_h,
-                    in_s,
-                    *cfg.bias.add(c),
-                    cfg.skip_width as usize,
-                    cfg.skip_height as usize,
-                    cfg.filter_width as usize,
-                    cfg.filter_height as usize,
-                    in_ch,
-                    out_slice,
-                    out_s,
-                    w_slice,
-                );
-            } else {
-                cnn_convolve_2x2_channel_neon(
-                    in_slice,
-                    in_w,
-                    in_h,
-                    in_s,
-                    *cfg.bias.add(c),
-                    cfg.skip_width as usize,
-                    cfg.skip_height as usize,
-                    cfg.filter_width as usize,
-                    cfg.filter_height as usize,
-                    in_ch,
-                    out_slice,
-                    out_s,
-                    w_slice,
-                );
-            }
-        }
-    } else {
-        av1_cnn_convolve_no_maxpool_padding_valid_c(
-            input,
-            in_width,
-            in_height,
-            in_stride,
-            layer_config,
-            output,
-            out_stride,
-            start_idx,
-            cstep,
-            channel_step,
-        );
+    debug_assert!(channel_step == 1 && cstep == cfg.in_channels * cfg.out_channels);
+    let mode = cnn_select_mode(cfg, in_width);
+    let Some((in_len, out_len, n_out)) =
+        cnn_layer_spans(cfg, mode, in_width, in_height, in_stride, out_stride, start_idx)
+    else {
+        av1_cnn_convolve_no_maxpool_padding_valid_c(input, in_width, in_height, in_stride, layer_config, output, out_stride, start_idx, cstep, channel_step);
+        return;
+    };
+    if n_out == 0 {
+        return;
+    }
+    let in_slice = core::slice::from_raw_parts(*input, in_len);
+    let biases = core::slice::from_raw_parts(cfg.bias, n_out);
+    for (c, &bias) in biases.iter().enumerate() {
+        let out_slice = core::slice::from_raw_parts_mut((*output.add(c)).cast::<MaybeUninit<f32>>(), out_len);
+        cnn_convolve_channel(mode, in_slice, cfg, in_width, in_height, in_stride, out_stride, bias, out_slice, c);
     }
 }

@@ -90,8 +90,9 @@ fn hadamard_col4_sse2_core(in_: &mut [__m128i; 4], iter: i32) {
 
 #[inline]
 #[target_feature(enable = "sse2")]
-fn aom_hadamard_4x4_sse2_body<_F0: Fn(isize) -> i64>(
-    (_op0, src_stride): (_F0, isize),
+fn aom_hadamard_4x4_sse2_body(
+    src_stride: isize,
+    _op0: impl Fn(isize) -> i64,
     _op1: impl Fn(__m128i, isize),
 ) {
     let mut src_diff: isize = 0;
@@ -125,9 +126,7 @@ pub unsafe extern "C-unwind" fn aom_hadamard_4x4_sse2(
     mut coeff: *mut i32,
 ) {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`src_diff`, `coeff`) are valid for the region and alignment accessed by `aom_hadamard_4x4_sse2`.
-    aom_hadamard_4x4_sse2_body((_rdu_b(src_diff), src_stride), |a0, o1| unsafe {
-        store_tran_low(a0, coeff.offset(o1))
-    });
+    aom_hadamard_4x4_sse2_body(src_stride, _rdu_b(src_diff), _c1v(coeff, store_tran_low));
 }
 
 #[inline]
@@ -208,7 +207,7 @@ fn hadamard_8x8_sse2_body(
     (src_stride, is_final): (isize, i32),
     _op0: impl Fn(isize) -> __m128i,
     _op1: impl Fn(__m128i, isize),
-    _op2: impl Fn(isize, __m128i),
+    mut _op2: impl FnMut(isize, __m128i),
 ) {
     let mut src_diff: isize = 0;
     let mut coeff: isize = 0;
@@ -301,27 +300,32 @@ unsafe fn hadamard_8x8_sse2(
     hadamard_8x8_sse2_body(
         (src_stride, is_final),
         _rda_b(src_diff),
-        |a0, o1| unsafe { store_tran_low(a0, coeff.offset(o1)) },
+        _c1v(coeff, store_tran_low),
         _wra_b(coeff),
     );
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_hadamard_8x8_sse2(
-    src_diff: *const i16,
-    src_stride: isize,
-    coeff: *mut i32,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`src_diff`, `coeff`) are valid for the region and alignment accessed by `aom_hadamard_8x8_sse2`.
-    hadamard_8x8_sse2(src_diff, src_stride, coeff, 1);
+macro_rules! _w_avg_intrin_sse2_0 {
+    ($name:ident, $a0:ident) => {
+        #[target_feature(enable = "sse2")]
+        pub unsafe extern "C-unwind" fn $name(
+            src_diff: *const i16,
+            src_stride: isize,
+            coeff: *mut i32,
+        ) {
+            // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            $a0(src_diff, src_stride, coeff, 1);
+        }
+    };
 }
+_w_avg_intrin_sse2_0!(aom_hadamard_8x8_sse2, hadamard_8x8_sse2);
 
 #[inline]
 #[target_feature(enable = "sse2")]
 fn hadamard_lp_8x8_sse2_body(
     src_stride: isize,
     _op0: impl Fn(isize) -> __m128i,
-    _op1: impl Fn(isize, __m128i),
+    mut _op1: impl FnMut(isize, __m128i),
 ) {
     let mut src_diff: isize = 0;
     let mut coeff: isize = 0;
@@ -482,12 +486,15 @@ pub unsafe extern "C-unwind" fn aom_hadamard_lp_16x16_sse2(
 
 #[inline]
 #[target_feature(enable = "sse2")]
-fn hadamard_16x16_sse2_body<_F0: Fn(isize, __m128i), _F1: Fn(isize, __m128i)>(
+fn hadamard_16x16_sse2_body<
+    _F0: Fn(__m128i, isize),
+    _F1: Fn(isize, __m128i),
+    _F2: Fn(isize, __m128i),
+>(
     _op0: impl Fn(usize, isize) -> __m128i,
-    (_op2, _op5, src_stride): (_F0, _F1, isize),
-    is_final: i32,
+    (_op4, _op5): (_F0, _F1),
+    (_op2, src_stride, is_final): (_F2, isize, i32),
     _op1: impl Fn(__m128i, isize),
-    _op4: impl Fn(__m128i, isize),
 ) {
     let mut coeff: isize = 0;
     // For high bitdepths, it is unnecessary to store_tran_low
@@ -571,29 +578,20 @@ unsafe fn hadamard_16x16_sse2(
     let _p_temp_coeff = temp_coeff.0.as_mut_ptr();
     hadamard_16x16_sse2_body(
         _rda_bn([src_diff, _p_temp_coeff.cast_const()]),
-        (_wra_b(_p_temp_coeff), _wra_b(coeff), src_stride),
-        is_final,
+        (_c1v(coeff, store_tran_low_offset_4), _wra_b(coeff)),
+        (_wra_b(_p_temp_coeff), src_stride, is_final),
         |a0, o1| unsafe { store_tran_low(a0, _p_temp_coeff.byte_offset(o1) as *mut _) },
-        |a0, o1| unsafe { store_tran_low_offset_4(a0, coeff.offset(o1)) },
     );
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_hadamard_16x16_sse2(
-    src_diff: *const i16,
-    src_stride: isize,
-    coeff: *mut i32,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`src_diff`, `coeff`) are valid for the region and alignment accessed by `aom_hadamard_16x16_sse2`.
-    hadamard_16x16_sse2(src_diff, src_stride, coeff, 1);
-}
+_w_avg_intrin_sse2_0!(aom_hadamard_16x16_sse2, hadamard_16x16_sse2);
 
 #[inline]
 #[target_feature(enable = "sse2")]
-fn aom_hadamard_32x32_sse2_body<_F0: Fn(isize) -> __m128i>(
-    (_op1, src_stride): (_F0, isize),
+fn aom_hadamard_32x32_sse2_body<_F0: Fn(__m128i, isize)>(
+    (_op2, src_stride): (_F0, isize),
+    _op1: impl Fn(isize) -> __m128i,
     _op0: impl Fn(isize, isize, isize, i32),
-    _op2: impl Fn(__m128i, isize),
 ) {
     let mut coeff: isize = 0;
     // For high bitdepths, it is unnecessary to store_tran_low
@@ -697,16 +695,9 @@ pub unsafe extern "C-unwind" fn aom_hadamard_32x32_sse2(
     let mut temp_coeff: Aligned32<[i16; (32 * 32) as usize]> = Aligned32([0; (32 * 32) as usize]);
     let _p_temp_coeff = temp_coeff.0.as_mut_ptr();
     aom_hadamard_32x32_sse2_body(
-        (_rda_b(_p_temp_coeff.cast_const()), src_stride),
-        |o0, a1, o2, a3| unsafe {
-            hadamard_16x16_sse2(
-                src_diff.offset(o0),
-                a1,
-                _p_temp_coeff.byte_offset(o2) as *mut _,
-                a3,
-            )
-        },
-        |a0, o1| unsafe { store_tran_low_offset_4(a0, coeff.offset(o1)) },
+        (_c1v(coeff, store_tran_low_offset_4), src_stride),
+        _rda_b(_p_temp_coeff.cast_const()),
+        _c1a1p1b_a1(src_diff, _p_temp_coeff, hadamard_16x16_sse2),
     );
 }
 
