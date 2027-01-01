@@ -45,6 +45,8 @@ pub use crate::hdr::{
     HdrContentLightLevel, HdrOutputReport, HdrPolicy, HdrPrimaries, HdrToneMapOptions,
     HdrToneMappingReport, HdrTransfer, HlgReferenceMode, ToneMapOperator,
 };
+#[doc(hidden)]
+pub use crate::metadata::__fuzz_sanitize_metadata;
 pub use crate::metadata::{MetadataPolicy, PreservedMetadata};
 pub use crate::orientation::Rotation;
 #[cfg(feature = "avif-write")]

@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::error::Error;
+use crate::pipeline::ProcessingError;
 
 /// Maximum raw EXIF payload bytes accepted for preservation (1 MiB).
 pub(crate) const MAX_INPUT_EXIF_BYTES: usize = 1024 * 1024;
@@ -140,6 +141,25 @@ pub(crate) fn sanitize_metadata(
         exif_dropped_fields,
         xmp_dropped_fields,
     })
+}
+
+/// Sanitized EXIF, sanitized XMP, and whether any field was dropped.
+type FuzzSanitized = (Option<Vec<u8>>, Option<Vec<u8>>, bool);
+
+/// Internal fuzzing entry point for the metadata sanitizers (issue #857).
+///
+/// Not part of the public API; subject to removal or signature changes without
+/// notice.
+#[doc(hidden)]
+pub fn __fuzz_sanitize_metadata(
+    raw_exif: Option<&[u8]>,
+    raw_xmp: Option<&[u8]>,
+    raw_iptc: Option<&[u8]>,
+    policy: MetadataPolicy,
+) -> Result<FuzzSanitized, ProcessingError> {
+    let sanitized = sanitize_metadata(raw_exif, raw_xmp, raw_iptc, false, false, false, policy)?;
+    let dropped = sanitized.exif_dropped_fields || sanitized.xmp_dropped_fields;
+    Ok((sanitized.exif, sanitized.xmp, dropped))
 }
 
 // ============================================================================
@@ -865,6 +885,7 @@ fn parse_iptc_attribution(app13: &[u8], policy: MetadataPolicy) -> Result<IptcAt
         return Ok(IptcAttribution::default());
     };
     let mut out = IptcAttribution::default();
+    let mut seen_creators = BTreeSet::new();
     while rest.len() >= 12 && &rest[..4] == b"8BIM" {
         let resource_id = u16::from_be_bytes([rest[4], rest[5]]);
         let name_len = usize::from(rest[6]);
@@ -885,7 +906,7 @@ fn parse_iptc_attribution(app13: &[u8], policy: MetadataPolicy) -> Result<IptcAt
             break;
         };
         if resource_id == 0x0404 {
-            parse_iim_datasets(data, policy, &mut out);
+            parse_iim_datasets(data, policy, &mut out, &mut seen_creators);
         }
         let next = data_start.saturating_add(data_len.next_multiple_of(2));
         if next >= rest.len() {
@@ -896,7 +917,12 @@ fn parse_iptc_attribution(app13: &[u8], policy: MetadataPolicy) -> Result<IptcAt
     Ok(out)
 }
 
-fn parse_iim_datasets(data: &[u8], policy: MetadataPolicy, out: &mut IptcAttribution) {
+fn parse_iim_datasets(
+    data: &[u8],
+    policy: MetadataPolicy,
+    out: &mut IptcAttribution,
+    seen_creators: &mut BTreeSet<String>,
+) {
     let mut at = 0_usize;
     let mut utf8_declared = false;
     while at + 5 <= data.len() {
@@ -935,7 +961,7 @@ fn parse_iim_datasets(data: &[u8], policy: MetadataPolicy, out: &mut IptcAttribu
                 80 => {
                     // By-line (Creator)
                     if let Some(s) = decode_iptc_string(payload, utf8_declared)
-                        && !out.creators.contains(&s)
+                        && seen_creators.insert(s.clone())
                     {
                         out.creators.push(s);
                     }
@@ -1022,33 +1048,37 @@ enum XmlNode {
 /// Namespace-resolved XML name carried throughout XMP sanitization so local
 /// prefix rebindings can never alter a property's expanded identity during
 /// serialization (ADR-0052).
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct ExpandedName {
-    ns: Option<String>,
-    local: String,
-    preferred_prefix: Option<String>,
+///
+/// The parts borrow from the parsed document: one long namespace URI can name
+/// tens of thousands of attributes, and a copy for each would multiply a 1 MiB
+/// packet into gigabytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ExpandedName<'a> {
+    ns: Option<&'a str>,
+    local: &'a str,
+    preferred_prefix: Option<&'a str>,
 }
 
-impl ExpandedName {
-    fn namespaced(ns: &str, local: &str, preferred_prefix: Option<&str>) -> Self {
+impl<'a> ExpandedName<'a> {
+    fn namespaced(ns: &'a str, local: &'a str, preferred_prefix: Option<&'a str>) -> Self {
         Self {
-            ns: Some(ns.to_owned()),
-            local: local.to_owned(),
-            preferred_prefix: preferred_prefix.map(str::to_owned),
+            ns: Some(ns),
+            local,
+            preferred_prefix,
         }
     }
 }
 
 #[derive(Clone, Debug)]
-struct SanitizedElement {
-    name: ExpandedName,
-    attrs: Vec<(ExpandedName, String)>,
-    children: Vec<SanitizedNode>,
+struct SanitizedElement<'a> {
+    name: ExpandedName<'a>,
+    attrs: Vec<(ExpandedName<'a>, String)>,
+    children: Vec<SanitizedNode<'a>>,
 }
 
 #[derive(Clone, Debug)]
-enum SanitizedNode {
-    Element(SanitizedElement),
+enum SanitizedNode<'a> {
+    Element(SanitizedElement<'a>),
     Text(String),
 }
 
@@ -1638,8 +1668,43 @@ impl<'a> XmlParser<'a> {
     }
 }
 
-/// Namespace scope map (`prefix -> URI`, empty key for default `xmlns`).
-type NsMap = BTreeMap<String, String>;
+/// Namespace bindings in scope at one element (`prefix -> URI`, empty key for
+/// default `xmlns`): the element's own declarations, and the scope of its parent.
+///
+/// A lookup walks at most [`MAX_XML_DEPTH`] links. Copying the parent's bindings
+/// into every element instead would cost declarations times elements.
+#[derive(Debug, Default)]
+struct NsScope<'p, 'a> {
+    parent: Option<&'p NsScope<'p, 'a>>,
+    /// `None` is the removed default namespace (`xmlns=""`).
+    own: BTreeMap<&'a str, Option<&'a str>>,
+}
+
+impl<'a> NsScope<'_, 'a> {
+    fn get(&self, prefix: &str) -> Option<&'a str> {
+        let mut scope = Some(self);
+        while let Some(current) = scope {
+            if let Some(&uri) = current.own.get(prefix) {
+                return uri;
+            }
+            scope = current.parent;
+        }
+        None
+    }
+
+    /// The same bindings without a link to the parent.
+    fn flatten<'q>(&self) -> NsScope<'q, 'a> {
+        let mut own = BTreeMap::new();
+        let mut scope = Some(self);
+        while let Some(current) = scope {
+            for (&prefix, &uri) in &current.own {
+                own.entry(prefix).or_insert(uri);
+            }
+            scope = current.parent;
+        }
+        NsScope { parent: None, own }
+    }
+}
 
 fn is_valid_ncname(name: &str) -> bool {
     let mut chars = name.chars();
@@ -1651,8 +1716,11 @@ fn is_valid_ncname(name: &str) -> bool {
 
 const NS_XMLNS: &str = "http://www.w3.org/2000/xmlns/";
 
-fn push_ns_scope(parent: &NsMap, elem: &XmlElement) -> Result<NsMap, Error> {
-    let mut scope = parent.clone();
+fn push_ns_scope<'p, 'a>(
+    parent: &'p NsScope<'p, 'a>,
+    elem: &'a XmlElement,
+) -> Result<NsScope<'p, 'a>, Error> {
+    let mut own = BTreeMap::new();
     for (k, v) in &elem.attrs {
         if k == "xmlns" {
             if v == NS_XML || v == NS_XMLNS {
@@ -1660,11 +1728,7 @@ fn push_ns_scope(parent: &NsMap, elem: &XmlElement) -> Result<NsMap, Error> {
                     "illegal default XML namespace binding to reserved URI in XMP",
                 ));
             }
-            if v.is_empty() {
-                scope.remove("");
-            } else {
-                scope.insert(String::new(), v.clone());
-            }
+            own.insert("", (!v.is_empty()).then_some(v.as_str()));
         } else if let Some(prefix) = k.strip_prefix("xmlns:") {
             if !is_valid_ncname(prefix) || v.is_empty() {
                 return Err(Error::MalformedMetadata(
@@ -1681,10 +1745,13 @@ fn push_ns_scope(parent: &NsMap, elem: &XmlElement) -> Result<NsMap, Error> {
                     "illegal binding of reserved xml prefix or URI in XMP",
                 ));
             }
-            scope.insert(prefix.to_owned(), v.clone());
+            own.insert(prefix, Some(v.as_str()));
         }
     }
-    Ok(scope)
+    Ok(NsScope {
+        parent: Some(parent),
+        own,
+    })
 }
 
 /// Validate W3C XML Namespaces 1.0 constraints and `rdf:RDF` root uniqueness
@@ -1694,12 +1761,12 @@ fn push_ns_scope(parent: &NsMap, elem: &XmlElement) -> Result<NsMap, Error> {
 /// every element, and at most one `rdf:RDF` element anywhere in the document.
 fn validate_xml_namespaces(
     elem: &XmlElement,
-    parent_ns: &NsMap,
+    parent_ns: &NsScope<'_, '_>,
     rdf_root_count: &mut usize,
 ) -> Result<(), Error> {
     let scope = push_ns_scope(parent_ns, elem)?;
     let expanded_elem = resolve_elem_expanded(&elem.name, &scope)?;
-    if expanded_elem.ns.as_deref() == Some(NS_RDF) && expanded_elem.local == "RDF" {
+    if expanded_elem.ns == Some(NS_RDF) && expanded_elem.local == "RDF" {
         *rdf_root_count += 1;
         if *rdf_root_count > 1 {
             return Err(Error::MalformedMetadata(
@@ -1707,13 +1774,15 @@ fn validate_xml_namespaces(
             ));
         }
     }
-    let mut seen_expanded_attrs: BTreeSet<(Option<String>, String)> = BTreeSet::new();
+    // Local name first: it usually decides the comparison, without a look at two
+    // equal and possibly long URIs.
+    let mut seen_expanded_attrs: BTreeSet<(&str, Option<&str>)> = BTreeSet::new();
     for (k, _) in &elem.attrs {
         if is_xmlns_attr(k) {
             continue;
         }
         let expanded = resolve_attr_expanded(k, &scope)?;
-        if !seen_expanded_attrs.insert((expanded.ns, expanded.local)) {
+        if !seen_expanded_attrs.insert((expanded.local, expanded.ns)) {
             return Err(Error::MalformedMetadata(
                 "duplicate expanded XML attribute name in XMP",
             ));
@@ -1740,45 +1809,41 @@ fn split_validated_qname(qname: &str) -> Result<(Option<&str>, &str), Error> {
     Ok((prefix, local))
 }
 
-fn resolve_elem_expanded(qname: &str, scope: &NsMap) -> Result<ExpandedName, Error> {
+fn resolve_elem_expanded<'a>(
+    qname: &'a str,
+    scope: &NsScope<'_, 'a>,
+) -> Result<ExpandedName<'a>, Error> {
     let (prefix, local) = split_validated_qname(qname)?;
     let ns = match prefix {
-        Some("xml") => Some(NS_XML.to_owned()),
-        Some(p) => Some(
-            scope
-                .get(p)
-                .ok_or(Error::MalformedMetadata(
-                    "unbound XML namespace prefix in XMP",
-                ))?
-                .clone(),
-        ),
-        None => scope.get("").cloned(),
+        Some("xml") => Some(NS_XML),
+        Some(p) => Some(scope.get(p).ok_or(Error::MalformedMetadata(
+            "unbound XML namespace prefix in XMP",
+        ))?),
+        None => scope.get(""),
     };
     Ok(ExpandedName {
         ns,
-        local: local.to_owned(),
-        preferred_prefix: prefix.map(str::to_owned),
+        local,
+        preferred_prefix: prefix,
     })
 }
 
-fn resolve_attr_expanded(qname: &str, scope: &NsMap) -> Result<ExpandedName, Error> {
+fn resolve_attr_expanded<'a>(
+    qname: &'a str,
+    scope: &NsScope<'_, 'a>,
+) -> Result<ExpandedName<'a>, Error> {
     let (prefix, local) = split_validated_qname(qname)?;
     let ns = match prefix {
-        Some("xml") => Some(NS_XML.to_owned()),
-        Some(p) => Some(
-            scope
-                .get(p)
-                .ok_or(Error::MalformedMetadata(
-                    "unbound XML namespace prefix in XMP",
-                ))?
-                .clone(),
-        ),
+        Some("xml") => Some(NS_XML),
+        Some(p) => Some(scope.get(p).ok_or(Error::MalformedMetadata(
+            "unbound XML namespace prefix in XMP",
+        ))?),
         None => None,
     };
     Ok(ExpandedName {
         ns,
-        local: local.to_owned(),
-        preferred_prefix: prefix.map(str::to_owned),
+        local,
+        preferred_prefix: prefix,
     })
 }
 
@@ -1965,7 +2030,7 @@ fn should_keep_nested_attr(
 }
 
 struct RdfRootLookup<'a> {
-    rdf: Option<(&'a XmlElement, NsMap)>,
+    rdf: Option<(&'a XmlElement, NsScope<'a, 'a>)>,
     has_unpreserved_siblings: bool,
 }
 
@@ -1975,22 +2040,25 @@ struct RdfRootLookup<'a> {
 /// and reports `has_unpreserved_siblings` whenever non-`rdf:RDF` sibling
 /// elements or non-whitespace text sit outside the `rdf:RDF` subtree so
 /// ADR-0042 never silently drops content.
-fn find_rdf_root<'a>(elem: &'a XmlElement, parent_ns: &NsMap) -> Result<RdfRootLookup<'a>, Error> {
+fn find_rdf_root<'a>(
+    elem: &'a XmlElement,
+    parent_ns: &NsScope<'_, 'a>,
+) -> Result<RdfRootLookup<'a>, Error> {
     fn walk<'a>(
         elem: &'a XmlElement,
-        parent_ns: &NsMap,
-        found: &mut Option<(&'a XmlElement, NsMap)>,
+        parent_ns: &NsScope<'_, 'a>,
+        found: &mut Option<(&'a XmlElement, NsScope<'a, 'a>)>,
         has_extra: &mut bool,
     ) -> Result<bool, Error> {
         let scope = push_ns_scope(parent_ns, elem)?;
         let expanded = resolve_elem_expanded(&elem.name, &scope)?;
-        if expanded.ns.as_deref() == Some(NS_RDF) && expanded.local == "RDF" {
+        if expanded.ns == Some(NS_RDF) && expanded.local == "RDF" {
             if found.is_some() {
                 return Err(Error::MalformedMetadata(
                     "XMP packet contains multiple rdf:RDF roots",
                 ));
             }
-            *found = Some((elem, scope));
+            *found = Some((elem, scope.flatten()));
             return Ok(true);
         }
         let mut contains_rdf = false;
@@ -2029,19 +2097,19 @@ fn is_xmlns_attr(name: &str) -> bool {
 /// the common forbidden-property set and `policy` (so `RightsOnly` strips
 /// disallowed properties even inside nested `<rdf:Description>` or structs),
 /// while preserving resolved [`ExpandedName`] identities.
-fn sanitize_kept_subtree(
-    elem: &XmlElement,
-    parent_ns: &NsMap,
+fn sanitize_kept_subtree<'a>(
+    elem: &'a XmlElement,
+    parent_ns: &NsScope<'_, 'a>,
     policy: MetadataPolicy,
     in_creator_contact_info: bool,
     is_top_level_property: bool,
     dropped_any: &mut bool,
-) -> Result<Option<SanitizedElement>, Error> {
+) -> Result<Option<SanitizedElement<'a>>, Error> {
     let scope = push_ns_scope(parent_ns, elem)?;
     let elem_name = resolve_elem_expanded(&elem.name, &scope)?;
-    let elem_ns = elem_name.ns.as_deref();
+    let elem_ns = elem_name.ns;
     if !is_top_level_property
-        && !should_keep_nested_element(elem_ns, &elem_name.local, policy, in_creator_contact_info)
+        && !should_keep_nested_element(elem_ns, elem_name.local, policy, in_creator_contact_info)
     {
         *dropped_any = true;
         return Ok(None);
@@ -2057,11 +2125,11 @@ fn sanitize_kept_subtree(
             continue;
         }
         let attr_name = resolve_attr_expanded(k, &scope)?;
-        let attr_ns = attr_name.ns.as_deref();
-        if !is_rdf_structural_attr(attr_ns, &attr_name.local) {
+        let attr_ns = attr_name.ns;
+        if !is_rdf_structural_attr(attr_ns, attr_name.local) {
             had_meaningful_content = true;
         }
-        if should_keep_nested_attr(attr_ns, &attr_name.local, policy, next_contact_ctx) {
+        if should_keep_nested_attr(attr_ns, attr_name.local, policy, next_contact_ctx) {
             kept_attrs.push((attr_name, v.clone()));
         } else {
             *dropped_any = true;
@@ -2098,8 +2166,8 @@ fn sanitize_kept_subtree(
     // kept children), drop the empty shell too.
     let has_kept_payload = !kept_children.is_empty()
         || kept_attrs.iter().any(|(n, _)| {
-            let ns = n.ns.as_deref();
-            !is_rdf_structural_attr(ns, &n.local) || (ns == Some(NS_RDF) && n.local == "resource")
+            let ns = n.ns;
+            !is_rdf_structural_attr(ns, n.local) || (ns == Some(NS_RDF) && n.local == "resource")
         });
     if had_meaningful_content && !has_kept_payload {
         return Ok(None);
@@ -2112,21 +2180,21 @@ fn sanitize_kept_subtree(
     }))
 }
 
-fn sanitize_rdf_description(
-    desc: &XmlElement,
-    rdf_scope: &NsMap,
+fn sanitize_rdf_description<'a>(
+    desc: &'a XmlElement,
+    rdf_scope: &NsScope<'_, 'a>,
     policy: MetadataPolicy,
-    existing_props: &mut BTreeSet<(String, String)>,
+    existing_props: &mut BTreeSet<(&'a str, &'a str)>,
     dropped_any: &mut bool,
-) -> Result<Option<SanitizedElement>, Error> {
+) -> Result<Option<SanitizedElement<'a>>, Error> {
     let desc_scope = push_ns_scope(rdf_scope, desc)?;
     let desc_name = resolve_elem_expanded(&desc.name, &desc_scope)?;
-    if desc_name.ns.as_deref() != Some(NS_RDF) || desc_name.local != "Description" {
+    if desc_name.ns != Some(NS_RDF) || desc_name.local != "Description" {
         *dropped_any = true;
         return Ok(None);
     }
 
-    let mut kept_attrs: Vec<(ExpandedName, String)> = Vec::new();
+    let mut kept_attrs: Vec<(ExpandedName<'a>, String)> = Vec::new();
     let mut rdf_about: Option<String> = None;
 
     for (k, v) in &desc.attrs {
@@ -2134,14 +2202,14 @@ fn sanitize_rdf_description(
             continue;
         }
         let attr_name = resolve_attr_expanded(k, &desc_scope)?;
-        let attr_ns = attr_name.ns.as_deref();
+        let attr_ns = attr_name.ns;
         if attr_ns == Some(NS_RDF) && attr_name.local == "about" {
             rdf_about = Some(v.clone());
             continue;
         }
-        if should_keep_xmp_property(attr_ns, &attr_name.local, policy) {
+        if should_keep_xmp_property(attr_ns, attr_name.local, policy) {
             if let Some(u) = attr_ns {
-                existing_props.insert((u.to_owned(), attr_name.local.clone()));
+                existing_props.insert((attr_name.local, u));
             }
             kept_attrs.push((attr_name, v.clone()));
         } else {
@@ -2156,13 +2224,13 @@ fn sanitize_rdf_description(
         };
         let prop_scope = push_ns_scope(&desc_scope, prop)?;
         let prop_name = resolve_elem_expanded(&prop.name, &prop_scope)?;
-        let prop_ns = prop_name.ns.as_deref();
-        if should_keep_xmp_property(prop_ns, &prop_name.local, policy) {
+        let prop_ns = prop_name.ns;
+        if should_keep_xmp_property(prop_ns, prop_name.local, policy) {
             if let Some(sanitized) =
                 sanitize_kept_subtree(prop, &desc_scope, policy, false, true, dropped_any)?
             {
                 if let Some(u) = prop_ns {
-                    existing_props.insert((u.to_owned(), prop_name.local.clone()));
+                    existing_props.insert((prop_name.local, u));
                 }
                 kept_children.push(SanitizedNode::Element(sanitized));
             }
@@ -2219,7 +2287,7 @@ fn sanitize_xmp(
     let mut parser = XmlParser::new(&normalized);
     let root = parser.parse_document()?;
 
-    let root_ns = NsMap::new();
+    let root_ns = NsScope::default();
     let mut rdf_root_count = 0_usize;
     validate_xml_namespaces(&root, &root_ns, &mut rdf_root_count)?;
     let lookup = find_rdf_root(&root, &root_ns)?;
@@ -2229,7 +2297,8 @@ fn sanitize_xmp(
 
     let mut dropped_any = lookup.has_unpreserved_siblings;
     let mut descriptions: Vec<SanitizedElement> = Vec::new();
-    let mut existing_props: BTreeSet<(String, String)> = BTreeSet::new();
+    // Kept properties as (local name, namespace URI).
+    let mut existing_props: BTreeSet<(&str, &str)> = BTreeSet::new();
 
     for child in &rdf_elem.children {
         if let XmlNode::Element(desc) = child
@@ -2277,7 +2346,7 @@ fn build_xmp_from_iptc(iptc: &IptcAttribution) -> Result<Option<Vec<u8>>, Error>
     Ok(Some(serialize_xmp(&descriptions)?))
 }
 
-fn make_rdf_alt_element(name: ExpandedName, text: &str) -> SanitizedElement {
+fn make_rdf_alt_element<'a>(name: ExpandedName<'a>, text: &str) -> SanitizedElement<'a> {
     SanitizedElement {
         name,
         attrs: Vec::new(),
@@ -2296,7 +2365,7 @@ fn make_rdf_alt_element(name: ExpandedName, text: &str) -> SanitizedElement {
     }
 }
 
-fn make_rdf_seq_element(name: ExpandedName, items: &[String]) -> SanitizedElement {
+fn make_rdf_seq_element<'a>(name: ExpandedName<'a>, items: &[String]) -> SanitizedElement<'a> {
     SanitizedElement {
         name,
         attrs: Vec::new(),
@@ -2319,20 +2388,20 @@ fn make_rdf_seq_element(name: ExpandedName, items: &[String]) -> SanitizedElemen
 
 fn merge_iptc_into_descriptions(
     iptc: &IptcAttribution,
-    existing: &BTreeSet<(String, String)>,
-    descriptions: &mut Vec<SanitizedElement>,
+    existing: &BTreeSet<(&str, &str)>,
+    descriptions: &mut Vec<SanitizedElement<'_>>,
 ) {
     let mut added_children = Vec::new();
     let mut added_attrs = Vec::new();
 
-    if !iptc.creators.is_empty() && !existing.contains(&(NS_DC.to_owned(), "creator".to_owned())) {
+    if !iptc.creators.is_empty() && !existing.contains(&("creator", NS_DC)) {
         added_children.push(SanitizedNode::Element(make_rdf_seq_element(
             ExpandedName::namespaced(NS_DC, "creator", Some("dc")),
             &iptc.creators,
         )));
     }
     if let Some(rights) = &iptc.rights
-        && !existing.contains(&(NS_DC.to_owned(), "rights".to_owned()))
+        && !existing.contains(&("rights", NS_DC))
     {
         added_children.push(SanitizedNode::Element(make_rdf_alt_element(
             ExpandedName::namespaced(NS_DC, "rights", Some("dc")),
@@ -2340,7 +2409,7 @@ fn merge_iptc_into_descriptions(
         )));
     }
     if let Some(credit) = &iptc.credit
-        && !existing.contains(&(NS_PHOTOSHOP.to_owned(), "Credit".to_owned()))
+        && !existing.contains(&("Credit", NS_PHOTOSHOP))
     {
         added_attrs.push((
             ExpandedName::namespaced(NS_PHOTOSHOP, "Credit", Some("photoshop")),
@@ -2348,7 +2417,7 @@ fn merge_iptc_into_descriptions(
         ));
     }
     if let Some(source) = &iptc.source
-        && !existing.contains(&(NS_PHOTOSHOP.to_owned(), "Source".to_owned()))
+        && !existing.contains(&("Source", NS_PHOTOSHOP))
     {
         added_attrs.push((
             ExpandedName::namespaced(NS_PHOTOSHOP, "Source", Some("photoshop")),
@@ -2356,7 +2425,7 @@ fn merge_iptc_into_descriptions(
         ));
     }
     if let Some(title) = &iptc.title
-        && !existing.contains(&(NS_DC.to_owned(), "title".to_owned()))
+        && !existing.contains(&("title", NS_DC))
     {
         added_children.push(SanitizedNode::Element(make_rdf_alt_element(
             ExpandedName::namespaced(NS_DC, "title", Some("dc")),
@@ -2364,7 +2433,7 @@ fn merge_iptc_into_descriptions(
         )));
     }
     if let Some(description) = &iptc.description
-        && !existing.contains(&(NS_DC.to_owned(), "description".to_owned()))
+        && !existing.contains(&("description", NS_DC))
     {
         added_children.push(SanitizedNode::Element(make_rdf_alt_element(
             ExpandedName::namespaced(NS_DC, "description", Some("dc")),
@@ -2398,27 +2467,31 @@ fn merge_iptc_into_descriptions(
 /// Every distinct non-reserved namespace URI receives its own unique explicit
 /// prefix on `<rdf:RDF>`, preventing local rebindings or reserved-prefix
 /// shadowing from altering expanded names on output.
-struct PrefixAllocator {
-    uri_to_prefix: BTreeMap<String, String>,
-    prefix_to_uri: BTreeMap<String, String>,
+struct PrefixAllocator<'a> {
+    uri_to_prefix: BTreeMap<&'a str, String>,
+    prefix_to_uri: BTreeMap<String, &'a str>,
+    /// Lowest index not tried yet for a taken prefix, so that many URIs with the
+    /// same preferred prefix do not count up from 1 each time.
+    next_index: BTreeMap<&'a str, u32>,
 }
 
-impl PrefixAllocator {
+impl<'a> PrefixAllocator<'a> {
     fn new() -> Self {
         let mut uri_to_prefix = BTreeMap::new();
         let mut prefix_to_uri = BTreeMap::new();
         for (prefix, uri) in [("xml", NS_XML), ("x", NS_X), ("rdf", NS_RDF)] {
-            uri_to_prefix.insert(uri.to_owned(), prefix.to_owned());
-            prefix_to_uri.insert(prefix.to_owned(), uri.to_owned());
+            uri_to_prefix.insert(uri, prefix.to_owned());
+            prefix_to_uri.insert(prefix.to_owned(), uri);
         }
         Self {
             uri_to_prefix,
             prefix_to_uri,
+            next_index: BTreeMap::new(),
         }
     }
 
-    fn assign(&mut self, name: &ExpandedName) {
-        let Some(uri) = name.ns.as_deref() else {
+    fn assign(&mut self, name: &ExpandedName<'a>) {
+        let Some(uri) = name.ns else {
             return;
         };
         if self.uri_to_prefix.contains_key(uri) {
@@ -2426,28 +2499,27 @@ impl PrefixAllocator {
         }
         let base = name
             .preferred_prefix
-            .as_deref()
             .filter(|p| {
                 !p.is_empty() && !matches!(*p, "xml" | "xmlns" | "x" | "rdf") && is_valid_ncname(p)
             })
             .unwrap_or("ns");
         let chosen = if self.prefix_to_uri.contains_key(base) {
-            let mut idx = 1_u32;
+            let idx = self.next_index.entry(base).or_insert(1);
             loop {
                 let candidate = format!("{base}{idx}");
+                *idx += 1;
                 if !self.prefix_to_uri.contains_key(&candidate) {
                     break candidate;
                 }
-                idx += 1;
             }
         } else {
             base.to_owned()
         };
-        self.uri_to_prefix.insert(uri.to_owned(), chosen.clone());
-        self.prefix_to_uri.insert(chosen, uri.to_owned());
+        self.uri_to_prefix.insert(uri, chosen.clone());
+        self.prefix_to_uri.insert(chosen, uri);
     }
 
-    fn collect_element(&mut self, elem: &SanitizedElement) {
+    fn collect_element(&mut self, elem: &SanitizedElement<'a>) {
         self.assign(&elem.name);
         for (attr_name, _) in &elem.attrs {
             self.assign(attr_name);
@@ -2459,8 +2531,8 @@ impl PrefixAllocator {
         }
     }
 
-    fn format_qname(&self, name: &ExpandedName, out: &mut String) {
-        if let Some(uri) = name.ns.as_deref() {
+    fn format_qname(&self, name: &ExpandedName<'_>, out: &mut String) {
+        if let Some(uri) = name.ns {
             let prefix = self
                 .uri_to_prefix
                 .get(uri)
@@ -2468,12 +2540,12 @@ impl PrefixAllocator {
             out.push_str(prefix);
             out.push(':');
         }
-        out.push_str(&name.local);
+        out.push_str(name.local);
     }
 }
 
-fn validate_serialized_xmp_limits(descriptions: &[SanitizedElement]) -> Result<(), Error> {
-    fn walk(elem: &SanitizedElement, depth: usize, count: &mut usize) -> Result<(), Error> {
+fn validate_serialized_xmp_limits(descriptions: &[SanitizedElement<'_>]) -> Result<(), Error> {
+    fn walk(elem: &SanitizedElement<'_>, depth: usize, count: &mut usize) -> Result<(), Error> {
         if depth >= MAX_XML_DEPTH {
             return Err(Error::MalformedMetadata(
                 "XMP XML exceeds maximum nesting depth",
@@ -2501,7 +2573,7 @@ fn validate_serialized_xmp_limits(descriptions: &[SanitizedElement]) -> Result<(
     Ok(())
 }
 
-fn serialize_xmp(descriptions: &[SanitizedElement]) -> Result<Vec<u8>, Error> {
+fn serialize_xmp(descriptions: &[SanitizedElement<'_>]) -> Result<Vec<u8>, Error> {
     validate_serialized_xmp_limits(descriptions)?;
     let mut prefixes = PrefixAllocator::new();
     for desc in descriptions {
@@ -2544,7 +2616,11 @@ fn serialize_xmp(descriptions: &[SanitizedElement]) -> Result<Vec<u8>, Error> {
     Ok(out.into_bytes())
 }
 
-fn serialize_element(elem: &SanitizedElement, prefixes: &PrefixAllocator, out: &mut String) {
+fn serialize_element(
+    elem: &SanitizedElement<'_>,
+    prefixes: &PrefixAllocator<'_>,
+    out: &mut String,
+) {
     out.push('<');
     prefixes.format_qname(&elem.name, out);
     for (k, v) in &elem.attrs {
@@ -2996,20 +3072,73 @@ mod tests {
         assert!(safe_str.contains("Portrait caption"));
     }
 
+    /// Inputs within the byte and element limits whose cost once grew with the
+    /// square of their size (issue #857): many URIs with one preferred prefix,
+    /// many declarations in scope of many elements, and many IPTC creators. They
+    /// took more than 100 seconds in a debug build and now take 0.3, so the
+    /// deadline leaves room for a slow or busy machine.
+    #[test]
+    fn hostile_xmp_and_iptc_within_the_limits_stay_cheap() {
+        use std::fmt::Write as _;
+
+        fn packet(declarations: &str, body: &str) -> Vec<u8> {
+            format!(
+                "<x:xmpmeta xmlns:x=\"{NS_X}\"><rdf:RDF xmlns:rdf=\"{NS_RDF}\"{declarations}>\
+                 {body}</rdf:RDF></x:xmpmeta>"
+            )
+            .into_bytes()
+        }
+
+        let started = std::time::Instant::now();
+        let none = IptcAttribution::default();
+
+        let mut body = String::from("<rdf:Description rdf:about=\"\">");
+        for i in 0..7000 {
+            write!(body, "<a:p xmlns:a=\"u{i}\"/>").unwrap();
+        }
+        body.push_str("</rdf:Description>");
+        let out = sanitize_xmp(&packet("", &body), &none, MetadataPolicy::KeepSafe).unwrap();
+        let xml = String::from_utf8(out.bytes.unwrap()).unwrap();
+        // The first URI keeps the prefix, and every later one gets the next index.
+        assert!(xml.contains(" xmlns:a=\"u0\" xmlns:a1=\"u1\""));
+        assert!(xml.contains(" xmlns:a6999=\"u6999\"") && xml.contains("<a6999:p/>"));
+
+        let mut declarations = String::new();
+        for i in 0..40_000 {
+            write!(declarations, " xmlns:n{i}=\"u\"").unwrap();
+        }
+        let elements = packet(&declarations, &"<rdf:li/>".repeat(8000));
+        let out = sanitize_xmp(&elements, &none, MetadataPolicy::KeepSafe).unwrap();
+        assert!(out.bytes.is_none() && out.dropped_any);
+
+        let mut datasets = Vec::new();
+        for i in 0..25_000 {
+            datasets.extend_from_slice(&[0x1C, 2, 80, 0, 5]);
+            datasets.extend_from_slice(format!("{i:05}").as_bytes());
+        }
+        let mut app13 = b"Photoshop 3.0\x008BIM\x04\x04\0\0".to_vec();
+        app13.extend_from_slice(&u32::try_from(datasets.len()).unwrap().to_be_bytes());
+        app13.extend_from_slice(&datasets);
+        let iptc = parse_iptc_attribution(&app13, MetadataPolicy::RightsOnly).unwrap();
+        assert_eq!(iptc.creators.len(), 25_000);
+
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+    }
+
     fn collect_expanded_properties(
         elem: &XmlElement,
-        parent_ns: &NsMap,
+        parent_ns: &NsScope<'_, '_>,
         out: &mut Vec<(Option<String>, String)>,
     ) {
         let scope = push_ns_scope(parent_ns, elem).unwrap();
         let name = resolve_elem_expanded(&elem.name, &scope).unwrap();
-        out.push((name.ns, name.local));
+        out.push((name.ns.map(str::to_owned), name.local.to_owned()));
         for (k, _) in &elem.attrs {
             if is_xmlns_attr(k) {
                 continue;
             }
             let attr = resolve_attr_expanded(k, &scope).unwrap();
-            out.push((attr.ns, attr.local));
+            out.push((attr.ns.map(str::to_owned), attr.local.to_owned()));
         }
         for child in &elem.children {
             if let XmlNode::Element(c) = child {
@@ -3048,7 +3177,7 @@ mod tests {
         let mut parser = XmlParser::new(xml);
         let reparsed = parser.parse_document().unwrap();
         let mut expanded = Vec::new();
-        collect_expanded_properties(&reparsed, &NsMap::new(), &mut expanded);
+        collect_expanded_properties(&reparsed, &NsScope::default(), &mut expanded);
 
         assert!(expanded.contains(&(Some(NS_TIFF.to_owned()), "Make".to_owned())));
         assert!(expanded.contains(&(

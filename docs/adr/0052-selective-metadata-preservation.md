@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-21
-- **Last reviewed:** 2026-12-21
+- **Last reviewed:** 2027-01-01
 - **Supersedes:** None
 - **Related:** [ADR-0015](0015-typed-output-color-signals.md), [ADR-0016](0016-working-color-space-and-transform-boundaries.md), [ADR-0017](0017-minimal-public-facade-and-cli.md), [ADR-0019](0019-source-side-orientation.md), [ADR-0024](0024-pluggable-encoders-and-libavif-rs-backend.md), [ADR-0040](0040-stable-public-contract-and-compatibility-policy.md), [ADR-0042](0042-no-silent-loss-refuse-or-report.md), [ADR-0043](0043-formats-behave-alike.md), [ADR-0045](0045-recipe-api.md), [ADR-0046](0046-chroma-aware-native-avif-yuv-pipeline.md), [ADR-0050](0050-png-codec-and-input-output.md), [Issue #666](https://github.com/sebastian-software/ferrisma/issues/666)
 
@@ -139,6 +139,7 @@ To uphold ADR-0042 ("the pipeline either carries a part of the input into the ou
 
 - Unit tests in `src/metadata.rs` covering little-endian & big-endian TIFF IFD0 + ExifIFD rewriting, duplicate/unsorted tags, IFD1/MakerNote/GPS/Orientation/dimension/color stripping, malformed/cyclic/overflowing TIFF refusal, XML namespace aliasing, `<!DOCTYPE`/`<!ENTITY` refusal, depth/node caps, `RightsOnly` vs `KeepSafe` XMP filtering, and IPTC-IIM attribution mapping.
 - Cross-format integration suite in `tests/metadata_preservation.rs` exercising real repository fixtures (`paris_exif_xmp_icc.jpg`, `paris_icc_exif_xmp.avif`, `paris_icc_exif_xmp.png`, `seine_sdr_gainmap_srgb.jpg`, `1x1_exif_xmp.jxl`, and oriented JPEG/WebP/PNG/AVIF/JXL files) into WebP, AVIF (both RGB and native YUV), JPEG XL (lossy & lossless), and PNG outputs with full read-back verification, `ProcessingReport::discarded` and `preserved_metadata` checks, `max_output_bytes` enforcement, `Recipe` parity & hashing, and CLI `--metadata=` parity.
+- Fuzz target `sanitize_metadata` ([fuzzing](../fuzzing.md#metadata-sanitizer-lane)): raw EXIF, XMP, and IPTC under both preserving policies; the output must be a fixed point of the same policy.
 - `tests/silent_drops_inventory.rs` kept green with updated inventory citations.
 
 ## Review when
@@ -150,3 +151,4 @@ To uphold ADR-0042 ("the pipeline either carries a part of the input into the ou
 
 - 2026-12-21 — Accepted initial decision for opt-in selective metadata preservation (`MetadataPolicy`, EXIF/XMP/IPTC sanitization, per-format muxing, and ADR-0042 reporting; Issue #666).
 - 2026-12-21 — Hardened after review: level-10 JXL container metadata insertion without double-wrapping, expanded-name XMP serialization with collision-free prefixes, recursive `RightsOnly` subtree filtering, expanded `KeepSafe` denylist (serials, IPTC/Photoshop locations, `GPano:*`, `xmpNote:HasExtendedXMP`), explicit unknown-namespace documentation, per-tag EXIF type/count/NUL validation, multi-packet discard tracking across JPEG/PNG/WebP/JXL, preserved `DropAll` canonical recipe hashes, streaming `MemoryBudget`-tracked PNG/JXL decompression, and public `EncodeRequest::metadata_exif`/`metadata_xmp` accessors.
+- 2027-01-01 — The sanitizers are fuzzed (Issue #857). XMP names borrow from the parsed packet, namespace scopes link to their parent instead of copying it, prefix allocation remembers the next free index, and IPTC creators are deduplicated through a set. Before, packets within the input limits took more than 100 seconds or more than a gigabyte of memory in an ASan build. The sanitized bytes do not change.
