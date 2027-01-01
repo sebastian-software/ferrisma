@@ -6412,7 +6412,7 @@ mod raw_tile {
     }
 
     impl RawTileOps {
-        #[inline(always)]
+        #[cfg_attr(not(debug_assertions), inline(always))]
         fn raw_tile_exec(
             &mut self,
             w: &mut aom_writer,

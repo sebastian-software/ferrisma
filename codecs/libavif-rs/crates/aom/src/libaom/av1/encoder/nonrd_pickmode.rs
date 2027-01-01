@@ -6789,7 +6789,7 @@ mod raw_nonrd {
     }
 
     impl RawNonrdOps<'_> {
-        #[inline(always)]
+        #[cfg_attr(not(debug_assertions), inline(always))]
         #[allow(clippy::type_complexity)]
         fn raw_motion_pred(
             &mut self,

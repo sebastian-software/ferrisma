@@ -13810,7 +13810,7 @@ mod raw_tx {
     }
 
     impl RawTxSearchOps {
-        #[inline(always)]
+        #[cfg_attr(not(debug_assertions), inline(always))]
         fn raw_tx_exec(
             &mut self,
             mut op_opt: Option<core::TxFfi<'_>>,
@@ -14201,6 +14201,7 @@ mod raw_tx {
                         p_rec = self.with_x(|x| x.txfm_search_info.mb_rd_record);
                         assert!(!p_rec.is_null());
                         f_n4 = *n4 as usize;
+                        map_buf = Some([0; 1024]);
                         (a0, p_rd, tx_k) = (*idx, *rds as *mut _, 20);
                         5
                     }

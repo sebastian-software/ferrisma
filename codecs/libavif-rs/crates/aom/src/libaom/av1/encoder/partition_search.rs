@@ -6553,7 +6553,7 @@ mod search_env {
             }
         }
 
-        #[inline(always)]
+        #[cfg_attr(not(debug_assertions), inline(always))]
         #[allow(clippy::too_many_arguments)]
         fn raw_misc_ext(
             &mut self,
@@ -7680,11 +7680,12 @@ mod search_env {
             self.enc_ext(7, 0, 0, 0, bs, dry, cdf, rate);
         }
 
+        /// One copy per search, so the stack frame of one does not weigh on the others: encoder
+        /// workers may have only 256 KiB.
         #[inline]
         #[allow(clippy::too_many_arguments)]
-        fn pick_mode_raw(
+        fn pick_mode_raw<const K: u8>(
             &mut self,
-            k: u8,
             r: i32,
             c: i32,
             rdc: &mut RD_STATS,
@@ -7695,14 +7696,14 @@ mod search_env {
             assert!(
                 self.is_current(bs)
                     && self.attached == Some(ctx)
-                    && (k != 1 || self.position() == (r, c)),
+                    && (K != 1 || self.position() == (r, c)),
                 "mode search outside the current block"
             );
             let (cpi, tile, x, pmc) = (self.cpi, self.tile_data, self.mb_ptr(), self.pmc_ptr(ctx));
             // SAFETY: `cpi`, `tile` and `x` are valid per `new`; `x` points at the block of size
             // `bs` and at the buffers of the live context `pmc` (checked above).
             unsafe {
-                match k {
+                match K {
                     0 => av1_rd_pick_intra_mode_sb(cpi, x, rdc, bs, pmc, best),
                     1 => av1_rd_pick_inter_mode_sb_seg_skip(cpi, tile, x, r, c, rdc, bs, pmc, best),
                     2 => av1_rd_pick_inter_mode(cpi, tile, x, rdc, bs, pmc, best),
@@ -7724,14 +7725,13 @@ mod search_env {
             ctx: Pmc,
             best: i64,
         ) {
-            let k = if is_intra {
-                0
+            if is_intra {
+                self.pick_mode_raw::<0>(r, c, rdc, bs, ctx, best);
             } else if seg_skip {
-                1
+                self.pick_mode_raw::<1>(r, c, rdc, bs, ctx, best);
             } else {
-                2
-            };
-            self.pick_mode_raw(k, r, c, rdc, bs, ctx, best);
+                self.pick_mode_raw::<2>(r, c, rdc, bs, ctx, best);
+            }
         }
         #[inline]
         pub(super) fn nonrd_pick_mode_dispatch(
@@ -7742,16 +7742,13 @@ mod search_env {
             bs: BLOCK_SIZE,
             ctx: Pmc,
         ) {
-            let k = if is_intra {
-                if use_rdopt {
-                    0
-                } else {
-                    3
-                }
+            if !is_intra {
+                self.pick_mode_raw::<4>(0, 0, rdc, bs, ctx, i64::MAX);
+            } else if use_rdopt {
+                self.pick_mode_raw::<0>(0, 0, rdc, bs, ctx, i64::MAX);
             } else {
-                4
-            };
-            self.pick_mode_raw(k, 0, 0, rdc, bs, ctx, i64::MAX);
+                self.pick_mode_raw::<3>(0, 0, rdc, bs, ctx, i64::MAX);
+            }
         }
 
         #[inline]

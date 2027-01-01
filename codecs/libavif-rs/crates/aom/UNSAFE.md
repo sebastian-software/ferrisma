@@ -25,8 +25,8 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 | Measure | Value |
 | --- | ---: |
 | Safe share of function-body lines | 85.54 % |
-| Function-body lines | 279,567 |
-| Safe function-body lines | 239,164 |
+| Function-body lines | 279,564 |
+| Safe function-body lines | 239,161 |
 | `unsafe` function-body lines | 40,403 |
 | `unsafe` regions | 3,474 |
 | Regions without a `SAFETY:` comment | 0 |
@@ -3664,7 +3664,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/nonrd_opt.rs` | 10 | 0 | 741 | 524 | translated C |
 | `libaom/av1/encoder/nonrd_pickmode.rs` | 15 | 0 | 5,439 | 139 | translated C |
 | `libaom/av1/encoder/palette.rs` | 14 | 0 | 1,495 | 576 | translated C |
-| `libaom/av1/encoder/partition_search.rs` | 35 | 0 | 5,528 | 393 | translated C |
+| `libaom/av1/encoder/partition_search.rs` | 35 | 0 | 5,524 | 393 | translated C |
 | `libaom/av1/encoder/partition_strategy.rs` | 22 | 0 | 2,504 | 107 | translated C |
 | `libaom/av1/encoder/pass2_strategy.rs` | 20 | 0 | 4,429 | 236 | translated C |
 | `libaom/av1/encoder/pickcdef.rs` | 12 | 0 | 1,228 | 491 | translated C |
@@ -3684,7 +3684,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/temporal_filter.rs` | 20 | 0 | 903 | 853 | translated C |
 | `libaom/av1/encoder/tokenize.rs` | 5 | 0 | 315 | 104 | translated C |
 | `libaom/av1/encoder/tpl_model.rs` | 23 | 0 | 2,452 | 1,182 | translated C |
-| `libaom/av1/encoder/tx_search.rs` | 27 | 0 | 4,710 | 131 | translated C |
+| `libaom/av1/encoder/tx_search.rs` | 27 | 0 | 4,711 | 131 | translated C |
 | `libaom/av1/encoder/txb_rdopt.rs` | 5 | 0 | 1,275 | 192 | translated C |
 | `libaom/av1/encoder/txb_rdopt_utils.rs` | 1 | 0 | 9 | 3 | translated C |
 | `libaom/av1/encoder/var_based_part.rs` | 4 | 0 | 1,802 | 365 | translated C |
