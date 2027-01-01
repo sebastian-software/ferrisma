@@ -334,17 +334,13 @@ pub(crate) fn enc_set_config(
     ctx: &mut CodecContext,
     cfg: &aom_codec_enc_cfg_t,
 ) -> Result<(), Error> {
+    ctx.check_usable()?;
     let res = if ctx_iface(ctx).caps & AOM_CODEC_CAP_ENCODER as aom_codec_caps_t == 0 {
         AOM_CODEC_INCAPABLE
     } else {
         call_enc_ctx(ctx, EncCtxOp::SetCfg(cfg))
     };
-    ctx.ctx.err = res;
-    if res == AOM_CODEC_OK {
-        Ok(())
-    } else {
-        Err(ctx.error(res))
-    }
+    ctx.finish(res)
 }
 
 #[cfg(feature = "encode")]
@@ -355,6 +351,7 @@ pub(crate) fn enc_encode(
     duration: u32,
     flags: u32,
 ) -> Result<(), Error> {
+    ctx.check_usable()?;
     ctx.iter = ::core::ptr::null();
     let iface = ctx_iface(ctx);
     let res = match core::validate_enc_encode(iface.caps, ctx.ctx.init_flags, img, duration) {
@@ -366,12 +363,7 @@ pub(crate) fn enc_encode(
         }
         Ok(()) => call_enc_ctx(ctx, EncCtxOp::Encode(img, pts, duration, flags)),
     };
-    ctx.ctx.err = res;
-    if res == AOM_CODEC_OK {
-        Ok(())
-    } else {
-        Err(ctx.error(res))
-    }
+    ctx.finish(res)
 }
 
 #[cfg(feature = "encode")]

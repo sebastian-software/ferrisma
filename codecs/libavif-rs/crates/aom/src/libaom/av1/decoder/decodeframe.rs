@@ -7328,6 +7328,10 @@ mod env {
                 false,
                 b"Failed to allocate thread_data->tmp_conv_dst\0",
             );
+            // Stored at once: if the next allocation fails, the decoder still frees this one.
+            self.with_td_mut(worker, |td| {
+                td.tmp_conv_dst = tmp;
+            });
             let sm = self.alloc_buf(
                 16,
                 1 << 15,
@@ -7335,7 +7339,6 @@ mod env {
                 b"Failed to allocate thread_data->seg_mask\0",
             );
             self.with_td_mut(worker, |td| {
-                td.tmp_conv_dst = tmp;
                 td.seg_mask = sm;
             });
             for i in 0..2 {
