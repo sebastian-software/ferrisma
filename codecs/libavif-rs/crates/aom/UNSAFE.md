@@ -25,8 +25,8 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 | Measure | Value |
 | --- | ---: |
 | Safe share of function-body lines | 85.25 % |
-| Function-body lines | 274,461 |
-| Safe function-body lines | 233,993 |
+| Function-body lines | 274,460 |
+| Safe function-body lines | 233,992 |
 | `unsafe` function-body lines | 40,468 |
 | `unsafe` regions | 3,251 |
 | Regions without a `SAFETY:` comment | 0 |
@@ -3380,7 +3380,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/quant_common.rs` | 5 | 0 | 92 | 25 | translated C |
 | `libaom/av1/common/reconinter.rs` | 37 | 0 | 932 | 484 | translated C |
 | `libaom/av1/common/reconintra.rs` | 26 | 0 | 2,626 | 160 | translated C |
-| `libaom/av1/common/resize.rs` | 17 | 0 | 1,355 | 225 | translated C |
+| `libaom/av1/common/resize.rs` | 17 | 0 | 1,354 | 225 | translated C |
 | `libaom/av1/common/restoration.rs` | 26 | 0 | 1,618 | 380 | translated C |
 | `libaom/av1/common/scale.rs` | 6 | 0 | 41 | 20 | translated C |
 | `libaom/av1/common/seg_common.rs` | 8 | 0 | 48 | 20 | translated C |
