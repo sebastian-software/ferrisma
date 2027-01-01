@@ -8,7 +8,7 @@
 #   [forbid]: the file is under #![forbid(unsafe_code)].
 # copies <n>: the functions and statics that stand identically in more than one
 #   place, counted without the first of each; copy <kind> <name> <n> lists them.
-lines 231576 44241
+lines 233307 43458
 module api.rs 0 0 forbid
 module fast_paths.rs 0 0 forbid
 module jump.rs 0 0 forbid
@@ -50,9 +50,9 @@ module libaom/aom_dsp/noise_model.rs 29 0
 module libaom/aom_dsp/noise_util.rs 8 0
 module libaom/aom_dsp/odintrin.rs 0 0 forbid
 module libaom/aom_dsp/prob.rs 1 0
-module libaom/aom_dsp/psnr.rs 23 0
-module libaom/aom_dsp/pyramid.rs 6 0
-module libaom/aom_dsp/quantize.rs 16 0
+module libaom/aom_dsp/psnr.rs 15 0
+module libaom/aom_dsp/pyramid.rs 5 0
+module libaom/aom_dsp/quantize.rs 13 0
 module libaom/aom_dsp/recenter.rs 0 0 forbid
 module libaom/aom_dsp/sad.rs 12 0
 module libaom/aom_dsp/sad_av1.rs 4 0
@@ -60,7 +60,7 @@ module libaom/aom_dsp/sse.rs 2 0
 module libaom/aom_dsp/ssim.rs 4 0
 module libaom/aom_dsp/subtract.rs 2 0
 module libaom/aom_dsp/sum_squares.rs 5 0
-module libaom/aom_dsp/variance.rs 134 0
+module libaom/aom_dsp/variance.rs 133 0
 module libaom/aom_mem/aom_mem.rs 4 0
 module libaom/aom_ports/bitops.rs 0 0 forbid
 module libaom/aom_ports/mem.rs 0 0 forbid
@@ -68,7 +68,7 @@ module libaom/aom_ports/mem_ops.rs 1 0
 module libaom/aom_ports/x86.rs 0 0 forbid
 module libaom/aom_scale/aom_scale_rtcd.rs 0 0 forbid
 module libaom/aom_scale/generic/yv12config.rs 5 0
-module libaom/aom_scale/generic/yv12extend.rs 16 0
+module libaom/aom_scale/generic/yv12extend.rs 13 0
 module libaom/aom_util/aom_thread.rs 8 0
 module libaom/av1/arg_defs.rs 0 0 forbid
 module libaom/av1/av1_cx_iface.rs 44 0
@@ -81,13 +81,13 @@ module libaom/av1/common/av1_inv_txfm2d.rs 20 0
 module libaom/av1/common/av1_loopfilter.rs 11 0
 module libaom/av1/common/av1_rtcd.rs 0 0 forbid
 module libaom/av1/common/av1_txfm.rs 3 0
-module libaom/av1/common/blockd.rs 27 0
+module libaom/av1/common/blockd.rs 25 0
 module libaom/av1/common/cdef.rs 12 0
 module libaom/av1/common/cdef_block.rs 13 0
 module libaom/av1/common/cfl.rs 16 0
 module libaom/av1/common/common.rs 0 0 forbid
 module libaom/av1/common/common_data.rs 0 0 forbid
-module libaom/av1/common/convolve.rs 35 0
+module libaom/av1/common/convolve.rs 34 0
 module libaom/av1/common/entropy.rs 0 0 forbid
 module libaom/av1/common/entropymode.rs 3 0
 module libaom/av1/common/entropymv.rs 0 0 forbid
@@ -95,10 +95,10 @@ module libaom/av1/common/filter.rs 3 0
 module libaom/av1/common/frame_buffers.rs 5 0
 module libaom/av1/common/idct.rs 4 0
 module libaom/av1/common/mv.rs 7 0
-module libaom/av1/common/mvref_common.rs 24 0
+module libaom/av1/common/mvref_common.rs 21 0
 module libaom/av1/common/obmc.rs 2 0
 module libaom/av1/common/obu_util.rs 0 0 forbid
-module libaom/av1/common/pred_common.rs 44 0
+module libaom/av1/common/pred_common.rs 37 0
 module libaom/av1/common/quant_common.rs 5 0
 module libaom/av1/common/reconinter.rs 37 0
 module libaom/av1/common/reconintra.rs 26 0

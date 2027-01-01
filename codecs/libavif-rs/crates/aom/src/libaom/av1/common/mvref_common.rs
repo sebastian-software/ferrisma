@@ -11,10 +11,7 @@
 
 // Ported from upstream/aom/av1/common/mvref_common.c and mvref_common.h.
 
-use ::core::mem::MaybeUninit;
-
-use crate::aom::aom_codec::aom_internal_error;
-use crate::av1::common::av1_common_int::{av1_num_planes, frame_is_intra_only, get_ref_frame_buf};
+use crate::av1::common::av1_common_int::av1_num_planes;
 use crate::types::*;
 
 #[derive(Copy, Clone)]
@@ -621,13 +618,29 @@ pub(crate) mod core {
         }
     }
 
+    pub(super) enum RefMvQuery {
+        Mi(i32, i32),
+        Tpl(i32, i32),
+        RefOh(MV_REFERENCE_FRAME),
+    }
+
+    pub(super) enum RefMvAnswer {
+        Mi(CandidateInfo),
+        Tpl(Option<(MV, u8)>),
+        RefOh(i32),
+    }
+
     #[inline]
     pub(super) fn setup_ref_mv_list(
         cfg: &SetupRefMvConfig,
-        load_mi: impl Fn(i32, i32) -> CandidateInfo,
-        mut load_tpl: impl FnMut(i32, i32) -> Option<(MV, u8)>,
-        mut load_ref_order_hint: impl FnMut(MV_REFERENCE_FRAME) -> i32,
+        mut env_q: impl FnMut(RefMvQuery) -> RefMvAnswer,
     ) -> RefMvListOutput {
+        let load_mi = |q: &mut dyn FnMut(RefMvQuery) -> RefMvAnswer, r: i32, c: i32| {
+            let RefMvAnswer::Mi(v) = q(RefMvQuery::Mi(r, c)) else {
+                unreachable!()
+            };
+            v
+        };
         let geom = &cfg.geom;
         let bs = i32::from(geom.width.max(geom.height));
         let has_tr = has_top_right(geom, bs);
@@ -667,7 +680,8 @@ pub(crate) mod core {
         let mut row_match_count = 0u8;
         let mut newmv_count = 0u8;
 
-        let scan_row = |row_offset: i32,
+        let scan_row = |q: &mut dyn FnMut(RefMvQuery) -> RefMvAnswer,
+                        row_offset: i32,
                         stack: &mut RefMvStack,
                         row_match: &mut u8,
                         newmv: &mut u8,
@@ -683,7 +697,7 @@ pub(crate) mod core {
             let use_step_16 = xd_w >= 16;
             let mut i = 0;
             while i < end_mi {
-                let cand = load_mi(row_offset, col_offset + i);
+                let cand = load_mi(q, row_offset, col_offset + i);
                 let n4_w = i32::from(mi_size_wide[cand.bsize as usize]);
                 let mut len = xd_w.min(n4_w);
                 if use_step_16 {
@@ -713,7 +727,8 @@ pub(crate) mod core {
             }
         };
 
-        let scan_col = |col_offset: i32,
+        let scan_col = |q: &mut dyn FnMut(RefMvQuery) -> RefMvAnswer,
+                        col_offset: i32,
                         stack: &mut RefMvStack,
                         col_match: &mut u8,
                         newmv: &mut u8,
@@ -729,7 +744,7 @@ pub(crate) mod core {
             let use_step_16 = xd_h >= 16;
             let mut i = 0;
             while i < end_mi {
-                let cand = load_mi(row_offset + i, col_offset);
+                let cand = load_mi(q, row_offset + i, col_offset);
                 let n4_h = i32::from(mi_size_high[cand.bsize as usize]);
                 let mut len = xd_h.min(n4_h);
                 if use_step_16 {
@@ -760,6 +775,7 @@ pub(crate) mod core {
 
         if max_row_offset.abs() >= 1 {
             scan_row(
+                &mut env_q,
                 -1,
                 &mut stack,
                 &mut row_match_count,
@@ -769,6 +785,7 @@ pub(crate) mod core {
         }
         if max_col_offset.abs() >= 1 {
             scan_col(
+                &mut env_q,
                 -1,
                 &mut stack,
                 &mut col_match_count,
@@ -777,7 +794,7 @@ pub(crate) mod core {
             );
         }
         if has_tr && is_inside(&geom.tile, geom.mi_col, geom.mi_row, -1, xd_w) {
-            let cand = load_mi(-1, xd_w);
+            let cand = load_mi(&mut env_q, -1, xd_w);
             add_ref_mv_candidate(
                 &cand,
                 cfg.rf,
@@ -797,10 +814,11 @@ pub(crate) mod core {
         }
 
         if cfg.allow_ref_frame_mvs {
-            let mut add_tpl = |blk_row: i32,
-                               blk_col: i32,
-                               stack: &mut RefMvStack,
-                               mode_ctx: &mut i16|
+            let add_tpl = |q: &mut dyn FnMut(RefMvQuery) -> RefMvAnswer,
+                           blk_row: i32,
+                           blk_col: i32,
+                           stack: &mut RefMvStack,
+                           mode_ctx: &mut i16|
              -> bool {
                 let row_off = if (geom.mi_row & 0x1) != 0 {
                     blk_row
@@ -815,10 +833,15 @@ pub(crate) mod core {
                 if !is_inside(&geom.tile, geom.mi_col, geom.mi_row, row_off, col_off) {
                     return false;
                 }
-                let Some((mfmv0, ref_frame_offset)) = load_tpl(row_off, col_off) else {
+                let RefMvAnswer::Tpl(opt) = q(RefMvQuery::Tpl(row_off, col_off)) else {
+                    unreachable!()
+                };
+                let Some((mfmv0, ref_frame_offset)) = opt else {
                     return false;
                 };
-                let frame0_index = load_ref_order_hint(cfg.rf[0]);
+                let RefMvAnswer::RefOh(frame0_index) = q(RefMvQuery::RefOh(cfg.rf[0])) else {
+                    unreachable!()
+                };
                 let cur_offset_0 =
                     get_relative_dist(&cfg.order_hint_info, cfg.cur_frame_order_hint, frame0_index);
                 let mut this_refmv =
@@ -852,7 +875,9 @@ pub(crate) mod core {
                         stack.count += 1;
                     }
                 } else {
-                    let frame1_index = load_ref_order_hint(cfg.rf[1]);
+                    let RefMvAnswer::RefOh(frame1_index) = q(RefMvQuery::RefOh(cfg.rf[1])) else {
+                        unreachable!()
+                    };
                     let cur_offset_1 = get_relative_dist(
                         &cfg.order_hint_info,
                         cfg.cur_frame_order_hint,
@@ -922,7 +947,7 @@ pub(crate) mod core {
             while blk_row < blk_row_end {
                 let mut blk_col = 0;
                 while blk_col < blk_col_end {
-                    let ret = add_tpl(blk_row, blk_col, &mut stack, &mut mode_ctx);
+                    let ret = add_tpl(&mut env_q, blk_row, blk_col, &mut stack, &mut mode_ctx);
                     if blk_row == 0 && blk_col == 0 {
                         is_available = ret;
                     }
@@ -936,7 +961,7 @@ pub(crate) mod core {
             if allow_extension {
                 for &[r, c] in &tpl_sample_pos {
                     if check_sb_border(geom.mi_row, geom.mi_col, r, c) {
-                        add_tpl(r, c, &mut stack, &mut mode_ctx);
+                        add_tpl(&mut env_q, r, c, &mut stack, &mut mode_ctx);
                     }
                 }
             }
@@ -944,7 +969,7 @@ pub(crate) mod core {
 
         let mut dummy_newmv_count = 0u8;
         if is_inside(&geom.tile, geom.mi_col, geom.mi_row, -1, -1) {
-            let cand = load_mi(-1, -1);
+            let cand = load_mi(&mut env_q, -1, -1);
             add_ref_mv_candidate(
                 &cand,
                 cfg.rf,
@@ -962,6 +987,7 @@ pub(crate) mod core {
             let col_offset = -(idx_0 << 1) + 1 + col_adj;
             if row_offset.abs() <= max_row_offset.abs() && row_offset.abs() > processed_rows {
                 scan_row(
+                    &mut env_q,
                     row_offset,
                     &mut stack,
                     &mut row_match_count,
@@ -971,6 +997,7 @@ pub(crate) mod core {
             }
             if col_offset.abs() <= max_col_offset.abs() && col_offset.abs() > processed_cols {
                 scan_col(
+                    &mut env_q,
                     col_offset,
                     &mut stack,
                     &mut col_match_count,
@@ -1034,7 +1061,7 @@ pub(crate) mod core {
                 let mut ref_diff_count = [0usize; 2];
                 let mut idx_3 = 0;
                 while max_row_offset.abs() >= 1 && idx_3 < mi_size {
-                    let cand = load_mi(-1, idx_3);
+                    let cand = load_mi(&mut env_q, -1, idx_3);
                     process_compound_ref_mv_candidate(
                         &cand,
                         &cfg.ref_frame_sign_bias,
@@ -1048,7 +1075,7 @@ pub(crate) mod core {
                 }
                 let mut idx_4 = 0;
                 while max_col_offset.abs() >= 1 && idx_4 < mi_size {
-                    let cand = load_mi(idx_4, -1);
+                    let cand = load_mi(&mut env_q, idx_4, -1);
                     process_compound_ref_mv_candidate(
                         &cand,
                         &cfg.ref_frame_sign_bias,
@@ -1129,7 +1156,7 @@ pub(crate) mod core {
                 && idx_8 < mi_size
                 && stack.count < MAX_MV_REF_CANDIDATES as usize
             {
-                let cand = load_mi(-1, idx_8);
+                let cand = load_mi(&mut env_q, -1, idx_8);
                 process_single_ref_mv_candidate(
                     &cand,
                     &cfg.ref_frame_sign_bias,
@@ -1143,7 +1170,7 @@ pub(crate) mod core {
                 && idx_9 < mi_size
                 && stack.count < MAX_MV_REF_CANDIDATES as usize
             {
-                let cand = load_mi(idx_9, -1);
+                let cand = load_mi(&mut env_q, idx_9, -1);
                 process_single_ref_mv_candidate(
                     &cand,
                     &cfg.ref_frame_sign_bias,
@@ -1258,6 +1285,11 @@ pub(crate) mod core {
         Some((row, col))
     }
 
+    pub(super) enum MfIo {
+        Read(isize),
+        Write(usize, TPL_MV_REF),
+    }
+
     #[inline]
     pub(super) fn project_motion_field_row(
         blk_row: i32,
@@ -1268,12 +1300,14 @@ pub(crate) mod core {
         start_to_cur_offset: i32,
         ref_offset: &[i32; 8],
         dir: i32,
-        mut load_mv_ref: impl FnMut(i32) -> (MV_REFERENCE_FRAME, MV),
-        tpl_mvs: &mut [TPL_MV_REF],
+        mut io: impl FnMut(MfIo) -> Option<(MV_REFERENCE_FRAME, MV)>,
     ) {
         let sign_bias = dir >> 1;
+        let row_base = (blk_row * mvs_cols) as isize;
         for blk_col in 0..mvs_cols {
-            let (rf, fwd_mv) = load_mv_ref(blk_col);
+            let Some((rf, fwd_mv)) = io(MfIo::Read(row_base + blk_col as isize)) else {
+                unreachable!()
+            };
             if i32::from(rf) > INTRA_FRAME as i32 {
                 let ref_frame_offset = ref_offset[rf as usize];
                 if ref_frame_offset.abs() <= MAX_FRAME_DISTANCE
@@ -1285,10 +1319,13 @@ pub(crate) mod core {
                         get_block_position(mi_rows, mi_cols, blk_row, blk_col, this_mv, sign_bias)
                     {
                         let mi_offset = (mi_r * mi_stride_half + mi_c) as usize;
-                        tpl_mvs[mi_offset] = TPL_MV_REF {
-                            mfmv0: int_mv { as_mv: fwd_mv },
-                            ref_frame_offset: ref_frame_offset as u8,
-                        };
+                        io(MfIo::Write(
+                            mi_offset,
+                            TPL_MV_REF {
+                                mfmv0: int_mv { as_mv: fwd_mv },
+                                ref_frame_offset: ref_frame_offset as u8,
+                            },
+                        ));
                     }
                 }
             }
@@ -2030,15 +2067,12 @@ pub(crate) mod core {
     pub(super) fn run_copy_frame_mvs(
         xm: i32,
         ym: i32,
-        mi_cols: i32,
-        r: i32,
-        c: i32,
         rf: [MV_REFERENCE_FRAME; 2],
         mvs: [MV; 2],
         side: &[i8; 8],
-        mut fill_row: impl FnMut(isize, usize, MV_REF),
+        mut fill_row: impl FnMut(usize, MV_REF),
     ) {
-        let (xh, yh, st) = ((xm + 1) >> 1, (ym + 1) >> 1, ((mi_cols + 1) >> 1) as isize);
+        let (xh, yh) = ((xm + 1) >> 1, (ym + 1) >> 1);
         if xh <= 0 || yh <= 0 {
             return;
         }
@@ -2047,60 +2081,9 @@ pub(crate) mod core {
             mv: int_mv { as_mv: out_mv },
             ref_frame: out_rf,
         };
-        let base_off = (r >> 1) as isize * st + (c >> 1) as isize;
-        for h in 0..yh as isize {
-            fill_row(base_off + h * st, xh as usize, entry);
+        for h in 0..yh as usize {
+            fill_row(h, entry);
         }
-    }
-
-    pub(super) fn run_find_mv_refs(
-        geom: BlockGeom,
-        rf_in: MV_REFERENCE_FRAME,
-        bsize: BLOCK_SIZE,
-        gm_arr: &[WarpedMotionParams; 8],
-        sign_bias: [i32; 8],
-        arfm: bool,
-        hp: i32,
-        fi: i32,
-        oh: OrderHintInfo,
-        cur_oh: i32,
-        mut write_gm: impl FnMut(int_mv),
-        unbox_mv: impl Fn(int_mv) -> MV,
-        read_cand: impl Fn(i32, i32) -> CandidateInfo,
-        read_tpl: impl Fn(i32, i32) -> Option<(MV, u8)>,
-        ref_oh: impl Fn(MV_REFERENCE_FRAME) -> i32,
-        mut write_out: impl FnMut(u8, i16, bool, &[CandidateMvPair], &[u16], &[MV; 2]),
-    ) {
-        let rf = set_ref_frame(rf_in);
-        let (gm_imv, gm_out) =
-            compute_gm_mvs(gm_arr, rf_in, rf, hp, bsize, geom.mi_col, geom.mi_row, fi);
-        if let Some(imv) = gm_out {
-            write_gm(imv);
-        }
-        let gm_mv = [unbox_mv(gm_imv[0]), unbox_mv(gm_imv[1])];
-        let cfg = SetupRefMvConfig {
-            geom,
-            ref_frame: rf_in,
-            rf,
-            gm_mv,
-            gm_wmtypes: gm_arr.map(|g| g.wmtype),
-            ref_frame_sign_bias: sign_bias,
-            allow_ref_frame_mvs: arfm,
-            allow_high_precision_mv: hp,
-            force_integer_mv: fi,
-            order_hint_info: oh,
-            cur_frame_order_hint: cur_oh,
-        };
-        let out = setup_ref_mv_list(&cfg, read_cand, read_tpl, ref_oh);
-        let n = out.stack.count;
-        write_out(
-            n as u8,
-            out.mode_context,
-            i32::from(rf[1]) > NONE_FRAME,
-            &out.stack.entries[..n],
-            &out.stack.weights[..n],
-            &out.mv_ref_list,
-        );
     }
 
     pub(super) fn run_mf_projection(
@@ -2115,8 +2098,7 @@ pub(crate) mod core {
         b_oh: i32,
         b_rohs: [u32; 7],
         dir: i32,
-        mut read_cell: impl FnMut(isize) -> (MV_REFERENCE_FRAME, MV),
-        tpl_mvs: &mut [TPL_MV_REF],
+        mut io: impl FnMut(MfIo) -> Option<(MV_REFERENCE_FRAME, MV)>,
     ) -> bool {
         let Some((s2c, roff, mrows, mcols)) = prepare_mf_projection(
             oh, cur_oh, frame_type, b_rows, b_cols, mr, mc, b_oh, b_rohs, dir,
@@ -2124,19 +2106,7 @@ pub(crate) mod core {
             return false;
         };
         for br in 0..mrows {
-            let row_base = (br * mcols) as isize;
-            project_motion_field_row(
-                br,
-                mcols,
-                mr,
-                mc,
-                ms,
-                s2c,
-                &roff,
-                dir,
-                |bc| read_cell(row_base + bc as isize),
-                tpl_mvs,
-            );
+            project_motion_field_row(br, mcols, mr, mc, ms, s2c, &roff, dir, &mut io);
         }
         true
     }
@@ -2152,70 +2122,959 @@ pub(crate) mod core {
         (((mi_rows + MAX_MIB_SIZE) >> 1) * (mi_stride >> 1)) as usize
     }
 
-    pub(super) fn run_find_samples(
-        geom: &BlockGeom,
-        rf0: i32,
-        read_nb: impl FnMut(i32, i32) -> SampleNeighbor,
-        mut copy_out: impl FnMut(&[i32], &[i32]),
-    ) -> u8 {
-        let (mut lp, mut lr) = (
-            [0i32; 2 * LEAST_SQUARES_SAMPLES_MAX as usize],
-            [0i32; 2 * LEAST_SQUARES_SAMPLES_MAX as usize],
-        );
-        let np = find_samples(geom, rf0, &mut lp, &mut lr, read_nb);
-        let cnt = 2 * usize::from(np);
-        if cnt > 0 {
-            copy_out(&lp[..cnt], &lr[..cnt]);
+    #[inline]
+    pub(super) fn mbmi_is_inter(c: &MB_MODE_INFO) -> bool {
+        c.use_intrabc() != 0 || i32::from(c.ref_frame[0]) > INTRA_FRAME
+    }
+
+    #[inline]
+    pub(super) fn candidate_info_from_mbmi(c: &MB_MODE_INFO, mv: [MV; 2]) -> CandidateInfo {
+        CandidateInfo {
+            bsize: c.bsize,
+            mode: c.mode,
+            is_inter: mbmi_is_inter(c),
+            ref_frame: c.ref_frame,
+            mv,
         }
-        np
+    }
+
+    #[inline]
+    pub(super) fn best_ref_mvs(mut m: [MV; 2], hp: i32, is_int: i32) -> (int_mv, int_mv) {
+        lower_mv_precision(&mut m[0], hp, is_int);
+        lower_mv_precision(&mut m[1], hp, is_int);
+        (int_mv { as_mv: m[0] }, int_mv { as_mv: m[1] })
+    }
+
+    #[inline]
+    pub(super) fn apply_frame_buf_refs(
+        cf: &mut RefCntBuffer,
+        cur: &CurrentFrame,
+        base_qindex: i32,
+        refs: [Option<(u32, u32)>; 7],
+    ) {
+        cf.order_hint = cur.order_hint;
+        cf.display_order_hint = cur.display_order_hint;
+        cf.pyramid_level = cur.pyramid_level;
+        cf.base_qindex = base_qindex;
+        cf.filter_level = [-1, -1];
+        for (s, entry) in refs.into_iter().enumerate() {
+            if let Some((oh, doh)) = entry {
+                cf.ref_order_hints[s] = oh;
+                cf.ref_display_order_hint[s] = doh;
+            }
+        }
+    }
+
+    #[inline]
+    pub(super) fn mf_ref_meta_from_buf(b: &RefCntBuffer) -> (MfRefMeta, u32) {
+        (
+            MfRefMeta {
+                frame_type: b.frame_type,
+                mi_rows: b.mi_rows,
+                mi_cols: b.mi_cols,
+                order_hint: b.order_hint as i32,
+                ref_order_hints: b.ref_order_hints,
+            },
+            b.display_order_hint,
+        )
+    }
+
+    #[inline]
+    pub(super) fn collect_neighbors_from_opt(
+        above: Option<&MB_MODE_INFO>,
+        left: Option<&MB_MODE_INFO>,
+    ) -> [u8; 8] {
+        let rf = |m: &MB_MODE_INFO| mbmi_is_inter(m).then_some(m.ref_frame);
+        collect_neighbors_ref_counts(above.and_then(rf), left.and_then(rf))
+    }
+
+    #[inline]
+    pub(super) fn is_dv_valid_from_xd(
+        dv: MV,
+        xd: &MACROBLOCKD,
+        num_planes: i32,
+        r: i32,
+        c: i32,
+        bs: BLOCK_SIZE,
+        ml2: i32,
+    ) -> i32 {
+        let (sx, sy) = if xd.is_chroma_ref && num_planes > 1 {
+            (xd.plane[1].subsampling_x, xd.plane[1].subsampling_y)
+        } else {
+            (0, 0)
+        };
+        is_dv_valid(
+            dv,
+            &xd.tile,
+            xd.is_chroma_ref,
+            num_planes,
+            sx,
+            sy,
+            r,
+            c,
+            bs,
+            ml2,
+        )
+    }
+
+    #[derive(Clone, Copy)]
+    pub(super) struct MfRefMeta {
+        pub frame_type: FRAME_TYPE,
+        pub mi_rows: i32,
+        pub mi_cols: i32,
+        pub order_hint: i32,
+        pub ref_order_hints: [u32; 7],
     }
 }
 
-// SAFETY: caller guarantees `c` points to a readable `MB_MODE_INFO`.
-#[inline]
-unsafe fn read_candidate_info(c: *const MB_MODE_INFO) -> core::CandidateInfo {
-    let rf = (*c).ref_frame;
-    let inter = (*c).use_intrabc() != 0 || i32::from(rf[0]) > INTRA_FRAME;
-    let z = MV { row: 0, col: 0 };
-    let m0 = if inter { (*c).mv[0].as_mv } else { z };
-    let m1 = if inter && i32::from(rf[1]) > INTRA_FRAME {
-        (*c).mv[1].as_mv
-    } else {
-        z
+mod env {
+    use ::core::mem::MaybeUninit;
+
+    use crate::aom::aom_codec::aom_internal_error;
+    use crate::av1::common::av1_common_int::{frame_is_intra_only, get_ref_frame_buf};
+    use crate::types::*;
+
+    use super::core;
+
+    const MODE_CTX_SLOTS: i32 = (REF_FRAMES as i32)
+        + (FWD_REFS as i32) * (BWD_REFS as i32)
+        + (TOTAL_UNIDIR_COMP_REFS as i32);
+
+    #[derive(Clone, Copy)]
+    pub(super) enum CmMutKind {
+        BufRefs,
+        SignBias,
+        RefSide,
+        MotionField,
+        SkipMode,
+    }
+
+    pub(super) enum MvOp {
+        CmMut(*mut AV1_COMMON, CmMutKind),
+        CopyMvs(*const AV1_COMMON, *const MB_MODE_INFO, i32, i32, i32, i32),
+        FindMv(
+            *const AV1_COMMON,
+            *const MACROBLOCKD,
+            *mut MB_MODE_INFO,
+            MV_REFERENCE_FRAME,
+            *mut u8,
+            *mut [CANDIDATE_MV; 8],
+            *mut [u16; 8],
+            *mut [int_mv; 2],
+            *mut int_mv,
+            *mut i16,
+        ),
+        FindSamp(*const AV1_COMMON, *mut MACROBLOCKD, *mut i32, *mut i32),
+        SetRefs(*mut AV1_COMMON, *mut i32, i32, i32),
+    }
+
+    pub(super) enum RawCmd<'a> {
+        CopyInit,
+        CopyFill(usize, MV_REF),
+        SetRefs,
+        RefBuf(usize),
+        WriteRefs([i32; 7]),
+        ErrRef(core::FrameRefError),
+        ReadCm,
+        RefMeta(MV_REFERENCE_FRAME),
+        WriteBufRefs(i32, [Option<(u32, u32)>; 7]),
+        WriteBias([i32; 8]),
+        WriteSide([i8; 8]),
+        WriteSkip((i32, i32, i32)),
+        TplInit,
+        TplWr(usize, TPL_MV_REF),
+        MfCell(usize, isize),
+        FsInit,
+        FsNb(i32, i32, i32),
+        FsCopy(&'a [i32], &'a [i32]),
+        FmInit,
+        FmCand(i32, i32),
+        FmTpl(i32, i32),
+        FmRefOh(MV_REFERENCE_FRAME),
+        WrGm(int_mv),
+        WrHdr(u8, i16),
+        WrSlot(usize, int_mv, Option<int_mv>, u16),
+        WrList(int_mv, int_mv),
+    }
+
+    pub(super) enum RawRes {
+        None,
+        CopyMeta([MV_REFERENCE_FRAME; 2], [MV; 2], [i8; 8]),
+        SetRefs(OrderHintInfo, i32, [bool; 8]),
+        RefBuf(i32, i32),
+        Cm(
+            OrderHintInfo,
+            i32,
+            i32,
+            bool,
+            i32,
+            REFERENCE_MODE,
+            i32,
+            i32,
+            i32,
+        ),
+        RefMeta(Option<(core::MfRefMeta, u32)>),
+        MfCell(MV_REFERENCE_FRAME, MV),
+        FsInit(core::BlockGeom, i32),
+        FsNb(core::SampleNeighbor),
+        FmInit(core::SetupRefMvConfig, Option<int_mv>),
+        FmCand(core::CandidateInfo),
+        Tpl(Option<(MV, u8)>),
+        Oh(i32),
+    }
+
+    pub(super) struct MvCall(MvOp);
+
+    #[inline(always)]
+    fn checked_mi_offset(
+        tile: TileInfo,
+        mi_row: i32,
+        mi_col: i32,
+        mi_rows: i32,
+        mi_cols: i32,
+        mi_stride: i32,
+        ro: i32,
+        co: i32,
+    ) -> isize {
+        let nr = mi_row.checked_add(ro).expect("mi row overflow");
+        let nc = mi_col.checked_add(co).expect("mi col overflow");
+        assert!(
+            nr >= tile.mi_row_start
+                && nr < tile.mi_row_end
+                && nr >= 0
+                && nr < mi_rows
+                && nc >= tile.mi_col_start
+                && nc < tile.mi_col_end
+                && nc >= 0
+                && nc < mi_cols,
+            "neighbor mi offset out of bounds"
+        );
+        (ro as isize)
+            .checked_mul(mi_stride as isize)
+            .and_then(|v| v.checked_add(co as isize))
+            .expect("mi stride offset overflow")
+    }
+
+    #[inline(always)]
+    fn checked_copy_fill(
+        r: i32,
+        c: i32,
+        xm: i32,
+        ym: i32,
+        mi_cols: i32,
+        h: usize,
+    ) -> (isize, usize) {
+        let (xh, yh, st) = ((xm + 1) >> 1, (ym + 1) >> 1, (mi_cols + 1) >> 1);
+        assert!(xh > 0 && yh > 0 && r >= 0 && c >= 0 && st >= 0);
+        assert!(h < yh as usize, "copy_mvs row out of bounds");
+        let row = isize::try_from(r >> 1)
+            .ok()
+            .and_then(|v| v.checked_add(isize::try_from(h).ok()?))
+            .expect("copy_mvs row overflow");
+        let off = row
+            .checked_mul(st as isize)
+            .and_then(|v| v.checked_add((c >> 1) as isize))
+            .expect("copy_mvs offset overflow");
+        (off, xh as usize)
+    }
+
+    #[inline(always)]
+    fn checked_mf_idx(mi_rows: i32, mi_cols: i32, i: isize) -> usize {
+        let iu = usize::try_from(i).expect("negative MfCell idx");
+        let cap = usize::try_from((mi_rows + 1) >> 1)
+            .ok()
+            .and_then(|r| usize::try_from((mi_cols + 1) >> 1).ok()?.checked_mul(r))
+            .expect("invalid mvs cap");
+        assert!(iu < cap);
+        iu
+    }
+
+    #[inline(always)]
+    fn checked_tpl_off(
+        mi_row: i32,
+        mi_col: i32,
+        ro: i32,
+        co: i32,
+        mi_rows: i32,
+        mi_stride: i32,
+    ) -> isize {
+        let tr = mi_row.checked_add(ro).expect("tpl row overflow") >> 1;
+        let tc = mi_col.checked_add(co).expect("tpl col overflow") >> 1;
+        let (max_r, max_c) = ((mi_rows + MAX_MIB_SIZE) >> 1, mi_stride >> 1);
+        assert!(tr >= 0 && tr < max_r && tc >= 0 && tc < max_c);
+        (tr as isize)
+            .checked_mul(max_c as isize)
+            .and_then(|v| v.checked_add(tc as isize))
+            .expect("tpl offset overflow")
+    }
+
+    #[inline(always)]
+    fn build_cm_res(cm: &AV1_COMMON, seq: &SequenceHeader, coh: i32, intra: bool) -> RawRes {
+        RawRes::Cm(
+            seq.order_hint_info,
+            coh,
+            cm.current_frame.order_hint as i32,
+            intra,
+            cm.quant_params.base_qindex,
+            cm.current_frame.reference_mode,
+            cm.mi_params.mi_rows,
+            cm.mi_params.mi_cols,
+            cm.mi_params.mi_stride,
+        )
+    }
+
+    #[inline(always)]
+    fn build_fm_init(
+        cm: &AV1_COMMON,
+        seq: &SequenceHeader,
+        geom: core::BlockGeom,
+        bs: BLOCK_SIZE,
+        rf_in: MV_REFERENCE_FRAME,
+        cur_oh: i32,
+        unbox: impl Fn(int_mv) -> MV,
+    ) -> RawRes {
+        let f = &cm.features;
+        let rf = core::set_ref_frame(rf_in);
+        let (hp, fi) = (
+            i32::from(f.allow_high_precision_mv),
+            i32::from(f.cur_frame_force_integer_mv),
+        );
+        let (gm_imv, gm_out) = core::compute_gm_mvs(
+            &cm.global_motion,
+            rf_in,
+            rf,
+            hp,
+            bs,
+            geom.mi_col,
+            geom.mi_row,
+            fi,
+        );
+        RawRes::FmInit(
+            core::SetupRefMvConfig {
+                geom,
+                ref_frame: rf_in,
+                rf,
+                gm_mv: [unbox(gm_imv[0]), unbox(gm_imv[1])],
+                gm_wmtypes: cm.global_motion.map(|g| g.wmtype),
+                ref_frame_sign_bias: cm.ref_frame_sign_bias,
+                allow_ref_frame_mvs: f.allow_ref_frame_mvs,
+                allow_high_precision_mv: hp,
+                force_integer_mv: fi,
+                order_hint_info: seq.order_hint_info,
+                cur_frame_order_hint: cur_oh,
+            },
+            gm_out,
+        )
+    }
+
+    // SAFETY: caller guarantees `x` points to valid `MACROBLOCKD` geometry fields;
+    // reads each field individually via raw pointers without creating `&*x`.
+    #[inline(always)]
+    unsafe fn read_xd_geom(
+        x: *const MACROBLOCKD,
+        mp: &CommonModeInfoParams,
+        partition: PARTITION_TYPE,
+        sb_size: BLOCK_SIZE,
+    ) -> core::BlockGeom {
+        core::BlockGeom {
+            tile: (*x).tile,
+            mi_row: (*x).mi_row,
+            mi_col: (*x).mi_col,
+            mi_rows: mp.mi_rows,
+            mi_cols: mp.mi_cols,
+            width: (*x).width,
+            height: (*x).height,
+            up_available: (*x).up_available,
+            left_available: (*x).left_available,
+            is_last_vertical_rect: (*x).is_last_vertical_rect,
+            is_first_horizontal_rect: (*x).is_first_horizontal_rect,
+            partition,
+            sb_size,
+            mb_to_left_edge: (*x).mb_to_left_edge,
+            mb_to_right_edge: (*x).mb_to_right_edge,
+            mb_to_top_edge: (*x).mb_to_top_edge,
+            mb_to_bottom_edge: (*x).mb_to_bottom_edge,
+        }
+    }
+
+    // SAFETY: caller guarantees `cm` and `x` have valid geometry and `(*x).mi` covers tile bounds.
+    #[inline(always)]
+    unsafe fn read_xd_nb<'a>(
+        cm: *const AV1_COMMON,
+        x: *const MACROBLOCKD,
+        ro: i32,
+        co: i32,
+    ) -> &'a MB_MODE_INFO {
+        let mp = &(*cm).mi_params;
+        let off = checked_mi_offset(
+            (*x).tile,
+            (*x).mi_row,
+            (*x).mi_col,
+            mp.mi_rows,
+            mp.mi_cols,
+            (*x).mi_stride,
+            ro,
+            co,
+        );
+        let p = *(*x).mi.offset(off);
+        assert!(!p.is_null());
+        &*p
+    }
+
+    impl MvCall {
+        // SAFETY: caller guarantees all raw pointers in `op` satisfy the selected entry point's preconditions.
+        #[inline(always)]
+        pub(super) unsafe fn new(op: MvOp) -> Self {
+            Self(op)
+        }
+
+        // Each unoptimized copy costs about 9 KiB of stack; inlining every call site
+        // overflows the 512 KiB default stack of macOS worker threads in debug builds.
+        #[cfg_attr(debug_assertions, inline(never))]
+        #[cfg_attr(not(debug_assertions), inline(always))]
+        pub(super) fn step(&mut self, cmd: RawCmd<'_>) -> RawRes {
+            use ::core::slice::from_raw_parts_mut as slm;
+            enum R<'a> {
+                CopyInit(*const AV1_COMMON, *const MB_MODE_INFO),
+                CopyFill(*const AV1_COMMON, i32, i32, i32, i32, usize, MV_REF),
+                SetRefs(*mut AV1_COMMON),
+                RefBuf(*mut AV1_COMMON, usize),
+                WriteRefs(*mut i32, [i32; 7]),
+                ErrRef(*mut AV1_COMMON, core::FrameRefError),
+                ReadCm(*mut AV1_COMMON),
+                RefMeta(*mut AV1_COMMON, MV_REFERENCE_FRAME),
+                WriteBufRefs(*mut AV1_COMMON, i32, [Option<(u32, u32)>; 7]),
+                WriteBias(*mut AV1_COMMON, [i32; 8]),
+                WriteSide(*mut AV1_COMMON, [i8; 8]),
+                WriteSkip(*mut AV1_COMMON, (i32, i32, i32)),
+                TplInit(*mut AV1_COMMON),
+                TplWr(*mut AV1_COMMON, usize, TPL_MV_REF),
+                MfCell(*mut AV1_COMMON, usize, isize),
+                FsInit(*const AV1_COMMON, *const MACROBLOCKD),
+                FsNb(*const AV1_COMMON, *const MACROBLOCKD, i32, i32, i32),
+                FsCopy(*mut i32, *mut i32, &'a [i32], &'a [i32]),
+                FmInit(
+                    *const AV1_COMMON,
+                    *const MACROBLOCKD,
+                    *mut MB_MODE_INFO,
+                    MV_REFERENCE_FRAME,
+                ),
+                FmCand(*const AV1_COMMON, *const MACROBLOCKD, i32, i32),
+                FmTpl(*const AV1_COMMON, *const MACROBLOCKD, i32, i32),
+                FmRefOh(*const AV1_COMMON, MV_REFERENCE_FRAME),
+                WrGm(*mut int_mv, isize, int_mv),
+                WrHdr(*mut u8, *mut i16, isize, u8, i16),
+                WrSlot(
+                    *mut [CANDIDATE_MV; 8],
+                    *mut [u16; 8],
+                    isize,
+                    usize,
+                    int_mv,
+                    Option<int_mv>,
+                    u16,
+                ),
+                WrList(*mut [int_mv; 2], isize, int_mv, int_mv),
+            }
+            let r = match (&self.0, cmd) {
+                (MvOp::CopyMvs(cm, mi, ..), RawCmd::CopyInit) => R::CopyInit(*cm, *mi),
+                (MvOp::CopyMvs(cm, _, r, c, xm, ym), RawCmd::CopyFill(h, e)) => {
+                    R::CopyFill(*cm, *r, *c, *xm, *ym, h, e)
+                }
+                (MvOp::SetRefs(cm, ..), RawCmd::SetRefs) => R::SetRefs(*cm),
+                (MvOp::SetRefs(cm, ..), RawCmd::RefBuf(i)) => R::RefBuf(*cm, i),
+                (MvOp::SetRefs(_, d, ..), RawCmd::WriteRefs(v)) => {
+                    assert!(!d.is_null());
+                    R::WriteRefs(*d, v)
+                }
+                (MvOp::SetRefs(cm, ..), RawCmd::ErrRef(e)) => R::ErrRef(*cm, e),
+                (MvOp::CmMut(cm, _), RawCmd::ReadCm) => R::ReadCm(*cm),
+                (MvOp::CmMut(cm, _), RawCmd::RefMeta(rf)) => {
+                    assert!((LAST_FRAME as i32..=ALTREF_FRAME as i32).contains(&i32::from(rf)));
+                    R::RefMeta(*cm, rf)
+                }
+                (MvOp::CmMut(cm, _), RawCmd::WriteBufRefs(q, p)) => R::WriteBufRefs(*cm, q, p),
+                (MvOp::CmMut(cm, _), RawCmd::WriteBias(b)) => R::WriteBias(*cm, b),
+                (MvOp::CmMut(cm, _), RawCmd::WriteSide(s)) => R::WriteSide(*cm, s),
+                (MvOp::CmMut(cm, _), RawCmd::WriteSkip(s)) => R::WriteSkip(*cm, s),
+                (MvOp::CmMut(cm, _), RawCmd::TplInit) => R::TplInit(*cm),
+                (MvOp::CmMut(cm, _), RawCmd::TplWr(idx, val)) => R::TplWr(*cm, idx, val),
+                (MvOp::CmMut(cm, _), RawCmd::MfCell(rf, i)) => {
+                    assert!((LAST_FRAME as i32..=ALTREF_FRAME as i32).contains(&(rf as i32)));
+                    R::MfCell(*cm, rf, i)
+                }
+                (MvOp::FindSamp(cm, xd, ..), RawCmd::FsInit) => R::FsInit(*cm, (*xd).cast_const()),
+                (MvOp::FindSamp(cm, xd, ..), RawCmd::FsNb(ro, co, rf0)) => {
+                    R::FsNb(*cm, (*xd).cast_const(), ro, co, rf0)
+                }
+                (MvOp::FindSamp(_, _, pts, pts_r), RawCmd::FsCopy(lp, lr)) => {
+                    let max = 2 * LEAST_SQUARES_SAMPLES_MAX as usize;
+                    assert!(
+                        lp.len() <= max
+                            && lr.len() <= max
+                            && (lp.is_empty() || !pts.is_null())
+                            && (lr.is_empty() || !pts_r.is_null())
+                    );
+                    R::FsCopy(*pts, *pts_r, lp, lr)
+                }
+                (MvOp::FindMv(cm, xd, mi, rf, ..), RawCmd::FmInit) => R::FmInit(*cm, *xd, *mi, *rf),
+                (MvOp::FindMv(cm, xd, ..), RawCmd::FmCand(ro, co)) => R::FmCand(*cm, *xd, ro, co),
+                (MvOp::FindMv(cm, xd, ..), RawCmd::FmTpl(ro, co)) => R::FmTpl(*cm, *xd, ro, co),
+                (MvOp::FindMv(cm, ..), RawCmd::FmRefOh(rf)) => {
+                    assert!((LAST_FRAME as i32..=ALTREF_FRAME as i32).contains(&i32::from(rf)));
+                    R::FmRefOh(*cm, rf)
+                }
+                (MvOp::FindMv(_, _, _, rf, _, _, _, _, g, _), RawCmd::WrGm(v)) => {
+                    assert!(!g.is_null() && (0..REF_FRAMES as i32).contains(&i32::from(*rf)));
+                    R::WrGm(*g, *rf as isize, v)
+                }
+                (MvOp::FindMv(_, _, _, rf, c, _, _, _, _, m), RawCmd::WrHdr(n, mc)) => {
+                    assert!(
+                        !c.is_null()
+                            && !m.is_null()
+                            && usize::from(n) <= MAX_REF_MV_STACK_SIZE as usize
+                            && (0..MODE_CTX_SLOTS).contains(&i32::from(*rf))
+                    );
+                    R::WrHdr(*c, *m, *rf as isize, n, mc)
+                }
+                (MvOp::FindMv(_, _, _, rf, _, s, w, ..), RawCmd::WrSlot(i, tm, cmv, wt)) => {
+                    assert!(
+                        !s.is_null()
+                            && !w.is_null()
+                            && (0..MODE_CTX_SLOTS).contains(&i32::from(*rf))
+                    );
+                    assert!(
+                        i < MAX_REF_MV_STACK_SIZE as usize,
+                        "ref mv stack slot out of bounds"
+                    );
+                    R::WrSlot(*s, *w, *rf as isize, i, tm, cmv, wt)
+                }
+                (MvOp::FindMv(_, _, _, rf, _, _, _, l, ..), RawCmd::WrList(m0, m1)) => {
+                    assert!(!l.is_null() && (0..MODE_CTX_SLOTS).contains(&i32::from(*rf)));
+                    R::WrList(*l, *rf as isize, m0, m1)
+                }
+                _ => panic!("mismatched MvCall RawCmd"),
+            };
+            let z = MV { row: 0, col: 0 };
+            let mut out = RawRes::None;
+            // SAFETY: `MvCall::new` guarantees pointers in `self.0` satisfy its entry point's preconditions;
+            // bounds/indices are validated via checked helpers and `&mut self` prevents aliasing borrows.
+            unsafe {
+                match r {
+                    R::CopyInit(cm, mi) => {
+                        let (rf, mv) = ((*mi).ref_frame, (*mi).mv);
+                        let mvs = [0, 1].map(|i| {
+                            if i32::from(rf[i]) > INTRA_FRAME {
+                                mv[i].as_mv
+                            } else {
+                                z
+                            }
+                        });
+                        out = RawRes::CopyMeta(rf, mvs, (*cm).ref_frame_side);
+                    }
+                    R::CopyFill(cm, r, c, xm, ym, h, e) => {
+                        let (off, n) = checked_copy_fill(r, c, xm, ym, (*cm).mi_params.mi_cols, h);
+                        let mvs = (*(*cm).cur_frame).mvs;
+                        assert!(!mvs.is_null());
+                        slm(mvs.offset(off).cast(), n).fill(MaybeUninit::new(e));
+                    }
+                    R::SetRefs(cm) => {
+                        let oh = (*(*cm).seq_params).order_hint_info;
+                        out = RawRes::SetRefs(
+                            oh,
+                            (*cm).current_frame.order_hint as i32,
+                            (*cm).ref_frame_map.map(|p| !p.is_null()),
+                        );
+                    }
+                    R::RefBuf(cm, i) => {
+                        let p = (*cm).ref_frame_map[i];
+                        assert!(!p.is_null());
+                        out = RawRes::RefBuf((*p).ref_count, (*p).order_hint as i32);
+                    }
+                    R::WriteRefs(d, v) => ::core::ptr::copy_nonoverlapping(v.as_ptr(), d, 7),
+                    R::ErrRef(cm, e) => aom_internal_error(
+                        (*cm).error,
+                        AOM_CODEC_CORRUPT_FRAME,
+                        core::frame_ref_error_msg(e).as_ptr(),
+                    ),
+                    R::ReadCm(cm) => {
+                        let seq = &*(*cm).seq_params;
+                        let coh = if seq.order_hint_info.enable_order_hint != 0 {
+                            (*(*cm).cur_frame).order_hint as i32
+                        } else {
+                            0
+                        };
+                        out = build_cm_res(&*cm, seq, coh, frame_is_intra_only(cm) != 0);
+                    }
+                    R::RefMeta(cm, rf) => {
+                        out = RawRes::RefMeta(
+                            get_ref_frame_buf(cm, rf)
+                                .as_ref()
+                                .map(core::mf_ref_meta_from_buf),
+                        )
+                    }
+                    R::WriteBufRefs(cm, q, p) => {
+                        assert!(!(*cm).cur_frame.is_null());
+                        core::apply_frame_buf_refs(
+                            &mut *(*cm).cur_frame,
+                            &(*cm).current_frame,
+                            q,
+                            p,
+                        );
+                    }
+                    R::WriteBias(cm, b) => (&mut *(&raw mut (*cm).ref_frame_sign_bias))[1..=7]
+                        .copy_from_slice(&b[1..=7]),
+                    R::WriteSide(cm, s) => (*cm).ref_frame_side = s,
+                    R::WriteSkip(cm, s) => {
+                        let sm = &mut (*cm).current_frame.skip_mode_info;
+                        (sm.skip_mode_allowed, sm.ref_frame_idx_0, sm.ref_frame_idx_1) = s;
+                    }
+                    R::TplInit(cm) => {
+                        let sz =
+                            core::tpl_mvs_len((*cm).mi_params.mi_rows, (*cm).mi_params.mi_stride);
+                        if sz > 0 {
+                            assert!(!(*cm).tpl_mvs.is_null());
+                            core::init_tpl_mvs(slm((*cm).tpl_mvs.cast(), sz));
+                        }
+                    }
+                    R::TplWr(cm, idx, val) => {
+                        let sz =
+                            core::tpl_mvs_len((*cm).mi_params.mi_rows, (*cm).mi_params.mi_stride);
+                        assert!(idx < sz && !(*cm).tpl_mvs.is_null());
+                        (*cm).tpl_mvs.add(idx).write(val);
+                    }
+                    R::MfCell(cm, rf, i) => {
+                        let b = get_ref_frame_buf(cm, rf as MV_REFERENCE_FRAME);
+                        assert!(!b.is_null() && !(*b).mvs.is_null());
+                        let c = &*(*b).mvs.add(checked_mf_idx((*b).mi_rows, (*b).mi_cols, i));
+                        out = RawRes::MfCell(
+                            c.ref_frame,
+                            if i32::from(c.ref_frame) > INTRA_FRAME {
+                                c.mv.as_mv
+                            } else {
+                                z
+                            },
+                        );
+                    }
+                    R::FsInit(cm, x) => {
+                        let (mp, seq, m0) = (&(*cm).mi_params, &*(*cm).seq_params, &**(*x).mi);
+                        out = RawRes::FsInit(
+                            read_xd_geom(x, mp, m0.partition, seq.sb_size),
+                            i32::from(m0.ref_frame[0]),
+                        );
+                    }
+                    R::FsNb(cm, x, ro, co, rf0) => {
+                        let nb = read_xd_nb(cm, x, ro, co);
+                        let mv0 = if i32::from(nb.ref_frame[0]) == rf0
+                            && i32::from(nb.ref_frame[1]) == NONE_FRAME
+                        {
+                            nb.mv[0].as_mv
+                        } else {
+                            z
+                        };
+                        out = RawRes::FsNb(core::SampleNeighbor {
+                            bsize: nb.bsize,
+                            ref_frame: nb.ref_frame,
+                            mv0,
+                        });
+                    }
+                    R::FsCopy(pts, pts_r, lp, lr) => {
+                        if !lp.is_empty() {
+                            ::core::ptr::copy_nonoverlapping(lp.as_ptr(), pts, lp.len());
+                        }
+                        if !lr.is_empty() {
+                            ::core::ptr::copy_nonoverlapping(lr.as_ptr(), pts_r, lr.len());
+                        }
+                    }
+                    R::FmInit(cm, x, mi, rf_in) => {
+                        let (seq, cur) = (&*(*cm).seq_params, (*cm).cur_frame);
+                        let cur_oh = if (*cm).features.allow_ref_frame_mvs && !cur.is_null() {
+                            (*cur).order_hint as i32
+                        } else {
+                            0
+                        };
+                        let geom =
+                            read_xd_geom(x, &(*cm).mi_params, (**(*x).mi).partition, seq.sb_size);
+                        out = build_fm_init(&*cm, seq, geom, (*mi).bsize, rf_in, cur_oh, |imv| {
+                            imv.as_mv
+                        });
+                    }
+                    R::FmCand(cm, x, ro, co) => {
+                        let c = read_xd_nb(cm, x, ro, co);
+                        let inter = core::mbmi_is_inter(c);
+                        let m0 = if inter { c.mv[0].as_mv } else { z };
+                        let m1 = if inter && i32::from(c.ref_frame[1]) > INTRA_FRAME {
+                            c.mv[1].as_mv
+                        } else {
+                            z
+                        };
+                        out = RawRes::FmCand(core::candidate_info_from_mbmi(c, [m0, m1]));
+                    }
+                    R::FmTpl(cm, x, ro, co) => {
+                        let mp = &(*cm).mi_params;
+                        let off = checked_tpl_off(
+                            (*x).mi_row,
+                            (*x).mi_col,
+                            ro,
+                            co,
+                            mp.mi_rows,
+                            mp.mi_stride,
+                        );
+                        assert!(!(*cm).tpl_mvs.is_null());
+                        let c = *(*cm).tpl_mvs.offset(off);
+                        out = RawRes::Tpl(
+                            (c.mfmv0.as_int != INVALID_MV)
+                                .then(|| (c.mfmv0.as_mv, c.ref_frame_offset)),
+                        );
+                    }
+                    R::FmRefOh(cm, rf) => {
+                        let b = get_ref_frame_buf(cm, rf);
+                        assert!(!b.is_null());
+                        out = RawRes::Oh((*b).order_hint as i32);
+                    }
+                    R::WrGm(g, rf, v) => g.offset(rf).write(v),
+                    R::WrHdr(c, m, rf, n, mc) => (c.offset(rf).write(n), m.offset(rf).write(mc)).0,
+                    R::WrSlot(s, w, rf, i, tm, cmv, wt) => {
+                        let sd = s.offset(rf).cast::<CANDIDATE_MV>().add(i);
+                        (
+                            (*sd).this_mv = tm,
+                            w.offset(rf).cast::<u16>().add(i).write(wt),
+                        );
+                        if let Some(c) = cmv {
+                            (*sd).comp_mv = c;
+                        }
+                    }
+                    R::WrList(l, rf, m0, m1) => {
+                        let p = l.offset(rf).cast::<int_mv>();
+                        (p.write(m0), p.add(1).write(m1));
+                    }
+                }
+            }
+            out
+        }
+
+        #[inline(always)]
+        pub(super) fn run_u8(mut self) -> u8 {
+            let RawRes::FsInit(geom, rf0) = self.step(RawCmd::FsInit) else {
+                unreachable!()
+            };
+            let (mut lp, mut lr) = (
+                [0i32; 2 * LEAST_SQUARES_SAMPLES_MAX as usize],
+                [0i32; 2 * LEAST_SQUARES_SAMPLES_MAX as usize],
+            );
+            let np = core::find_samples(&geom, rf0, &mut lp, &mut lr, |r, c| {
+                let RawRes::FsNb(nb) = self.step(RawCmd::FsNb(r, c, rf0)) else {
+                    unreachable!()
+                };
+                nb
+            });
+            let cnt = 2 * usize::from(np);
+            if cnt > 0 {
+                self.step(RawCmd::FsCopy(&lp[..cnt], &lr[..cnt]));
+            }
+            np
+        }
+
+        #[inline(always)]
+        pub(super) fn run(mut self) {
+            match self.0 {
+                MvOp::CopyMvs(_, _, _, _, xm, ym) => {
+                    let RawRes::CopyMeta(rf, mvs, side) = self.step(RawCmd::CopyInit) else {
+                        unreachable!()
+                    };
+                    core::run_copy_frame_mvs(xm, ym, rf, mvs, &side, |h, e| {
+                        self.step(RawCmd::CopyFill(h, e));
+                    });
+                }
+                MvOp::SetRefs(_, _, lst, gld) => {
+                    let RawRes::SetRefs(oh, cur_oh, present) = self.step(RawCmd::SetRefs) else {
+                        unreachable!()
+                    };
+                    let sohs = ::core::array::from_fn(|i| {
+                        present[i].then(|| {
+                            let RawRes::RefBuf(rc, o) = self.step(RawCmd::RefBuf(i)) else {
+                                unreachable!()
+                            };
+                            core::assert_ref_buf_live(rc);
+                            o
+                        })
+                    });
+                    match core::compute_frame_refs(&oh, cur_oh, &sohs, lst, gld) {
+                        Ok(r) => self.step(RawCmd::WriteRefs(r)),
+                        Err(e) => self.step(RawCmd::ErrRef(e)),
+                    };
+                }
+                MvOp::CmMut(_, kind) => {
+                    let RawRes::Cm(oh, cur_oh, c_oh, intra_only, base_q, rm, mr, mc, ms) =
+                        self.step(RawCmd::ReadCm)
+                    else {
+                        unreachable!()
+                    };
+                    let refs_full: [Option<(core::MfRefMeta, u32)>; 7] =
+                        ::core::array::from_fn(|i| {
+                            let RawRes::RefMeta(m) = self.step(RawCmd::RefMeta(
+                                (LAST_FRAME + i as i32) as MV_REFERENCE_FRAME,
+                            )) else {
+                                unreachable!()
+                            };
+                            m
+                        });
+                    let refs = refs_full.map(|x| x.map(|(m, _)| m));
+                    match kind {
+                        CmMutKind::BufRefs => {
+                            let pairs = refs_full.map(|x| x.map(|(m, d)| (m.order_hint as u32, d)));
+                            self.step(RawCmd::WriteBufRefs(base_q, pairs));
+                        }
+                        CmMutKind::SignBias => {
+                            let rohs = refs.map(|x| x.map(|m| m.order_hint as u32));
+                            self.step(RawCmd::WriteBias(core::compute_frame_sign_bias(
+                                &oh, c_oh, &rohs,
+                            )));
+                        }
+                        CmMutKind::RefSide => {
+                            let rohs = refs.map(|x| {
+                                (oh.enable_order_hint != 0)
+                                    .then_some(x)
+                                    .flatten()
+                                    .map(|m| m.order_hint as u32)
+                            });
+                            self.step(RawCmd::WriteSide(core::compute_ref_frame_side(
+                                &oh, cur_oh, &rohs,
+                            )));
+                        }
+                        CmMutKind::SkipMode => {
+                            let rohs = refs.map(|x| x.map(|m| m.order_hint));
+                            self.step(RawCmd::WriteSkip(core::compute_skip_mode_info(
+                                &oh, intra_only, rm, c_oh, &rohs,
+                            )));
+                        }
+                        CmMutKind::MotionField => {
+                            if oh.enable_order_hint == 0 {
+                                return;
+                            }
+                            self.step(RawCmd::TplInit);
+                            let roh = refs.map(|r| r.map_or(0, |m| m.order_hint));
+                            let alt = refs[0].map_or(0, |m| {
+                                m.ref_order_hints[(ALTREF_FRAME - LAST_FRAME) as usize] as i32
+                            });
+                            core::run_motion_field_schedule(
+                                &oh,
+                                cur_oh,
+                                refs[0].is_some(),
+                                alt,
+                                &roh,
+                                |rf, dir| {
+                                    let Some(m) = refs[(rf as i32 - LAST_FRAME) as usize] else {
+                                        return false;
+                                    };
+                                    core::run_mf_projection(
+                                        &oh,
+                                        cur_oh,
+                                        m.frame_type,
+                                        m.mi_rows,
+                                        m.mi_cols,
+                                        mr,
+                                        mc,
+                                        ms >> 1,
+                                        m.order_hint,
+                                        m.ref_order_hints,
+                                        dir,
+                                        |io| match io {
+                                            core::MfIo::Read(idx) => {
+                                                let RawRes::MfCell(r, mv) =
+                                                    self.step(RawCmd::MfCell(rf as usize, idx))
+                                                else {
+                                                    unreachable!()
+                                                };
+                                                Some((r, mv))
+                                            }
+                                            core::MfIo::Write(idx, val) => {
+                                                self.step(RawCmd::TplWr(idx, val));
+                                                None
+                                            }
+                                        },
+                                    )
+                                },
+                            );
+                        }
+                    }
+                }
+                MvOp::FindMv(_, _, _, _, _, _, _, list, gmvs, _) => {
+                    let RawRes::FmInit(cfg, gm_out) = self.step(RawCmd::FmInit) else {
+                        unreachable!()
+                    };
+                    if let Some(imv) = gm_out {
+                        if !gmvs.is_null() {
+                            self.step(RawCmd::WrGm(imv));
+                        }
+                    }
+                    let out = core::setup_ref_mv_list(&cfg, |q| match q {
+                        core::RefMvQuery::Mi(ro, co) => {
+                            let RawRes::FmCand(c) = self.step(RawCmd::FmCand(ro, co)) else {
+                                unreachable!()
+                            };
+                            core::RefMvAnswer::Mi(c)
+                        }
+                        core::RefMvQuery::Tpl(ro, co) => {
+                            let RawRes::Tpl(t) = self.step(RawCmd::FmTpl(ro, co)) else {
+                                unreachable!()
+                            };
+                            core::RefMvAnswer::Tpl(t)
+                        }
+                        core::RefMvQuery::RefOh(r) => {
+                            let RawRes::Oh(o) = self.step(RawCmd::FmRefOh(r)) else {
+                                unreachable!()
+                            };
+                            core::RefMvAnswer::RefOh(o)
+                        }
+                    });
+                    let n = out.stack.count;
+                    let comp = i32::from(cfg.rf[1]) > NONE_FRAME;
+                    self.step(RawCmd::WrHdr(n as u8, out.mode_context));
+                    for (i, e) in out.stack.entries[..n].iter().enumerate() {
+                        self.step(RawCmd::WrSlot(
+                            i,
+                            int_mv { as_mv: e.this_mv },
+                            comp.then_some(int_mv { as_mv: e.comp_mv }),
+                            out.stack.weights[i],
+                        ));
+                    }
+                    if !comp && !list.is_null() {
+                        self.step(RawCmd::WrList(
+                            int_mv {
+                                as_mv: out.mv_ref_list[0],
+                            },
+                            int_mv {
+                                as_mv: out.mv_ref_list[1],
+                            },
+                        ));
+                    }
+                }
+                MvOp::FindSamp(..) => unreachable!(),
+            }
+        }
+    }
+}
+
+use env::{CmMutKind as CMK, MvCall as E, MvOp as EO};
+
+macro_rules! define_cm_mut_shims {
+    ($(($name:ident, $kind:ident)),* $(,)?) => {
+        $(
+            // SAFETY: caller guarantees `cm` and its referenced frame/sequence buffers are valid.
+            pub unsafe extern "C-unwind" fn $name(cm: *mut AV1_COMMON) {
+                E::new(EO::CmMut(cm, CMK::$kind)).run();
+            }
+        )*
     };
-    core::CandidateInfo {
-        bsize: (*c).bsize,
-        mode: (*c).mode,
-        is_inter: inter,
-        ref_frame: rf,
-        mv: [m0, m1],
-    }
 }
 
-// SAFETY: caller guarantees `cm` and `xd` are valid readable structs.
-#[inline]
-unsafe fn read_block_geom(cm: *const AV1_COMMON, xd: *const MACROBLOCKD) -> core::BlockGeom {
-    let (mp, mi0) = (&raw const (*cm).mi_params, *(*xd).mi);
-    core::BlockGeom {
-        tile: (*xd).tile,
-        mi_row: (*xd).mi_row,
-        mi_col: (*xd).mi_col,
-        mi_rows: (*mp).mi_rows,
-        mi_cols: (*mp).mi_cols,
-        width: (*xd).width,
-        height: (*xd).height,
-        up_available: (*xd).up_available,
-        left_available: (*xd).left_available,
-        is_last_vertical_rect: (*xd).is_last_vertical_rect,
-        is_first_horizontal_rect: (*xd).is_first_horizontal_rect,
-        partition: (*mi0).partition,
-        sb_size: (*(*cm).seq_params).sb_size,
-        mb_to_left_edge: (*xd).mb_to_left_edge,
-        mb_to_right_edge: (*xd).mb_to_right_edge,
-        mb_to_top_edge: (*xd).mb_to_top_edge,
-        mb_to_bottom_edge: (*xd).mb_to_bottom_edge,
-    }
-}
+define_cm_mut_shims!(
+    (av1_setup_frame_buf_refs, BufRefs),
+    (av1_setup_frame_sign_bias, SignBias),
+    (av1_calculate_ref_frame_side, RefSide),
+    (av1_setup_motion_field, MotionField),
+    (av1_setup_skip_mode_allowed, SkipMode),
+);
 
 // SAFETY: caller guarantees `oh` points to an initialized readable `OrderHintInfo`.
 #[inline]
@@ -2258,32 +3117,7 @@ pub unsafe extern "C-unwind" fn av1_copy_frame_mvs(
     xm: i32,
     ym: i32,
 ) {
-    let (rf, z, base) = (
-        (*mi).ref_frame,
-        MV { row: 0, col: 0 },
-        (*(*cm).cur_frame).mvs,
-    );
-    let mvs = [0, 1].map(|i| {
-        if i32::from(rf[i]) > INTRA_FRAME {
-            (*mi).mv[i].as_mv
-        } else {
-            z
-        }
-    });
-    core::run_copy_frame_mvs(
-        xm,
-        ym,
-        (*cm).mi_params.mi_cols,
-        r,
-        c,
-        rf,
-        mvs,
-        &(*cm).ref_frame_side,
-        |o, n, e| {
-            ::core::slice::from_raw_parts_mut(base.offset(o).cast::<MaybeUninit<MV_REF>>(), n)
-                .fill(MaybeUninit::new(e));
-        },
-    );
+    E::new(EO::CopyMvs(cm, mi, r, c, xm, ym)).run();
 }
 
 // SAFETY: caller guarantees `cm`, `xd`, and `mi` are valid readable pointers and
@@ -2300,75 +3134,10 @@ pub unsafe extern "C-unwind" fn av1_find_mv_refs(
     gmvs: *mut int_mv,
     mctx: *mut i16,
 ) {
-    let (g, f, cur) = (
-        read_block_geom(cm, xd),
-        &raw const (*cm).features,
-        (*cm).cur_frame,
-    );
-    let (arfm, hp, fi) = (
-        (*f).allow_ref_frame_mvs,
-        i32::from((*f).allow_high_precision_mv),
-        i32::from((*f).cur_frame_force_integer_mv),
-    );
-    let cur_oh = if arfm && !cur.is_null() {
-        (*cur).order_hint as i32
-    } else {
-        0
-    };
-    let (xmi, xms, tpl, ts, ri) = (
-        (*xd).mi,
-        (*xd).mi_stride as isize,
-        (*cm).tpl_mvs,
-        ((*cm).mi_params.mi_stride >> 1) as isize,
-        rf_in as isize,
-    );
-    core::run_find_mv_refs(
-        g,
-        rf_in,
-        (*mi).bsize,
-        &(*cm).global_motion,
-        (*cm).ref_frame_sign_bias,
-        arfm,
-        hp,
-        fi,
-        (*(*cm).seq_params).order_hint_info,
-        cur_oh,
-        |imv| {
-            if !gmvs.is_null() {
-                gmvs.offset(ri).write(imv);
-            }
-        },
-        |imv| imv.as_mv,
-        |ro, co| read_candidate_info(*xmi.offset(ro as isize * xms + co as isize)),
-        |ro, co| {
-            let c =
-                tpl.offset(((g.mi_row + ro) >> 1) as isize * ts + ((g.mi_col + co) >> 1) as isize);
-            let m = (*c).mfmv0;
-            (m.as_int != INVALID_MV).then(|| (m.as_mv, (*c).ref_frame_offset))
-        },
-        |r| (*get_ref_frame_buf(cm, r)).order_hint as i32,
-        |n, mc, comp, ents, wts, mvl| {
-            (cnt.offset(ri).write(n), mctx.offset(ri).write(mc));
-            let (sd, wd) = (
-                stack.offset(ri).cast::<CANDIDATE_MV>(),
-                wt.offset(ri).cast::<u16>(),
-            );
-            for (i, e) in ents.iter().enumerate() {
-                (*sd.add(i)).this_mv = int_mv { as_mv: e.this_mv };
-                if comp {
-                    (*sd.add(i)).comp_mv = int_mv { as_mv: e.comp_mv };
-                }
-                wd.add(i).write(wts[i]);
-            }
-            if !comp && !list.is_null() {
-                let ld = list.offset(ri).cast::<int_mv>();
-                (
-                    ld.write(int_mv { as_mv: mvl[0] }),
-                    ld.add(1).write(int_mv { as_mv: mvl[1] }),
-                );
-            }
-        },
-    );
+    E::new(EO::FindMv(
+        cm, xd, mi, rf_in, cnt, stack, wt, list, gmvs, mctx,
+    ))
+    .run();
 }
 
 // SAFETY: caller guarantees `mvlist` has 2 initialized writable `int_mv`s and
@@ -2380,150 +3149,13 @@ pub unsafe extern "C-unwind" fn av1_find_best_ref_mvs(
     near: *mut int_mv,
     is_int: i32,
 ) {
-    let mut m = [(*mvlist).as_mv, (*mvlist.add(1)).as_mv];
-    for v in &mut m {
-        core::lower_mv_precision(v, hp, is_int);
-    }
-    let (m0, m1) = (int_mv { as_mv: m[0] }, int_mv { as_mv: m[1] });
+    let (m0, m1) = core::best_ref_mvs([(*mvlist).as_mv, (*mvlist.add(1)).as_mv], hp, is_int);
     (
         mvlist.write(m0),
         mvlist.add(1).write(m1),
         nearest.write(m0),
         near.write(m1),
     );
-}
-
-// SAFETY: caller guarantees `cm` and `(*cm).cur_frame` are valid writable pointers.
-pub unsafe extern "C-unwind" fn av1_setup_frame_buf_refs(cm: *mut AV1_COMMON) {
-    let cf = (*cm).cur_frame;
-    ((*cf).order_hint, (*cf).display_order_hint) = (
-        (*cm).current_frame.order_hint,
-        (*cm).current_frame.display_order_hint,
-    );
-    ((*cf).pyramid_level, (*cf).base_qindex, (*cf).filter_level) = (
-        (*cm).current_frame.pyramid_level,
-        (*cm).quant_params.base_qindex,
-        [-1, -1],
-    );
-    for rf in LAST_FRAME..=ALTREF_FRAME {
-        let b = get_ref_frame_buf(cm, rf as MV_REFERENCE_FRAME);
-        if !b.is_null() {
-            let s = (rf - LAST_FRAME) as usize;
-            ((*cf).ref_order_hints[s], (*cf).ref_display_order_hint[s]) =
-                ((*b).order_hint, (*b).display_order_hint);
-        }
-    }
-}
-
-// SAFETY: caller guarantees `cm` and `(*cm).seq_params` are valid and `ref_frame_sign_bias` is writable.
-pub unsafe extern "C-unwind" fn av1_setup_frame_sign_bias(cm: *mut AV1_COMMON) {
-    let rohs: [Option<u32>; 7] = ::core::array::from_fn(|i| {
-        let b = get_ref_frame_buf(cm, (LAST_FRAME + i as i32) as MV_REFERENCE_FRAME);
-        (!b.is_null()).then(|| (*b).order_hint)
-    });
-    let bias = core::compute_frame_sign_bias(
-        &(*(*cm).seq_params).order_hint_info,
-        (*cm).current_frame.order_hint as i32,
-        &rohs,
-    );
-    for rf in LAST_FRAME..=ALTREF_FRAME {
-        (*cm).ref_frame_sign_bias[rf as usize] = bias[rf as usize];
-    }
-}
-
-// SAFETY: caller guarantees `cm`, `(*cm).seq_params`, and `(*cm).cur_frame` are valid and `ref_frame_side` is writable.
-pub unsafe extern "C-unwind" fn av1_calculate_ref_frame_side(cm: *mut AV1_COMMON) {
-    let oh = (*(*cm).seq_params).order_hint_info;
-    let cur = if oh.enable_order_hint != 0 {
-        (*(*cm).cur_frame).order_hint as i32
-    } else {
-        0
-    };
-    let rohs: [Option<u32>; 7] = ::core::array::from_fn(|i| {
-        let b = (oh.enable_order_hint != 0)
-            .then(|| get_ref_frame_buf(cm, (LAST_FRAME + i as i32) as MV_REFERENCE_FRAME))?;
-        (!b.is_null()).then(|| (*b).order_hint)
-    });
-    (*cm).ref_frame_side = core::compute_ref_frame_side(&oh, cur, &rohs);
-}
-
-// SAFETY: caller guarantees `cm` is valid, `tpl_mvs` covers the frame's buffer,
-// and `sf`'s reference buffer (when non-null and inter with matching dims) has valid `mvs`.
-unsafe fn motion_field_projection(
-    cm: *const AV1_COMMON,
-    oh: &OrderHintInfo,
-    cur_oh: i32,
-    sf: MV_REFERENCE_FRAME,
-    dir: i32,
-    tpl: &mut [TPL_MV_REF],
-) -> bool {
-    let b = get_ref_frame_buf(cm, sf);
-    if b.is_null() {
-        return false;
-    }
-    let (mp, base) = (&raw const (*cm).mi_params, (*b).mvs);
-    core::run_mf_projection(
-        oh,
-        cur_oh,
-        (*b).frame_type,
-        (*b).mi_rows,
-        (*b).mi_cols,
-        (*mp).mi_rows,
-        (*mp).mi_cols,
-        (*mp).mi_stride >> 1,
-        (*b).order_hint as i32,
-        (*b).ref_order_hints,
-        dir,
-        |idx| {
-            let c = base.offset(idx);
-            let rf = (*c).ref_frame;
-            (
-                rf,
-                if i32::from(rf) > INTRA_FRAME {
-                    (*c).mv.as_mv
-                } else {
-                    MV { row: 0, col: 0 }
-                },
-            )
-        },
-        tpl,
-    )
-}
-
-// SAFETY: caller guarantees `cm` is valid, single-threaded for frame setup, and
-// `(*cm).tpl_mvs` covers `((mi_rows + MAX_MIB_SIZE) >> 1) * (mi_stride >> 1)` entries.
-pub unsafe extern "C-unwind" fn av1_setup_motion_field(cm: *mut AV1_COMMON) {
-    let oh = (*(*cm).seq_params).order_hint_info;
-    if oh.enable_order_hint == 0 {
-        return;
-    }
-    let (sz, base) = (
-        core::tpl_mvs_len((*cm).mi_params.mi_rows, (*cm).mi_params.mi_stride),
-        (*cm).tpl_mvs,
-    );
-    core::init_tpl_mvs(::core::slice::from_raw_parts_mut(base.cast(), sz));
-    let (tpl, cur) = (
-        ::core::slice::from_raw_parts_mut(base, sz),
-        (*(*cm).cur_frame).order_hint as i32,
-    );
-    let rbuf = ::core::array::from_fn::<_, 7, _>(|i| {
-        get_ref_frame_buf(cm, (LAST_FRAME + i as i32) as MV_REFERENCE_FRAME)
-    });
-    let roh = rbuf.map(|b| {
-        if b.is_null() {
-            0
-        } else {
-            (*b).order_hint as i32
-        }
-    });
-    let alt = if !rbuf[0].is_null() {
-        (*rbuf[0]).ref_order_hints[(ALTREF_FRAME - LAST_FRAME) as usize] as i32
-    } else {
-        0
-    };
-    core::run_motion_field_schedule(&oh, cur, !rbuf[0].is_null(), alt, &roh, |rf, dir| {
-        motion_field_projection(cm, &oh, cur, rf, dir, tpl)
-    });
 }
 
 // SAFETY: caller guarantees `mv` is readable, `0 <= len <= 8`, and `pts`/`pts_r`
@@ -2555,51 +3187,7 @@ pub unsafe extern "C-unwind" fn av1_findSamples(
     pts: *mut i32,
     pts_r: *mut i32,
 ) -> u8 {
-    let (geom, xmi, ms) = (read_block_geom(cm, xd), (*xd).mi, (*xd).mi_stride as isize);
-    let rf0 = i32::from((**xmi).ref_frame[0]);
-    core::run_find_samples(
-        &geom,
-        rf0,
-        |r, c| {
-            let nb = *xmi.offset(r as isize * ms + c as isize);
-            let rf = (*nb).ref_frame;
-            let mv0 = if i32::from(rf[0]) == rf0 && i32::from(rf[1]) == NONE_FRAME {
-                (*nb).mv[0].as_mv
-            } else {
-                MV { row: 0, col: 0 }
-            };
-            core::SampleNeighbor {
-                bsize: (*nb).bsize,
-                ref_frame: rf,
-                mv0,
-            }
-        },
-        |lp, lr| {
-            ::core::ptr::copy_nonoverlapping(lp.as_ptr(), pts, lp.len());
-            ::core::ptr::copy_nonoverlapping(lr.as_ptr(), pts_r, lr.len());
-        },
-    )
-}
-
-// SAFETY: caller guarantees `cm` and `(*cm).seq_params` are valid and `skip_mode_info` is writable.
-pub unsafe extern "C-unwind" fn av1_setup_skip_mode_allowed(cm: *mut AV1_COMMON) {
-    let rohs: [Option<i32>; 7] = ::core::array::from_fn(|i| {
-        let b = get_ref_frame_buf(cm, (LAST_FRAME + i as i32) as MV_REFERENCE_FRAME);
-        (!b.is_null()).then(|| (*b).order_hint as i32)
-    });
-    let (a, i0, i1) = core::compute_skip_mode_info(
-        &(*(*cm).seq_params).order_hint_info,
-        frame_is_intra_only(cm) != 0,
-        (*cm).current_frame.reference_mode,
-        (*cm).current_frame.order_hint as i32,
-        &rohs,
-    );
-    let sk = &raw mut (*cm).current_frame.skip_mode_info;
-    (
-        (*sk).skip_mode_allowed,
-        (*sk).ref_frame_idx_0,
-        (*sk).ref_frame_idx_1,
-    ) = (a, i0, i1);
+    E::new(EO::FindSamp(cm, xd, pts, pts_r)).run_u8()
 }
 
 // SAFETY: caller guarantees `cm`, `seq_params`, `error` are valid, `ref_frame_map`
@@ -2610,41 +3198,16 @@ pub unsafe extern "C-unwind" fn av1_set_frame_refs(
     lst: i32,
     gld: i32,
 ) {
-    let rmap = (*cm).ref_frame_map;
-    let sohs: [Option<i32>; 8] = ::core::array::from_fn(|i| {
-        (!rmap[i].is_null()).then(|| {
-            core::assert_ref_buf_live((*rmap[i]).ref_count);
-            (*rmap[i]).order_hint as i32
-        })
-    });
-    match core::compute_frame_refs(
-        &(*(*cm).seq_params).order_hint_info,
-        (*cm).current_frame.order_hint as i32,
-        &sohs,
-        lst,
-        gld,
-    ) {
-        Ok(r) => ::core::ptr::copy_nonoverlapping(r.as_ptr(), remapped, r.len()),
-        Err(e) => aom_internal_error(
-            (*cm).error,
-            AOM_CODEC_CORRUPT_FRAME,
-            core::frame_ref_error_msg(e).as_ptr(),
-        ),
-    }
+    E::new(EO::SetRefs(cm, remapped, lst, gld)).run();
 }
 
 // SAFETY: caller guarantees `xd` is valid and `above_mbmi`/`left_mbmi` are readable when available.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn av1_collect_neighbors_ref_counts(xd: *mut MACROBLOCKD) {
-    let rd = |m: *const MB_MODE_INFO| {
-        ((*m).use_intrabc() != 0 || i32::from((*m).ref_frame[0]) > INTRA_FRAME)
-            .then(|| (*m).ref_frame)
-    };
-    let (a, l) = (
-        (*xd).up_available.then(|| rd((*xd).above_mbmi)).flatten(),
-        (*xd).left_available.then(|| rd((*xd).left_mbmi)).flatten(),
+    (*xd).neighbors_ref_counts = core::collect_neighbors_from_opt(
+        (*xd).up_available.then(|| &*(*xd).above_mbmi),
+        (*xd).left_available.then(|| &*(*xd).left_mbmi),
     );
-    (*xd).neighbors_ref_counts = core::collect_neighbors_ref_counts(a, l);
 }
 
 // SAFETY: caller guarantees `w` has readable entries at `idx` and `idx + 1`.
@@ -2677,13 +3240,7 @@ pub(crate) unsafe extern "C-unwind" fn av1_is_dv_valid(
     bs: BLOCK_SIZE,
     ml2: i32,
 ) -> i32 {
-    let (cr, np) = ((*xd).is_chroma_ref, av1_num_planes(cm));
-    let (sx, sy) = if cr && np > 1 {
-        ((*xd).plane[1].subsampling_x, (*xd).plane[1].subsampling_y)
-    } else {
-        (0, 0)
-    };
-    core::is_dv_valid(dv, &(*xd).tile, cr, np, sx, sy, r, c, bs, ml2)
+    core::is_dv_valid_from_xd(dv, &*xd, av1_num_planes(cm), r, c, bs, ml2)
 }
 
 // SAFETY: caller guarantees `rf` points to 2 readable `MV_REFERENCE_FRAME`s and `mctx` covers `ref_frame_type(rf)`.
@@ -2704,6 +3261,8 @@ pub(crate) unsafe extern "C-unwind" fn av1_ref_frame_type(rf: *const MV_REFERENC
 
 #[cfg(test)]
 mod tests {
+    use ::core::mem::MaybeUninit;
+
     use super::*;
 
     fn order_hint_7bit() -> OrderHintInfo {
@@ -2957,5 +3516,185 @@ mod tests {
                 (0, ((-MI_SIZE * 16 - INTRABC_DELAY_PIXELS) * 8) as i16)
             );
         }
+    }
+
+    #[test]
+    fn find_mv_refs_writes_into_xd_fields_under_miri() {
+        // SAFETY: zeroed structs are valid for all fields read by `av1_find_mv_refs`.
+        let mut seq: SequenceHeader = unsafe { ::core::mem::zeroed() };
+        seq.sb_size = BLOCK_64X64;
+        let mut cm: AV1_COMMON = unsafe { ::core::mem::zeroed() };
+        cm.seq_params = &raw mut seq;
+        cm.mi_params.mi_rows = 8;
+        cm.mi_params.mi_cols = 8;
+        cm.mi_params.mi_stride = 8;
+        cm.features.allow_high_precision_mv = true;
+        for gm in &mut cm.global_motion {
+            *gm = crate::av1::common::mv::default_warp_params;
+        }
+
+        let mut above_mi: MB_MODE_INFO = unsafe { ::core::mem::zeroed() };
+        above_mi.bsize = BLOCK_8X8;
+        above_mi.mode = NEWMV as PREDICTION_MODE;
+        above_mi.ref_frame = [LAST_FRAME as i8, NONE_FRAME as i8];
+        above_mi.mv[0] = int_mv {
+            as_mv: MV { row: 16, col: -8 },
+        };
+
+        let mut cur_mi: MB_MODE_INFO = unsafe { ::core::mem::zeroed() };
+        cur_mi.bsize = BLOCK_8X8;
+        cur_mi.ref_frame = [LAST_FRAME as i8, NONE_FRAME as i8];
+
+        let mut grid: [*mut MB_MODE_INFO; 64] = [&raw mut above_mi; 64];
+        grid[2 * 8 + 2] = &raw mut cur_mi;
+
+        let mut xd: MACROBLOCKD = unsafe { ::core::mem::zeroed() };
+        xd.mi_row = 2;
+        xd.mi_col = 2;
+        xd.width = 2;
+        xd.height = 2;
+        xd.mi_stride = 8;
+        xd.up_available = true;
+        xd.left_available = true;
+        xd.tile = TileInfo {
+            mi_row_start: 0,
+            mi_row_end: 8,
+            mi_col_start: 0,
+            mi_col_end: 8,
+            tile_row: 0,
+            tile_col: 0,
+        };
+        xd.mb_to_left_edge = -64;
+        xd.mb_to_right_edge = 192;
+        xd.mb_to_top_edge = -64;
+        xd.mb_to_bottom_edge = 192;
+        // SAFETY: (2, 2) lies inside the 8x8 grid.
+        xd.mi = unsafe { grid.as_mut_ptr().add(2 * 8 + 2) };
+
+        const MODE_CTX_SLOTS: usize = (REF_FRAMES as usize)
+            + (FWD_REFS as usize) * (BWD_REFS as usize)
+            + (TOTAL_UNIDIR_COMP_REFS as usize);
+        let mut ref_mv_count = [MaybeUninit::<u8>::uninit(); MODE_CTX_SLOTS];
+        let mut global_mvs = [MaybeUninit::<int_mv>::uninit(); REF_FRAMES as usize];
+        let mut mode_context = [MaybeUninit::<i16>::uninit(); MODE_CTX_SLOTS];
+
+        // Pass `ref_mv_stack` and `weight` pointers derived from inside `xd`
+        // (matching `nonrd_opt`, `rdopt`, `nonrd_pickmode`, `decodemv`).
+        let xd_ptr: *mut MACROBLOCKD = &raw mut xd;
+        // SAFETY: all pointers are valid and `ref_mv_stack`/`weight` live inside `*xd_ptr`.
+        unsafe {
+            av1_find_mv_refs(
+                &raw const cm,
+                xd_ptr.cast_const(),
+                &raw mut cur_mi,
+                LAST_FRAME as i8,
+                ref_mv_count.as_mut_ptr().cast(),
+                (&raw mut (*xd_ptr).ref_mv_stack).cast(),
+                (&raw mut (*xd_ptr).weight).cast(),
+                ::core::ptr::null_mut(),
+                global_mvs.as_mut_ptr().cast(),
+                mode_context.as_mut_ptr().cast(),
+            );
+            assert_eq!(ref_mv_count[LAST_FRAME as usize].assume_init(), 1);
+            let first = (*xd_ptr).ref_mv_stack[LAST_FRAME as usize][0].this_mv.as_mv;
+            assert_eq!((first.row, first.col), (16, -8));
+            assert!((*xd_ptr).weight[LAST_FRAME as usize][0] > 0);
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "copy_mvs row out of bounds")]
+    fn mv_call_rejects_oob_copy_fill() {
+        let mut mvs_buf = [MaybeUninit::<MV_REF>::uninit(); 16];
+        let mut cur_frame: RefCntBuffer = unsafe { ::core::mem::zeroed() };
+        cur_frame.mvs = mvs_buf.as_mut_ptr().cast();
+        let mut cm: AV1_COMMON = unsafe { ::core::mem::zeroed() };
+        cm.mi_params.mi_cols = 8;
+        cm.cur_frame = &raw mut cur_frame;
+        let mi: MB_MODE_INFO = unsafe { ::core::mem::zeroed() };
+        // SAFETY: valid 2x2 `CopyMvs` op.
+        let mut call = unsafe { E::new(EO::CopyMvs(&raw const cm, &raw const mi, 2, 2, 4, 4)) };
+        let e = MV_REF {
+            mv: int_mv { as_int: 0 },
+            ref_frame: NONE_FRAME as i8,
+        };
+        let _ = call.step(env::RawCmd::CopyFill(4096, e));
+    }
+
+    #[test]
+    #[should_panic(expected = "ref mv stack slot out of bounds")]
+    fn mv_call_rejects_oob_wr_slot() {
+        let cm: AV1_COMMON = unsafe { ::core::mem::zeroed() };
+        let xd: MACROBLOCKD = unsafe { ::core::mem::zeroed() };
+        let mut mi: MB_MODE_INFO = unsafe { ::core::mem::zeroed() };
+        let mut cnt = [0u8; 40];
+        let mut stack: [[CANDIDATE_MV; 8]; 40] = unsafe { ::core::mem::zeroed() };
+        let mut wt = [[0u16; 8]; 40];
+        let mut mctx = [0i16; 40];
+        // SAFETY: pointers cover `LAST_FRAME` slot.
+        let mut call = unsafe {
+            E::new(EO::FindMv(
+                &raw const cm,
+                &raw const xd,
+                &raw mut mi,
+                LAST_FRAME as i8,
+                cnt.as_mut_ptr(),
+                stack.as_mut_ptr(),
+                wt.as_mut_ptr(),
+                ::core::ptr::null_mut(),
+                ::core::ptr::null_mut(),
+                mctx.as_mut_ptr(),
+            ))
+        };
+        let _ = call.step(env::RawCmd::WrSlot(8, int_mv { as_int: 0 }, None, 0));
+    }
+
+    #[test]
+    #[should_panic(expected = "neighbor mi offset out of bounds")]
+    fn mv_call_rejects_oob_fm_cand() {
+        let mut cm: AV1_COMMON = unsafe { ::core::mem::zeroed() };
+        cm.mi_params.mi_rows = 8;
+        cm.mi_params.mi_cols = 8;
+        let mut xd: MACROBLOCKD = unsafe { ::core::mem::zeroed() };
+        xd.mi_row = 2;
+        xd.mi_col = 2;
+        xd.mi_stride = 8;
+        xd.tile = TileInfo {
+            mi_row_start: 0,
+            mi_row_end: 8,
+            mi_col_start: 0,
+            mi_col_end: 8,
+            tile_row: 0,
+            tile_col: 0,
+        };
+        let mut mi: MB_MODE_INFO = unsafe { ::core::mem::zeroed() };
+        let mut grid = [&raw mut mi; 64];
+        xd.mi = unsafe { grid.as_mut_ptr().add(2 * 8 + 2) };
+        // SAFETY: valid `FindMv` geometry pointers.
+        let mut call = unsafe {
+            E::new(EO::FindMv(
+                &raw const cm,
+                &raw const xd,
+                &raw mut mi,
+                LAST_FRAME as i8,
+                ::core::ptr::null_mut(),
+                ::core::ptr::null_mut(),
+                ::core::ptr::null_mut(),
+                ::core::ptr::null_mut(),
+                ::core::ptr::null_mut(),
+                ::core::ptr::null_mut(),
+            ))
+        };
+        let _ = call.step(env::RawCmd::FmCand(4096, 0));
+    }
+
+    #[test]
+    #[should_panic(expected = "index out of bounds: the len is 8")]
+    fn mv_call_rejects_oob_ref_buf() {
+        let mut cm: AV1_COMMON = unsafe { ::core::mem::zeroed() };
+        let mut remapped = [0i32; 7];
+        // SAFETY: valid `SetRefs` pointers.
+        let mut call = unsafe { E::new(EO::SetRefs(&raw mut cm, remapped.as_mut_ptr(), 0, 1)) };
+        let _ = call.step(env::RawCmd::RefBuf(8));
     }
 }
