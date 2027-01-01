@@ -289,7 +289,7 @@ mod core_impl {
         (eob + 1) as u16
     }
     #[inline]
-    pub(super) fn run_quantize_b(
+    pub(super) fn run_quantize_b<const HBD: bool, const ADAPTIVE: bool>(
         cf: &[tran_low_t],
         k: [[i16; 2]; 5],
         ls: i32,
@@ -299,15 +299,15 @@ mod core_impl {
         ),
         sc: (&[i16], Option<&[i16]>),
         qms: (Option<&[qm_val_t]>, Option<&[qm_val_t]>),
-        mode: (bool, bool),
-        simd_fast: impl FnOnce(
+        simd_fast: fn(
             &[tran_low_t],
             &[qm_val_t],
             &[qm_val_t],
             &[i16],
             &mut [MaybeUninit<tran_low_t>],
             &mut [MaybeUninit<tran_low_t>],
-            &QuantParams,
+            [[i16; 2]; 5],
+            i32,
         ) -> Option<u16>,
     ) -> u16 {
         let p = QuantParams {
@@ -318,20 +318,16 @@ mod core_impl {
             dequant: k[4],
             log_scale: ls,
         };
-        let ((qcs, dqs), (sc, isc), (qm, iqm), (hbd, adaptive)) = (out, sc, qms, mode);
-        if adaptive {
-            return if hbd {
-                quantize_b_adaptive_core::<true>(cf, &p, qcs, dqs, sc, qm, iqm)
-            } else {
-                quantize_b_adaptive_core::<false>(cf, &p, qcs, dqs, sc, qm, iqm)
-            };
+        let ((qcs, dqs), (sc, isc), (qm, iqm)) = (out, sc, qms);
+        if ADAPTIVE {
+            return quantize_b_adaptive_core::<HBD>(cf, &p, qcs, dqs, sc, qm, iqm);
         }
         if let (Some(a), Some(b), Some(x)) = (qm, iqm, isc) {
-            if let Some(v) = simd_fast(cf, a, b, x, qcs, dqs, &p) {
+            if let Some(v) = simd_fast(cf, a, b, x, qcs, dqs, k, ls) {
                 return v;
             }
         }
-        if hbd {
+        if HBD {
             highbd_quantize_b_core(cf, &p, qcs, dqs, sc, isc, qm, iqm)
         } else {
             quantize_b_core(cf, &p, qcs, dqs, sc, isc, qm, iqm)
@@ -339,58 +335,73 @@ mod core_impl {
     }
 }
 
+use core::mem::MaybeUninit;
 use core::slice::{from_raw_parts as sl, from_raw_parts_mut as slm};
 
 use crate::fast_paths as fp;
 use core_impl::run_quantize_b as run_qb;
 const NQ: *const qm_val_t = null();
 
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn simd_qmatrix_fast<const HBD: bool>(
+    cf: &[tran_low_t],
+    qm: &[qm_val_t],
+    iqm: &[qm_val_t],
+    isc: &[i16],
+    qc: &mut [MaybeUninit<tran_low_t>],
+    dq: &mut [MaybeUninit<tran_low_t>],
+    k: [[i16; 2]; 5],
+    ls: i32,
+) -> Option<u16> {
+    type QmFn = unsafe fn(
+        &[tran_low_t],
+        &[qm_val_t],
+        &[qm_val_t],
+        &[i16],
+        &mut [MaybeUninit<tran_low_t>],
+        &mut [MaybeUninit<tran_low_t>],
+        [i16; 2],
+        [i16; 2],
+        [i16; 2],
+        [i16; 2],
+        [i16; 2],
+        i32,
+    ) -> u16;
+    let f: Option<QmFn> = {
+        #[cfg(target_arch = "x86_64")]
+        {
+            fp::avx2_enabled().then_some(if HBD {
+                fp::highbd_quantize_b_qmatrix_avx2
+            } else {
+                fp::quantize_b_qmatrix_avx2
+            })
+        }
+        #[cfg(target_arch = "aarch64")]
+        {
+            fp::neon_enabled().then_some(if HBD {
+                fp::highbd_quantize_b_qmatrix_neon
+            } else {
+                fp::quantize_b_qmatrix_neon
+            })
+        }
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+        {
+            None
+        }
+    };
+    let [z, r, q, qs, d] = k;
+    // SAFETY: CPU feature detection above verified AVX2/NEON support; all arguments are safe slices.
+    f.map(|f| unsafe { f(cf, qm, iqm, isc, qc, dq, z, r, q, qs, d, ls) })
+}
+
 // SAFETY: caller guarantees `z`, `r`, `q`, `qs`, and `d` each point to at least 2 readable `i16`
-// entries; `e` is valid for writes; and when `n > 0`, `c` and `s` (and non-null `qm`/`iqm`)
+// entries; `e` is valid for writes; and when `n > 0`, `c` and `s` (and non-null `is`/`qm`/`iqm`)
 // point to `n` readable entries, `qc` and `dq` point to `n` non-aliasing writable (possibly
 // uninitialized) `tran_low_t` entries, and `s` values are in `0..n`.
-pub unsafe extern "C-unwind" fn aom_quantize_b_adaptive_helper_c(
-    c: *const tran_low_t,
-    n: isize,
-    z: *const i16,
-    r: *const i16,
-    q: *const i16,
-    qs: *const i16,
-    qc: *mut tran_low_t,
-    dq: *mut tran_low_t,
-    d: *const i16,
-    e: *mut u16,
-    s: *const i16,
-    _is: *const i16,
-    qm: *const qm_val_t,
-    iqm: *const qm_val_t,
-    ls: i32,
-) {
-    if n <= 0 {
-        return e.write(0);
-    }
-    let (n, k) = (n as usize, [z, r, q, qs, d].map(|p| [*p, *p.add(1)]));
-    let o = (slm(qc.cast(), n), slm(dq.cast(), n));
-    let qms = (
-        (!qm.is_null()).then(|| sl(qm, n)),
-        (!iqm.is_null()).then(|| sl(iqm, n)),
-    );
-    e.write(run_qb(
-        sl(c, n),
-        k,
-        ls,
-        o,
-        (sl(s, n), None),
-        qms,
-        (false, true),
-        |_, _, _, _, _, _, _| None,
-    ));
-}
-
-// SAFETY: caller guarantees the same buffer validity, length, non-aliasing,
-// and scan-range preconditions as `aom_quantize_b_adaptive_helper_c`, plus
-// non-null `is` points to `n` readable entries.
-pub unsafe extern "C-unwind" fn aom_quantize_b_helper_c(
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+unsafe fn quantize_raw<const HBD: bool, const ADAPTIVE: bool>(
     c: *const tran_low_t,
     n: isize,
     z: *const i16,
@@ -412,191 +423,74 @@ pub unsafe extern "C-unwind" fn aom_quantize_b_helper_c(
     }
     let (n, k) = (n as usize, [z, r, q, qs, d].map(|p| [*p, *p.add(1)]));
     let o = (slm(qc.cast(), n), slm(dq.cast(), n));
-    let sc = (sl(s, n), (!is.is_null()).then(|| sl(is, n)));
-    let qms = (
+    let sc = (sl(s, n), (!ADAPTIVE && !is.is_null()).then(|| sl(is, n)));
+    let qm = (
         (!qm.is_null()).then(|| sl(qm, n)),
         (!iqm.is_null()).then(|| sl(iqm, n)),
     );
-    let v = run_qb(
+    e.write(run_qb::<HBD, ADAPTIVE>(
         sl(c, n),
         k,
         ls,
         o,
         sc,
-        qms,
-        (false, false),
-        |cf, a, b, x, qc, dq, _| {
-            #[cfg(target_arch = "x86_64")]
-            if fp::avx2_enabled() {
-                return Some(fp::quantize_b_qmatrix_avx2(
-                    cf, a, b, x, qc, dq, k[0], k[1], k[2], k[3], k[4], ls,
-                ));
-            }
-            #[cfg(target_arch = "aarch64")]
-            if fp::neon_enabled() {
-                return Some(fp::quantize_b_qmatrix_neon(
-                    cf, a, b, x, qc, dq, k[0], k[1], k[2], k[3], k[4], ls,
-                ));
-            }
-            let _ = (cf, a, b, x, qc, dq);
-            None
-        },
-    );
-    e.write(v);
-}
-
-// SAFETY: caller guarantees the same buffer validity, length, non-aliasing,
-// and scan-range preconditions as `aom_quantize_b_adaptive_helper_c`.
-pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_adaptive_helper_c(
-    c: *const tran_low_t,
-    n: isize,
-    z: *const i16,
-    r: *const i16,
-    q: *const i16,
-    qs: *const i16,
-    qc: *mut tran_low_t,
-    dq: *mut tran_low_t,
-    d: *const i16,
-    e: *mut u16,
-    s: *const i16,
-    _is: *const i16,
-    qm: *const qm_val_t,
-    iqm: *const qm_val_t,
-    ls: i32,
-) {
-    if n <= 0 {
-        return e.write(0);
-    }
-    let (n, k) = (n as usize, [z, r, q, qs, d].map(|p| [*p, *p.add(1)]));
-    let o = (slm(qc.cast(), n), slm(dq.cast(), n));
-    let qms = (
-        (!qm.is_null()).then(|| sl(qm, n)),
-        (!iqm.is_null()).then(|| sl(iqm, n)),
-    );
-    e.write(run_qb(
-        sl(c, n),
-        k,
-        ls,
-        o,
-        (sl(s, n), None),
-        qms,
-        (true, true),
-        |_, _, _, _, _, _, _| None,
+        qm,
+        simd_qmatrix_fast::<HBD>,
     ));
 }
 
-// SAFETY: caller guarantees the same buffer validity, length, non-aliasing,
-// and scan-range preconditions as `aom_quantize_b_helper_c`.
-pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_helper_c(
-    c: *const tran_low_t,
-    n: isize,
-    z: *const i16,
-    r: *const i16,
-    q: *const i16,
-    qs: *const i16,
-    qc: *mut tran_low_t,
-    dq: *mut tran_low_t,
-    d: *const i16,
-    e: *mut u16,
-    s: *const i16,
-    is: *const i16,
-    qm: *const qm_val_t,
-    iqm: *const qm_val_t,
-    ls: i32,
-) {
-    if n <= 0 {
-        return e.write(0);
-    }
-    let (n, k) = (n as usize, [z, r, q, qs, d].map(|p| [*p, *p.add(1)]));
-    let o = (slm(qc.cast(), n), slm(dq.cast(), n));
-    let sc = (sl(s, n), (!is.is_null()).then(|| sl(is, n)));
-    let qms = (
-        (!qm.is_null()).then(|| sl(qm, n)),
-        (!iqm.is_null()).then(|| sl(iqm, n)),
-    );
-    let v = run_qb(
-        sl(c, n),
-        k,
-        ls,
-        o,
-        sc,
-        qms,
-        (true, false),
-        |cf, a, b, x, qc, dq, _| {
-            #[cfg(target_arch = "x86_64")]
-            if fp::avx2_enabled() {
-                return Some(fp::highbd_quantize_b_qmatrix_avx2(
-                    cf, a, b, x, qc, dq, k[0], k[1], k[2], k[3], k[4], ls,
-                ));
+macro_rules! define_quantize_helpers {
+    ($(($name:ident, $hbd:expr, $adaptive:expr)),* $(,)?) => {
+        $(
+            // SAFETY: caller upholds `quantize_raw`'s buffer, length, non-aliasing, and scan-range contract.
+            pub unsafe extern "C-unwind" fn $name(
+                c: *const tran_low_t,
+                n: isize,
+                z: *const i16,
+                r: *const i16,
+                q: *const i16,
+                qs: *const i16,
+                qc: *mut tran_low_t,
+                dq: *mut tran_low_t,
+                d: *const i16,
+                e: *mut u16,
+                s: *const i16,
+                is: *const i16,
+                qm: *const qm_val_t,
+                iqm: *const qm_val_t,
+                ls: i32,
+            ) {
+                quantize_raw::<$hbd, $adaptive>(c, n, z, r, q, qs, qc, dq, d, e, s, is, qm, iqm, ls);
             }
-            #[cfg(target_arch = "aarch64")]
-            if fp::neon_enabled() {
-                return Some(fp::highbd_quantize_b_qmatrix_neon(
-                    cf, a, b, x, qc, dq, k[0], k[1], k[2], k[3], k[4], ls,
-                ));
+        )*
+    };
+}
+
+macro_rules! define_quantize_lbd_adaptive {
+    ($(($name:ident, $ls:expr)),* $(,)?) => {
+        $(
+            // SAFETY: caller upholds `quantize_raw`'s buffer, length, non-aliasing, and scan-range contract.
+            pub unsafe extern "C-unwind" fn $name(c: *const tran_low_t, n: isize, z: *const i16, r: *const i16, q: *const i16, qs: *const i16, qc: *mut tran_low_t, dq: *mut tran_low_t, d: *const i16, e: *mut u16, s: *const i16, is: *const i16) {
+                quantize_raw::<false, true>(c, n, z, r, q, qs, qc, dq, d, e, s, is, NQ, NQ, $ls);
             }
-            let _ = (cf, a, b, x, qc, dq);
-            None
-        },
-    );
-    e.write(v);
+        )*
+    };
 }
 
-// SAFETY: caller upholds `aom_quantize_b_adaptive_helper_c`'s buffer contract.
-pub unsafe extern "C-unwind" fn aom_quantize_b_adaptive_c(
-    c: *const tran_low_t,
-    n: isize,
-    z: *const i16,
-    r: *const i16,
-    q: *const i16,
-    qs: *const i16,
-    qc: *mut tran_low_t,
-    dq: *mut tran_low_t,
-    d: *const i16,
-    e: *mut u16,
-    s: *const i16,
-    is: *const i16,
-) {
-    aom_quantize_b_adaptive_helper_c(c, n, z, r, q, qs, qc, dq, d, e, s, is, NQ, NQ, 0);
-}
+define_quantize_helpers!(
+    (aom_quantize_b_adaptive_helper_c, false, true),
+    (aom_quantize_b_helper_c, false, false),
+    (aom_highbd_quantize_b_adaptive_helper_c, true, true),
+    (aom_highbd_quantize_b_helper_c, true, false),
+);
 
-// SAFETY: caller upholds `aom_quantize_b_adaptive_helper_c`'s buffer contract.
-pub unsafe extern "C-unwind" fn aom_quantize_b_32x32_adaptive_c(
-    c: *const tran_low_t,
-    n: isize,
-    z: *const i16,
-    r: *const i16,
-    q: *const i16,
-    qs: *const i16,
-    qc: *mut tran_low_t,
-    dq: *mut tran_low_t,
-    d: *const i16,
-    e: *mut u16,
-    s: *const i16,
-    is: *const i16,
-) {
-    aom_quantize_b_adaptive_helper_c(c, n, z, r, q, qs, qc, dq, d, e, s, is, NQ, NQ, 1);
-}
+define_quantize_lbd_adaptive!(
+    (aom_quantize_b_adaptive_c, 0),
+    (aom_quantize_b_32x32_adaptive_c, 1),
+    (aom_quantize_b_64x64_adaptive_c, 2),
+);
 
-// SAFETY: caller upholds `aom_quantize_b_adaptive_helper_c`'s buffer contract.
-pub unsafe extern "C-unwind" fn aom_quantize_b_64x64_adaptive_c(
-    c: *const tran_low_t,
-    n: isize,
-    z: *const i16,
-    r: *const i16,
-    q: *const i16,
-    qs: *const i16,
-    qc: *mut tran_low_t,
-    dq: *mut tran_low_t,
-    d: *const i16,
-    e: *mut u16,
-    s: *const i16,
-    is: *const i16,
-) {
-    aom_quantize_b_adaptive_helper_c(c, n, z, r, q, qs, qc, dq, d, e, s, is, NQ, NQ, 2);
-}
-
-// SAFETY: caller upholds `aom_highbd_quantize_b_adaptive_helper_c`'s buffer contract.
+// SAFETY: caller upholds `quantize_raw`'s buffer, length, non-aliasing, and scan-range contract.
 pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_adaptive_c(
     c: *const tran_low_t,
     n: isize,
@@ -611,10 +505,10 @@ pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_adaptive_c(
     s: *const i16,
     is: *const i16,
 ) {
-    aom_highbd_quantize_b_adaptive_helper_c(c, n, z, r, q, qs, qc, dq, d, e, s, is, NQ, NQ, 0);
+    quantize_raw::<true, true>(c, n, z, r, q, qs, qc, dq, d, e, s, is, NQ, NQ, 0);
 }
 
-// SAFETY: caller upholds `aom_highbd_quantize_b_adaptive_helper_c`'s buffer contract.
+// SAFETY: caller upholds `quantize_raw`'s buffer, length, non-aliasing, and scan-range contract.
 pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_32x32_adaptive_c(
     c: *const tran_low_t,
     n: isize,
@@ -629,10 +523,10 @@ pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_32x32_adaptive_c(
     s: *const i16,
     is: *const i16,
 ) {
-    aom_highbd_quantize_b_adaptive_helper_c(c, n, z, r, q, qs, qc, dq, d, e, s, is, NQ, NQ, 1);
+    quantize_raw::<true, true>(c, n, z, r, q, qs, qc, dq, d, e, s, is, NQ, NQ, 1);
 }
 
-// SAFETY: caller upholds `aom_highbd_quantize_b_adaptive_helper_c`'s buffer contract.
+// SAFETY: caller upholds `quantize_raw`'s buffer, length, non-aliasing, and scan-range contract.
 pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_64x64_adaptive_c(
     c: *const tran_low_t,
     n: isize,
@@ -647,10 +541,10 @@ pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_64x64_adaptive_c(
     s: *const i16,
     is: *const i16,
 ) {
-    aom_highbd_quantize_b_adaptive_helper_c(c, n, z, r, q, qs, qc, dq, d, e, s, is, NQ, NQ, 2);
+    quantize_raw::<true, true>(c, n, z, r, q, qs, qc, dq, d, e, s, is, NQ, NQ, 2);
 }
 
-// SAFETY: caller upholds `aom_quantize_b_helper_c`'s buffer contract.
+// SAFETY: caller upholds `quantize_raw`'s buffer, length, non-aliasing, and scan-range contract.
 pub unsafe extern "C-unwind" fn aom_quantize_b_c(
     c: *const tran_low_t,
     n: isize,
@@ -665,10 +559,10 @@ pub unsafe extern "C-unwind" fn aom_quantize_b_c(
     s: *const i16,
     is: *const i16,
 ) {
-    aom_quantize_b_helper_c(c, n, z, r, q, qs, qc, dq, d, e, s, is, NQ, NQ, 0);
+    quantize_raw::<false, false>(c, n, z, r, q, qs, qc, dq, d, e, s, is, NQ, NQ, 0);
 }
 
-// SAFETY: caller upholds `aom_quantize_b_helper_c`'s buffer contract.
+// SAFETY: caller upholds `quantize_raw`'s buffer, length, non-aliasing, and scan-range contract.
 pub unsafe extern "C-unwind" fn aom_quantize_b_32x32_c(
     c: *const tran_low_t,
     n: isize,
@@ -683,10 +577,10 @@ pub unsafe extern "C-unwind" fn aom_quantize_b_32x32_c(
     s: *const i16,
     is: *const i16,
 ) {
-    aom_quantize_b_helper_c(c, n, z, r, q, qs, qc, dq, d, e, s, is, NQ, NQ, 1);
+    quantize_raw::<false, false>(c, n, z, r, q, qs, qc, dq, d, e, s, is, NQ, NQ, 1);
 }
 
-// SAFETY: caller upholds `aom_quantize_b_helper_c`'s buffer contract.
+// SAFETY: caller upholds `quantize_raw`'s buffer, length, non-aliasing, and scan-range contract.
 pub unsafe extern "C-unwind" fn aom_quantize_b_64x64_c(
     c: *const tran_low_t,
     n: isize,
@@ -701,10 +595,10 @@ pub unsafe extern "C-unwind" fn aom_quantize_b_64x64_c(
     s: *const i16,
     is: *const i16,
 ) {
-    aom_quantize_b_helper_c(c, n, z, r, q, qs, qc, dq, d, e, s, is, NQ, NQ, 2);
+    quantize_raw::<false, false>(c, n, z, r, q, qs, qc, dq, d, e, s, is, NQ, NQ, 2);
 }
 
-// SAFETY: caller upholds `aom_highbd_quantize_b_helper_c`'s buffer contract.
+// SAFETY: caller upholds `quantize_raw`'s buffer, length, non-aliasing, and scan-range contract.
 pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_c(
     c: *const tran_low_t,
     n: isize,
@@ -719,10 +613,10 @@ pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_c(
     s: *const i16,
     is: *const i16,
 ) {
-    aom_highbd_quantize_b_helper_c(c, n, z, r, q, qs, qc, dq, d, e, s, is, NQ, NQ, 0);
+    quantize_raw::<true, false>(c, n, z, r, q, qs, qc, dq, d, e, s, is, NQ, NQ, 0);
 }
 
-// SAFETY: caller upholds `aom_highbd_quantize_b_helper_c`'s buffer contract.
+// SAFETY: caller upholds `quantize_raw`'s buffer, length, non-aliasing, and scan-range contract.
 pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_32x32_c(
     c: *const tran_low_t,
     n: isize,
@@ -737,10 +631,10 @@ pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_32x32_c(
     s: *const i16,
     is: *const i16,
 ) {
-    aom_highbd_quantize_b_helper_c(c, n, z, r, q, qs, qc, dq, d, e, s, is, NQ, NQ, 1);
+    quantize_raw::<true, false>(c, n, z, r, q, qs, qc, dq, d, e, s, is, NQ, NQ, 1);
 }
 
-// SAFETY: caller upholds `aom_highbd_quantize_b_helper_c`'s buffer contract.
+// SAFETY: caller upholds `quantize_raw`'s buffer, length, non-aliasing, and scan-range contract.
 pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_64x64_c(
     c: *const tran_low_t,
     n: isize,
@@ -755,7 +649,7 @@ pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_64x64_c(
     s: *const i16,
     is: *const i16,
 ) {
-    aom_highbd_quantize_b_helper_c(c, n, z, r, q, qs, qc, dq, d, e, s, is, NQ, NQ, 2);
+    quantize_raw::<true, false>(c, n, z, r, q, qs, qc, dq, d, e, s, is, NQ, NQ, 2);
 }
 
 #[cfg(test)]

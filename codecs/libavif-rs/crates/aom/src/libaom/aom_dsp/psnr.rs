@@ -24,7 +24,7 @@ mod env {
 
     use super::core_impl::{highbd_sse_shift_row, plane_offset};
 
-    pub(super) struct YuvBufView<'a> {
+    struct YuvMeta {
         buffers: [*mut u8; 3],
         strides: [i32; 2],
         widths: [i32; 2],
@@ -35,8 +35,37 @@ mod env {
         ss_x: i32,
         ss_y: i32,
         flags: i32,
-        _marker: PhantomData<&'a YV12_BUFFER_CONFIG>,
     }
+
+    #[inline]
+    fn meta_from_config(r: &YV12_BUFFER_CONFIG) -> YuvMeta {
+        assert!((0..=2).contains(&r.subsampling_x) && (0..=2).contains(&r.subsampling_y));
+        // SAFETY: union fields of `YV12_BUFFER_CONFIG` are same-layout arrays/structs of `i32`/`*mut u8`.
+        let (buffers, strides, widths, heights, crop_widths, crop_heights) = unsafe {
+            (
+                r.c2rust_unnamed_4.buffers,
+                r.c2rust_unnamed_3.strides,
+                r.c2rust_unnamed.widths,
+                r.c2rust_unnamed_0.heights,
+                r.c2rust_unnamed_1.crop_widths,
+                r.c2rust_unnamed_2.crop_heights,
+            )
+        };
+        YuvMeta {
+            buffers,
+            strides,
+            widths,
+            heights,
+            crop_widths,
+            crop_heights,
+            border: r.border,
+            ss_x: r.subsampling_x,
+            ss_y: r.subsampling_y,
+            flags: r.flags,
+        }
+    }
+
+    pub(super) struct YuvBufView<'a>(YuvMeta, PhantomData<&'a YV12_BUFFER_CONFIG>);
 
     impl<'a> YuvBufView<'a> {
         // SAFETY: caller guarantees `a` is non-null and points to a valid
@@ -46,46 +75,29 @@ mod env {
         #[inline]
         pub(super) unsafe fn new(a: *const YV12_BUFFER_CONFIG) -> Self {
             assert!(!a.is_null());
-            let (ss_x, ss_y) = (
-                (&raw const (*a).subsampling_x).read(),
-                (&raw const (*a).subsampling_y).read(),
-            );
-            assert!((0..=2).contains(&ss_x) && (0..=2).contains(&ss_y));
-            Self {
-                buffers: (&raw const (*a).c2rust_unnamed_4.buffers).read(),
-                strides: (&raw const (*a).c2rust_unnamed_3.strides).read(),
-                widths: (&raw const (*a).c2rust_unnamed.widths).read(),
-                heights: (&raw const (*a).c2rust_unnamed_0.heights).read(),
-                crop_widths: (&raw const (*a).c2rust_unnamed_1.crop_widths).read(),
-                crop_heights: (&raw const (*a).c2rust_unnamed_2.crop_heights).read(),
-                border: (&raw const (*a).border).read(),
-                ss_x,
-                ss_y,
-                flags: (&raw const (*a).flags).read(),
-                _marker: PhantomData,
-            }
+            Self(meta_from_config(&*a), PhantomData)
         }
 
         #[inline]
         pub(super) fn is_hbd(&self) -> bool {
-            self.flags & YV12_FLAG_HIGHBITDEPTH != 0
+            self.0.flags & YV12_FLAG_HIGHBITDEPTH != 0
         }
 
         #[inline]
         pub(super) fn flags(&self) -> i32 {
-            self.flags
+            self.0.flags
         }
 
         #[inline]
         pub(super) fn crop_width(&self, plane: usize) -> i32 {
             assert!(plane < 3);
-            self.crop_widths[usize::from(plane != 0)]
+            self.0.crop_widths[usize::from(plane != 0)]
         }
 
         #[inline]
         pub(super) fn crop_height(&self, plane: usize) -> i32 {
             assert!(plane < 3);
-            self.crop_heights[usize::from(plane != 0)]
+            self.0.crop_heights[usize::from(plane != 0)]
         }
 
         fn checked_rect_offset(
@@ -101,15 +113,15 @@ mod env {
             assert_eq!(highbd, self.is_hbd());
             assert!(width > 0 && height > 0);
             let s_idx = usize::from(plane != 0);
-            let max_w = self.widths[s_idx].max(self.crop_widths[s_idx]) as i64;
-            let max_h = self.heights[s_idx].max(self.crop_heights[s_idx]) as i64;
-            let bx = if self.border > 0 {
-                (self.border >> if s_idx != 0 { self.ss_x } else { 0 }) as i64
+            let max_w = self.0.widths[s_idx].max(self.0.crop_widths[s_idx]) as i64;
+            let max_h = self.0.heights[s_idx].max(self.0.crop_heights[s_idx]) as i64;
+            let bx = if self.0.border > 0 {
+                (self.0.border >> if s_idx != 0 { self.0.ss_x } else { 0 }) as i64
             } else {
                 0
             };
-            let by = if self.border > 0 {
-                (self.border >> if s_idx != 0 { self.ss_y } else { 0 }) as i64
+            let by = if self.0.border > 0 {
+                (self.0.border >> if s_idx != 0 { self.0.ss_y } else { 0 }) as i64
             } else {
                 0
             };
@@ -123,9 +135,9 @@ mod env {
                 .expect("vstart + height overflow");
             assert!(h0 >= -bx && h1 <= max_w + bx);
             assert!(v0 >= -by && v1 <= max_h + by);
-            let base = self.buffers[plane];
+            let base = self.0.buffers[plane];
             assert!(!base.is_null());
-            let stride = self.strides[s_idx];
+            let stride = self.0.strides[s_idx];
             let off = (vstart as isize)
                 .checked_mul(stride as isize)
                 .and_then(|v| v.checked_add(hstart as isize))
@@ -187,41 +199,35 @@ mod env {
             } else {
                 aom_sse.expect("non-null function pointer")
             };
+            if is_tile_16x16 {
+                let (pa, pb) = (ac.wrapping_offset(aoff), bc.wrapping_offset(boff));
+                // SAFETY: `checked_rect_offset` validated both non-null planes, bitdepth, and 16x16 bounds.
+                return unsafe { f(pa, ast, pb, bst, 16, 16) };
+            }
             let w = width as usize;
             let mut sum: i64 = 0;
-            let rows = if is_tile_16x16 { 1 } else { height };
-            for y in 0..rows {
+            for y in 0..height {
                 let (ao, bo) = (
                     aoff + plane_offset(y, ast, 0),
                     boff + plane_offset(y, bst, 0),
                 );
-                // SAFETY: `checked_rect_offset` validated both non-null planes, bitdepth, and bounds.
-                let row = unsafe {
-                    if is_tile_16x16 {
-                        f(
-                            ac.wrapping_offset(aoff),
-                            ast,
-                            bc.wrapping_offset(boff),
-                            bst,
-                            16,
-                            16,
-                        )
-                    } else if highbd {
-                        let (ra, rb) = (
-                            from_raw_parts(CONVERT_TO_SHORTPTR(ac).offset(ao), w),
-                            from_raw_parts(CONVERT_TO_SHORTPTR(bc).offset(bo), w),
-                        );
-                        if input_shift != 0 {
-                            highbd_sse_shift_row(ra, rb, input_shift)
-                        } else {
-                            sse_row(ra, rb)
-                        }
+                let row = if highbd {
+                    let (sa, sb) = (
+                        CONVERT_TO_SHORTPTR(ac).wrapping_offset(ao),
+                        CONVERT_TO_SHORTPTR(bc).wrapping_offset(bo),
+                    );
+                    // SAFETY: `checked_rect_offset` validated both non-null HBD planes and row bounds.
+                    let (ra, rb) = unsafe { (from_raw_parts(sa, w), from_raw_parts(sb, w)) };
+                    if input_shift != 0 {
+                        highbd_sse_shift_row(ra, rb, input_shift)
                     } else {
-                        sse_row(
-                            from_raw_parts(ac.offset(ao), w),
-                            from_raw_parts(bc.offset(bo), w),
-                        )
+                        sse_row(ra, rb)
                     }
+                } else {
+                    let (pa, pb) = (ac.wrapping_offset(ao), bc.wrapping_offset(bo));
+                    // SAFETY: `checked_rect_offset` validated both non-null 8-bit planes and row bounds.
+                    let (ra, rb) = unsafe { (from_raw_parts(pa, w), from_raw_parts(pb, w)) };
+                    sse_row(ra, rb)
                 };
                 sum = sum.wrapping_add(row);
             }
@@ -251,15 +257,19 @@ mod env {
             main: ([f64; 4], [u64; 4], [u32; 4]),
             hbd: Option<([f64; 4], [u64; 4], [u32; 4])>,
         ) {
+            let p = self.ptr;
             // SAFETY: `PsnrOut::new` validated non-null aligned writable `self.ptr`.
             unsafe {
-                (&raw mut (*self.ptr).psnr).write(main.0);
-                (&raw mut (*self.ptr).sse).write(main.1);
-                (&raw mut (*self.ptr).samples).write(main.2);
-                if let Some((p, s, n)) = hbd {
-                    (&raw mut (*self.ptr).psnr_hbd).write(p);
-                    (&raw mut (*self.ptr).sse_hbd).write(s);
-                    (&raw mut (*self.ptr).samples_hbd).write(n);
+                (&raw mut (*p).psnr).write(main.0);
+                (&raw mut (*p).sse).write(main.1);
+                (&raw mut (*p).samples).write(main.2);
+            }
+            if let Some((ph, sh, nh)) = hbd {
+                // SAFETY: `PsnrOut::new` validated non-null aligned writable `self.ptr`.
+                unsafe {
+                    (&raw mut (*p).psnr_hbd).write(ph);
+                    (&raw mut (*p).sse_hbd).write(sh);
+                    (&raw mut (*p).samples_hbd).write(nh);
                 }
             }
         }
@@ -586,182 +596,81 @@ mod core_impl {
 use core_impl as C;
 use env::{PsnrOut as P, YuvBufView as V};
 
-// SAFETY: caller guarantees `a` points to a valid 8-bit `YV12_BUFFER_CONFIG`
-// whose Y plane covers `[h..h+w] x [v..v+ht]`.
-pub unsafe extern "C-unwind" fn aom_get_y_var(
-    a: *const YV12_BUFFER_CONFIG,
-    h: i32,
-    w: i32,
-    v: i32,
-    ht: i32,
-) -> u64 {
-    C::pvar(&V::new(a), 0, h, w, v, ht, false)
+macro_rules! define_psnr_var_shims {
+    ($(($name:ident, $plane:expr, $hbd:expr)),* $(,)?) => {
+        $(
+            // SAFETY: caller guarantees `a` points to a valid `YV12_BUFFER_CONFIG`
+            // matching `$hbd` whose plane `$plane` covers `[h..h+w] x [v..v+ht]`.
+            pub unsafe extern "C-unwind" fn $name(
+                a: *const YV12_BUFFER_CONFIG,
+                h: i32,
+                w: i32,
+                v: i32,
+                ht: i32,
+            ) -> u64 {
+                C::pvar(&V::new(a), $plane, h, w, v, ht, $hbd)
+            }
+        )*
+    };
 }
 
-// SAFETY: caller guarantees `a` points to a valid 8-bit `YV12_BUFFER_CONFIG`
-// whose U plane covers `[h..h+w] x [v..v+ht]`.
-pub unsafe extern "C-unwind" fn aom_get_u_var(
-    a: *const YV12_BUFFER_CONFIG,
-    h: i32,
-    w: i32,
-    v: i32,
-    ht: i32,
-) -> u64 {
-    C::pvar(&V::new(a), 1, h, w, v, ht, false)
+macro_rules! define_psnr_sse_part_shims {
+    ($(($name:ident, $plane:expr, $hbd:expr)),* $(,)?) => {
+        $(
+            // SAFETY: caller guarantees `a` and `b` point to valid `YV12_BUFFER_CONFIG`
+            // buffers matching `$hbd` whose plane `$plane` covers `[h..h+w] x [v..v+ht]`.
+            pub unsafe extern "C-unwind" fn $name(
+                a: *const YV12_BUFFER_CONFIG,
+                b: *const YV12_BUFFER_CONFIG,
+                h: i32,
+                w: i32,
+                v: i32,
+                ht: i32,
+            ) -> i64 {
+                C::psse(&V::new(a), &V::new(b), $plane, h, w, v, ht, $hbd)
+            }
+        )*
+    };
 }
 
-// SAFETY: caller guarantees `a` points to a valid 8-bit `YV12_BUFFER_CONFIG`
-// whose V plane covers `[h..h+w] x [v..v+ht]`.
-pub unsafe extern "C-unwind" fn aom_get_v_var(
-    a: *const YV12_BUFFER_CONFIG,
-    h: i32,
-    w: i32,
-    v: i32,
-    ht: i32,
-) -> u64 {
-    C::pvar(&V::new(a), 2, h, w, v, ht, false)
+macro_rules! define_psnr_sse_full_shims {
+    ($(($name:ident, $plane:expr, $hbd:expr)),* $(,)?) => {
+        $(
+            // SAFETY: caller guarantees `a` and `b` point to valid `YV12_BUFFER_CONFIG`
+            // buffers matching `$hbd` with matching crop dimensions for plane `$plane`.
+            pub unsafe extern "C-unwind" fn $name(
+                a: *const YV12_BUFFER_CONFIG,
+                b: *const YV12_BUFFER_CONFIG,
+            ) -> i64 {
+                C::fsse(&V::new(a), &V::new(b), $plane, $hbd)
+            }
+        )*
+    };
 }
 
-// SAFETY: caller guarantees `a` and `b` point to valid 8-bit `YV12_BUFFER_CONFIG`
-// buffers whose Y planes cover `[h..h+w] x [v..v+ht]`.
-pub unsafe extern "C-unwind" fn aom_get_y_sse_part(
-    a: *const YV12_BUFFER_CONFIG,
-    b: *const YV12_BUFFER_CONFIG,
-    h: i32,
-    w: i32,
-    v: i32,
-    ht: i32,
-) -> i64 {
-    C::psse(&V::new(a), &V::new(b), 0, h, w, v, ht, false)
-}
+define_psnr_var_shims!(
+    (aom_get_y_var, 0, false),
+    (aom_get_u_var, 1, false),
+    (aom_get_v_var, 2, false),
+    (aom_highbd_get_y_var, 0, true),
+    (aom_highbd_get_u_var, 1, true),
+    (aom_highbd_get_v_var, 2, true),
+);
 
-// SAFETY: caller guarantees `a` and `b` point to valid 8-bit `YV12_BUFFER_CONFIG`
-// buffers with matching Y crop dimensions.
-pub unsafe extern "C-unwind" fn aom_get_y_sse(
-    a: *const YV12_BUFFER_CONFIG,
-    b: *const YV12_BUFFER_CONFIG,
-) -> i64 {
-    C::fsse(&V::new(a), &V::new(b), 0, false)
-}
+define_psnr_sse_part_shims!(
+    (aom_get_y_sse_part, 0, false),
+    (aom_get_u_sse_part, 1, false),
+    (aom_get_v_sse_part, 2, false),
+    (aom_highbd_get_y_sse_part, 0, true),
+    (aom_highbd_get_u_sse_part, 1, true),
+    (aom_highbd_get_v_sse_part, 2, true),
+);
 
-// SAFETY: caller guarantees `a` and `b` point to valid 8-bit `YV12_BUFFER_CONFIG`
-// buffers whose U planes cover `[h..h+w] x [v..v+ht]`.
-pub unsafe extern "C-unwind" fn aom_get_u_sse_part(
-    a: *const YV12_BUFFER_CONFIG,
-    b: *const YV12_BUFFER_CONFIG,
-    h: i32,
-    w: i32,
-    v: i32,
-    ht: i32,
-) -> i64 {
-    C::psse(&V::new(a), &V::new(b), 1, h, w, v, ht, false)
-}
-
-// SAFETY: caller guarantees `a` and `b` point to valid 8-bit `YV12_BUFFER_CONFIG`
-// buffers with matching UV crop dimensions.
-pub unsafe extern "C-unwind" fn aom_get_u_sse(
-    a: *const YV12_BUFFER_CONFIG,
-    b: *const YV12_BUFFER_CONFIG,
-) -> i64 {
-    C::fsse(&V::new(a), &V::new(b), 1, false)
-}
-
-// SAFETY: caller guarantees `a` and `b` point to valid 8-bit `YV12_BUFFER_CONFIG`
-// buffers whose V planes cover `[h..h+w] x [v..v+ht]`.
-pub unsafe extern "C-unwind" fn aom_get_v_sse_part(
-    a: *const YV12_BUFFER_CONFIG,
-    b: *const YV12_BUFFER_CONFIG,
-    h: i32,
-    w: i32,
-    v: i32,
-    ht: i32,
-) -> i64 {
-    C::psse(&V::new(a), &V::new(b), 2, h, w, v, ht, false)
-}
-
-// SAFETY: caller guarantees `a` points to a valid high-bitdepth `YV12_BUFFER_CONFIG`
-// whose Y plane covers `[h..h+w] x [v..v+ht]`.
-pub unsafe extern "C-unwind" fn aom_highbd_get_y_var(
-    a: *const YV12_BUFFER_CONFIG,
-    h: i32,
-    w: i32,
-    v: i32,
-    ht: i32,
-) -> u64 {
-    C::pvar(&V::new(a), 0, h, w, v, ht, true)
-}
-
-// SAFETY: caller guarantees `a` points to a valid high-bitdepth `YV12_BUFFER_CONFIG`
-// whose U plane covers `[h..h+w] x [v..v+ht]`.
-pub unsafe extern "C-unwind" fn aom_highbd_get_u_var(
-    a: *const YV12_BUFFER_CONFIG,
-    h: i32,
-    w: i32,
-    v: i32,
-    ht: i32,
-) -> u64 {
-    C::pvar(&V::new(a), 1, h, w, v, ht, true)
-}
-
-// SAFETY: caller guarantees `a` points to a valid high-bitdepth `YV12_BUFFER_CONFIG`
-// whose V plane covers `[h..h+w] x [v..v+ht]`.
-pub unsafe extern "C-unwind" fn aom_highbd_get_v_var(
-    a: *const YV12_BUFFER_CONFIG,
-    h: i32,
-    w: i32,
-    v: i32,
-    ht: i32,
-) -> u64 {
-    C::pvar(&V::new(a), 2, h, w, v, ht, true)
-}
-
-// SAFETY: caller guarantees `a` and `b` point to valid high-bitdepth
-// `YV12_BUFFER_CONFIG` buffers whose Y planes cover `[h..h+w] x [v..v+ht]`.
-pub unsafe extern "C-unwind" fn aom_highbd_get_y_sse_part(
-    a: *const YV12_BUFFER_CONFIG,
-    b: *const YV12_BUFFER_CONFIG,
-    h: i32,
-    w: i32,
-    v: i32,
-    ht: i32,
-) -> i64 {
-    C::psse(&V::new(a), &V::new(b), 0, h, w, v, ht, true)
-}
-
-// SAFETY: caller guarantees `a` and `b` point to valid high-bitdepth
-// `YV12_BUFFER_CONFIG` buffers with matching Y crop dimensions.
-pub unsafe extern "C-unwind" fn aom_highbd_get_y_sse(
-    a: *const YV12_BUFFER_CONFIG,
-    b: *const YV12_BUFFER_CONFIG,
-) -> i64 {
-    C::fsse(&V::new(a), &V::new(b), 0, true)
-}
-
-// SAFETY: caller guarantees `a` and `b` point to valid high-bitdepth
-// `YV12_BUFFER_CONFIG` buffers whose U planes cover `[h..h+w] x [v..v+ht]`.
-pub unsafe extern "C-unwind" fn aom_highbd_get_u_sse_part(
-    a: *const YV12_BUFFER_CONFIG,
-    b: *const YV12_BUFFER_CONFIG,
-    h: i32,
-    w: i32,
-    v: i32,
-    ht: i32,
-) -> i64 {
-    C::psse(&V::new(a), &V::new(b), 1, h, w, v, ht, true)
-}
-
-// SAFETY: caller guarantees `a` and `b` point to valid high-bitdepth
-// `YV12_BUFFER_CONFIG` buffers whose V planes cover `[h..h+w] x [v..v+ht]`.
-pub unsafe extern "C-unwind" fn aom_highbd_get_v_sse_part(
-    a: *const YV12_BUFFER_CONFIG,
-    b: *const YV12_BUFFER_CONFIG,
-    h: i32,
-    w: i32,
-    v: i32,
-    ht: i32,
-) -> i64 {
-    C::psse(&V::new(a), &V::new(b), 2, h, w, v, ht, true)
-}
+define_psnr_sse_full_shims!(
+    (aom_get_y_sse, 0, false),
+    (aom_get_u_sse, 1, false),
+    (aom_highbd_get_y_sse, 0, true),
+);
 
 // SAFETY: caller guarantees `a` and `b` point to valid `YV12_BUFFER_CONFIG`
 // buffers with matching crop dimensions for `p` (`0..=2`), and highbd flags
