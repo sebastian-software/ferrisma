@@ -708,18 +708,18 @@ mod env {
                         {
                             free_p((&raw mut b.stripe_boundary_above).cast());
                             free_p((&raw mut b.stripe_boundary_below).cast());
-                            b.stripe_boundary_above =
-                                alloc_or_oom(cm.error, AllocKind::A(32, sz as usize), OOM_ABOVE)
-                                    .cast();
-                            b.stripe_boundary_below =
-                                alloc_or_oom(cm.error, AllocKind::A(32, sz as usize), OOM_BELOW)
-                                    .cast();
-                            b.stripe_boundary_size = sz;
-                            // With an old stride, a search can read rows that nothing has written.
-                            b.stripe_boundary_above.write_bytes(0, sz as usize);
-                            b.stripe_boundary_below.write_bytes(0, sz as usize);
+                            // Zeroed as a safeguard: the filter should only read saved rows.
+                            let alloc = |oom| {
+                                let p = alloc_or_oom(cm.error, AllocKind::A(32, sz as usize), oom);
+                                if !p.is_null() {
+                                    p.write_bytes(0, sz as usize);
+                                }
+                                p.cast()
+                            };
+                            b.stripe_boundary_above = alloc(OOM_ABOVE);
+                            b.stripe_boundary_below = alloc(OOM_BELOW);
                         }
-                        b.stripe_boundary_stride = st;
+                        (b.stripe_boundary_size, b.stripe_boundary_stride) = (sz, st);
                     }
                     RstOp::FreePlane(p) => {
                         av1_free_restoration_struct(&raw mut cm.rst_info[p]);
