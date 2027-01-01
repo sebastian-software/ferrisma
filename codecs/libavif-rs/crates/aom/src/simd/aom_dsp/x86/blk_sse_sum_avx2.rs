@@ -46,7 +46,7 @@ use core::arch::x86_64::*;
 #[target_feature(enable = "avx2")]
 fn accumulate_sse_sum_ref_body(
     (mut regx_sum, mut regx2_sum, x_sum): (__m256i, __m256i, &mut i32),
-    _op0: impl Fn(isize, i64),
+    mut _op0: impl FnMut(isize, i64),
 ) {
     let mut sum_buffer: __m256i;
     let mut sse_buffer: __m256i;
@@ -203,14 +203,14 @@ fn sse_sum_wd16_avx2_ref_body(
 #[target_feature(enable = "avx2")]
 fn aom_get_blk_sse_sum_avx2_body<
     _F0: Fn(isize) -> i32,
-    _F1: Fn(isize) -> i64,
-    _F2: Fn(isize) -> __m128i,
-    _F3: Fn(isize, i64),
-    _F4: Fn(isize, i32),
+    _F1: Fn(isize, i64),
+    _F2: Fn(isize) -> i64,
+    _F3: Fn(isize) -> __m128i,
+    _F4: Fn(isize, i64),
+    _F5: Fn(isize, i32),
 >(
-    (_op2, _op3, _op5): (_F0, _F1, _F2),
-    (_op1, _op0, stride, bw, bh): (_F3, _F4, i32, i32, i32),
-    _op4: impl Fn(isize, i64),
+    (_op2, _op4, _op3): (_F0, _F1, _F2),
+    (_op5, _op1, _op0, stride, bw, bh): (_F3, _F4, _F5, i32, i32, i32),
     _op6: impl Fn(isize) -> __m256i,
     _op7: impl Fn(i32, i32, i32),
 ) {
@@ -294,9 +294,8 @@ pub unsafe extern "C-unwind" fn aom_get_blk_sse_sum_avx2(
 ) {
     // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`data`, `x_sum`, `x2_sum`) are valid for the region and alignment accessed by `aom_get_blk_sse_sum_avx2`.
     aom_get_blk_sse_sum_avx2_body(
-        (_rd(x_sum.cast_const()), _rdu_b(data), _rdu_b(data)),
-        (_wr(x2_sum), _wr(x_sum), stride, bw, bh),
-        |o, v| unsafe { *x2_sum.offset(o) += v },
+        (_rd(x_sum.cast_const()), _wr_add(x2_sum), _rdu_b(data)),
+        (_rdu_b(data), _wr(x2_sum), _wr(x_sum), stride, bw, bh),
         |o0| unsafe { _mm256_lddqu_si256(data.byte_offset(o0) as *const _) },
         |a1, a2, a3| unsafe { aom_get_blk_sse_sum_c(data, a1, a2, a3, x_sum, x2_sum) },
     );

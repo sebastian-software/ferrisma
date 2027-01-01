@@ -12,30 +12,32 @@
 // Ported from upstream/aom/av1/encoder/var_based_part.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
-use core::cell::Cell;
-use core::mem::size_of;
-use core::ptr;
+use core::mem::{size_of, zeroed};
+use core::ptr::{null as np, null_mut as nm};
+use core::slice::from_raw_parts as rp;
 
-use crate::aom::aom_codec::aom_internal_error;
+use crate::aom::aom_codec::aom_internal_error as int_err;
 use crate::aom_mem::aom_mem::{aom_free, aom_malloc};
-use crate::aom_ports::mem::CONVERT_TO_SHORTPTR;
+use crate::aom_ports::mem::CONVERT_TO_SHORTPTR as short_ptr;
 use crate::av1::common::av1_common_int::{
-    av1_num_planes, frame_is_intra_only, get_alloc_mi_idx, get_mi_grid_idx, get_ref_scale_factors,
-    get_ref_scale_factors_const,
+    av1_num_planes as num_pl, frame_is_intra_only as is_io, get_alloc_mi_idx as alloc_mi,
+    get_mi_grid_idx as grid_idx, get_ref_scale_factors as ref_sf,
+    get_ref_scale_factors_const as ref_sfc,
 };
-use crate::av1::common::blockd::is_cur_buf_hbd;
+use crate::av1::common::blockd::is_cur_buf_hbd as is_hbd;
 use crate::av1::common::mv::kZeroMv;
-use crate::av1::common::reconinter::{av1_setup_pre_planes, setup_pred_plane};
-use crate::av1::common::scale::av1_setup_scale_factors_for_frame;
-use crate::av1::encoder::av1_noise_estimate::av1_noise_estimate_extract_level;
-use crate::av1::encoder::encodeframe::av1_get_perpixel_variance_facade;
-use crate::av1::encoder::encodeframe_utils::av1_set_fixed_partitioning;
-use crate::av1::encoder::encoder::{get_ref_frame_yv12_buf, set_ref_ptrs};
+use crate::av1::common::reconinter::{av1_setup_pre_planes as pre_pl, setup_pred_plane as pred_pl};
+use crate::av1::common::scale::av1_setup_scale_factors_for_frame as sf_frm;
+use crate::av1::encoder::av1_noise_estimate::av1_noise_estimate_extract_level as noise_lvl;
+use crate::av1::encoder::encodeframe::av1_get_perpixel_variance_facade as pp_var;
+use crate::av1::encoder::encodeframe_utils::av1_set_fixed_partitioning as fixed_part;
+use crate::av1::encoder::encoder::{get_ref_frame_yv12_buf as ref_buf, set_ref_ptrs};
 use crate::av1::encoder::mcomp::{
-    av1_int_pro_motion_estimation, av1_set_subpel_mv_search_range, get_buf_from_fullmv,
+    av1_int_pro_motion_estimation as int_pro_me, av1_set_subpel_mv_search_range as subpel_rng,
+    get_buf_from_fullmv as fmv_buf,
 };
-use crate::av1::encoder::rd::av1_get_scaled_ref_frame;
-use crate::av1::encoder::reconinter_enc::av1_enc_build_inter_predictor;
+use crate::av1::encoder::rd::av1_get_scaled_ref_frame as scaled_rf;
+use crate::av1::encoder::reconinter_enc::av1_enc_build_inter_predictor as bld_ip;
 use crate::av1::encoder::types::*;
 use crate::types::*;
 
@@ -1276,38 +1278,26 @@ mod core_impl {
         }
     }
 
-    pub(super) struct ThresholdContext<'a> {
-        pub(super) sf: &'a SPEED_FEATURES,
-        pub(super) oxcf: &'a AV1EncoderConfig,
-        pub(super) rc: &'a RATE_CONTROL,
-        pub(super) svc: &'a SVC,
-        pub(super) width: i32,
-        pub(super) height: i32,
-        pub(super) frame_number: u32,
-        pub(super) base_qindex: i32,
-        pub(super) non_reference_frame: i32,
-        pub(super) bit_depth: aom_bit_depth_t,
-        pub(super) noise_estimate_enabled: bool,
-        pub(super) is_intra_only: bool,
-    }
-
     #[inline]
-    pub(super) fn set_variance_partition_thresholds_core(
-        ctx: &ThresholdContext<'_>,
+    pub(super) fn vbp_thr(
+        a: (&SPEED_FEATURES, &AV1EncoderConfig, &RATE_CONTROL, &SVC),
+        b: (&CurrentFrame, &CommonQuantParams, &SequenceHeader, &RTC_REF),
+        dims: (i32, i32, bool, bool),
         vbp_info: &mut VarBasedPartitionInfo,
         qindex: i32,
         content_lowsumdiff: i32,
         extract_noise_level: impl FnOnce() -> noise_level,
     ) {
-        if ctx.sf.part_sf.partition_search_type as i32 != VAR_BASED_PARTITION as i32 {
+        let (sf, oxcf, rc, svc) = a;
+        let (cf, qp, seq, rtc_ref) = b;
+        let (width, height, noise_estimate_enabled, is_intra_only) = dims;
+        if sf.part_sf.partition_search_type as i32 != VAR_BASED_PARTITION as i32 {
             return;
         }
-        let width = ctx.width;
-        let height = ctx.height;
-        let frame_number = ctx.frame_number;
-        let ac_q = av1_ac_quant_QTX(qindex, 0, ctx.bit_depth) as i32;
-        let noise_level = if !ctx.is_intra_only
-            && ctx.noise_estimate_enabled
+        let frame_number = cf.frame_number;
+        let ac_q = av1_ac_quant_QTX(qindex, 0, seq.bit_depth) as i32;
+        let noise_level = if !is_intra_only
+            && noise_estimate_enabled
             && content_lowsumdiff != 0
             && width * height > RESOLUTION_480P
             && frame_number > 60
@@ -1317,28 +1307,28 @@ mod core_impl {
             kLow
         };
         let inputs = VbpThresholdInputs {
-            is_key_frame: ctx.is_intra_only,
+            is_key_frame: is_intra_only,
             ac_q,
-            current_qindex: ctx.base_qindex,
-            threshold_left_shift: ctx.sf.rt_sf.var_part_split_threshold_shift,
+            current_qindex: qp.base_qindex,
+            threshold_left_shift: sf.rt_sf.var_part_split_threshold_shift,
             width,
             height,
-            force_large_partition_blocks_intra: ctx.sf.rt_sf.force_large_partition_blocks_intra,
-            mode: ctx.oxcf.mode,
-            content: ctx.oxcf.tune_cfg.content,
-            speed: ctx.oxcf.speed,
-            noise_estimate_enabled: ctx.noise_estimate_enabled,
+            force_large_partition_blocks_intra: sf.rt_sf.force_large_partition_blocks_intra,
+            mode: oxcf.mode,
+            content: oxcf.tune_cfg.content,
+            speed: oxcf.speed,
+            noise_estimate_enabled,
             noise_level,
             frame_number,
-            prefer_large_partition_blocks: ctx.sf.rt_sf.prefer_large_partition_blocks,
-            non_reference_frame: ctx.non_reference_frame,
-            frame_source_sad: ctx.rc.frame_source_sad,
-            high_motion_content_screen_rtc: ctx.rc.high_motion_content_screen_rtc,
-            var_part_based_on_qidx: ctx.sf.rt_sf.var_part_based_on_qidx,
-            disable_8x8_part_based_on_qidx: ctx.sf.part_sf.disable_8x8_part_based_on_qidx,
-            svc_temporal_layer_id: ctx.svc.temporal_layer_id,
-            svc_number_temporal_layers: ctx.svc.number_temporal_layers,
-            avg_source_sad: ctx.rc.avg_source_sad,
+            prefer_large_partition_blocks: sf.rt_sf.prefer_large_partition_blocks,
+            non_reference_frame: rtc_ref.non_reference_frame,
+            frame_source_sad: rc.frame_source_sad,
+            high_motion_content_screen_rtc: rc.high_motion_content_screen_rtc,
+            var_part_based_on_qidx: sf.rt_sf.var_part_based_on_qidx,
+            disable_8x8_part_based_on_qidx: sf.part_sf.disable_8x8_part_based_on_qidx,
+            svc_temporal_layer_id: svc.temporal_layer_id,
+            svc_number_temporal_layers: svc.number_temporal_layers,
+            avg_source_sad: rc.avg_source_sad,
             blk_sad: 0,
             content_lowsumdiff,
             source_sad_nonrd: 0,
@@ -1522,32 +1512,39 @@ mod core_impl {
     }
 
     impl VbpParams {
-        #[allow(clippy::too_many_arguments)]
+        #[allow(clippy::type_complexity, clippy::too_many_arguments)]
         pub(super) fn extract(
-            sf: &SPEED_FEATURES,
-            oxcf: &AV1EncoderConfig,
-            rc: &RATE_CONTROL,
-            svc: &SVC,
-            roi: &aom_roi_map_t,
-            vbp_info: &VarBasedPartitionInfo,
-            zeromv_skip_thresh_exit_part: &[u32; BLOCK_SIZES_ALL as usize],
-            rtc_ref: &RTC_REF,
-            seq_params: &SequenceHeader,
-            tile: &TileInfo,
-            cm_parts: (
+            cp: (
+                &SPEED_FEATURES,
+                &AV1EncoderConfig,
+                &RATE_CONTROL,
+                &SVC,
+                &aom_roi_map_t,
+                &VarBasedPartitionInfo,
+            ),
+            mp: (
+                &RTC_REF,
+                &SequenceHeader,
+                &TileInfo,
                 &CommonModeInfoParams,
                 &CommonQuantParams,
+            ),
+            mq: (
                 &segmentation,
                 &DeltaQInfo,
                 &CurrentFrame,
+                &[u32; BLOCK_SIZES_ALL as usize],
             ),
             x: &MACROBLOCK,
             mbmi0: &MB_MODE_INFO,
             cur_buf_flags: i32,
-            flags: (i32, bool, bool, i32, i32, bool, bool, bool, bool),
+            f1: (i32, bool, bool, i32, i32),
+            f2: (bool, bool, bool, bool),
             dims: (i32, i32, i32, i32),
         ) -> (Self, VbpSbOutputs) {
-            let (mi_params, qp, seg, dq, cf) = cm_parts;
+            let (sf, oxcf, rc, svc, roi, vbp_info) = cp;
+            let (rtc_ref, seq_params, tile, mi_params, qp) = mp;
+            let (seg, dq, cf, zeromv_skip_thresh_exit_part) = mq;
             let (mi_rows, mi_cols, base_qindex, seg_enabled, delta_q_present_flag, frame_number) = (
                 mi_params.mi_rows,
                 mi_params.mi_cols,
@@ -1556,17 +1553,8 @@ mod core_impl {
                 dq.delta_q_present_flag,
                 cf.frame_number,
             );
-            let (
-                use_svc,
-                svc_is_key_frame,
-                is_intra_only,
-                num_planes,
-                ref_frame_flags,
-                noise_enabled,
-                is_hbd,
-                has_sad_blk,
-                setjmp_ok,
-            ) = flags;
+            let (use_svc, svc_is_key_frame, is_intra_only, num_planes, ref_frame_flags) = f1;
+            let (noise_enabled, is_hbd, has_sad_blk, setjmp_ok) = f2;
             let (width, height, mi_row, mi_col) = dims;
             let xd = &x.e_mbd;
             let segment_id = mbmi0.segment_id() as i32;
@@ -1754,41 +1742,98 @@ mod core_impl {
         }
     }
 
-    pub(super) enum VbpOp {
+    #[inline]
+    pub(super) fn build_plane_view_u8<'a>(
+        rows: usize,
+        cols: usize,
+        mut row_fn: impl FnMut(usize) -> &'a [u8],
+    ) -> PlaneView<'a> {
+        PlaneView::U8(core::array::from_fn(|r| {
+            if r < rows && cols > 0 {
+                row_fn(r)
+            } else {
+                &[]
+            }
+        }))
+    }
+
+    #[inline]
+    pub(super) fn build_plane_view_u16<'a>(
+        rows: usize,
+        cols: usize,
+        mut row_fn: impl FnMut(usize) -> &'a [u16],
+    ) -> PlaneView<'a> {
+        PlaneView::U16(core::array::from_fn(|r| {
+            if r < rows && cols > 0 {
+                row_fn(r)
+            } else {
+                &[]
+            }
+        }))
+    }
+
+    #[inline]
+    pub(super) fn mk_plane_view<'a>(
+        hb: bool,
+        rows: usize,
+        cols: usize,
+        mut row_fn: impl FnMut(usize) -> Result<&'a [u8], &'a [u16]>,
+    ) -> PlaneView<'a> {
+        if hb {
+            build_plane_view_u16(rows, cols, |r| row_fn(r).unwrap_err())
+        } else {
+            build_plane_view_u8(rows, cols, |r| row_fn(r).unwrap())
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    pub(super) const ALLOC_VT_ERR: &core::ffi::CStr =
+        c"Failed to allocate vt at upstream/aom/av1/encoder/var_based_part.c:1761";
+    #[cfg(not(debug_assertions))]
+    pub(super) const ALLOC_VT_ERR: &core::ffi::CStr = c"Failed to allocate vt";
+
+    #[inline(always)]
+    pub(super) fn alloc_vt_err() -> *const core::ffi::c_char {
+        ALLOC_VT_ERR.as_ptr()
+    }
+
+    pub(super) enum VbpOp<'a> {
         SetFixedPart(BLOCK_SIZE),
         ReadBlkSad(isize),
         ExtractNoiseLevel,
-        CheckLastRef,
+        GetRef(usize, MV_REFERENCE_FRAME, bool),
+        SetupPre(usize, MV_REFERENCE_FRAME, bool),
         SourceVariance(BLOCK_SIZE),
-        AltRefSad(MV_REFERENCE_FRAME, BLOCK_SIZE, bool),
-        SetupLastRef(bool, BLOCK_SIZE),
+        MutMi(&'a mut dyn FnMut(&mut MB_MODE_INFO)),
+        MiMv(Option<MV>),
         IntProMe(BLOCK_SIZE, i32, i32, bool),
         SubpelLimits,
-        MiMv0,
-        NeighborMv(bool),
+        NeighborInfo(bool),
         FullMvSad(BLOCK_SIZE, FULLPEL_MV),
-        SetMiMv0(MV),
-        SelectRef(PartitionRefChoice),
-        FinalizePred(bool, bool, BLOCK_SIZE),
+        BuildInterPred(bool, BLOCK_SIZE),
         ChromaSad(i32, BLOCK_SIZE, Option<MV_REFERENCE_FRAME>, bool),
         AllocVt,
         SetBsize(i32, i32, BLOCK_SIZE),
-        TopBsize,
         MiBsize(i32, i32),
+        Luma(
+            usize,
+            usize,
+            bool,
+            Option<bool>,
+            &'a mut dyn FnMut(&PlaneView<'_>, Option<&PlaneView<'_>>),
+        ),
     }
 
     pub(super) enum VbpRes {
         Unit,
-        Bool(bool),
         U64(u64),
         U32(u32),
         Noise(noise_level),
-        LastRef(bool, bool),
+        RefInfo(Option<(i32, i32, bool)>),
         IntProMe(u32, u32),
         Limits(SubpelMvLimits),
         Mv(MV),
-        OptMv(Option<MV>),
-        Bsize(BLOCK_SIZE),
+        Nb(PREDICTION_MODE, MV_REFERENCE_FRAME, MV),
         OptBsize(Option<BLOCK_SIZE>),
     }
 
@@ -1916,16 +1961,49 @@ mod core_impl {
     }
 
     #[inline(always)]
+    fn resolve_ref_core(
+        host: &mut impl FnMut(VbpOp<'_>) -> VbpRes,
+        slot: usize,
+        rf: MV_REFERENCE_FRAME,
+        width: i32,
+        height: i32,
+    ) -> (bool, bool, bool) {
+        let VbpRes::RefInfo(info) = host(VbpOp::GetRef(slot, rf, false)) else {
+            unreachable!();
+        };
+        let Some((cw, ch, same_as_last)) = info else {
+            return (true, false, false);
+        };
+        let scaled = is_ref_scaled(cw, ch, width, height);
+        if scaled {
+            let VbpRes::RefInfo(sc_info) = host(VbpOp::GetRef(slot, rf, true)) else {
+                unreachable!();
+            };
+            let Some((_, _, sc_same)) = sc_info else {
+                return (true, true, false);
+            };
+            return (false, true, sc_same);
+        }
+        (false, false, same_as_last)
+    }
+
+    #[inline(always)]
+    fn read_mi_info(
+        host: &mut impl FnMut(VbpOp<'_>) -> VbpRes,
+    ) -> (BLOCK_SIZE, MV_REFERENCE_FRAME, MV) {
+        let mut out = (BLOCK_4X4, NONE_FRAME as MV_REFERENCE_FRAME);
+        host(VbpOp::MutMi(&mut |m| out = (m.bsize, m.ref_frame[0])));
+        let VbpRes::Mv(mv) = host(VbpOp::MiMv(None)) else {
+            unreachable!();
+        };
+        (out.0, out.1, mv)
+    }
+
+    #[inline(always)]
     pub(super) fn choose_var_based_partitioning_core(
         p: &VbpParams,
         out: &mut VbpSbOutputs,
-        host: &mut impl FnMut(VbpOp) -> VbpRes,
-        with_luma: impl FnOnce(
-            usize,
-            usize,
-            bool,
-            &mut dyn FnMut(&PlaneView<'_>, Option<&PlaneView<'_>>),
-        ),
+        host: &mut impl FnMut(VbpOp<'_>) -> VbpRes,
     ) -> i32 {
         let mut is_key_frame = p.is_intra_only || (p.use_svc != 0 && p.svc_is_key_frame);
         c_assert!(
@@ -2021,9 +2099,8 @@ mod core_impl {
         let mut scaled_ref_last = false;
         let mut has_last_ref = false;
         if !p.is_intra_only {
-            let VbpRes::LastRef(force_kf, scaled) = host(VbpOp::CheckLastRef) else {
-                unreachable!();
-            };
+            let (force_kf, scaled, _) =
+                resolve_ref_core(host, 0, LAST_FRAME as _, p.width, p.height);
             scaled_ref_last = scaled;
             has_last_ref = !force_kf;
             if force_kf {
@@ -2045,7 +2122,6 @@ mod core_impl {
         let mut y_sad_last = u32::MAX;
         let mut ref_frame_partition = LAST_FRAME as MV_REFERENCE_FRAME;
         let mut is_zero_motion = true;
-        let mut has_dst_buf = false;
 
         if !is_key_frame {
             c_assert!(
@@ -2065,32 +2141,35 @@ mod core_impl {
                 && use_golden_ref
                 && (p.source_sad_nonrd as u32 != kZeroSad as u32 || !use_last_ref)
             {
-                let VbpRes::U32(sad) = host(VbpOp::AltRefSad(
-                    GOLDEN_FRAME as MV_REFERENCE_FRAME,
-                    bsize,
-                    use_last_ref,
-                )) else {
-                    unreachable!();
-                };
-                y_sad_g = sad;
+                let (is_null, sc, same_as_last) =
+                    resolve_ref_core(host, 1, GOLDEN_FRAME as _, p.width, p.height);
+                if !is_null && (!same_as_last || !use_last_ref) {
+                    host(VbpOp::SetupPre(1, GOLDEN_FRAME as _, sc));
+                    let VbpRes::U32(sad) = host(VbpOp::FullMvSad(bsize, kZeroFullMv)) else {
+                        unreachable!();
+                    };
+                    y_sad_g = sad;
+                }
             }
             if (p.num_sl == 1 || p.has_lower_q != 0)
                 && use_alt_ref
                 && (p.ref_frame_flags & AOM_ALT_FLAG as i32) != 0
                 && (p.source_sad_nonrd as u32 != kZeroSad as u32 || !use_last_ref)
             {
-                let VbpRes::U32(sad) = host(VbpOp::AltRefSad(
-                    ALTREF_FRAME as MV_REFERENCE_FRAME,
-                    bsize,
-                    use_last_ref,
-                )) else {
-                    unreachable!();
-                };
-                y_sad_alt = sad;
+                let (is_null, sc, same_as_last) =
+                    resolve_ref_core(host, 2, ALTREF_FRAME as _, p.width, p.height);
+                if !is_null && (!same_as_last || !use_last_ref) {
+                    host(VbpOp::SetupPre(2, ALTREF_FRAME as _, sc));
+                    let VbpRes::U32(sad) = host(VbpOp::FullMvSad(bsize, kZeroFullMv)) else {
+                        unreachable!();
+                    };
+                    y_sad_alt = sad;
+                }
             }
 
             if use_last_ref {
-                host(VbpOp::SetupLastRef(scaled_ref_last, p.sb_size));
+                host(VbpOp::SetupPre(0, LAST_FRAME as _, scaled_ref_last));
+                host(VbpOp::MutMi(&mut |m| init_last_ref_mi(m, p.sb_size)));
                 let mut est_motion = p.estimate_motion_for_var_based_partition;
                 if est_motion > 2 && p.source_sad_nonrd as i32 > kMedSad as i32 {
                     est_motion = 2;
@@ -2122,9 +2201,7 @@ mod core_impl {
                             20000u32
                         };
                         if y_sad < (y_sad_zero >> 1) && y_sad < thresh_sad {
-                            let VbpRes::Mv(mv0) = host(VbpOp::MiMv0) else {
-                                unreachable!();
-                            };
+                            let (_, _, mv0) = read_mi_info(host);
                             out.sb_me_partition = 1;
                             out.sb_me_mv = int_mv { as_mv: mv0 };
                             if p.tl_id == 0 {
@@ -2137,7 +2214,7 @@ mod core_impl {
                         } else {
                             out.sb_me_partition = 0;
                             y_sad = y_sad_zero;
-                            host(VbpOp::SetMiMv0(MV { row: 0, col: 0 }));
+                            host(VbpOp::MiMv(Some(MV { row: 0, col: 0 })));
                         }
                     }
                 }
@@ -2158,9 +2235,7 @@ mod core_impl {
                     let VbpRes::Limits(subpel_mv_limits) = host(VbpOp::SubpelLimits) else {
                         unreachable!();
                     };
-                    let VbpRes::Mv(cur_mv0) = host(VbpOp::MiMv0) else {
-                        unreachable!();
-                    };
+                    let (_, _, cur_mv0) = read_mi_info(host);
                     let best_mv = get_fullmv_from_mv(&cur_mv0);
                     let multi = if est_motion > 2 && p.source_sad_nonrd as i32 > kLowSad as i32 {
                         7u32
@@ -2168,10 +2243,10 @@ mod core_impl {
                         8u32
                     };
                     if p.up_avail {
-                        let VbpRes::OptMv(opt_mv) = host(VbpOp::NeighborMv(true)) else {
+                        let VbpRes::Nb(m, r0, mv) = host(VbpOp::NeighborInfo(true)) else {
                             unreachable!();
                         };
-                        if let Some(mut temp) = opt_mv {
+                        if let Some(mut temp) = neighbor_last_mv(m, r0, mv) {
                             clamp_mv(&mut temp, &subpel_mv_limits);
                             above_mv = get_fullmv_from_mv(&temp);
                             if mv_distance(best_mv, above_mv) > 0 {
@@ -2184,10 +2259,10 @@ mod core_impl {
                         }
                     }
                     if p.left_avail {
-                        let VbpRes::OptMv(opt_mv) = host(VbpOp::NeighborMv(false)) else {
+                        let VbpRes::Nb(m, r0, mv) = host(VbpOp::NeighborInfo(false)) else {
                             unreachable!();
                         };
-                        if let Some(mut temp) = opt_mv {
+                        if let Some(mut temp) = neighbor_last_mv(m, r0, mv) {
                             clamp_mv(&mut temp, &subpel_mv_limits);
                             left_mv = get_fullmv_from_mv(&temp);
                             if mv_distance(best_mv, left_mv) > 0
@@ -2205,13 +2280,13 @@ mod core_impl {
                         y_sad = above_y_sad;
                         let mut mv = get_mv_from_fullmv(&above_mv);
                         clamp_mv(&mut mv, &subpel_mv_limits);
-                        host(VbpOp::SetMiMv0(mv));
+                        host(VbpOp::MiMv(Some(mv)));
                     }
                     if left_y_sad < (multi.wrapping_mul(y_sad) >> 3) && left_y_sad < above_y_sad {
                         y_sad = left_y_sad;
                         let mut mv = get_mv_from_fullmv(&left_mv);
                         clamp_mv(&mut mv, &subpel_mv_limits);
-                        host(VbpOp::SetMiMv0(mv));
+                        host(VbpOp::MiMv(Some(mv)));
                     }
                 }
                 y_sad_last = y_sad;
@@ -2224,32 +2299,31 @@ mod core_impl {
                     ref_frame_partition = GOLDEN_FRAME as MV_REFERENCE_FRAME;
                     out.nonrd_prune_ref_frame_search = 0;
                     out.sb_me_partition = 0;
-                    host(VbpOp::SelectRef(choice));
+                    host(VbpOp::MutMi(&mut |m| {
+                        select_ref_mi(m, choice);
+                    }));
+                    host(VbpOp::SetupPre(1, GOLDEN_FRAME as _, false));
                 }
                 PartitionRefChoice::Altref => {
                     y_sad = y_sad_alt;
                     ref_frame_partition = ALTREF_FRAME as MV_REFERENCE_FRAME;
                     out.nonrd_prune_ref_frame_search = 0;
                     out.sb_me_partition = 0;
-                    host(VbpOp::SelectRef(choice));
+                    host(VbpOp::MutMi(&mut |m| {
+                        select_ref_mi(m, choice);
+                    }));
+                    host(VbpOp::SetupPre(2, ALTREF_FRAME as _, false));
                 }
                 PartitionRefChoice::Last => {
                     ref_frame_partition = LAST_FRAME as MV_REFERENCE_FRAME;
                     out.nonrd_prune_ref_frame_search = p.nonrd_prune_ref_frame_search;
                 }
             }
-            let VbpRes::Mv(cur_mv0) = host(VbpOp::MiMv0) else {
-                unreachable!();
-            };
+            let (_, _, cur_mv0) = read_mi_info(host);
             is_zero_motion = cur_mv0.row == 0 && cur_mv0.col == 0;
-            let VbpRes::Bool(has_dst) = host(VbpOp::FinalizePred(
-                is_zero_motion,
-                scaled_ref_last,
-                p.sb_size,
-            )) else {
-                unreachable!();
-            };
-            has_dst_buf = has_dst;
+            if !is_zero_motion {
+                host(VbpOp::BuildInterPred(scaled_ref_last, p.sb_size));
+            }
         }
 
         let mut uv_sad = [0u32; 2];
@@ -2264,13 +2338,17 @@ mod core_impl {
                 p.source_sad_nonrd as i32,
                 out.source_variance,
             );
+            let (_, cur_ref0, _) = read_mi_info(host);
+            let base_setup_rf = (is_zero_motion && cur_ref0 as i32 != LAST_FRAME)
+                .then_some(LAST_FRAME as MV_REFERENCE_FRAME);
             let mut uv_sad_g = 0u32;
             let mut uv_sad_alt = 0u32;
             for plane in AOM_PLANE_U..MAX_MB_PLANE {
                 let c_idx = (plane - 1) as usize;
                 let bs = get_plane_block_size(bsize, p.chroma_ss_x[c_idx], p.chroma_ss_y[c_idx]);
                 if bs as i32 != BLOCK_INVALID as i32 {
-                    let VbpRes::U32(uv) = host(VbpOp::ChromaSad(plane, bs, None, !is_zero_motion))
+                    let VbpRes::U32(uv) =
+                        host(VbpOp::ChromaSad(plane, bs, base_setup_rf, !is_zero_motion))
                     else {
                         unreachable!();
                     };
@@ -2317,12 +2395,8 @@ mod core_impl {
         );
         host(VbpOp::AllocVt);
 
-        let mi_mv0_zero = {
-            let VbpRes::Mv(mv0) = host(VbpOp::MiMv0) else {
-                unreachable!();
-            };
-            mv0.row == 0 && mv0.col == 0
-        };
+        let (_, _, mi_mv0) = read_mi_info(host);
+        let mi_mv0_zero = mi_mv0.row == 0 && mi_mv0.col == 0;
         if !is_key_frame
             && p.part_early_exit_zeromv != 0
             && p.frames_since_key > 30
@@ -2345,7 +2419,9 @@ mod core_impl {
                 p.zeromv_skip_thresh_exit_part[bsize as usize],
             ) {
                 ZeromvSkipDecision::EarlyExit => {
-                    host(VbpOp::SetBsize(p.mi_row, p.mi_col, bsize));
+                    if p.mi_cols > p.mi_col && p.mi_rows > p.mi_row {
+                        host(VbpOp::SetBsize(p.mi_row, p.mi_col, bsize));
+                    }
                     out.force_zeromv_skip_for_sb = 1;
                     return 0;
                 }
@@ -2376,23 +2452,29 @@ mod core_impl {
             p.is_hbd
         };
         let (view_rows, view_cols) = luma_view_dims(is_small_sb, p.mb_right, p.mb_bottom);
-        let _ = has_dst_buf;
-        with_luma(view_rows, view_cols, leaf_hbd, &mut |src_view, dst_view| {
-            fill_variance_tree_leaves(
-                p,
-                is_key_frame,
-                is_small_sb,
-                num_64x64_blocks,
-                src_view,
-                dst_view,
-                &thresholds,
-                &mut tree,
-                &mut force_split,
-                &mut avg_16x16,
-                &mut maxvar_16x16,
-                &mut minvar_16x16,
-            );
-        });
+        let dst_kind = (!is_key_frame).then_some(is_zero_motion);
+        host(VbpOp::Luma(
+            view_rows,
+            view_cols,
+            leaf_hbd,
+            dst_kind,
+            &mut |src_view, dst_view| {
+                fill_variance_tree_leaves(
+                    p,
+                    is_key_frame,
+                    is_small_sb,
+                    num_64x64_blocks,
+                    src_view,
+                    dst_view,
+                    &thresholds,
+                    &mut tree,
+                    &mut force_split,
+                    &mut avg_16x16,
+                    &mut maxvar_16x16,
+                    &mut minvar_16x16,
+                );
+            },
+        ));
 
         let mut frame_sad_thresh = 20000u64;
         if p.num_tl > 2 && p.tl_id == 0 {
@@ -2434,14 +2516,14 @@ mod core_impl {
             p.mi_row,
             p.mi_col,
             &mut |r, c, bs| {
-                host(VbpOp::SetBsize(r, c, bs));
+                if p.mi_cols > c && p.mi_rows > r {
+                    host(VbpOp::SetBsize(r, c, bs));
+                }
             },
         );
 
         if p.short_circuit_low_temp_var != 0 && ref_frame_partition as i32 == LAST_FRAME as i32 {
-            let VbpRes::Bsize(top_bsize) = host(VbpOp::TopBsize) else {
-                unreachable!();
-            };
+            let (top_bsize, _, _) = read_mi_info(host);
             let var_low = out.variance_low.get_or_insert([0u8; 105]);
             set_low_temp_var_flag(
                 var_low,
@@ -2452,10 +2534,14 @@ mod core_impl {
                 p.mi_row,
                 p.mi_col,
                 |r, c| {
-                    let VbpRes::OptBsize(b) = host(VbpOp::MiBsize(r, c)) else {
-                        unreachable!();
-                    };
-                    b
+                    if c < p.mi_cols && r < p.mi_rows {
+                        let VbpRes::OptBsize(b) = host(VbpOp::MiBsize(r, c)) else {
+                            unreachable!();
+                        };
+                        b
+                    } else {
+                        None
+                    }
                 },
             );
         }
@@ -2466,415 +2552,256 @@ mod core_impl {
 
 // SAFETY: caller guarantees `variance_low` points to at least 25 initialized `u8` entries.
 pub unsafe extern "C-unwind" fn av1_get_force_skip_low_temp_var_small_sb(
-    variance_low: *const u8,
-    mi_row: i32,
-    mi_col: i32,
-    bsize: BLOCK_SIZE,
+    vl: *const u8,
+    r: i32,
+    c: i32,
+    bs: BLOCK_SIZE,
 ) -> i32 {
-    match core_impl::force_skip_low_temp_var_small_sb_index(mi_row, mi_col, bsize) {
-        Some(idx) => variance_low.add(idx).read() as i32,
-        None => 0,
-    }
+    core_impl::force_skip_low_temp_var_small_sb_index(r, c, bs)
+        .map_or(0, |i| i32::from(vl.add(i).read()))
 }
 
 // SAFETY: caller guarantees `variance_low` points to at least 105 initialized `u8` entries.
 pub unsafe extern "C-unwind" fn av1_get_force_skip_low_temp_var(
-    variance_low: *const u8,
-    mi_row: i32,
-    mi_col: i32,
-    bsize: BLOCK_SIZE,
+    vl: *const u8,
+    r: i32,
+    c: i32,
+    bs: BLOCK_SIZE,
 ) -> i32 {
-    match core_impl::force_skip_low_temp_var_index(mi_row, mi_col, bsize) {
-        Some(idx) => variance_low.add(idx).read() as i32,
-        None => 0,
-    }
+    core_impl::force_skip_low_temp_var_index(r, c, bs).map_or(0, |i| i32::from(vl.add(i).read()))
 }
 
 // SAFETY: caller guarantees `cpi` points to a valid `AV1_COMP` with valid `ppi`,
-// `common.seq_params`, and `vbp_info`. Individual disjoint fields are projected
-// through raw pointers (never whole-struct `&(*cpi).common`) so `vbp_info` does
-// not alias read-only configuration fields or `noise_estimate`.
+// `common.seq_params`, and `vbp_info`. Disjoint fields are projected through raw
+// pointers (never whole-struct `&(*cpi).common`) so `vbp_info` never aliases
+// read-only configuration fields or `noise_estimate`.
 pub unsafe extern "C-unwind" fn av1_set_variance_partition_thresholds(
-    cpi: *mut AV1_COMP,
-    qindex: i32,
-    content_lowsumdiff: i32,
+    c: *mut AV1_COMP,
+    q: i32,
+    low: i32,
 ) {
-    let cm = &raw const (*cpi).common;
-    let ctx = core_impl::ThresholdContext {
-        sf: &*(&raw const (*cpi).sf),
-        oxcf: &*(&raw const (*cpi).oxcf),
-        rc: &*(&raw const (*cpi).rc),
-        svc: &*(&raw const (*cpi).svc),
-        width: (*cm).width,
-        height: (*cm).height,
-        frame_number: (*cm).current_frame.frame_number,
-        base_qindex: (*cm).quant_params.base_qindex,
-        non_reference_frame: (*(*cpi).ppi).rtc_ref.non_reference_frame,
-        bit_depth: (*(*cm).seq_params).bit_depth,
-        noise_estimate_enabled: (*cpi).noise_estimate.enabled != 0,
-        is_intra_only: frame_is_intra_only(cm) != 0,
-    };
-    core_impl::set_variance_partition_thresholds_core(
-        &ctx,
-        &mut *(&raw mut (*cpi).vbp_info),
-        qindex,
-        content_lowsumdiff,
-        || av1_noise_estimate_extract_level(&raw mut (*cpi).noise_estimate),
+    let (m, ne, p) = (
+        &raw const (*c).common,
+        &raw mut (*c).noise_estimate,
+        (*c).ppi,
     );
+    let a = (&(*c).sf, &(*c).oxcf, &(*c).rc, &(*c).svc);
+    let b = (
+        &(*m).current_frame,
+        &(*m).quant_params,
+        &*(*m).seq_params,
+        &(*p).rtc_ref,
+    );
+    let (d, v, f) = (
+        ((*m).width, (*m).height, (*ne).enabled != 0, is_io(m) != 0),
+        &mut (*c).vbp_info,
+        core_impl::vbp_thr,
+    );
+    f(a, b, d, v, q, low, || noise_lvl(ne));
 }
 
-// SAFETY: caller guarantees `cpi`, `tile`, `td`, and `x` point to valid structures for the
-// current superblock at `(mi_row, mi_col)`, with `xd->error_info` carrying an active jump
+// SAFETY: caller guarantees `c`, `t`, `_td`, and `x` point to valid structures for the
+// current superblock at `(r, k)`, with `xd->error_info` carrying an active jump
 // buffer and valid frame/reference/MI buffers matching `cm->seq_params->sb_size`.
 // Only disjoint read-only fields are snapshotted before any mutable raw-pointer call
 // (never whole-struct `&*cpi` or `&(*cpi).common`), and `x` is exclusively owned by this
-// thread. Per-row luma views in `with_luma` borrow only `[0..cols]` on each row `0..rows`
+// thread. Per-row luma views in `Luma` borrow only `[0..cols]` on each row `0..rows`
 // (`cols <= sb_dim`), keeping every slice strictly inside the current tile's columns so
 // sibling tile workers concurrently writing neighboring tile columns never alias.
 pub unsafe extern "C-unwind" fn av1_choose_var_based_partitioning(
-    cpi: *mut AV1_COMP,
-    tile: *const TileInfo,
+    c: *mut AV1_COMP,
+    t: *const TileInfo,
     _td: *mut ThreadData,
     x: *mut MACROBLOCK,
-    mi_row: i32,
-    mi_col: i32,
+    r: i32,
+    k: i32,
 ) -> i32 {
-    let (cm, xd, ppi) = (&raw mut (*cpi).common, &raw mut (*x).e_mbd, (*cpi).ppi);
-    let (width, height) = ((*cm).width, (*cm).height);
-    let mut sf_no_scale: scale_factors = core::mem::zeroed();
-    av1_setup_scale_factors_for_frame(&raw mut sf_no_scale, width, height, width, height);
-    let (use_svc, tl_id) = ((*ppi).use_svc, (*cpi).svc.temporal_layer_id);
-    let svc_kf =
-        use_svc != 0 && (*(*cpi).svc.layer_context.offset(tl_id as isize)).is_key_frame != 0;
-    let (params, mut sb_out) = core_impl::VbpParams::extract(
-        &*(&raw const (*cpi).sf),
-        &*(&raw const (*cpi).oxcf),
-        &*(&raw const (*cpi).rc),
-        &*(&raw const (*cpi).svc),
-        &*(&raw const (*cpi).roi),
-        &*(&raw const (*cpi).vbp_info),
-        &*(&raw const (*cpi).zeromv_skip_thresh_exit_part),
-        &*(&raw const (*ppi).rtc_ref),
-        &*(*cm).seq_params,
-        &*tile,
-        (
-            &*(&raw const (*cm).mi_params),
-            &*(&raw const (*cm).quant_params),
-            &*(&raw const (*cm).seg),
-            &*(&raw const (*cm).delta_q_info),
-            &*(&raw const (*cm).current_frame),
-        ),
-        &*x,
-        &**(*xd).mi,
-        (*(*xd).cur_buf).flags,
-        (
-            use_svc,
-            svc_kf,
-            frame_is_intra_only(cm) != 0,
-            av1_num_planes(cm),
-            (*cpi).ref_frame_flags,
-            (*cpi).noise_estimate.enabled != 0,
-            is_cur_buf_hbd(xd) != 0,
-            !(*cpi).src_sad_blk_64x64.is_null(),
-            (*(*xd).error_info).setjmp != 0,
-        ),
-        (width, height, mi_row, mi_col),
+    use core_impl::{VbpOp as O, VbpRes as R};
+    let (m, d, q) = (&raw mut (*c).common, &raw mut (*x).e_mbd, (*c).ppi);
+    let (w, h, u, mut sf0) = ((*m).width, (*m).height, (*q).use_svc, zeroed());
+    sf_frm(&raw mut sf0, w, h, w, h);
+    let skf = u != 0
+        && (*(*c)
+            .svc
+            .layer_context
+            .offset((*c).svc.temporal_layer_id as _))
+        .is_key_frame
+            != 0;
+    let cp = (
+        &(*c).sf,
+        &(*c).oxcf,
+        &(*c).rc,
+        &(*c).svc,
+        &(*c).roi,
+        &(*c).vbp_info,
     );
-    let (src_buf, src_stride) = ((*x).plane[0].src.buf, (*x).plane[0].src.stride);
-    let (mut yv12_last, mut yv12_g, mut yv12_alt) = (ptr::null(), ptr::null(), ptr::null());
-    let mut vt: *mut VP128x128 = ptr::null_mut();
-    let (dst_buf, dst_stride) = (Cell::new(ptr::null()), Cell::new(0i32));
-    let sdf =
-        |bs: BLOCK_SIZE, sb, ss, rb, rs| (*ppi).fn_ptr[bs as usize].sdf.unwrap()(sb, ss, rb, rs);
-    let resolve_ref = |rf: MV_REFERENCE_FRAME| -> (*const YV12_BUFFER_CONFIG, bool) {
-        let r = get_ref_frame_yv12_buf(cm, rf);
-        let sc = !r.is_null()
-            && core_impl::is_ref_scaled(
-                (*r).c2rust_unnamed_1.c2rust_unnamed.y_crop_width,
-                (*r).c2rust_unnamed_2.c2rust_unnamed.y_crop_height,
-                width,
-                height,
-            );
-        (
-            if sc {
-                av1_get_scaled_ref_frame(cpi, rf as i32) as *const _
-            } else {
-                r
-            },
-            sc,
-        )
-    };
-    let setup_pre = |yv: *const YV12_BUFFER_CONFIG, rf: MV_REFERENCE_FRAME, sc: bool| {
-        let s = if sc {
-            ptr::null_mut()
-        } else {
-            get_ref_scale_factors(cm, rf)
-        };
-        av1_setup_pre_planes(xd, 0, yv, mi_row, mi_col, s, params.num_planes);
-    };
-    let ret = core_impl::choose_var_based_partitioning_core(
-        &params,
-        &mut sb_out,
-        &mut |op: core_impl::VbpOp| -> core_impl::VbpRes {
-            use core_impl::{VbpOp, VbpRes};
-            match op {
-                VbpOp::SetFixedPart(bs) => {
-                    let gi = get_mi_grid_idx(&raw mut (*cm).mi_params, mi_row, mi_col);
-                    av1_set_fixed_partitioning(
-                        cpi,
-                        tile,
-                        (*cm).mi_params.mi_grid_base.offset(gi as isize),
-                        mi_row,
-                        mi_col,
-                        bs,
-                    );
-                    VbpRes::Unit
-                }
-                VbpOp::ReadBlkSad(idx) => VbpRes::U64(*(*cpi).src_sad_blk_64x64.offset(idx)),
-                VbpOp::ExtractNoiseLevel => VbpRes::Noise(av1_noise_estimate_extract_level(
-                    &raw mut (*cpi).noise_estimate,
-                )),
-                VbpOp::CheckLastRef => {
-                    let (r, sc) = resolve_ref(LAST_FRAME as _);
-                    yv12_last = r;
-                    VbpRes::LastRef(r.is_null(), sc)
-                }
-                VbpOp::SourceVariance(bs) => VbpRes::U32(av1_get_perpixel_variance_facade(
-                    cpi,
-                    xd,
-                    &raw const (*x).plane[0].src,
-                    bs,
-                    AOM_PLANE_Y,
-                )),
-                VbpOp::AltRefSad(rf, bs, ulr) => {
-                    let (buf, sc) = resolve_ref(rf);
-                    if rf as i32 == GOLDEN_FRAME {
-                        yv12_g = buf;
-                    } else {
-                        yv12_alt = buf;
-                    }
-                    VbpRes::U32(if !buf.is_null() && (buf != yv12_last || !ulr) {
-                        setup_pre(buf, rf, sc);
-                        let p = &(*xd).plane[0].pre[0];
-                        sdf(bs, src_buf, src_stride, p.buf, p.stride)
-                    } else {
-                        u32::MAX
-                    })
-                }
-                VbpOp::SetupLastRef(sc, bs) => {
-                    setup_pre(yv12_last, LAST_FRAME as _, sc);
-                    core_impl::init_last_ref_mi(&mut **(*xd).mi, bs);
-                    VbpRes::Unit
-                }
-                VbpOp::IntProMe(bs, csw, rsw, ls) => {
-                    let mut z = 0u32;
-                    let s = av1_int_pro_motion_estimation(
-                        cpi,
-                        x,
-                        bs,
-                        mi_row,
-                        mi_col,
-                        &raw const kZeroMv,
-                        &raw mut z,
-                        csw,
-                        rsw,
-                        1,
-                        i32::from(ls),
-                    );
-                    VbpRes::IntProMe(s, z)
-                }
-                VbpOp::SubpelLimits => {
-                    let mut lim: SubpelMvLimits = core::mem::zeroed();
-                    av1_set_subpel_mv_search_range(
-                        &raw mut lim,
-                        &raw const (*x).mv_limits,
-                        &raw const kZeroMv,
-                    );
-                    VbpRes::Limits(lim)
-                }
-                VbpOp::MiMv0 => VbpRes::Mv((**(*xd).mi).mv[0].as_mv),
-                VbpOp::NeighborMv(above) => {
-                    let nb = if above {
-                        (*xd).above_mbmi
-                    } else {
-                        (*xd).left_mbmi
-                    };
-                    VbpRes::OptMv(core_impl::neighbor_last_mv(
-                        (*nb).mode,
-                        (*nb).ref_frame[0],
-                        (*nb).mv[0].as_mv,
-                    ))
-                }
-                VbpOp::FullMvSad(bs, fmv) => {
-                    let p0 = &raw const (*xd).plane[0].pre[0];
-                    VbpRes::U32(sdf(
-                        bs,
-                        src_buf,
-                        src_stride,
-                        get_buf_from_fullmv(p0, &raw const fmv),
-                        (*p0).stride,
-                    ))
-                }
-                VbpOp::SetMiMv0(mv) => {
-                    (**(*xd).mi).mv[0].as_mv = mv;
-                    VbpRes::Unit
-                }
-                VbpOp::SelectRef(ch) => {
-                    let rf = core_impl::select_ref_mi(&mut **(*xd).mi, ch);
-                    setup_pre(
-                        if rf as i32 == GOLDEN_FRAME {
-                            yv12_g
-                        } else {
-                            yv12_alt
-                        },
-                        rf,
-                        false,
-                    );
-                    VbpRes::Unit
-                }
-                VbpOp::FinalizePred(zm, sc, bs) => {
-                    if !zm {
-                        let mi = *(*xd).mi;
-                        if !sc {
-                            set_ref_ptrs(cm, xd, (*mi).ref_frame[0], (*mi).ref_frame[1]);
-                        } else {
-                            (*xd).block_ref_scale_factors = [&raw const sf_no_scale; 2];
-                        }
-                        av1_enc_build_inter_predictor(
-                            cm,
-                            xd,
-                            mi_row,
-                            mi_col,
-                            ptr::null(),
-                            bs,
-                            AOM_PLANE_Y,
-                            params.num_planes - 1,
-                        );
-                        dst_buf.set((*xd).plane[0].dst.buf);
-                        dst_stride.set((*xd).plane[0].dst.stride);
-                    } else {
-                        dst_buf.set((*xd).plane[0].pre[0].buf);
-                        dst_stride.set((*xd).plane[0].pre[0].stride);
-                    }
-                    VbpRes::Bool(!dst_buf.get().is_null())
-                }
-                VbpOp::ChromaSad(plane, bs, opt_rf, use_dst) => {
-                    let p = plane as usize;
-                    let (sb, ss) = ((*x).plane[p].src.buf, (*x).plane[p].src.stride);
-                    let setup_rf = opt_rf.or_else(|| {
-                        (!use_dst && (**(*xd).mi).ref_frame[0] as i32 != LAST_FRAME)
-                            .then_some(LAST_FRAME as MV_REFERENCE_FRAME)
-                    });
-                    let d = if let Some(rf) = setup_rf {
-                        let yv = &*get_ref_frame_yv12_buf(cm, rf);
-                        let rp = if plane == 1 {
-                            yv.c2rust_unnamed_4.c2rust_unnamed.u_buffer
-                        } else {
-                            yv.c2rust_unnamed_4.c2rust_unnamed.v_buffer
-                        };
-                        let mut d: buf_2d = core::mem::zeroed();
-                        setup_pred_plane(
-                            &raw mut d,
-                            (**(*xd).mi).bsize,
-                            rp,
-                            yv.c2rust_unnamed_1.c2rust_unnamed.uv_crop_width,
-                            yv.c2rust_unnamed_2.c2rust_unnamed.uv_crop_height,
-                            yv.c2rust_unnamed_3.c2rust_unnamed.uv_stride,
-                            params.xd_mi_row,
-                            params.xd_mi_col,
-                            get_ref_scale_factors_const(cm, rf),
-                            params.chroma_ss_x[p - 1],
-                            params.chroma_ss_y[p - 1],
-                        );
-                        d
-                    } else if use_dst {
-                        (*xd).plane[p].dst
-                    } else {
-                        (*xd).plane[p].pre[0]
-                    };
-                    VbpRes::U32(sdf(bs, sb, ss, d.buf, d.stride))
-                }
-                VbpOp::AllocVt => {
-                    // Preserve upstream allocation point and OOM fault-injection behavior.
-                    vt = aom_malloc(size_of::<VP128x128>()) as *mut VP128x128;
-                    if vt.is_null() {
-                        let err_info = (*xd).error_info;
-                        if cfg!(debug_assertions) {
-                            aom_internal_error(
-                                err_info,
-                                AOM_CODEC_MEM_ERROR,
-                                c"Failed to allocate vt at %s:%d".as_ptr(),
-                                c"upstream/aom/av1/encoder/var_based_part.c".as_ptr(),
-                                1761,
-                            );
-                        } else {
-                            aom_internal_error(
-                                err_info,
-                                AOM_CODEC_MEM_ERROR,
-                                c"Failed to allocate vt".as_ptr(),
-                            );
-                        }
-                    }
-                    VbpRes::Unit
-                }
-                VbpOp::SetBsize(r, c, bs) => {
-                    if params.mi_cols > c && params.mi_rows > r {
-                        let mp = &raw mut (*cm).mi_params;
-                        let mi_ptr = (*mp).mi_alloc.offset(get_alloc_mi_idx(mp, r, c) as isize);
-                        (*mp)
-                            .mi_grid_base
-                            .offset(get_mi_grid_idx(mp, r, c) as isize)
-                            .write(mi_ptr);
-                        (*mi_ptr).bsize = bs;
-                    }
-                    VbpRes::Unit
-                }
-                VbpOp::TopBsize => VbpRes::Bsize((**(*xd).mi).bsize),
-                VbpOp::MiBsize(r, c) => VbpRes::OptBsize(
-                    (c < params.mi_cols && r < params.mi_rows)
-                        .then(|| {
-                            let p = *(*cm)
-                                .mi_params
-                                .mi_grid_base
-                                .offset(((*cm).mi_params.mi_stride * r + c) as isize);
-                            (!p.is_null()).then(|| (*p).bsize)
-                        })
-                        .flatten(),
-                ),
+    let mp = (
+        &(*q).rtc_ref,
+        &*(*m).seq_params,
+        &*t,
+        &(*m).mi_params,
+        &(*m).quant_params,
+    );
+    let mq = (
+        &(*m).seg,
+        &(*m).delta_q_info,
+        &(*m).current_frame,
+        &(*c).zeromv_skip_thresh_exit_part,
+    );
+    let f1 = (u, skf, is_io(m) != 0, num_pl(m), (*c).ref_frame_flags);
+    let f2 = (
+        (*c).noise_estimate.enabled != 0,
+        is_hbd(d) != 0,
+        !(*c).src_sad_blk_64x64.is_null(),
+        (*(*d).error_info).setjmp != 0,
+    );
+    let (cf, z0, ex) = (
+        (*(*d).cur_buf).flags,
+        (w, h, r, k),
+        core_impl::VbpParams::extract,
+    );
+    let (p, mut out) = ex(cp, mp, mq, &*x, &**(*d).mi, cf, f1, f2, z0);
+    let (sb, ss, mut refs, mut vt) = (
+        (*x).plane[0].src.buf,
+        (*x).plane[0].src.stride,
+        [np(); 3],
+        nm::<VP128x128>(),
+    );
+    let sdf = |bs: BLOCK_SIZE, a, b, e, f| (*q).fn_ptr[bs as usize].sdf.unwrap()(a, b, e, f);
+    let mut h = |op: O<'_>| {
+        let mut res = R::Unit;
+        match op {
+            O::SetFixedPart(bs) => {
+                let g = &raw mut (*m).mi_params;
+                let mi = (*g).mi_grid_base.offset(grid_idx(g, r, k) as _);
+                fixed_part(c, t, mi, r, k, bs);
             }
-        },
-        |rows, cols, hbd, f| {
-            let view = |buf: *const u8, st: i32| -> core_impl::PlaneView<'_> {
-                let s = st as usize;
-                if hbd {
-                    let base = CONVERT_TO_SHORTPTR(buf).cast_const();
-                    core_impl::PlaneView::U16(core::array::from_fn(|r| {
-                        if r < rows && cols > 0 {
-                            core::slice::from_raw_parts(base.add(r * s), cols)
-                        } else {
-                            &[]
-                        }
-                    }))
+            O::ReadBlkSad(i) => res = R::U64(*(*c).src_sad_blk_64x64.offset(i)),
+            O::ExtractNoiseLevel => res = R::Noise(noise_lvl(&raw mut (*c).noise_estimate)),
+            O::GetRef(s, rf, sc) => {
+                let v = if sc {
+                    scaled_rf(c, rf as _) as _
                 } else {
-                    core_impl::PlaneView::U8(core::array::from_fn(|r| {
-                        if r < rows && cols > 0 {
-                            core::slice::from_raw_parts(buf.add(r * s), cols)
-                        } else {
-                            &[]
-                        }
-                    }))
+                    ref_buf(m, rf)
+                };
+                refs[s] = v;
+                res = R::RefInfo((!v.is_null()).then(|| {
+                    (
+                        (*v).c2rust_unnamed_1.crop_widths[0],
+                        (*v).c2rust_unnamed_2.crop_heights[0],
+                        v == refs[0],
+                    )
+                }));
+            }
+            O::SetupPre(s, rf, sc) => {
+                let sf = if sc { nm() } else { ref_sf(m, rf) };
+                pre_pl(d, 0, refs[s], r, k, sf, p.num_planes);
+            }
+            O::SourceVariance(bs) => {
+                res = R::U32(pp_var(c, d, &raw const (*x).plane[0].src, bs, 0))
+            }
+            O::MutMi(f) => f(&mut **(*d).mi),
+            O::MiMv(v) => {
+                if let Some(mv) = v {
+                    (**(*d).mi).mv[0].as_mv = mv;
                 }
-            };
-            let (db, ds) = (dst_buf.get(), dst_stride.get());
-            let src_v = view(src_buf, src_stride);
-            let dst_v = (!db.is_null()).then(|| view(db, ds));
-            f(&src_v, dst_v.as_ref());
-        },
-    );
+                res = R::Mv((**(*d).mi).mv[0].as_mv);
+            }
+            O::IntProMe(bs, cw, rw, ls) => {
+                let (mut z, i, kz) = (0, i32::from(ls), &raw const kZeroMv);
+                res = R::IntProMe(int_pro_me(c, x, bs, r, k, kz, &raw mut z, cw, rw, 1, i), z);
+            }
+            O::SubpelLimits => {
+                let mut l = zeroed();
+                subpel_rng(&raw mut l, &raw const (*x).mv_limits, &raw const kZeroMv);
+                res = R::Limits(l);
+            }
+            O::NeighborInfo(u) => {
+                let n = if u { (*d).above_mbmi } else { (*d).left_mbmi };
+                res = R::Nb((*n).mode, (*n).ref_frame[0], (*n).mv[0].as_mv);
+            }
+            O::FullMvSad(bs, mv) => {
+                let e = &raw const (*d).plane[0].pre[0];
+                res = R::U32(sdf(bs, sb, ss, fmv_buf(e, &raw const mv), (*e).stride));
+            }
+            O::BuildInterPred(sc, bs) => {
+                let mi = *(*d).mi;
+                if sc {
+                    (*d).block_ref_scale_factors = [&raw const sf0; 2];
+                } else {
+                    set_ref_ptrs(m, d, (*mi).ref_frame[0], (*mi).ref_frame[1]);
+                }
+                bld_ip(m, d, r, k, np(), bs, 0, p.num_planes - 1);
+            }
+            O::ChromaSad(pl, bs, srf, ud) => {
+                let (pi, s) = (pl as usize, &(*x).plane[pl as usize].src);
+                let e = if let Some(rf) = srf {
+                    let (y, mut e, sf) = (&*ref_buf(m, rf), zeroed(), ref_sfc(m, rf));
+                    let (b, w) = (
+                        y.c2rust_unnamed_4.buffers[pi],
+                        y.c2rust_unnamed_1.crop_widths[1],
+                    );
+                    let (h, st) = (
+                        y.c2rust_unnamed_2.crop_heights[1],
+                        y.c2rust_unnamed_3.strides[1],
+                    );
+                    let (rx, cx, bs0) = (p.xd_mi_row, p.xd_mi_col, (**(*d).mi).bsize);
+                    let (sx, sy) = (p.chroma_ss_x[pi - 1], p.chroma_ss_y[pi - 1]);
+                    pred_pl(&raw mut e, bs0, b, w, h, st, rx, cx, sf, sx, sy);
+                    e
+                } else if ud {
+                    (*d).plane[pi].dst
+                } else {
+                    (*d).plane[pi].pre[0]
+                };
+                res = R::U32(sdf(bs, s.buf, s.stride, e.buf, e.stride));
+            }
+            O::AllocVt => {
+                vt = aom_malloc(size_of::<VP128x128>()).cast();
+                if vt.is_null() {
+                    let msg = core_impl::alloc_vt_err();
+                    int_err((*d).error_info, AOM_CODEC_MEM_ERROR, msg);
+                }
+            }
+            O::SetBsize(rr, cc, bs) => {
+                let g = &raw mut (*m).mi_params;
+                let mi = (*g).mi_alloc.offset(alloc_mi(g, rr, cc) as _);
+                (*g).mi_grid_base.offset(grid_idx(g, rr, cc) as _).write(mi);
+                (*mi).bsize = bs;
+            }
+            O::MiBsize(rr, cc) => {
+                let g = &raw const (*m).mi_params;
+                let e = *(*g).mi_grid_base.offset(((*g).mi_stride * rr + cc) as _);
+                res = R::OptBsize((!e.is_null()).then(|| (*e).bsize));
+            }
+            O::Luma(rows, cols, hb, dk, f) => {
+                let mk = |b: *const u8, s: i32| {
+                    core_impl::mk_plane_view(hb, rows, cols, |i| {
+                        if hb {
+                            Err(rp(short_ptr(b).add(i * s as usize), cols))
+                        } else {
+                            Ok(rp(b.add(i * s as usize), cols))
+                        }
+                    })
+                };
+                let db = dk.map(|z| {
+                    if z {
+                        (*d).plane[0].pre[0]
+                    } else {
+                        (*d).plane[0].dst
+                    }
+                });
+                let dv = db.filter(|b| !b.buf.is_null()).map(|b| mk(b.buf, b.stride));
+                f(&mk(sb, ss), dv.as_ref());
+            }
+        }
+        res
+    };
+    let ret = core_impl::choose_var_based_partitioning_core(&p, &mut out, &mut h);
     if !vt.is_null() {
         aom_free(vt.cast());
     }
-    core_impl::apply_sb_outputs(&mut *x, &sb_out);
+    core_impl::apply_sb_outputs(&mut *x, &out);
     ret
 }
 

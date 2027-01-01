@@ -23,15 +23,13 @@
 use core::arch::aarch64::*;
 
 use crate::simd::aom_dsp__arm__mem_neon::{
-    load_unaligned_u16_4x2, load_unaligned_u8, load_unaligned_u8_4x2,
+    expect_dims, ld_u16_4x2_plane, ld_u16x8, ld_u8_4x2_plane, ld_u8x16, ld_u8x4_x2, load_u8x8, row_arr,
+    row_arr_at, Plane2D,
 };
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn variance_4xh_neon(
-    mut h: i32,
-    mut load_pair: impl FnMut(isize) -> (uint8x8_t, uint8x8_t),
-) -> (u32, i32) {
+fn variance_4xh_plane(src: Plane2D<'_, u8>, ref_: Plane2D<'_, u8>, h: usize) -> (u32, i32) {
     let mut sum_s16: int16x8_t = vdupq_n_s16(0);
     let mut sse_s32: int32x4_t = vdupq_n_s32(0);
 
@@ -39,21 +37,15 @@ fn variance_4xh_neon(
     // 32767 / 255 ~= 128, but we use an 8-wide accumulator; so 256 4-wide rows.
     debug_assert!(h <= 256);
 
-    let mut row: isize = 0;
-    loop {
-        let (s, r) = load_pair(row);
+    for y in (0..h).step_by(2) {
+        let s = ld_u8x4_x2(row_arr(&src, y), row_arr(&src, y + 1));
+        let r = ld_u8x4_x2(row_arr(&ref_, y), row_arr(&ref_, y + 1));
         let diff: int16x8_t = vreinterpretq_s16_u16(vsubl_u8(s, r));
 
         sum_s16 = vaddq_s16(sum_s16, diff);
 
         sse_s32 = vmlal_s16(sse_s32, vget_low_s16(diff), vget_low_s16(diff));
         sse_s32 = vmlal_s16(sse_s32, vget_high_s16(diff), vget_high_s16(diff));
-
-        row += 2;
-        h -= 2;
-        if h == 0 {
-            break;
-        }
     }
 
     (vaddvq_s32(sse_s32) as u32, vaddlvq_s16(sum_s16))
@@ -61,9 +53,11 @@ fn variance_4xh_neon(
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn variance_8xh_neon(
-    mut h: i32,
-    mut load_pair: impl FnMut(isize) -> (uint8x8_t, uint8x8_t),
+fn variance_8xh_plane(
+    src: Plane2D<'_, u8>,
+    ref_: Plane2D<'_, u8>,
+    col: usize,
+    h: usize,
 ) -> (u32, i32) {
     let mut sum_s16: int16x8_t = vdupq_n_s16(0);
     let mut sse_s32: [int32x4_t; 2] = [vdupq_n_s32(0), vdupq_n_s32(0)];
@@ -72,21 +66,16 @@ fn variance_8xh_neon(
     // 32767 / 255 ~= 128
     debug_assert!(h <= 128);
 
-    let mut row: isize = 0;
-    loop {
-        let (s, r) = load_pair(row);
-        let diff: int16x8_t = vreinterpretq_s16_u16(vsubl_u8(s, r));
+    for y in 0..h {
+        let diff: int16x8_t = vreinterpretq_s16_u16(vsubl_u8(
+            load_u8x8(row_arr_at(&src, y, col)),
+            load_u8x8(row_arr_at(&ref_, y, col)),
+        ));
 
         sum_s16 = vaddq_s16(sum_s16, diff);
 
         sse_s32[0] = vmlal_s16(sse_s32[0], vget_low_s16(diff), vget_low_s16(diff));
         sse_s32[1] = vmlal_s16(sse_s32[1], vget_high_s16(diff), vget_high_s16(diff));
-
-        row += 1;
-        h -= 1;
-        if h == 0 {
-            break;
-        }
     }
 
     (
@@ -97,9 +86,11 @@ fn variance_8xh_neon(
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn variance_16xh_neon(
-    mut h: i32,
-    mut load_pair: impl FnMut(isize) -> (uint8x16_t, uint8x16_t),
+fn variance_16xh_plane(
+    src: Plane2D<'_, u8>,
+    ref_: Plane2D<'_, u8>,
+    col: usize,
+    h: usize,
 ) -> (u32, i32) {
     let mut sum_s16: [int16x8_t; 2] = [vdupq_n_s16(0), vdupq_n_s16(0)];
     let mut sse_s32: [int32x4_t; 2] = [vdupq_n_s32(0), vdupq_n_s32(0)];
@@ -108,9 +99,11 @@ fn variance_16xh_neon(
     // 32767 / 255 ~= 128, so 128 16-wide rows.
     debug_assert!(h <= 128);
 
-    let mut row: isize = 0;
-    loop {
-        let (s, r) = load_pair(row);
+    for y in 0..h {
+        let (s, r) = (
+            ld_u8x16(row_arr_at(&src, y, col)),
+            ld_u8x16(row_arr_at(&ref_, y, col)),
+        );
 
         let diff_l: int16x8_t = vreinterpretq_s16_u16(vsubl_u8(vget_low_u8(s), vget_low_u8(r)));
         let diff_h: int16x8_t = vreinterpretq_s16_u16(vsubl_u8(vget_high_u8(s), vget_high_u8(r)));
@@ -122,12 +115,6 @@ fn variance_16xh_neon(
         sse_s32[1] = vmlal_s16(sse_s32[1], vget_high_s16(diff_l), vget_high_s16(diff_l));
         sse_s32[0] = vmlal_s16(sse_s32[0], vget_low_s16(diff_h), vget_low_s16(diff_h));
         sse_s32[1] = vmlal_s16(sse_s32[1], vget_high_s16(diff_h), vget_high_s16(diff_h));
-
-        row += 1;
-        h -= 1;
-        if h == 0 {
-            break;
-        }
     }
 
     (
@@ -136,11 +123,12 @@ fn variance_16xh_neon(
     )
 }
 
-#[inline(never)]
+#[inline]
 #[target_feature(enable = "neon")]
-fn variance_large_neon<const W: i32, const H_LIMIT: i32>(
-    h: i32,
-    mut load_pair: impl FnMut(isize, isize) -> (uint8x16_t, uint8x16_t),
+fn variance_large_plane<const W: usize, const H_LIMIT: usize>(
+    src: Plane2D<'_, u8>,
+    ref_: Plane2D<'_, u8>,
+    h: usize,
 ) -> (u32, i32) {
     let mut sum_s32: int32x4_t = vdupq_n_s32(0);
     let mut sse_s32: [int32x4_t; 2] = [vdupq_n_s32(0), vdupq_n_s32(0)];
@@ -148,15 +136,15 @@ fn variance_large_neon<const W: i32, const H_LIMIT: i32>(
     // 'H_LIMIT' is the number of 'W'-width rows we can process before our 16-bit
     // accumulator overflows. After hitting this limit we accumulate into 32-bit
     // elements.
-    let mut h_tmp: i32 = if h > H_LIMIT { H_LIMIT } else { h };
-
-    let mut i: i32 = 0;
-    loop {
+    let mut rem = h;
+    let mut row_off = 0usize;
+    while rem > 0 {
+        let chunk_h = rem.min(H_LIMIT);
         let mut sum_s16: [int16x8_t; 2] = [vdupq_n_s16(0), vdupq_n_s16(0)];
-        loop {
-            let mut j: i32 = 0;
-            loop {
-                let (s, r) = load_pair(i as isize, j as isize);
+        for y in row_off..row_off + chunk_h {
+            let (sr, rr) = (row_arr::<u8, W>(&src, y), row_arr::<u8, W>(&ref_, y));
+            for (sc, rc) in sr.as_chunks::<16>().0.iter().zip(rr.as_chunks::<16>().0.iter()) {
+                let (s, r) = (ld_u8x16(sc), ld_u8x16(rc));
 
                 let diff_l: int16x8_t =
                     vreinterpretq_s16_u16(vsubl_u8(vget_low_u8(s), vget_low_u8(r)));
@@ -167,29 +155,19 @@ fn variance_large_neon<const W: i32, const H_LIMIT: i32>(
                 sum_s16[1] = vaddq_s16(sum_s16[1], diff_h);
 
                 sse_s32[0] = vmlal_s16(sse_s32[0], vget_low_s16(diff_l), vget_low_s16(diff_l));
-                sse_s32[1] = vmlal_s16(sse_s32[1], vget_high_s16(diff_l), vget_high_s16(diff_l));
+                sse_s32[1] =
+                    vmlal_s16(sse_s32[1], vget_high_s16(diff_l), vget_high_s16(diff_l));
                 sse_s32[0] = vmlal_s16(sse_s32[0], vget_low_s16(diff_h), vget_low_s16(diff_h));
-                sse_s32[1] = vmlal_s16(sse_s32[1], vget_high_s16(diff_h), vget_high_s16(diff_h));
-
-                j += 16;
-                if j >= W {
-                    break;
-                }
-            }
-
-            i += 1;
-            if i >= h_tmp {
-                break;
+                sse_s32[1] =
+                    vmlal_s16(sse_s32[1], vget_high_s16(diff_h), vget_high_s16(diff_h));
             }
         }
 
         sum_s32 = vpadalq_s16(sum_s32, sum_s16[0]);
         sum_s32 = vpadalq_s16(sum_s32, sum_s16[1]);
 
-        h_tmp += H_LIMIT;
-        if i >= h {
-            break;
-        }
+        row_off += chunk_h;
+        rem -= chunk_h;
     }
 
     (
@@ -198,56 +176,21 @@ fn variance_large_neon<const W: i32, const H_LIMIT: i32>(
     )
 }
 
-#[inline(always)]
-unsafe fn variance_eval<const W: i32>(
-    src: *const u8,
-    src_stride: i32,
-    ref_: *const u8,
-    ref_stride: i32,
-    h: i32,
-) -> (u32, i32) {
-    // SAFETY: forwarded from the exported `aom_variance*x*_neon` entry points
-    // below, which guarantee `src` and `ref_` each point to `h` readable rows
-    // of `W` `u8` values at `src_stride`/`ref_stride`.
-    let (ss, rs) = (src_stride as isize, ref_stride as isize);
-    match W {
-        4 => variance_4xh_neon(h, move |r| {
-            (
-                load_unaligned_u8(src.wrapping_offset(r * ss), ss),
-                load_unaligned_u8(ref_.wrapping_offset(r * rs), rs),
-            )
-        }),
-        8 => variance_8xh_neon(h, move |r| {
-            (
-                vld1_u8(src.wrapping_offset(r * ss)),
-                vld1_u8(ref_.wrapping_offset(r * rs)),
-            )
-        }),
-        16 => variance_16xh_neon(h, move |r| {
-            (
-                vld1q_u8(src.wrapping_offset(r * ss)),
-                vld1q_u8(ref_.wrapping_offset(r * rs)),
-            )
-        }),
-        32 => variance_large_neon::<32, 64>(h, move |r, c| {
-            (
-                vld1q_u8(src.wrapping_offset(r * ss + c)),
-                vld1q_u8(ref_.wrapping_offset(r * rs + c)),
-            )
-        }),
-        64 => variance_large_neon::<64, 32>(h, move |r, c| {
-            (
-                vld1q_u8(src.wrapping_offset(r * ss + c)),
-                vld1q_u8(ref_.wrapping_offset(r * rs + c)),
-            )
-        }),
-        _ => variance_large_neon::<128, 16>(h, move |r, c| {
-            (
-                vld1q_u8(src.wrapping_offset(r * ss + c)),
-                vld1q_u8(ref_.wrapping_offset(r * rs + c)),
-            )
-        }),
-    }
+#[inline]
+#[target_feature(enable = "neon")]
+fn variance_eval_plane<const W: usize, const H: usize, const SHIFT: i32>(
+    src: Plane2D<'_, u8>,
+    ref_: Plane2D<'_, u8>,
+) -> (u32, u32) {
+    let (sse_val, sum) = match W {
+        4 => variance_4xh_plane(src, ref_, H),
+        8 => variance_8xh_plane(src, ref_, 0, H),
+        16 => variance_16xh_plane(src, ref_, 0, H),
+        32 => variance_large_plane::<32, 64>(src, ref_, H),
+        64 => variance_large_plane::<64, 32>(src, ref_, H),
+        _ => variance_large_plane::<128, 16>(src, ref_, H),
+    };
+    (sse_val, sse_val - ((sum as i64 * sum as i64) >> SHIFT) as u32)
 }
 
 // #define VARIANCE_WXH_NEON(w, h, shift)
@@ -263,9 +206,10 @@ macro_rules! variance_wxh_neon {
             ref_stride: i32,
             sse: *mut u32,
         ) -> u32 {
-            let (sse_val, sum) = variance_eval::<$w>(src, src_stride, ref_, ref_stride, $h);
+            let (s_p, r_p) = (Plane2D::from_raw(src, src_stride as isize, $w, $h), Plane2D::from_raw(ref_, ref_stride as isize, $w, $h));
+            let (sse_val, var) = variance_eval_plane::<$w, $h, $shift>(s_p, r_p);
             *sse = sse_val;
-            sse_val - ((sum as i64 * sum as i64) >> $shift) as u32
+            var
         }
     };
 }
@@ -302,8 +246,9 @@ variance_wxh_neon!(aom_variance64x16_neon, 64, 16, 10);
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn get_var_sse_sum_8x8_quad_core(
-    mut load_8: impl FnMut(isize, isize) -> (uint8x8_t, uint8x8_t),
+fn get_var_sse_sum_8x8_quad_plane(
+    src: Plane2D<'_, u8>,
+    ref_: Plane2D<'_, u8>,
     sse8x8: &mut [u32; 4],
     sum8x8: &mut [i32; 4],
     tot_sse: &mut u32,
@@ -311,8 +256,7 @@ fn get_var_sse_sum_8x8_quad_core(
     var8x8: &mut [u32; 4],
 ) {
     for k in 0..4usize {
-        let col = (k * 8) as isize;
-        let (s_val, sum_val) = variance_8xh_neon(8, |r| load_8(r, col));
+        let (s_val, sum_val) = variance_8xh_plane(src, ref_, k * 8, 8);
         sse8x8[k] = s_val;
         sum8x8[k] = sum_val;
     }
@@ -340,21 +284,15 @@ pub unsafe extern "C-unwind" fn aom_get_var_sse_sum_8x8_quad_neon(
     tot_sum: *mut i32,
     var8x8: *mut u32,
 ) {
-    let (ss, rs) = (src_stride as isize, ref_stride as isize);
-    get_var_sse_sum_8x8_quad_core(
-        |r, col| (vld1_u8(src.wrapping_offset(r * ss + col)), vld1_u8(ref_.wrapping_offset(r * rs + col))),
-        &mut *(sse8x8 as *mut [u32; 4]),
-        &mut *(sum8x8 as *mut [i32; 4]),
-        &mut *tot_sse,
-        &mut *tot_sum,
-        &mut *(var8x8 as *mut [u32; 4]),
-    );
+    let (s_p, r_p) = (Plane2D::from_raw(src, src_stride as isize, 32, 8), Plane2D::from_raw(ref_, ref_stride as isize, 32, 8));
+    get_var_sse_sum_8x8_quad_plane(s_p, r_p, &mut *sse8x8.cast(), &mut *sum8x8.cast(), &mut *tot_sse, &mut *tot_sum, &mut *var8x8.cast());
 }
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn get_var_sse_sum_16x16_dual_core(
-    mut load_16: impl FnMut(isize, isize) -> (uint8x16_t, uint8x16_t),
+fn get_var_sse_sum_16x16_dual_plane(
+    src: Plane2D<'_, u8>,
+    ref_: Plane2D<'_, u8>,
     sse16x16: &mut [u32; 2],
     tot_sse: &mut u32,
     tot_sum: &mut i32,
@@ -362,8 +300,7 @@ fn get_var_sse_sum_16x16_dual_core(
 ) {
     let mut sum16x16 = [0i32; 2];
     for k in 0..2usize {
-        let col = (k * 16) as isize;
-        let (s_val, sum_val) = variance_16xh_neon(16, |r| load_16(r, col));
+        let (s_val, sum_val) = variance_16xh_plane(src, ref_, k * 16, 16);
         sse16x16[k] = s_val;
         sum16x16[k] = sum_val;
     }
@@ -390,31 +327,23 @@ pub unsafe extern "C-unwind" fn aom_get_var_sse_sum_16x16_dual_neon(
     tot_sum: *mut i32,
     var16x16: *mut u32,
 ) {
-    let (ss, rs) = (src_stride as isize, ref_stride as isize);
-    get_var_sse_sum_16x16_dual_core(
-        |r, col| (vld1q_u8(src.wrapping_offset(r * ss + col)), vld1q_u8(ref_.wrapping_offset(r * rs + col))),
-        &mut *(sse16x16 as *mut [u32; 2]),
-        &mut *tot_sse,
-        &mut *tot_sum,
-        &mut *(var16x16 as *mut [u32; 2]),
-    );
+    let (s_p, r_p) = (Plane2D::from_raw(src, src_stride as isize, 32, 16), Plane2D::from_raw(ref_, ref_stride as isize, 32, 16));
+    get_var_sse_sum_16x16_dual_plane(s_p, r_p, &mut *sse16x16.cast(), &mut *tot_sse, &mut *tot_sum, &mut *var16x16.cast());
 }
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn mse8xh_neon(
-    mut h: i32,
-    mut load_pair: impl FnMut(isize) -> (uint8x8_t, uint8x8_t),
-) -> u32 {
+fn mse8xh_plane<const H: usize>(src: Plane2D<'_, u8>, ref_: Plane2D<'_, u8>) -> u32 {
+    expect_dims(&src, 8, H);
+    expect_dims(&ref_, 8, H);
     let mut sse_s32: [int32x4_t; 2] = [vdupq_n_s32(0), vdupq_n_s32(0)];
-    let mut row: isize = 0;
 
-    loop {
-        let (s0, r0) = load_pair(row);
-        let (s1, r1) = load_pair(row + 1);
-
-        let diff0 = vsubl_u8(s0, r0);
-        let diff1 = vsubl_u8(s1, r1);
+    for y in (0..H).step_by(2) {
+        let diff0 = vsubl_u8(load_u8x8(row_arr(&src, y)), load_u8x8(row_arr(&ref_, y)));
+        let diff1 = vsubl_u8(
+            load_u8x8(row_arr(&src, y + 1)),
+            load_u8x8(row_arr(&ref_, y + 1)),
+        );
 
         let diff_lo0 = vreinterpret_s16_u16(vget_low_u16(diff0));
         let diff_lo1 = vreinterpret_s16_u16(vget_low_u16(diff1));
@@ -425,12 +354,6 @@ fn mse8xh_neon(
         let diff_hi1 = vreinterpret_s16_u16(vget_high_u16(diff1));
         sse_s32[0] = vmlal_s16(sse_s32[0], diff_hi0, diff_hi0);
         sse_s32[1] = vmlal_s16(sse_s32[1], diff_hi1, diff_hi1);
-
-        row += 2;
-        h -= 2;
-        if h == 0 {
-            break;
-        }
     }
 
     sse_s32[0] = vaddq_s32(sse_s32[0], sse_s32[1]);
@@ -439,22 +362,23 @@ fn mse8xh_neon(
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn mse16xh_neon(
-    mut h: i32,
-    mut load_pair: impl FnMut(isize) -> (uint8x16_t, uint8x16_t),
-) -> u32 {
+fn mse16xh_plane<const H: usize>(src: Plane2D<'_, u8>, ref_: Plane2D<'_, u8>) -> u32 {
+    expect_dims(&src, 16, H);
+    expect_dims(&ref_, 16, H);
     let mut sse_s32: [int32x4_t; 4] = [
         vdupq_n_s32(0),
         vdupq_n_s32(0),
         vdupq_n_s32(0),
         vdupq_n_s32(0),
     ];
-    let mut row: isize = 0;
 
-    loop {
-        let (s0, r0) = load_pair(row);
-        let (s1, r1) = load_pair(row + 1);
-
+    for y in (0..H).step_by(2) {
+        let (s0, s1, r0, r1) = (
+            ld_u8x16(row_arr(&src, y)),
+            ld_u8x16(row_arr(&src, y + 1)),
+            ld_u8x16(row_arr(&ref_, y)),
+            ld_u8x16(row_arr(&ref_, y + 1)),
+        );
         let diff0 = vsubl_u8(vget_low_u8(s0), vget_low_u8(r0));
         let diff1 = vsubl_u8(vget_high_u8(s0), vget_high_u8(r0));
         let diff2 = vsubl_u8(vget_low_u8(s1), vget_low_u8(r1));
@@ -479,12 +403,6 @@ fn mse16xh_neon(
         let diff_hi3 = vreinterpret_s16_u16(vget_high_u16(diff3));
         sse_s32[2] = vmlal_s16(sse_s32[2], diff_hi2, diff_hi2);
         sse_s32[3] = vmlal_s16(sse_s32[3], diff_hi3, diff_hi3);
-
-        row += 2;
-        h -= 2;
-        if h == 0 {
-            break;
-        }
     }
 
     sse_s32[0] = vaddq_s32(sse_s32[0], sse_s32[1]);
@@ -496,11 +414,15 @@ fn mse16xh_neon(
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn mse_wxh_core<const W: i32, const H: i32>(
-    load_8: impl FnMut(isize) -> (uint8x8_t, uint8x8_t),
-    load_16: impl FnMut(isize) -> (uint8x16_t, uint8x16_t),
+fn mse_wxh_plane<const W: usize, const H: usize>(
+    src: Plane2D<'_, u8>,
+    ref_: Plane2D<'_, u8>,
 ) -> u32 {
-    if W == 8 { mse8xh_neon(H, load_8) } else { mse16xh_neon(H, load_16) }
+    if W == 8 {
+        mse8xh_plane::<H>(src, ref_)
+    } else {
+        mse16xh_plane::<H>(src, ref_)
+    }
 }
 
 // #define MSE_WXH_NEON(w, h)
@@ -516,11 +438,7 @@ macro_rules! mse_wxh_neon {
             ref_stride: i32,
             sse: *mut u32,
         ) -> u32 {
-            let (ss, rs) = (src_stride as isize, ref_stride as isize);
-            let res = mse_wxh_core::<$w, $h>(
-                |r| (vld1_u8(src.wrapping_offset(r * ss)), vld1_u8(ref_.wrapping_offset(r * rs))),
-                |r| (vld1q_u8(src.wrapping_offset(r * ss)), vld1q_u8(ref_.wrapping_offset(r * rs))),
-            );
+            let res = mse_wxh_plane::<$w, $h>(Plane2D::from_raw(src, src_stride as isize, $w, $h), Plane2D::from_raw(ref_, ref_stride as isize, $w, $h));
             *sse = res;
             res
         }
@@ -555,71 +473,80 @@ fn mse_accumulate_u16_u8_8x2(
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn mse_wxh_16bit_impl(
-    w: i32,
-    mut h: i32,
-    mut load_8x2: impl FnMut(isize) -> (uint16x8_t, uint16x8_t, uint8x8_t, uint8x8_t),
-    mut load_4x4: impl FnMut(isize) -> (uint16x8_t, uint16x8_t, uint8x8_t, uint8x8_t),
+fn mse_wxh_16bit_plane<const W: usize, const H: usize>(
+    dst: &Plane2D<'_, u8>,
+    dst_col: usize,
+    src: &Plane2D<'_, u16>,
+    src_row0: usize,
 ) -> uint64x2_t {
-    debug_assert!((w == 8 || w == 4) && (h == 8 || h == 4));
-
+    const { assert!((W == 8 || W == 4) && (H == 8 || H == 4)) };
     let mut sum: uint64x2_t = vdupq_n_u64(0);
-    let mut row: isize = 0;
-
-    if w == 8 {
-        loop {
-            let (s0, s1, d0, d1) = load_8x2(row);
-            sum = mse_accumulate_u16_u8_8x2(sum, s0, s1, d0, d1);
-            row += 2;
-            h -= 2;
-            if h == 0 {
-                break;
-            }
+    if W == 8 {
+        for y in (0..H).step_by(2) {
+            sum = mse_accumulate_u16_u8_8x2(
+                sum,
+                ld_u16x8(row_arr(src, src_row0 + y)),
+                ld_u16x8(row_arr(src, src_row0 + y + 1)),
+                load_u8x8(row_arr_at(dst, y, dst_col)),
+                load_u8x8(row_arr_at(dst, y + 1, dst_col)),
+            );
         }
     } else {
-        loop {
-            let (s0, s1, d0, d1) = load_4x4(row);
-            sum = mse_accumulate_u16_u8_8x2(sum, s0, s1, d0, d1);
-            row += 4;
-            h -= 4;
-            if h == 0 {
-                break;
-            }
+        for y in (0..H).step_by(4) {
+            sum = mse_accumulate_u16_u8_8x2(
+                sum,
+                ld_u16_4x2_plane(src, src_row0 + y, src_row0 + y + 1, 0),
+                ld_u16_4x2_plane(src, src_row0 + y + 2, src_row0 + y + 3, 0),
+                ld_u8_4x2_plane(dst, y, y + 1, dst_col),
+                ld_u8_4x2_plane(dst, y + 2, y + 3, dst_col),
+            );
         }
     }
-
     sum
 }
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn mse_16xh_16bit_core(w: i32, mut block_mse: impl FnMut(i32) -> uint64x2_t) -> u64 {
+fn mse_wxh_16bit<const W: usize, const H: usize>(
+    dst: Plane2D<'_, u8>,
+    src: Plane2D<'_, u16>,
+) -> u64 {
+    expect_dims(&dst, W, H);
+    expect_dims(&src, W, H);
+    vaddvq_u64(mse_wxh_16bit_plane::<W, H>(&dst, 0, &src, 0))
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn mse_16xh_16bit<const W: usize, const H: usize>(
+    dst: Plane2D<'_, u8>,
+    src: Plane2D<'_, u16>,
+) -> u64 {
+    expect_dims(&dst, 16, H);
+    expect_dims(&src, W, (16 / W) * H);
     let mut sum: uint64x2_t = vdupq_n_u64(0);
-    for blk in 0..(16 / w) {
-        sum = vaddq_u64(sum, block_mse(blk));
+    for blk in 0..16 / W {
+        sum = vaddq_u64(sum, mse_wxh_16bit_plane::<W, H>(&dst, blk * W, &src, blk * H));
     }
     vaddvq_u64(sum)
 }
 
-#[inline(always)]
-unsafe fn mse_wxh_16bit(
-    dst: *const u8,
-    dstride: i32,
-    src: *const u16,
-    sstride: i32,
-    w: i32,
-    h: i32,
-) -> uint64x2_t {
-    // SAFETY: forwarded from `aom_mse_wxh_16bit_neon` and `aom_mse_16xh_16bit_neon`,
-    // which guarantee `(w, h)` is in `{4, 8} x {4, 8}` and `dst`/`src` point to
-    // `h` readable rows of `w` elements at `dstride`/`sstride`.
-    let (ds, ss) = (dstride as isize, sstride as isize);
-    mse_wxh_16bit_impl(
-        w,
-        h,
-        |r| (vld1q_u16(src.offset(r * ss)), vld1q_u16(src.offset((r + 1) * ss)), vld1_u8(dst.offset(r * ds)), vld1_u8(dst.offset((r + 1) * ds))),
-        |r| (load_unaligned_u16_4x2(src.offset(r * ss), ss), load_unaligned_u16_4x2(src.offset((r + 2) * ss), ss), load_unaligned_u8_4x2(dst.offset(r * ds), ds), load_unaligned_u8_4x2(dst.offset((r + 2) * ds), ds)),
-    )
+/// Runs `$func::<W, H>` for the runtime block size `($w, $h)`, building the
+/// planes `$planes(W, H)` with the compile-time block size.
+macro_rules! mse_16bit_dispatch {
+    ($func:ident, $w:expr, $h:expr, $planes:expr) => {
+        match ($w, $h) {
+            (8, 8) => mse_16bit_dispatch!(@call $func, 8, 8, $planes),
+            (8, 4) => mse_16bit_dispatch!(@call $func, 8, 4, $planes),
+            (4, 8) => mse_16bit_dispatch!(@call $func, 4, 8, $planes),
+            (4, 4) => mse_16bit_dispatch!(@call $func, 4, 4, $planes),
+            (w, h) => unreachable!("invalid 16-bit MSE block size {w}x{h}"),
+        }
+    };
+    (@call $func:ident, $w:literal, $h:literal, $planes:expr) => {{
+        let (dst, src) = $planes($w, $h);
+        $func::<$w, $h>(dst, src)
+    }};
 }
 
 // Computes mse for a given block size. This function gets called for specific
@@ -634,7 +561,10 @@ pub unsafe extern "C-unwind" fn aom_mse_wxh_16bit_neon(
     w: i32,
     h: i32,
 ) -> u64 {
-    vaddvq_u64(mse_wxh_16bit(dst, dstride, src, sstride, w, h))
+    let planes = |w, h| {
+        (Plane2D::from_raw(dst, dstride as isize, w, h), Plane2D::from_raw(src, sstride as isize, w, h))
+    };
+    mse_16bit_dispatch!(mse_wxh_16bit, w, h, planes)
 }
 
 // SAFETY: caller guarantees `(w, h)` is in `{4, 8} x {4, 8}`, `dst` points to
@@ -647,7 +577,8 @@ pub unsafe extern "C-unwind" fn aom_mse_16xh_16bit_neon(
     w: i32,
     h: i32,
 ) -> u64 {
-    mse_16xh_16bit_core(w, |blk| {
-        mse_wxh_16bit(dst.offset((blk * w) as isize), dstride, src.offset((blk * w * h) as isize), w, w, h)
-    })
+    let planes = |w, h| {
+        (Plane2D::from_raw(dst, dstride as isize, 16, h), Plane2D::from_raw(src, w as isize, w, (16 / w) * h))
+    };
+    mse_16bit_dispatch!(mse_16xh_16bit, w, h, planes)
 }

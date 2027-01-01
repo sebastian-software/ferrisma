@@ -33,8 +33,151 @@ const MAX_SB_SQUARE: usize = (1 << 7) * (1 << 7);
 
 #[forbid(unsafe_code)]
 mod safe {
+    use core::ffi::CStr;
+
+    use super::MAX_SB_SQUARE;
     use crate::av1::common::common_data::mi_size_wide;
+    use crate::av1::encoder::types::*;
+    use crate::platform::c_assert;
     use crate::types::*;
+
+    pub(super) const HEADER_FILE: &CStr = c"upstream/aom/av1/encoder/encoder_alloc.h";
+
+    #[derive(Clone, Copy)]
+    pub(super) struct AllocSpec {
+        pub(super) align: usize,
+        pub(super) bytes: usize,
+        pub(super) debug_fmt: &'static CStr,
+        pub(super) release_msg: &'static CStr,
+        pub(super) line: i32,
+        pub(super) assert_expr: &'static CStr,
+        pub(super) func: &'static CStr,
+    }
+
+    pub(super) const COMPOUND_RD_SPECS: [AllocSpec; 5] = [
+        AllocSpec {
+            align: 16,
+            bytes: (2 * MAX_SB_SQUARE).wrapping_mul(core::mem::size_of::<u8>()),
+            debug_fmt: c"Failed to allocate bufs->pred0 at %s:%d",
+            release_msg: c"Failed to allocate bufs->pred0",
+            line: 168,
+            assert_expr: c"(error)->setjmp",
+            func: c"alloc_compound_type_rd_buffers",
+        },
+        AllocSpec {
+            align: 16,
+            bytes: (2 * MAX_SB_SQUARE).wrapping_mul(core::mem::size_of::<u8>()),
+            debug_fmt: c"Failed to allocate bufs->pred1 at %s:%d",
+            release_msg: c"Failed to allocate bufs->pred1",
+            line: 171,
+            assert_expr: c"(error)->setjmp",
+            func: c"alloc_compound_type_rd_buffers",
+        },
+        AllocSpec {
+            align: 32,
+            bytes: MAX_SB_SQUARE.wrapping_mul(core::mem::size_of::<i16>()),
+            debug_fmt: c"Failed to allocate bufs->residual1 at %s:%d",
+            release_msg: c"Failed to allocate bufs->residual1",
+            line: 174,
+            assert_expr: c"(error)->setjmp",
+            func: c"alloc_compound_type_rd_buffers",
+        },
+        AllocSpec {
+            align: 32,
+            bytes: MAX_SB_SQUARE.wrapping_mul(core::mem::size_of::<i16>()),
+            debug_fmt: c"Failed to allocate bufs->diff10 at %s:%d",
+            release_msg: c"Failed to allocate bufs->diff10",
+            line: 177,
+            assert_expr: c"(error)->setjmp",
+            func: c"alloc_compound_type_rd_buffers",
+        },
+        AllocSpec {
+            align: 0,
+            bytes: (2 * MAX_SB_SQUARE).wrapping_mul(core::mem::size_of::<u8>()),
+            debug_fmt: c"Failed to allocate bufs->tmp_best_mask_buf at %s:%d",
+            release_msg: c"Failed to allocate bufs->tmp_best_mask_buf",
+            line: 180,
+            assert_expr: c"(error)->setjmp",
+            func: c"alloc_compound_type_rd_buffers",
+        },
+    ];
+
+    pub(super) const OBMC_SPECS: [AllocSpec; 4] = [
+        AllocSpec {
+            align: 16,
+            bytes: MAX_SB_SQUARE.wrapping_mul(core::mem::size_of::<i32>()),
+            debug_fmt: c"Failed to allocate obmc_buffer->wsrc at %s:%d",
+            release_msg: c"Failed to allocate obmc_buffer->wsrc",
+            line: 138,
+            assert_expr: c"(error)->setjmp",
+            func: c"alloc_obmc_buffers",
+        },
+        AllocSpec {
+            align: 16,
+            bytes: MAX_SB_SQUARE.wrapping_mul(core::mem::size_of::<i32>()),
+            debug_fmt: c"Failed to allocate obmc_buffer->mask at %s:%d",
+            release_msg: c"Failed to allocate obmc_buffer->mask",
+            line: 141,
+            assert_expr: c"(error)->setjmp",
+            func: c"alloc_obmc_buffers",
+        },
+        AllocSpec {
+            align: 16,
+            bytes: (3 * MAX_SB_SQUARE).wrapping_mul(core::mem::size_of::<u8>()),
+            debug_fmt: c"Failed to allocate obmc_buffer->above_pred at %s:%d",
+            release_msg: c"Failed to allocate obmc_buffer->above_pred",
+            line: 145,
+            assert_expr: c"(error)->setjmp",
+            func: c"alloc_obmc_buffers",
+        },
+        AllocSpec {
+            align: 16,
+            bytes: (3 * MAX_SB_SQUARE).wrapping_mul(core::mem::size_of::<u8>()),
+            debug_fmt: c"Failed to allocate obmc_buffer->left_pred at %s:%d",
+            release_msg: c"Failed to allocate obmc_buffer->left_pred",
+            line: 149,
+            assert_expr: c"(error)->setjmp",
+            func: c"alloc_obmc_buffers",
+        },
+    ];
+
+    #[inline]
+    pub(super) fn ext_mi_alloc_spec(count: usize) -> AllocSpec {
+        AllocSpec {
+            align: 0,
+            bytes: count.wrapping_mul(core::mem::size_of::<MB_MODE_INFO_EXT_FRAME>()),
+            debug_fmt: c"Failed to allocate mbmi_ext_info->frame_base at %s:%d",
+            release_msg: c"Failed to allocate mbmi_ext_info->frame_base",
+            line: 51,
+            assert_expr: c"((cm)->error)->setjmp",
+            func: c"alloc_context_buffers_ext",
+        }
+    }
+
+    #[inline]
+    pub(super) fn run_alloc_plan(
+        setjmp: i32,
+        specs: &[AllocSpec],
+        mut alloc_and_store: impl FnMut(usize, usize, usize) -> bool,
+        mut report_err: impl FnMut(&'static CStr, Option<i32>),
+    ) {
+        for (idx, spec) in specs.iter().enumerate() {
+            c_assert!(
+                setjmp != 0,
+                spec.assert_expr,
+                HEADER_FILE,
+                spec.line as u32,
+                spec.func
+            );
+            if !alloc_and_store(idx, spec.align, spec.bytes) {
+                if cfg!(debug_assertions) {
+                    report_err(spec.debug_fmt, Some(spec.line));
+                } else {
+                    report_err(spec.release_msg, None);
+                }
+            }
+        }
+    }
 
     #[inline]
     pub(super) fn ext_mi_alloc_layout(
@@ -61,241 +204,267 @@ mod safe {
         (num_tf_workers, num_tpl_workers, num_planes)
     }
 
-    pub(super) const ALLOC_FILE: &core::ffi::CStr = c"upstream/aom/av1/encoder/encoder_alloc.h";
-
-    pub(super) struct AllocSpec {
-        pub(super) align: usize,
-        pub(super) bytes: usize,
-        pub(super) line: u32,
-        pub(super) assert_expr: &'static core::ffi::CStr,
-        pub(super) func: &'static core::ffi::CStr,
-        pub(super) dbg: &'static core::ffi::CStr,
-        pub(super) rel: &'static core::ffi::CStr,
-    }
-
-    pub(super) const COMP_RD_SPECS: [AllocSpec; 5] = [
-        AllocSpec {
-            align: 16,
-            bytes: 2 * super::MAX_SB_SQUARE,
-            line: 168,
-            assert_expr: c"(error)->setjmp",
-            func: c"alloc_compound_type_rd_buffers",
-            dbg: c"Failed to allocate bufs->pred0 at %s:%d",
-            rel: c"Failed to allocate bufs->pred0",
-        },
-        AllocSpec {
-            align: 16,
-            bytes: 2 * super::MAX_SB_SQUARE,
-            line: 171,
-            assert_expr: c"(error)->setjmp",
-            func: c"alloc_compound_type_rd_buffers",
-            dbg: c"Failed to allocate bufs->pred1 at %s:%d",
-            rel: c"Failed to allocate bufs->pred1",
-        },
-        AllocSpec {
-            align: 32,
-            bytes: super::MAX_SB_SQUARE * core::mem::size_of::<i16>(),
-            line: 174,
-            assert_expr: c"(error)->setjmp",
-            func: c"alloc_compound_type_rd_buffers",
-            dbg: c"Failed to allocate bufs->residual1 at %s:%d",
-            rel: c"Failed to allocate bufs->residual1",
-        },
-        AllocSpec {
-            align: 32,
-            bytes: super::MAX_SB_SQUARE * core::mem::size_of::<i16>(),
-            line: 177,
-            assert_expr: c"(error)->setjmp",
-            func: c"alloc_compound_type_rd_buffers",
-            dbg: c"Failed to allocate bufs->diff10 at %s:%d",
-            rel: c"Failed to allocate bufs->diff10",
-        },
-        AllocSpec {
-            align: 0,
-            bytes: 2 * super::MAX_SB_SQUARE,
-            line: 180,
-            assert_expr: c"(error)->setjmp",
-            func: c"alloc_compound_type_rd_buffers",
-            dbg: c"Failed to allocate bufs->tmp_best_mask_buf at %s:%d",
-            rel: c"Failed to allocate bufs->tmp_best_mask_buf",
-        },
-    ];
-
-    pub(super) const OBMC_SPECS: [AllocSpec; 4] = [
-        AllocSpec {
-            align: 16,
-            bytes: super::MAX_SB_SQUARE * core::mem::size_of::<i32>(),
-            line: 138,
-            assert_expr: c"(error)->setjmp",
-            func: c"alloc_obmc_buffers",
-            dbg: c"Failed to allocate obmc_buffer->wsrc at %s:%d",
-            rel: c"Failed to allocate obmc_buffer->wsrc",
-        },
-        AllocSpec {
-            align: 16,
-            bytes: super::MAX_SB_SQUARE * core::mem::size_of::<i32>(),
-            line: 141,
-            assert_expr: c"(error)->setjmp",
-            func: c"alloc_obmc_buffers",
-            dbg: c"Failed to allocate obmc_buffer->mask at %s:%d",
-            rel: c"Failed to allocate obmc_buffer->mask",
-        },
-        AllocSpec {
-            align: 16,
-            bytes: 3 * super::MAX_SB_SQUARE,
-            line: 145,
-            assert_expr: c"(error)->setjmp",
-            func: c"alloc_obmc_buffers",
-            dbg: c"Failed to allocate obmc_buffer->above_pred at %s:%d",
-            rel: c"Failed to allocate obmc_buffer->above_pred",
-        },
-        AllocSpec {
-            align: 16,
-            bytes: 3 * super::MAX_SB_SQUARE,
-            line: 149,
-            assert_expr: c"(error)->setjmp",
-            func: c"alloc_obmc_buffers",
-            dbg: c"Failed to allocate obmc_buffer->left_pred at %s:%d",
-            rel: c"Failed to allocate obmc_buffer->left_pred",
-        },
-    ];
-
-    pub(super) fn run_alloc_specs(
-        specs: &[AllocSpec],
-        setjmp: bool,
-        mut alloc: impl FnMut(usize, usize, usize) -> bool,
-        mut fail: impl FnMut(&'static core::ffi::CStr, &'static core::ffi::CStr, i32),
-    ) {
-        for (i, sp) in specs.iter().enumerate() {
-            crate::platform::c_assert!(setjmp, sp.assert_expr, ALLOC_FILE, sp.line, sp.func);
-            if !alloc(i, sp.align, sp.bytes) {
-                fail(sp.dbg, sp.rel, sp.line as i32);
-            }
-        }
-    }
-
-    pub(super) fn ext_mi_alloc_plan(
-        mi_rows: i32,
-        mi_cols: i32,
-        mi_alloc_bsize: BLOCK_SIZE,
-        cur_alloc_size: i32,
-        setjmp: bool,
-        mut realloc: impl FnMut(usize, i32) -> bool,
-        mut fail: impl FnMut(&'static core::ffi::CStr, &'static core::ffi::CStr, i32),
-    ) -> i32 {
-        let (new_sz, cols) = ext_mi_alloc_layout(mi_rows, mi_cols, mi_alloc_bsize);
-        if new_sz > cur_alloc_size {
-            crate::platform::c_assert!(
-                setjmp,
-                c"((cm)->error)->setjmp",
-                ALLOC_FILE,
-                51,
-                c"alloc_context_buffers_ext"
-            );
-            let bytes = (new_sz as usize).wrapping_mul(core::mem::size_of::<
-                crate::av1::encoder::types::MB_MODE_INFO_EXT_FRAME,
-            >());
-            if !realloc(bytes, new_sz) {
-                fail(
-                    c"Failed to allocate mbmi_ext_info->frame_base at %s:%d",
-                    c"Failed to allocate mbmi_ext_info->frame_base",
-                    51,
-                );
-            }
-        }
-        cols
-    }
-
-    pub(super) fn free_thread_data_plan(
+    #[inline]
+    pub(super) fn for_each_worker_cleanup(
         num_workers: i32,
         tf_workers: i32,
         tpl_workers: i32,
         monochrome: u8,
-        mut free_worker: impl FnMut(i32, bool, bool, i32),
+        mut cleanup_one: impl FnMut(i32, bool, bool, i32),
     ) {
-        let (ntf, ntpl, np) =
+        let (num_tf_workers, num_tpl_workers, num_planes) =
             worker_cleanup_counts(num_workers, tf_workers, tpl_workers, monochrome);
         for t in 1..num_workers {
-            free_worker(t, t < ntf, t < ntpl, np);
+            cleanup_one(t, t < num_tf_workers, t < num_tpl_workers, num_planes);
         }
     }
 
-    pub(super) enum ScaleOp {
-        Realloc,
-        Resize,
-        Fail(&'static core::ffi::CStr),
+    #[inline]
+    pub(super) fn take_compound_rd_ptrs(
+        bufs: &mut CompoundTypeRdBuffers,
+    ) -> [*mut core::ffi::c_void; 5] {
+        let ptrs = [
+            bufs.pred0.cast::<core::ffi::c_void>(),
+            bufs.pred1.cast::<core::ffi::c_void>(),
+            bufs.residual1.cast::<core::ffi::c_void>(),
+            bufs.diff10.cast::<core::ffi::c_void>(),
+            bufs.tmp_best_mask_buf.cast::<core::ffi::c_void>(),
+        ];
+        bufs.pred0 = core::ptr::null_mut();
+        bufs.pred1 = core::ptr::null_mut();
+        bufs.residual1 = core::ptr::null_mut();
+        bufs.diff10 = core::ptr::null_mut();
+        bufs.tmp_best_mask_buf = core::ptr::null_mut();
+        ptrs
     }
 
-    pub(super) fn realloc_and_scale_plan(
-        unscaled_dims: (i32, i32),
-        scaled_dims: (i32, i32),
-        mut step: impl FnMut(ScaleOp) -> (bool, i32, i32),
+    #[inline]
+    pub(super) fn take_obmc_ptrs(obmc_buffer: &mut OBMCBuffer) -> [*mut core::ffi::c_void; 4] {
+        let ptrs = [
+            obmc_buffer.mask.cast::<core::ffi::c_void>(),
+            obmc_buffer.above_pred.cast::<core::ffi::c_void>(),
+            obmc_buffer.left_pred.cast::<core::ffi::c_void>(),
+            obmc_buffer.wsrc.cast::<core::ffi::c_void>(),
+        ];
+        obmc_buffer.mask = core::ptr::null_mut();
+        obmc_buffer.above_pred = core::ptr::null_mut();
+        obmc_buffer.left_pred = core::ptr::null_mut();
+        obmc_buffer.wsrc = core::ptr::null_mut();
+        ptrs
+    }
+
+    #[inline]
+    pub(super) fn take_thread_data_raw_ptrs(td: &mut ThreadData) -> [*mut core::ffi::c_void; 16] {
+        let ptrs = [
+            td.tctx.cast::<core::ffi::c_void>(),
+            td.palette_buffer.cast::<core::ffi::c_void>(),
+            td.tmp_conv_dst.cast::<core::ffi::c_void>(),
+            td.upsample_pred.cast::<core::ffi::c_void>(),
+            td.tmp_pred_bufs[0].cast::<core::ffi::c_void>(),
+            td.tmp_pred_bufs[1].cast::<core::ffi::c_void>(),
+            td.pixel_gradient_info.cast::<core::ffi::c_void>(),
+            td.src_var_info_of_4x4_sub_blocks
+                .cast::<core::ffi::c_void>(),
+            td.vt64x64.cast::<core::ffi::c_void>(),
+            td.hash_value_buffer[0].cast::<core::ffi::c_void>(),
+            td.hash_value_buffer[1].cast::<core::ffi::c_void>(),
+            td.mv_costs_alloc.cast::<core::ffi::c_void>(),
+            td.dv_costs_alloc.cast::<core::ffi::c_void>(),
+            td.counts.cast::<core::ffi::c_void>(),
+            td.mb.sb_stats_cache.cast::<core::ffi::c_void>(),
+            td.mb.sb_fp_stats.cast::<core::ffi::c_void>(),
+        ];
+        td.tctx = core::ptr::null_mut();
+        td.palette_buffer = core::ptr::null_mut();
+        td.tmp_conv_dst = core::ptr::null_mut();
+        td.upsample_pred = core::ptr::null_mut();
+        td.tmp_pred_bufs = [core::ptr::null_mut(); 2];
+        td.pixel_gradient_info = core::ptr::null_mut();
+        td.src_var_info_of_4x4_sub_blocks = core::ptr::null_mut();
+        td.vt64x64 = core::ptr::null_mut();
+        td.hash_value_buffer = [core::ptr::null_mut(); 2];
+        td.mv_costs_alloc = core::ptr::null_mut();
+        td.dv_costs_alloc = core::ptr::null_mut();
+        td.counts = core::ptr::null_mut();
+        td.mb.sb_stats_cache = core::ptr::null_mut();
+        td.mb.sb_fp_stats = core::ptr::null_mut();
+        ptrs
+    }
+
+    #[inline]
+    pub(super) fn needs_source_scaling(
+        scaled_width: i32,
+        scaled_height: i32,
+        unscaled_width: i32,
+        unscaled_height: i32,
     ) -> bool {
-        if unscaled_dims == scaled_dims {
-            return false;
-        }
-        let (ok, w, h) = step(ScaleOp::Realloc);
-        if !ok {
-            step(ScaleOp::Fail(c"Failed to reallocate scaled source buffer"));
-        }
-        crate::platform::c_assert!(
-            w == scaled_dims.0,
+        scaled_width != unscaled_width || scaled_height != unscaled_height
+    }
+
+    #[inline]
+    pub(super) fn assert_scaled_source_dims(
+        crop_width: i32,
+        crop_height: i32,
+        scaled_width: i32,
+        scaled_height: i32,
+    ) {
+        c_assert!(
+            crop_width == scaled_width,
             c"cpi->scaled_source.y_crop_width == scaled_width",
-            ALLOC_FILE,
+            HEADER_FILE,
             460,
             c"realloc_and_scale_source"
         );
-        crate::platform::c_assert!(
-            h == scaled_dims.1,
+        c_assert!(
+            crop_height == scaled_height,
             c"cpi->scaled_source.y_crop_height == scaled_height",
-            ALLOC_FILE,
+            HEADER_FILE,
             461,
             c"realloc_and_scale_source"
         );
-        if !step(ScaleOp::Resize).0 {
-            step(ScaleOp::Fail(c"Failed to reallocate buffers during resize"));
-        }
-        true
     }
+
+    #[inline]
+    pub(super) fn store_compound_rd_ptr(
+        bufs: &mut CompoundTypeRdBuffers,
+        idx: usize,
+        p: *mut core::ffi::c_void,
+    ) -> bool {
+        match idx {
+            0 => bufs.pred0 = p as *mut u8,
+            1 => bufs.pred1 = p as *mut u8,
+            2 => bufs.residual1 = p as *mut i16,
+            3 => bufs.diff10 = p as *mut i16,
+            _ => bufs.tmp_best_mask_buf = p as *mut u8,
+        }
+        !p.is_null()
+    }
+
+    #[inline]
+    pub(super) fn store_obmc_ptr(
+        obmc: &mut OBMCBuffer,
+        idx: usize,
+        p: *mut core::ffi::c_void,
+    ) -> bool {
+        match idx {
+            0 => obmc.wsrc = p as *mut i32,
+            1 => obmc.mask = p as *mut i32,
+            2 => obmc.above_pred = p as *mut u8,
+            _ => obmc.left_pred = p as *mut u8,
+        }
+        !p.is_null()
+    }
+
+    #[inline]
+    pub(super) fn alloc_context_ext_plan(
+        mi: &CommonModeInfoParams,
+        info: &mut MBMIExtFrameBufferInfo,
+        setjmp: i32,
+        mut dealloc: impl FnMut(&mut MBMIExtFrameBufferInfo),
+        mut alloc_fn: impl FnMut(usize, usize) -> *mut core::ffi::c_void,
+        report: impl FnMut(&'static CStr, Option<i32>),
+    ) {
+        let (new_sz, cols) = ext_mi_alloc_layout(mi.mi_rows, mi.mi_cols, mi.mi_alloc_bsize);
+        if new_sz > info.alloc_size {
+            dealloc(info);
+            let spec = [ext_mi_alloc_spec(new_sz as usize)];
+            run_alloc_plan(
+                setjmp,
+                &spec,
+                |_, align, bytes| {
+                    let p = alloc_fn(align, bytes) as *mut MB_MODE_INFO_EXT_FRAME;
+                    info.frame_base = p;
+                    !p.is_null()
+                },
+                report,
+            );
+            info.alloc_size = new_sz;
+        }
+        info.stride = cols;
+    }
+
+    #[inline]
+    pub(super) fn take_worker_td(slot: &mut EncWorkerData) -> Option<*mut ThreadData> {
+        let td = slot.original_td;
+        slot.td = core::ptr::null_mut();
+        slot.original_td = core::ptr::null_mut();
+        (!td.is_null()).then_some(td)
+    }
+
+    #[inline]
+    pub(super) fn take_td_cleanup_ptrs(
+        td: &mut ThreadData,
+    ) -> (
+        [*mut core::ffi::c_void; 16],
+        *mut PICK_MODE_CONTEXT,
+        *mut PC_TREE,
+    ) {
+        (
+            take_thread_data_raw_ptrs(td),
+            core::mem::replace(&mut td.firstpass_ctx, core::ptr::null_mut()),
+            core::mem::replace(&mut td.pc_root, core::ptr::null_mut()),
+        )
+    }
+
+    #[inline]
+    pub(super) fn check_scaled_source_result(
+        rc: i32,
+        cw: i32,
+        ch: i32,
+        sw: i32,
+        sh: i32,
+    ) -> Option<&'static CStr> {
+        if rc != 0 {
+            return Some(c"Failed to reallocate scaled source buffer");
+        }
+        assert_scaled_source_dims(cw, ch, sw, sh);
+        None
+    }
+
+    #[inline]
+    pub(super) fn check_resize_ok(ok: bool) -> Option<&'static CStr> {
+        (!ok).then_some(c"Failed to reallocate buffers during resize")
+    }
+}
+
+macro_rules! alloc_ptr {
+    ($align:expr, $bytes:expr) => {
+        if $align == 0 {
+            aom_malloc($bytes)
+        } else {
+            aom_memalign($align, $bytes)
+        }
+    };
+}
+
+macro_rules! report_error_with_line {
+    ($error:expr, $msg:expr, $line:expr) => {
+        match $line {
+            Some(line) => aom_internal_error(
+                $error,
+                AOM_CODEC_MEM_ERROR,
+                $msg.as_ptr(),
+                safe::HEADER_FILE.as_ptr(),
+                line,
+            ),
+            None => aom_internal_error($error, AOM_CODEC_MEM_ERROR, $msg.as_ptr()),
+        }
+    };
 }
 
 // SAFETY: caller guarantees `error` and `bufs` point to valid structures, with
 // `(*error).setjmp != 0` installed to catch `AOM_CODEC_MEM_ERROR`.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn alloc_compound_type_rd_buffers(
-    e: *mut aom_internal_error_info,
-    b: *mut CompoundTypeRdBuffers,
+    err: *mut aom_internal_error_info,
+    bufs: *mut CompoundTypeRdBuffers,
 ) {
-    use aom_internal_error as ie;
-    let al = |i, a, n| {
-        let p = if a > 0 {
-            aom_memalign(a, n)
-        } else {
-            aom_malloc(n)
-        };
-        match i {
-            0 => (*b).pred0 = p.cast(),
-            1 => (*b).pred1 = p.cast(),
-            2 => (*b).residual1 = p.cast(),
-            3 => (*b).diff10 = p.cast(),
-            _ => (*b).tmp_best_mask_buf = p.cast(),
-        }
-        !p.is_null()
-    };
-    let fl = |d: &core::ffi::CStr, r: &core::ffi::CStr, l| {
-        if cfg!(debug_assertions) {
-            ie(
-                e,
-                AOM_CODEC_MEM_ERROR,
-                d.as_ptr(),
-                safe::ALLOC_FILE.as_ptr(),
-                l,
-            );
-        } else {
-            ie(e, AOM_CODEC_MEM_ERROR, r.as_ptr());
-        }
-    };
-    safe::run_alloc_specs(&safe::COMP_RD_SPECS, (*e).setjmp != 0, al, fl);
+    safe::run_alloc_plan(
+        (*err).setjmp,
+        &safe::COMPOUND_RD_SPECS,
+        |i, a, b| safe::store_compound_rd_ptr(&mut *bufs, i, alloc_ptr!(a, b)),
+        |m, l| report_error_with_line!(err, m, l),
+    );
 }
 
 // SAFETY: caller guarantees `cm` and `mbmi_ext_info` point to valid structures,
@@ -305,62 +474,37 @@ pub(crate) unsafe extern "C-unwind" fn alloc_context_buffers_ext(
     cm: *mut AV1_COMMON,
     info: *mut MBMIExtFrameBufferInfo,
 ) {
-    use aom_internal_error as ie;
-    let (mp, e) = (&raw const (*cm).mi_params, (*cm).error);
-    let al = |n, sz| {
-        dealloc_context_buffers_ext(info);
-        (*info).frame_base = aom_malloc(n).cast();
-        if !(*info).frame_base.is_null() {
-            (*info).alloc_size = sz;
-            true
-        } else {
-            false
-        }
-    };
-    let fl = |d: &core::ffi::CStr, r: &core::ffi::CStr, l| {
-        if cfg!(debug_assertions) {
-            ie(
-                e,
-                AOM_CODEC_MEM_ERROR,
-                d.as_ptr(),
-                safe::ALLOC_FILE.as_ptr(),
-                l,
-            );
-        } else {
-            ie(e, AOM_CODEC_MEM_ERROR, r.as_ptr());
-        }
-    };
-    (*info).stride = safe::ext_mi_alloc_plan(
-        (*mp).mi_rows,
-        (*mp).mi_cols,
-        (*mp).mi_alloc_bsize,
-        (*info).alloc_size,
-        (*e).setjmp != 0,
-        al,
-        fl,
+    let err = (*cm).error;
+    safe::alloc_context_ext_plan(
+        &(*cm).mi_params,
+        &mut *info,
+        (*err).setjmp,
+        |x| dealloc_context_buffers_ext(x),
+        |a, b| alloc_ptr!(a, b),
+        |m, l| report_error_with_line!(err, m, l),
     );
 }
 
 // SAFETY: caller guarantees `cpi` points to a valid, exclusively accessible
 // `AV1_COMP` during frame setup with `(*(*cpi).common.error).setjmp != 0`.
 #[inline]
-pub(crate) unsafe extern "C-unwind" fn alloc_mb_mode_info_buffers(c: *mut AV1_COMP) {
-    let m = &raw mut (*c).common;
+pub(crate) unsafe extern "C-unwind" fn alloc_mb_mode_info_buffers(cpi: *mut AV1_COMP) {
+    let cm = &raw mut (*cpi).common;
     if av1_alloc_context_buffers(
-        m as *mut AV1Common,
-        (*m).width,
-        (*m).height,
-        (*c).sf.part_sf.default_min_partition_size,
+        cm as *mut AV1Common,
+        (*cm).width,
+        (*cm).height,
+        (*cpi).sf.part_sf.default_min_partition_size,
     ) != 0
     {
         aom_internal_error(
-            (*m).error,
+            (*cm).error,
             AOM_CODEC_MEM_ERROR,
             c"Failed to allocate context buffers".as_ptr(),
         );
     }
-    if is_stat_generation_stage(c) == 0 {
-        alloc_context_buffers_ext(m, &raw mut (*c).mbmi_ext_info);
+    if is_stat_generation_stage(cpi) == 0 {
+        alloc_context_buffers_ext(cm, &raw mut (*cpi).mbmi_ext_info);
     }
 }
 
@@ -368,42 +512,26 @@ pub(crate) unsafe extern "C-unwind" fn alloc_mb_mode_info_buffers(c: *mut AV1_CO
 // with `(*error).setjmp != 0` installed to catch `AOM_CODEC_MEM_ERROR`.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn alloc_obmc_buffers(
-    b: *mut OBMCBuffer,
-    e: *mut aom_internal_error_info,
+    obmc: *mut OBMCBuffer,
+    err: *mut aom_internal_error_info,
 ) {
-    use aom_internal_error as ie;
-    let al = |i, a, n| {
-        let p = aom_memalign(a, n);
-        match i {
-            0 => (*b).wsrc = p.cast(),
-            1 => (*b).mask = p.cast(),
-            2 => (*b).above_pred = p.cast(),
-            _ => (*b).left_pred = p.cast(),
-        }
-        !p.is_null()
-    };
-    let fl = |d: &core::ffi::CStr, r: &core::ffi::CStr, l| {
-        if cfg!(debug_assertions) {
-            ie(
-                e,
-                AOM_CODEC_MEM_ERROR,
-                d.as_ptr(),
-                safe::ALLOC_FILE.as_ptr(),
-                l,
-            );
-        } else {
-            ie(e, AOM_CODEC_MEM_ERROR, r.as_ptr());
-        }
-    };
-    safe::run_alloc_specs(&safe::OBMC_SPECS, (*e).setjmp != 0, al, fl);
+    safe::run_alloc_plan(
+        (*err).setjmp,
+        &safe::OBMC_SPECS,
+        |i, a, b| safe::store_obmc_ptr(&mut *obmc, i, alloc_ptr!(a, b)),
+        |m, l| report_error_with_line!(err, m, l),
+    );
 }
 
 // SAFETY: caller guarantees `mbmi_ext_info` points to a valid struct whose
 // `frame_base` is null or was allocated via `aom_malloc`.
 #[inline]
-pub(crate) unsafe extern "C-unwind" fn dealloc_context_buffers_ext(b: *mut MBMIExtFrameBufferInfo) {
-    aom_free((*b).frame_base.cast());
-    ((*b).frame_base, (*b).alloc_size) = (core::ptr::null_mut(), 0);
+pub(crate) unsafe extern "C-unwind" fn dealloc_context_buffers_ext(
+    info: *mut MBMIExtFrameBufferInfo,
+) {
+    let p = core::mem::replace(&mut (*info).frame_base, core::ptr::null_mut());
+    (*info).alloc_size = 0;
+    aom_free(p.cast());
 }
 
 // SAFETY: caller guarantees `ppi` points to an exclusively accessible
@@ -411,90 +539,41 @@ pub(crate) unsafe extern "C-unwind" fn dealloc_context_buffers_ext(b: *mut MBMIE
 // covering `num_workers` entries.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn free_thread_data(ppi: *mut AV1_PRIMARY) {
-    use aom_free as af;
-    use core::ptr::null_mut as nm;
-    let (pmi, hbd) = (
+    let (mt, hbd) = (
         &raw mut (*ppi).p_mt_info,
         (*ppi).seq_params.use_highbitdepth as i32,
     );
-    let fw = |t: i32, do_tf, do_tpl, np| {
-        let th = &mut *(*pmi).tile_thr_data.offset(t as isize);
-        th.td = th.original_td;
-        let td_p = th.td;
-        if td_p.is_null() {
-            return;
-        }
-        let d = &mut *td_p;
-        for p in [
-            d.tctx.cast(),
-            d.palette_buffer.cast(),
-            d.tmp_conv_dst.cast(),
-            d.upsample_pred.cast(),
-        ] {
-            af(p);
-        }
-        for p in [
-            d.tmp_pred_bufs[0].cast(),
-            d.tmp_pred_bufs[1].cast(),
-            d.pixel_gradient_info.cast(),
-        ] {
-            af(p);
-        }
-        for p in [
-            d.src_var_info_of_4x4_sub_blocks.cast(),
-            d.vt64x64.cast(),
-            d.counts.cast(),
-        ] {
-            af(p);
-        }
-        for p in [
-            d.hash_value_buffer[0].cast(),
-            d.hash_value_buffer[1].cast(),
-            d.mv_costs_alloc.cast(),
-        ] {
-            af(p);
-        }
-        for p in [
-            d.dv_costs_alloc.cast(),
-            d.mb.sb_stats_cache.cast(),
-            d.mb.sb_fp_stats.cast(),
-        ] {
-            af(p);
-        }
-        (d.hash_value_buffer, d.mv_costs_alloc, d.dv_costs_alloc) = ([nm(); 2], nm(), nm());
-        (d.mb.sb_stats_cache, d.mb.sb_fp_stats) = (nm(), nm());
-        release_compound_type_rd_buffers(&raw mut d.comp_rd_buffer);
-        release_obmc_buffers(&raw mut d.obmc_buffer);
-        av1_free_pmc(d.firstpass_ctx, np);
-        d.firstpass_ctx = nm();
-        av1_free_shared_coeff_buffer(&raw mut d.shared_coeff_buf);
-        av1_free_sms_tree(td_p);
-        if do_tf {
-            tf_dealloc_data(&raw mut d.tf_data, hbd);
-        }
-        if do_tpl {
-            tpl_dealloc_temp_buffers(&raw mut d.tpl_tmp_buffers);
-        }
-        gm_dealloc_data(&raw mut d.gm_data);
-        av1_dealloc_mb_data(&raw mut d.mb, np);
-        av1_free_pc_tree_recursive(
-            d.pc_root,
-            np,
-            0,
-            0,
-            SEARCH_PARTITION as PARTITION_SEARCH_TYPE,
-        );
-        d.pc_root = nm();
-        av1_dealloc_mb_wiener_var_pred_buf(td_p);
-        af(td_p.cast());
-        (th.td, th.original_td) = (nm(), nm());
-    };
-    safe::free_thread_data_plan(
-        (*pmi).num_workers,
-        (*pmi).num_mod_workers[MOD_TF as usize],
-        (*pmi).num_mod_workers[MOD_TPL as usize],
+    safe::for_each_worker_cleanup(
+        (*mt).num_workers,
+        (*mt).num_mod_workers[MOD_TF as usize],
+        (*mt).num_mod_workers[MOD_TPL as usize],
         (*ppi).seq_params.monochrome,
-        fw,
+        |t, tf, tpl, np| {
+            let Some(td) = safe::take_worker_td(&mut *(*mt).tile_thr_data.offset(t as isize))
+            else {
+                return;
+            };
+            let (ptrs, fp, pc) = safe::take_td_cleanup_ptrs(&mut *td);
+            for p in ptrs {
+                aom_free(p);
+            }
+            release_compound_type_rd_buffers(&raw mut (*td).comp_rd_buffer);
+            release_obmc_buffers(&raw mut (*td).obmc_buffer);
+            av1_free_pmc(fp, np);
+            av1_free_shared_coeff_buffer(&raw mut (*td).shared_coeff_buf);
+            av1_free_sms_tree(td);
+            if tf {
+                tf_dealloc_data(&raw mut (*td).tf_data, hbd);
+            }
+            if tpl {
+                tpl_dealloc_temp_buffers(&raw mut (*td).tpl_tmp_buffers);
+            }
+            gm_dealloc_data(&raw mut (*td).gm_data);
+            av1_dealloc_mb_data(&raw mut (*td).mb, np);
+            av1_free_pc_tree_recursive(pc, np, 0, 0, SEARCH_PARTITION as PARTITION_SEARCH_TYPE);
+            av1_dealloc_mb_wiener_var_pred_buf(td);
+            aom_free(td.cast());
+        },
     );
 }
 
@@ -503,100 +582,71 @@ pub(crate) unsafe extern "C-unwind" fn free_thread_data(ppi: *mut AV1_PRIMARY) {
 // `(*(*cpi).common.error).setjmp != 0`.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn realloc_and_scale_source(
-    c: *mut AV1_COMP,
+    cpi: *mut AV1_COMP,
     sw: i32,
     sh: i32,
 ) -> *mut YV12_BUFFER_CONFIG {
-    use aom_realloc_frame_buffer as rfb;
-    use av1_resize_and_extend_frame_nonnormative as rsz;
-    use core::ptr::null_mut as nm;
-    use safe::ScaleOp as O;
-    let (m, u, q) = (
-        &raw mut (*c).common,
-        (*c).unscaled_source,
-        *(*c).common.seq_params,
+    let (cm, u, s) = (
+        &raw mut (*cpi).common,
+        (*cpi).unscaled_source,
+        &raw mut (*cpi).scaled_source,
     );
-    let (np, ss) = (av1_num_planes(m), &raw mut (*c).scaled_source);
-    let ud = (
-        (*u).c2rust_unnamed_1.crop_widths[0],
-        (*u).c2rust_unnamed_2.crop_heights[0],
+    let (uw, uh) = (
+        (*u).c2rust_unnamed_1.c2rust_unnamed.y_crop_width,
+        (*u).c2rust_unnamed_2.c2rust_unnamed.y_crop_height,
     );
-    let (sx, sy, hb, ba, ap) = (
-        q.subsampling_x,
-        q.subsampling_y,
-        q.use_highbitdepth as i32,
-        (*m).features.byte_alignment,
-        (*c).alloc_pyramid,
-    );
-    let run = |op| match op {
-        O::Realloc => {
-            let ok = rfb(
-                ss,
-                sw,
-                sh,
-                sx,
-                sy,
-                hb,
-                AOM_BORDER_IN_PIXELS,
-                ba,
-                nm(),
-                None,
-                nm(),
-                ap,
-                0,
-            ) == 0;
-            (
-                ok,
-                (*ss).c2rust_unnamed_1.crop_widths[0],
-                (*ss).c2rust_unnamed_2.crop_heights[0],
-            )
-        }
-        O::Resize => (rsz(u, ss, q.bit_depth as i32, np), 0, 0),
-        O::Fail(msg) => {
-            aom_internal_error((*m).error, AOM_CODEC_MEM_ERROR, msg.as_ptr());
-            (false, 0, 0)
-        }
-    };
-    if safe::realloc_and_scale_plan(ud, (sw, sh), run) {
-        ss
-    } else {
-        u
+    if !safe::needs_source_scaling(sw, sh, uw, uh) {
+        return u;
     }
+    let (sq, err) = (&*(*cm).seq_params, (*cm).error);
+    let rc = aom_realloc_frame_buffer(
+        s,
+        sw,
+        sh,
+        sq.subsampling_x,
+        sq.subsampling_y,
+        sq.use_highbitdepth as i32,
+        AOM_BORDER_IN_PIXELS,
+        (*cm).features.byte_alignment,
+        core::ptr::null_mut(),
+        None,
+        core::ptr::null_mut(),
+        (*cpi).alloc_pyramid,
+        0,
+    );
+    let (cw, ch) = (
+        (*s).c2rust_unnamed_1.c2rust_unnamed.y_crop_width,
+        (*s).c2rust_unnamed_2.c2rust_unnamed.y_crop_height,
+    );
+    if let Some(m) = safe::check_scaled_source_result(rc, cw, ch, sw, sh) {
+        aom_internal_error(err, AOM_CODEC_MEM_ERROR, m.as_ptr());
+    }
+    let ok =
+        av1_resize_and_extend_frame_nonnormative(u, s, sq.bit_depth as i32, av1_num_planes(cm));
+    if let Some(m) = safe::check_resize_ok(ok) {
+        aom_internal_error(err, AOM_CODEC_MEM_ERROR, m.as_ptr());
+    }
+    s
 }
 
 // SAFETY: caller guarantees `bufs` points to a valid `CompoundTypeRdBuffers`
 // whose non-null pointers were allocated via `aom_memalign`/`aom_malloc`.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn release_compound_type_rd_buffers(
-    b: *mut CompoundTypeRdBuffers,
+    bufs: *mut CompoundTypeRdBuffers,
 ) {
-    let x = &*b;
-    for p in [
-        x.pred0.cast(),
-        x.pred1.cast(),
-        x.residual1.cast(),
-        x.diff10.cast(),
-        x.tmp_best_mask_buf.cast(),
-    ] {
+    for p in safe::take_compound_rd_ptrs(&mut *bufs) {
         aom_free(p);
     }
-    core::ptr::write_bytes(b, 0, 1);
 }
 
 // SAFETY: caller guarantees `obmc_buffer` points to a valid `OBMCBuffer` whose
 // non-null pointers were allocated via `aom_memalign`.
 #[inline]
-pub(crate) unsafe extern "C-unwind" fn release_obmc_buffers(b: *mut OBMCBuffer) {
-    let x = &*b;
-    for p in [
-        x.mask.cast(),
-        x.above_pred.cast(),
-        x.left_pred.cast(),
-        x.wsrc.cast(),
-    ] {
+pub(crate) unsafe extern "C-unwind" fn release_obmc_buffers(obmc: *mut OBMCBuffer) {
+    for p in safe::take_obmc_ptrs(&mut *obmc) {
         aom_free(p);
     }
-    core::ptr::write_bytes(b, 0, 1);
 }
 
 #[cfg(test)]
@@ -631,5 +681,71 @@ mod tests {
         assert!(comp.tmp_best_mask_buf.is_null());
         assert!(obmc.wsrc.is_null());
         assert!(obmc.left_pred.is_null());
+    }
+
+    #[test]
+    fn alloc_and_release_compound_and_obmc_buffers_miri() {
+        // SAFETY: zeroed structs are valid initial states for alloc/release.
+        let mut err: aom_internal_error_info = unsafe { MaybeUninit::zeroed().assume_init() };
+        err.setjmp = 1;
+        let mut comp: CompoundTypeRdBuffers = unsafe { MaybeUninit::zeroed().assume_init() };
+        let mut obmc: OBMCBuffer = unsafe { MaybeUninit::zeroed().assume_init() };
+        // SAFETY: `err`, `comp`, and `obmc` are live and exclusively owned.
+        unsafe {
+            alloc_compound_type_rd_buffers(&raw mut err, &raw mut comp);
+            assert!(!comp.pred0.is_null());
+            assert!(!comp.pred1.is_null());
+            assert!(!comp.residual1.is_null());
+            assert!(!comp.diff10.is_null());
+            assert!(!comp.tmp_best_mask_buf.is_null());
+            release_compound_type_rd_buffers(&raw mut comp);
+            assert!(comp.pred0.is_null());
+            assert!(comp.pred1.is_null());
+            assert!(comp.residual1.is_null());
+            assert!(comp.diff10.is_null());
+            assert!(comp.tmp_best_mask_buf.is_null());
+            // Idempotent second release.
+            release_compound_type_rd_buffers(&raw mut comp);
+
+            alloc_obmc_buffers(&raw mut obmc, &raw mut err);
+            assert!(!obmc.wsrc.is_null());
+            assert!(!obmc.mask.is_null());
+            assert!(!obmc.above_pred.is_null());
+            assert!(!obmc.left_pred.is_null());
+            release_obmc_buffers(&raw mut obmc);
+            assert!(obmc.wsrc.is_null());
+            assert!(obmc.mask.is_null());
+            assert!(obmc.above_pred.is_null());
+            assert!(obmc.left_pred.is_null());
+            release_obmc_buffers(&raw mut obmc);
+        }
+    }
+
+    #[test]
+    fn alloc_and_dealloc_context_buffers_ext_miri() {
+        // SAFETY: zeroed structs are valid initial states for ext MI setup.
+        let mut err: aom_internal_error_info = unsafe { MaybeUninit::zeroed().assume_init() };
+        err.setjmp = 1;
+        let mut cm: Box<AV1_COMMON> = Box::new(unsafe { MaybeUninit::zeroed().assume_init() });
+        cm.error = &raw mut err;
+        cm.mi_params.mi_rows = 16;
+        cm.mi_params.mi_cols = 16;
+        cm.mi_params.mi_alloc_bsize = BLOCK_8X8 as BLOCK_SIZE;
+        let mut ext: MBMIExtFrameBufferInfo = unsafe { MaybeUninit::zeroed().assume_init() };
+        // SAFETY: `cm` and `ext` are live and exclusively owned.
+        unsafe {
+            alloc_context_buffers_ext(&raw mut *cm, &raw mut ext);
+            assert!(!ext.frame_base.is_null());
+            assert_eq!(ext.alloc_size, 64);
+            assert_eq!(ext.stride, 8);
+            // Grow triggers free-null-then-realloc.
+            cm.mi_params.mi_rows = 32;
+            alloc_context_buffers_ext(&raw mut *cm, &raw mut ext);
+            assert!(!ext.frame_base.is_null());
+            assert_eq!(ext.alloc_size, 128);
+            dealloc_context_buffers_ext(&raw mut ext);
+            assert!(ext.frame_base.is_null());
+            assert_eq!(ext.alloc_size, 0);
+        }
     }
 }

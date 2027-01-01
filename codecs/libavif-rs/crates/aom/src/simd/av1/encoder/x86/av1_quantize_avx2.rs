@@ -50,7 +50,7 @@ const INT16_MAX: i32 = 0x7fff;
 
 #[inline]
 #[target_feature(enable = "avx2")]
-fn write_zero_body(_op0: impl Fn(isize, __m256i)) {
+fn write_zero_body(mut _op0: impl FnMut(isize, __m256i)) {
     let zero: __m256i = _mm256_setzero_si256();
     _op0(0_isize, zero);
     _op0(32_isize, zero);
@@ -116,8 +116,8 @@ fn quant_gather_eob(eob: __m256i) -> u16 {
 fn quantize_lp_16_first_ref_body(
     (round256, quant256, dequant256, eob): (__m256i, __m256i, __m256i, &mut __m256i),
     _op0: impl Fn(isize) -> __m256i,
-    _op1: impl Fn(isize, __m256i),
-    _op2: impl Fn(isize, __m256i),
+    mut _op1: impl FnMut(isize, __m256i),
+    mut _op2: impl FnMut(isize, __m256i),
     _op3: impl Fn(isize) -> __m256i,
 ) {
     let coeff: __m256i = _op0(0_isize);
@@ -146,8 +146,8 @@ fn quantize_lp_16_ref_body(
         &mut __m256i,
     ),
     _op0: impl Fn(isize) -> __m256i,
-    _op1: impl Fn(isize, __m256i),
-    _op2: impl Fn(isize, __m256i),
+    mut _op1: impl FnMut(isize, __m256i),
+    mut _op2: impl FnMut(isize, __m256i),
     _op3: impl Fn(isize) -> __m256i,
 ) {
     let coeff: __m256i = _op0((n_coeffs) * 2_isize);
@@ -269,12 +269,12 @@ fn quantize_fp_16_ref_body(
 #[target_feature(enable = "avx2")]
 fn av1_quantize_fp_avx2_body<
     _F0: Fn(usize, isize) -> __m128i,
-    _F1: Fn(usize, isize, __m256i),
+    _F1: Fn(isize) -> __m256i,
     _F2: Fn(isize, u16),
 >(
     (_op0, mut n_coeffs): (_F0, isize),
-    (_op7, _op9): (_F1, _F2),
-    _op3: impl Fn(isize) -> __m256i,
+    (_op3, _op9): (_F1, _F2),
+    _op7: impl Fn(usize, isize, __m256i),
     _op4: impl Fn(usize, __m256i, isize),
     _op6: impl Fn(isize, __m256i, __m256i) -> __m256i,
 ) {
@@ -332,32 +332,37 @@ fn av1_quantize_fp_avx2_body<
     _op9(0_isize, quant_gather_eob(eob));
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn av1_quantize_fp_avx2(
-    mut coeff_ptr: *const i32,
-    mut n_coeffs: isize,
-    zbin_ptr: *const i16,
-    round_ptr: *const i16,
-    quant_ptr: *const i16,
-    quant_shift_ptr: *const i16,
-    mut qcoeff_ptr: *mut i32,
-    mut dqcoeff_ptr: *mut i32,
-    dequant_ptr: *const i16,
-    eob_ptr: *mut u16,
-    scan_ptr: *const i16,
-    mut iscan_ptr: *const i16,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`coeff_ptr`, `zbin_ptr`, `round_ptr`, `quant_ptr`, `quant_shift_ptr`, `qcoeff_ptr`, `dqcoeff_ptr`, `dequant_ptr`, `eob_ptr`, `scan_ptr`, `iscan_ptr`) are valid for the region and alignment accessed by `av1_quantize_fp_avx2`.
-    av1_quantize_fp_avx2_body(
-        (_rdu_bn([round_ptr, quant_ptr, dequant_ptr]), n_coeffs),
-        (_wru_bn([qcoeff_ptr, dqcoeff_ptr]), _wr(eob_ptr)),
-        |o0| unsafe { load_coefficients_avx2(coeff_ptr.offset(o0)) },
-        |i: usize, a0, o1| unsafe {
-            store_coefficients_avx2(a0, [qcoeff_ptr, dqcoeff_ptr][i].offset(o1))
-        },
-        |o0, a1, a2| unsafe { get_max_lane_eob(iscan_ptr.offset(o0), a1, a2) },
-    );
+macro_rules! _w_av1_quantize_avx2_0 {
+    ($name:ident, $a0:ident) => {
+        #[target_feature(enable = "avx2")]
+        pub unsafe extern "C-unwind" fn $name(
+            mut coeff_ptr: *const i32,
+            mut n_coeffs: isize,
+            zbin_ptr: *const i16,
+            round_ptr: *const i16,
+            quant_ptr: *const i16,
+            quant_shift_ptr: *const i16,
+            mut qcoeff_ptr: *mut i32,
+            mut dqcoeff_ptr: *mut i32,
+            dequant_ptr: *const i16,
+            eob_ptr: *mut u16,
+            scan_ptr: *const i16,
+            mut iscan_ptr: *const i16,
+        ) {
+            // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            $a0(
+                (_rdu_bn([round_ptr, quant_ptr, dequant_ptr]), n_coeffs),
+                (_c1_r(coeff_ptr, load_coefficients_avx2), _wr(eob_ptr)),
+                _wru_bn([qcoeff_ptr, dqcoeff_ptr]),
+                |i: usize, a0, o1| unsafe {
+                    store_coefficients_avx2(a0, [qcoeff_ptr, dqcoeff_ptr][i].offset(o1))
+                },
+                |o0, a1, a2| unsafe { get_max_lane_eob(iscan_ptr.offset(o0), a1, a2) },
+            );
+        }
+    };
 }
+_w_av1_quantize_avx2_0!(av1_quantize_fp_avx2, av1_quantize_fp_avx2_body);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -395,12 +400,12 @@ fn quantize_fp_32x32_ref_body(
 #[target_feature(enable = "avx2")]
 fn av1_quantize_fp_32x32_avx2_body<
     _F0: Fn(usize, isize) -> __m128i,
-    _F1: Fn(usize, isize, __m256i),
+    _F1: Fn(isize) -> __m256i,
     _F2: Fn(isize, u16),
 >(
     (_op0, mut n_coeffs): (_F0, isize),
-    (_op7, _op9): (_F1, _F2),
-    _op3: impl Fn(isize) -> __m256i,
+    (_op3, _op9): (_F1, _F2),
+    _op7: impl Fn(usize, isize, __m256i),
     _op4: impl Fn(usize, __m256i, isize),
     _op6: impl Fn(isize, __m256i, __m256i) -> __m256i,
 ) {
@@ -458,32 +463,7 @@ fn av1_quantize_fp_32x32_avx2_body<
     _op9(0_isize, quant_gather_eob(eob));
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn av1_quantize_fp_32x32_avx2(
-    mut coeff_ptr: *const i32,
-    mut n_coeffs: isize,
-    zbin_ptr: *const i16,
-    round_ptr: *const i16,
-    quant_ptr: *const i16,
-    quant_shift_ptr: *const i16,
-    mut qcoeff_ptr: *mut i32,
-    mut dqcoeff_ptr: *mut i32,
-    dequant_ptr: *const i16,
-    eob_ptr: *mut u16,
-    scan_ptr: *const i16,
-    mut iscan_ptr: *const i16,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`coeff_ptr`, `zbin_ptr`, `round_ptr`, `quant_ptr`, `quant_shift_ptr`, `qcoeff_ptr`, `dqcoeff_ptr`, `dequant_ptr`, `eob_ptr`, `scan_ptr`, `iscan_ptr`) are valid for the region and alignment accessed by `av1_quantize_fp_32x32_avx2`.
-    av1_quantize_fp_32x32_avx2_body(
-        (_rdu_bn([round_ptr, quant_ptr, dequant_ptr]), n_coeffs),
-        (_wru_bn([qcoeff_ptr, dqcoeff_ptr]), _wr(eob_ptr)),
-        |o0| unsafe { load_coefficients_avx2(coeff_ptr.offset(o0)) },
-        |i: usize, a0, o1| unsafe {
-            store_coefficients_avx2(a0, [qcoeff_ptr, dqcoeff_ptr][i].offset(o1))
-        },
-        |o0, a1, a2| unsafe { get_max_lane_eob(iscan_ptr.offset(o0), a1, a2) },
-    );
-}
+_w_av1_quantize_avx2_0!(av1_quantize_fp_32x32_avx2, av1_quantize_fp_32x32_avx2_body);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -532,12 +512,12 @@ fn quantize_fp_64x64_ref_body(
 #[target_feature(enable = "avx2")]
 fn av1_quantize_fp_64x64_avx2_body<
     _F0: Fn(usize, isize) -> __m128i,
-    _F1: Fn(usize, isize, __m256i),
+    _F1: Fn(isize) -> __m256i,
     _F2: Fn(isize, u16),
 >(
     (_op0, mut n_coeffs): (_F0, isize),
-    (_op7, _op9): (_F1, _F2),
-    _op3: impl Fn(isize) -> __m256i,
+    (_op3, _op9): (_F1, _F2),
+    _op7: impl Fn(usize, isize, __m256i),
     _op4: impl Fn(usize, __m256i, isize),
     _op6: impl Fn(isize, __m256i, __m256i) -> __m256i,
 ) {
@@ -595,29 +575,4 @@ fn av1_quantize_fp_64x64_avx2_body<
     _op9(0_isize, quant_gather_eob(eob));
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn av1_quantize_fp_64x64_avx2(
-    mut coeff_ptr: *const i32,
-    mut n_coeffs: isize,
-    zbin_ptr: *const i16,
-    round_ptr: *const i16,
-    quant_ptr: *const i16,
-    quant_shift_ptr: *const i16,
-    mut qcoeff_ptr: *mut i32,
-    mut dqcoeff_ptr: *mut i32,
-    dequant_ptr: *const i16,
-    eob_ptr: *mut u16,
-    scan_ptr: *const i16,
-    mut iscan_ptr: *const i16,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`coeff_ptr`, `zbin_ptr`, `round_ptr`, `quant_ptr`, `quant_shift_ptr`, `qcoeff_ptr`, `dqcoeff_ptr`, `dequant_ptr`, `eob_ptr`, `scan_ptr`, `iscan_ptr`) are valid for the region and alignment accessed by `av1_quantize_fp_64x64_avx2`.
-    av1_quantize_fp_64x64_avx2_body(
-        (_rdu_bn([round_ptr, quant_ptr, dequant_ptr]), n_coeffs),
-        (_wru_bn([qcoeff_ptr, dqcoeff_ptr]), _wr(eob_ptr)),
-        |o0| unsafe { load_coefficients_avx2(coeff_ptr.offset(o0)) },
-        |i: usize, a0, o1| unsafe {
-            store_coefficients_avx2(a0, [qcoeff_ptr, dqcoeff_ptr][i].offset(o1))
-        },
-        |o0, a1, a2| unsafe { get_max_lane_eob(iscan_ptr.offset(o0), a1, a2) },
-    );
-}
+_w_av1_quantize_avx2_0!(av1_quantize_fp_64x64_avx2, av1_quantize_fp_64x64_avx2_body);

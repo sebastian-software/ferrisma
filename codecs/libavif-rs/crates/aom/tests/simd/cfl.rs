@@ -541,3 +541,88 @@ fn cfl_predict_hbd_avx2() {
         }
     }
 }
+
+/// Regression test for unaligned `pred_buf_q3` pointers (in `macroblockd`,
+/// `cfl.recon_buf_q3` / `ac_buf_q3` can sit at `+8` or `+24` mod 32 bytes).
+/// Exercises SSSE3 and AVX2 LBD/HBD predict kernels with misaligned luma pointers
+/// (`+4` and `+12` `i16` elements = `+8` and `+24` bytes from a 32-byte boundary).
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn cfl_predict_misaligned_luma_x86() {
+    for misalign_i16 in [4usize, 12usize] {
+        for tx in ALL_CFL_TX_SIZES {
+            let (width, height) = (TX_SIZE_WIDE[tx as usize], TX_SIZE_HIGH[tx as usize]);
+            for (feat, is_hbd) in
+                [("ssse3", false), ("avx2", false), ("ssse3", true), ("avx2", true)]
+            {
+                if (feat == "ssse3" && !std::is_x86_feature_detected!("ssse3"))
+                    || (feat == "avx2" && !std::is_x86_feature_detected!("avx2"))
+                {
+                    continue;
+                }
+                let mut rnd = ACMRandom::with_seed(ACMRandom::deterministic_seed());
+                let mut luma = Box::new(Aligned([0i16; CFL_BUF_SQUARE + 16]));
+                let mut luma_ref = Box::new(Aligned([0i16; CFL_BUF_SQUARE + 16]));
+                let luma_slice = &mut luma.0[misalign_i16..misalign_i16 + CFL_BUF_SQUARE];
+                let luma_ref_slice = &mut luma_ref.0[misalign_i16..misalign_i16 + CFL_BUF_SQUARE];
+                assert_eq!(luma_slice.as_ptr().addr() % 32, (misalign_i16 * 2) % 32);
+                if !is_hbd {
+                    // SAFETY: plain table lookups.
+                    let (predict, predict_ref) = unsafe {
+                        let f = if feat == "avx2" {
+                            cfl_get_predict_lbd_fn_avx2(tx)
+                        } else {
+                            cfl_get_predict_lbd_fn_ssse3(tx)
+                        };
+                        (f.unwrap(), cfl_get_predict_lbd_fn_c(tx).unwrap())
+                    };
+                    let mut chroma = Box::new(Aligned([0u8; CFL_BUF_SQUARE]));
+                    let mut chroma_ref = Box::new(Aligned([0u8; CFL_BUF_SQUARE]));
+                    for it in 0..8 {
+                        let alpha_q3 = rand_data(&mut rnd, 8, width, height, &mut chroma.0,
+                                                 &mut chroma_ref.0, luma_slice, luma_ref_slice,
+                                                 |v| v as u8);
+                        // SAFETY: `luma_slice` has `CFL_BUF_SQUARE` readable `i16` elements at
+                        // deliberate non-32-byte alignment; `chroma` has `CFL_BUF_SQUARE` bytes.
+                        unsafe {
+                            predict(luma_slice.as_ptr(), chroma.0.as_mut_ptr(),
+                                    CFL_BUF_LINE as i32, alpha_q3);
+                            predict_ref(luma_ref_slice.as_ptr(), chroma_ref.0.as_mut_ptr(),
+                                        CFL_BUF_LINE as i32, alpha_q3);
+                        }
+                        assert_eq_region(&chroma.0[..], &chroma_ref.0[..], width, height,
+                                         "PredictLBDMisaligned", tx, it);
+                    }
+                } else {
+                    let bd = 12;
+                    // SAFETY: plain table lookups.
+                    let (predict, predict_ref) = unsafe {
+                        let f = if feat == "avx2" {
+                            cfl_get_predict_hbd_fn_avx2(tx)
+                        } else {
+                            cfl_get_predict_hbd_fn_ssse3(tx)
+                        };
+                        (f.unwrap(), cfl_get_predict_hbd_fn_c(tx).unwrap())
+                    };
+                    let mut chroma = Box::new(Aligned([0u16; CFL_BUF_SQUARE]));
+                    let mut chroma_ref = Box::new(Aligned([0u16; CFL_BUF_SQUARE]));
+                    for it in 0..8 {
+                        let alpha_q3 = rand_data(&mut rnd, bd, width, height, &mut chroma.0,
+                                                 &mut chroma_ref.0, luma_slice, luma_ref_slice,
+                                                 |v| v as u16);
+                        // SAFETY: `luma_slice` has `CFL_BUF_SQUARE` readable `i16` elements at
+                        // deliberate non-32-byte alignment; `chroma` has `CFL_BUF_SQUARE` `u16`s.
+                        unsafe {
+                            predict(luma_slice.as_ptr(), chroma.0.as_mut_ptr(),
+                                    CFL_BUF_LINE as i32, alpha_q3, bd);
+                            predict_ref(luma_ref_slice.as_ptr(), chroma_ref.0.as_mut_ptr(),
+                                        CFL_BUF_LINE as i32, alpha_q3, bd);
+                        }
+                        assert_eq_region(&chroma.0[..], &chroma_ref.0[..], width, height,
+                                         "PredictHBDMisaligned", tx, it);
+                    }
+                }
+            }
+        }
+    }
+}

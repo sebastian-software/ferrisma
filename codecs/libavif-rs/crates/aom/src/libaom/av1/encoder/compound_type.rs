@@ -19,11 +19,9 @@ use crate::aom_dsp::aom_dsp_rtcd::{
     aom_highbd_subtract_block, aom_subtract_block, aom_sum_squares_i16,
 };
 use crate::av1::common::blockd::{
-    get_buf_by_bd, get_plane_block_size, is_cur_buf_hbd, is_global_mv_block,
+    get_plane_block_size, is_cur_buf_hbd, is_global_mv_block, is_masked_compound_type,
 };
-use crate::av1::common::common_data::{
-    block_size_high, block_size_wide, max_txsize_rect_lookup, num_pels_log2_lookup,
-};
+use crate::av1::common::common_data::{block_size_high, block_size_wide, max_txsize_rect_lookup};
 use crate::av1::common::mvref_common::av1_ref_frame_type;
 use crate::av1::common::pred_common::{
     av1_get_skip_txfm_context, get_comp_group_idx_context, get_comp_index_context,
@@ -67,15 +65,15 @@ pub type pick_interinter_mask_type = Option<
 
 #[forbid(unsafe_code)]
 pub(crate) mod core {
+    use super::scratch::{MaskBuf, ResBuf};
     use crate::av1::common::av1_common_int::num_planes_from_seq;
     use crate::av1::common::blockd::have_newmv_in_inter_mode;
     use crate::av1::common::common_data::{num_pels_log2_lookup, size_group_lookup};
     use crate::av1::common::reconinter::{av1_is_wedge_used, is_interinter_compound_used};
     use crate::av1::encoder::rdopt_utils::get_rd_thresh_from_best_rd;
     use crate::av1::encoder::types::*;
-    use crate::platform::{c_assert, Aligned16, Aligned32};
+    use crate::platform::c_assert;
     use crate::types::*;
-    use ::core::mem::MaybeUninit;
 
     pub(super) static NUM_COMP_MODE_SKIP_CAND: [i32; 3] = [5, 4, 2];
     pub(super) static COMP_TYPE_RD_THRESHOLD_MUL: [i32; 3] = [1, 11, 12];
@@ -514,30 +512,16 @@ pub(crate) mod core {
         ModelRdSb(BLOCK_SIZE, usize),
         EstimateYrdForSb(BLOCK_SIZE, i64, &'b mut RD_STATS),
         SkipTxfmCtx,
-        SubInterIntraResiduals(
-            BLOCK_SIZE,
-            &'b mut MaybeUninit<Aligned32<[i16; 16384]>>,
-            &'b mut MaybeUninit<Aligned32<[i16; 16384]>>,
-        ),
-        WedgeSseModelRdBuf(
-            BLOCK_SIZE,
-            i8,
-            &'b MaybeUninit<Aligned32<[i16; 16384]>>,
-            &'b MaybeUninit<Aligned32<[i16; 16384]>>,
-        ),
+        SubInterIntraResiduals(BLOCK_SIZE, &'b mut ResBuf, &'b mut ResBuf),
+        WedgeSseModelRdBuf(BLOCK_SIZE, i8, &'b ResBuf, &'b ResBuf),
         CompoundSingleMotionSearch(BLOCK_SIZE, int_mv),
         GetInterPredsMaskedCompound(BLOCK_SIZE),
         WedgeQuadrantSse(BLOCK_SIZE),
-        PrepareWedgeRes0(BLOCK_SIZE, &'b mut MaybeUninit<Aligned32<[i16; 16384]>>),
+        PrepareWedgeRes0(BLOCK_SIZE, &'b mut ResBuf),
         WedgeSseModelRdSelf(BLOCK_SIZE, i8, i8),
-        WedgeSignSseModelRdSelf(
-            BLOCK_SIZE,
-            i8,
-            &'b MaybeUninit<Aligned32<[i16; 16384]>>,
-            i64,
-        ),
-        DiffWtdMaskSse(BLOCK_SIZE, u8, &'b mut MaybeUninit<Aligned16<[u8; 32768]>>),
-        CopyScratchSegMask(BLOCK_SIZE, &'b MaybeUninit<Aligned16<[u8; 32768]>>),
+        WedgeSignSseModelRdSelf(BLOCK_SIZE, i8, &'b ResBuf, i64),
+        DiffWtdMaskSse(BLOCK_SIZE, u8, &'b mut MaskBuf),
+        CopyScratchSegMask(BLOCK_SIZE, &'b MaskBuf),
         TxfmRdGateLevel(BLOCK_SIZE),
         CheckTxfmEval(BLOCK_SIZE, i64, i64, i32),
         ComputeSsePlaneY(BLOCK_SIZE),
@@ -631,8 +615,8 @@ pub(crate) mod core {
             271,
             c"pick_wedge_fixed_sign"
         );
-        let mut r1 = MaybeUninit::<Aligned32<[i16; 16384]>>::uninit();
-        let mut d10 = MaybeUninit::<Aligned32<[i16; 16384]>>::uninit();
+        let mut r1 = ResBuf::new();
+        let mut d10 = ResBuf::new();
         env.exec(CompOp::SubInterIntraResiduals(bs, &mut r1, &mut d10));
         let wt = c_int(env, CompOp::WedgeTypesLookup(bs)) as i8;
         let (rdmult, idx_costs) = {
@@ -688,7 +672,7 @@ pub(crate) mod core {
                 200,
                 c"pick_wedge"
             );
-            let mut res0 = MaybeUninit::<Aligned32<[i16; 16384]>>::uninit();
+            let mut res0 = ResBuf::new();
             let lim = c_i64(env, CompOp::PrepareWedgeRes0(bs, &mut res0));
             pick_wedge_search(wt, rdmult, &idx_costs, |wi| {
                 match env.exec(CompOp::WedgeSignSseModelRdSelf(bs, wi, &res0, lim)) {
@@ -705,7 +689,7 @@ pub(crate) mod core {
 
     #[inline]
     fn pick_interinter_seg(env: &mut super::env::CompEnv<'_>, bs: BLOCK_SIZE) -> (i64, u64) {
-        let mut sm = MaybeUninit::<Aligned16<[u8; 32768]>>::uninit();
+        let mut sm = MaskBuf::new();
         let rdmult = env.state_mut().2.rdmult;
         let (mut brd, mut bmt, mut bsse) = (i64::MAX, 0u8, u64::MAX);
         for mt in 0..DIFFWTD_MASK_TYPES as u8 {
@@ -1973,6 +1957,54 @@ fn convert_to_byteptr(p: *const u8) -> *const u8 {
     ((p as usize) >> 1) as *const u8
 }
 
+mod scratch {
+    use super::env::fail_comp;
+    use crate::platform::{Aligned16, Aligned32};
+    use ::core::mem::MaybeUninit;
+
+    /// Uninitialized stack storage that records how many leading elements a
+    /// request has written, so that readers never see uninitialized memory and
+    /// the 32 KiB buffers need no zeroing.
+    pub(super) struct Scratch<A> {
+        buf: MaybeUninit<A>,
+        init: usize,
+    }
+
+    pub(super) type ResBuf = Scratch<Aligned32<[i16; 16384]>>;
+    pub(super) type MaskBuf = Scratch<Aligned16<[u8; 32768]>>;
+
+    impl<A> Scratch<A> {
+        #[inline(always)]
+        pub(super) fn new() -> Self {
+            Self {
+                buf: MaybeUninit::uninit(),
+                init: 0,
+            }
+        }
+
+        /// Pointer to at least `n` initialized elements.
+        #[inline(always)]
+        pub(super) fn filled<E>(&self, n: i32) -> *const E {
+            if usize::try_from(n).map_or(true, |n| n > self.init) {
+                fail_comp("scratch buffer not filled");
+            }
+            self.buf.as_ptr().cast()
+        }
+
+        #[inline(always)]
+        pub(super) fn storage<E>(&mut self) -> *mut E {
+            self.buf.as_mut_ptr().cast()
+        }
+
+        // SAFETY: the first `n` elements must be initialized.
+        #[inline(always)]
+        pub(super) unsafe fn set_filled(&mut self, n: i32) {
+            self.init = n as usize;
+        }
+    }
+}
+use scratch::{MaskBuf, ResBuf};
+
 mod env {
     use super::*;
 
@@ -1980,7 +2012,7 @@ mod env {
     /// `MACROBLOCK`, `MB_MODE_INFO`, `HandleInterModeArgs`, and scratch buffers
     /// for `compound_type`. Never forms `&AV1_COMP` because `x` may alias
     /// `(*cpi).td.mb`.
-    struct Ptrs {
+    pub(super) struct Ptrs {
         cpi: *const AV1_COMP,
         x: *mut MACROBLOCK,
         mbmi: *mut MB_MODE_INFO,
@@ -1999,49 +2031,650 @@ mod env {
         intrapred: *mut u8,
     }
 
-    impl Ptrs {
-        #[inline(always)]
-        fn base(
-            cpi: *const AV1_COMP,
-            x: *mut MACROBLOCK,
-            mbmi: *mut MB_MODE_INFO,
-            args: *mut HandleInterModeArgs,
-            orig_dst: *const BUFFER_SET,
-        ) -> Self {
-            Self {
-                cpi,
-                x,
-                mbmi,
-                args,
-                orig_dst,
-                tmp_dst: ptr::null(),
-                cur_mv: ptr::null(),
-                preds0: [ptr::null_mut()],
-                preds1: [ptr::null_mut()],
-                strides: [0],
-                residual1: ptr::null_mut(),
-                diff10: ptr::null_mut(),
-                tmp_buf_raw: ptr::null_mut(),
-                intrapred_raw: ptr::null_mut(),
-                tmp_buf: ptr::null_mut(),
-                intrapred: ptr::null_mut(),
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn ct_brw<'a>(e: &'a mut CompEnv<'_>, req: B) -> BO<'a> {
+        use BO as O;
+        let (c, x, mb, a, cmv) = (e.p.cpi, e.p.x, e.p.mbmi, e.p.args, e.p.cur_mv);
+        match req {
+            B::ArgsIi(r) if a.is_null() || r >= REF_FRAMES as usize => fail_comp("ArgsIi OOB"),
+            B::CurMv(k) if cmv.is_null() || k >= 2 => fail_comp("CurMv OOB"),
+            B::GmType(r) if r >= REF_FRAMES as usize => fail_comp("GmType OOB"),
+            B::WedgeTypes(i) if i >= BLOCK_SIZES_ALL as usize => fail_comp("WedgeTypes OOB"),
+            B::MbmiMv(k) if k >= 2 => fail_comp("MbmiMv OOB"),
+            B::StatF(j) if j >= MAX_COMP_RD_STATS as usize => fail_comp("StatF OOB"),
+            B::StatMv(j, k) if j >= MAX_COMP_RD_STATS as usize || k >= 2 => fail_comp("StatMv OOB"),
+            _ => {}
+        }
+        let chk = |ok: bool| {
+            if !ok {
+                fail_comp("ct_brw null");
             }
+        };
+        // SAFETY: `CompEnv::new` guarantees valid, disjoint encoder pointers for `'a`;
+        // all indices, lengths, and nullable sub-pointers are validated above or via `chk`.
+        unsafe {
+            match req {
+                B::State => {
+                    chk(!mb.is_null() && !a.is_null());
+                    O::St(&(*c).oxcf, &(*c).sf, &mut *x, &mut *mb, &mut *a)
+                }
+                B::Seq => {
+                    chk(!(*c).common.seq_params.is_null());
+                    O::Seq(&*(*c).common.seq_params, &(*c).sf)
+                }
+                B::Hbd => {
+                    chk(!(*x).e_mbd.cur_buf.is_null());
+                    O::Bool(is_cur_buf_hbd(&raw const (*x).e_mbd) != 0)
+                }
+                B::WedgeTypes(i) => O::Int(av1_wedge_params_lookup[i].wedge_types),
+                B::ArgsIi(r) => {
+                    chk(!(*a).inter_intra_mode.is_null());
+                    O::Ii(&mut *(*a).inter_intra_mode.add(r))
+                }
+                B::CurMv(k) => O::U32((*cmv.add(k)).as_int),
+                B::MbmiF => {
+                    chk(!mb.is_null());
+                    O::U32((*mb).interp_filters.as_int)
+                }
+                B::MbmiMv(k) => {
+                    chk(!mb.is_null());
+                    O::U32((*mb).mv[k].as_int)
+                }
+                B::StatF(j) => O::U32((*x).comp_rd_stats[j].filter.as_int),
+                B::StatMv(j, k) => O::U32((*x).comp_rd_stats[j].mv[k].as_int),
+                B::GmType(r) => {
+                    chk(!(*x).e_mbd.global_motion.is_null());
+                    O::Gm((*(*x).e_mbd.global_motion.add(r)).wmtype)
+                }
+            }
+        }
+    }
+
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn ct_ffi(e: &mut CompEnv<'_>, call: F<'_>) -> FO {
+        use av1_build_compound_diffwtd_mask_c as dwm;
+        use av1_build_compound_diffwtd_mask_highbd_c as dwmh;
+        use av1_build_inter_predictors_for_planes_single_buf as sbuf;
+        use av1_build_intra_predictors_for_interintra as iip;
+        use av1_build_wedge_inter_predictor_from_buf as wip;
+        use av1_combine_interintra as cii;
+        use av1_compound_single_motion_search as csms;
+        use av1_dist_wtd_comp_weight_assign as dww;
+        use av1_enc_build_inter_predictor as bip;
+        use av1_estimate_txfm_yrd as eyrd;
+        use av1_get_contiguous_soft_mask as smask;
+        use av1_get_skip_txfm_context as sctx;
+        use av1_interinter_compound_motion_search as icms;
+        use av1_ref_frame_type as rft;
+        use av1_wedge_compute_delta_squares_c as wdsq;
+        use av1_wedge_sign_from_residuals_c as wsign;
+        use av1_wedge_sse_from_residuals_c as wsse;
+        use get_comp_group_idx_context as cgc;
+        use get_comp_index_context as cic;
+        use get_txfm_rd_gate_level as gtl;
+        use get_visible_dimensions as gvd;
+        use pixel_dist_visible_only as pdv;
+        const MC: usize = MODELRD_TYPE_MASKED_COMPOUND as usize;
+        const TC: TX_SEARCH_CASE = TX_SEARCH_COMP_TYPE_MODE as TX_SEARCH_CASE;
+        let hbd = is_hbd(e);
+        let bp = |q: *const u8| if hbd { convert_to_byteptr(q) } else { q };
+        let (mut bw, mut bh, mut n) = (0i32, 0i32, 0i32);
+        match &call {
+            F::Ip(bs, uo, p0, p1) => {
+                _ = blk(e, *bs);
+                let planes = if e.seq_and_sf().0.monochrome != 0 {
+                    1
+                } else {
+                    MAX_MB_PLANE
+                };
+                if *p0 < 0 || *p1 < *p0 || *p1 >= planes || (*uo && e.p.orig_dst.is_null()) {
+                    fail_comp("Ip invalid");
+                }
+                // Only the compound environment has a second reference picture.
+                let second = i32::from(e.state_mut().3.ref_frame[1]) > INTRA_FRAME as i32;
+                need(!second || !e.p.cur_mv.is_null(), "Ip second reference");
+                // The predictor derives the difference-weighted mask with plane 0.
+                seg_ok(e, *bs, *p0 > 0);
+            }
+            F::Rdst(t, np) => {
+                if !(0..=MAX_MB_PLANE).contains(np)
+                    || (*t && e.p.tmp_dst.is_null())
+                    || (!*t && e.p.orig_dst.is_null())
+                {
+                    fail_comp("Rdst invalid");
+                }
+            }
+            F::Ii(bs) => {
+                (bw, bh) = ii_dims(e, *bs);
+                need(!e.p.orig_dst.is_null(), "Ii null dst");
+            }
+            F::Cii(bs, tmp) => {
+                (bw, bh) = ii_dims(e, *bs);
+                need(
+                    e.fill.intra && (e.fill.tmp || !*tmp),
+                    "interintra buffer not filled",
+                );
+                seg_ok(e, *bs, false);
+            }
+            F::Mrd(bs, t) => {
+                _ = blk(e, *bs);
+                if *t >= model_rd_sb_fn.len() {
+                    fail_comp("Mrd OOB");
+                }
+            }
+            F::Msse(bs, _) => {
+                (bw, bh) = blk(e, *bs);
+                n = bw * bh;
+            }
+            F::Eyrd(bs, ..) => _ = blk(e, *bs),
+            F::SubIi(bs, ..) => {
+                (bw, bh) = ii_dims(e, *bs);
+                need(e.fill.intra && e.fill.tmp, "interintra buffer not filled");
+                n = bw * bh;
+            }
+            F::SubComp(bs) => {
+                (bw, bh) = comp_bufs_ok(e, *bs);
+                n = bw * bh;
+            }
+            F::VfPreds(bs) => {
+                (bw, bh) = comp_bufs_ok(e, *bs);
+                need(e.fill.pred == [true; 2], "prediction not filled");
+            }
+            F::Wp(bs) => {
+                (bw, bh) = comp_bufs_ok(e, *bs);
+                need(e.fill.pred == [true; 2], "prediction not filled");
+                let m = &*e.state_mut().3;
+                need(
+                    i32::from(m.ref_frame[1]) > INTRA_FRAME as i32
+                        && is_masked_compound_type(m.interinter_comp.type_0) != 0,
+                    "no compound mask",
+                );
+                seg_ok(e, *bs, true);
+            }
+            F::VfQuad(bs, i) => {
+                (bw, bh) = comp_bufs_ok(e, *bs);
+                if *i >= 2 {
+                    fail_comp("VfQuad OOB");
+                }
+                need(e.fill.pred[*i], "prediction not filled");
+            }
+            F::PrepRes0(bs, _) => {
+                (bw, bh) = comp_bufs_ok(e, *bs);
+                need(e.fill.pred[0] && e.fill.res, "prediction not filled");
+                n = bw * bh;
+            }
+            F::WsseBuf(bs, wi, ..) => {
+                (bw, bh) = blk(e, *bs);
+                wedge_ok(e, *bs, *wi, 0);
+                n = bw * bh;
+            }
+            F::WsseSelf(bs, wi, ws) => {
+                (bw, bh) = comp_bufs_ok(e, *bs);
+                wedge_ok(e, *bs, *wi, *ws);
+                need(e.fill.res, "residual not filled");
+                n = bw * bh;
+            }
+            F::Wsign(bs, wi, ..) => {
+                (bw, bh) = blk(e, *bs);
+                wedge_ok(e, *bs, *wi, 0);
+                n = bw * bh;
+            }
+            F::Sms(bs, _, wi) => {
+                (bw, bh) = ii_dims(e, *bs);
+                wedge_ok(e, *bs, *wi, 1);
+                need(e.fill.intra, "interintra buffer not filled");
+            }
+            F::Sbuf(bs, i) => {
+                (bw, bh) = comp_bufs_ok(e, *bs);
+                if *i != 0 && *i != 1 {
+                    fail_comp("Sbuf OOB");
+                }
+            }
+            F::Dw(bs, mt, _) => {
+                (bw, bh) = comp_bufs_ok(e, *bs);
+                n = bw * bh;
+                if u32::from(*mt) >= DIFFWTD_MASK_TYPES || e.state_mut().2.e_mbd.seg_mask.is_null()
+                {
+                    fail_comp("Dw invalid");
+                }
+                need(
+                    e.fill.pred == [true; 2] && e.fill.res,
+                    "prediction not filled",
+                );
+            }
+            F::Cpm(bs, _) => {
+                (bw, bh) = blk(e, *bs);
+                if e.state_mut().2.e_mbd.seg_mask.is_null() {
+                    fail_comp("Cpm invalid");
+                }
+                n = bw * bh;
+            }
+            F::SegFill(_) => {
+                if e.state_mut().2.e_mbd.seg_mask.is_null() {
+                    fail_comp("SegFill null");
+                }
+            }
+            F::Glvl(bs, _) | F::Ctxf(bs, ..) => _ = blk(e, *bs),
+            F::PdvY(pbs) => (bw, bh) = blk(e, *pbs),
+            F::Cms(bs, _) => {
+                _ = blk(e, *bs);
+                if e.p.cur_mv.is_null() {
+                    fail_comp("Cms null cur_mv");
+                }
+                let second = i32::from(e.state_mut().3.ref_frame[1]) > INTRA_FRAME as i32;
+                need(second, "Cms second reference");
+                seg_ok(e, *bs, true);
+            }
+            F::Rft | F::Cgc | F::Cic | F::Sctx | F::Dwf | F::Gmv(_) => {}
+        }
+        let p = &mut e.p;
+        let (c, x, mb, ip, r1p, d10p) = (p.cpi, p.x, p.mbmi, p.intrapred, p.residual1, p.diff10);
+        let (sa, p0a, p1a) = (
+            p.strides.as_mut_ptr(),
+            p.preds0.as_mut_ptr(),
+            p.preds1.as_mut_ptr(),
+        );
+        let (odp, tdp, cmv, tb) = (p.orig_dst, p.tmp_dst, p.cur_mv, p.tmp_buf);
+        let (q0, q1, qi0, qi1) = (
+            bp(p.preds0[0]),
+            bp(p.preds1[0]),
+            bp(p.intrapred_raw),
+            bp(p.tmp_buf_raw),
+        );
+        let (z3, z6) = (ptr::null_mut::<i32>(), ptr::null_mut::<i64>());
+        let (mut r, mut d, mut sk, mut se, mut s32, mut s32b) = (0i32, 0i64, 0u8, 0i64, 0u32, 0u32);
+        let (mut vbw, mut vbh, mut f, mut b, mut u) = (0i32, 0i32, 0i32, 0i32, 0i32);
+        let (mut v1, mut u1, mut u2, mut i8o) = (0i64, 0u64, 0u64, 0i8);
+        let (pr, pd, pk, pe, ps, psb) = (
+            &raw mut r,
+            &raw mut d,
+            &raw mut sk,
+            &raw mut se,
+            &raw mut s32,
+            &raw mut s32b,
+        );
+        let (pbw, pbh, pf, pb, pu) = (
+            &raw mut vbw,
+            &raw mut vbh,
+            &raw mut f,
+            &raw mut b,
+            &raw mut u,
+        );
+        let ps0 = p.strides[0];
+        let bwo = ((bh >> 1) * bw + (bw >> 1)) as isize;
+        // SAFETY: `CompEnv::new` guarantees valid, disjoint encoder pointers;
+        // every block size, slice length, wedge index/sign, plane range, and null check is enforced above.
+        unsafe {
+            let (cm, xd) = (&raw const (*c).common, &raw mut (*x).e_mbd);
+            let (sb, ss) = ((*x).plane[0].src.buf, (*x).plane[0].src.stride);
+            let (db, ds) = ((*xd).plane[0].dst.buf, (*xd).plane[0].dst.stride);
+            let gl = (&raw const (*c).sf.inter_sf.txfm_rd_gate_level).cast();
+            let sub = if hbd {
+                aom_highbd_subtract_block.expect("s")
+            } else {
+                aom_subtract_block.expect("s")
+            };
+            match call {
+                F::Rft => v1 = i64::from(rft((*mb).ref_frame.as_ptr())),
+                F::Cgc => v1 = cgc(xd) as i64,
+                F::Cic => v1 = cic(cm, xd) as i64,
+                F::Ip(bs, uo, p0, p1) => {
+                    bip(
+                        cm,
+                        xd,
+                        (*xd).mi_row,
+                        (*xd).mi_col,
+                        if uo { odp } else { ptr::null() },
+                        bs,
+                        p0,
+                        p1,
+                    );
+                    if !uo && p0 == 0 && db == tb {
+                        e.fill.tmp = true;
+                    }
+                    e.fill.mask |= p0 == 0
+                        && i32::from((*mb).ref_frame[1]) > INTRA_FRAME as i32
+                        && u32::from((*mb).interinter_comp.type_0) == COMPOUND_DIFFWTD;
+                }
+                F::Rdst(t, np) => restore_dst_buf(xd, if t { *tdp } else { *odp }, np),
+                F::Ii(bs) => {
+                    iip(cm, xd, bs, 0, odp, ip, bw);
+                    e.fill.intra = true;
+                }
+                F::Cii(bs, true) => cii(xd, bs, 0, tb, bw, ip, bw),
+                F::Cii(bs, false) => cii(xd, bs, 0, db, ds, ip, bw),
+                F::Mrd(bs, t) => {
+                    model_rd_sb_fn[t].expect("m")(c, bs, x, xd, 0, 0, pr, pd, pk, pe, z3, z6, z6)
+                }
+                F::Msse(bs, s) => model_rd_sse_fn[MC].expect("m")(c, x, bs, 0, s, n, pr, pd),
+                F::Eyrd(bs, th, rd) => {
+                    v1 = eyrd(c, x, rd, th, bs, max_txsize_rect_lookup[bs as usize])
+                }
+                F::Sctx => v1 = sctx(xd) as i64,
+                F::SubIi(_, r1, d10) => {
+                    sub(bh, bw, r1.storage(), bw as _, sb, ss as _, qi1, bw as _);
+                    sub(bh, bw, d10.storage(), bw as _, qi1, bw as _, qi0, bw as _);
+                    (r1.set_filled(n), d10.set_filled(n));
+                }
+                F::SubComp(bs) => {
+                    (
+                        sbuf(xd, bs, 0, 0, 0, p0a, sa),
+                        sbuf(xd, bs, 0, 0, 1, p1a, sa),
+                    );
+                    sub(bh, bw, r1p, bw as _, sb, ss as _, q1, bw as _);
+                    sub(bh, bw, d10p, bw as _, q1, bw as _, q0, bw as _);
+                    (e.fill.pred, e.fill.res) = ([true; 2], true);
+                }
+                F::PrepRes0(_, r0) => {
+                    let p0: *mut i16 = r0.storage();
+                    let ssq = aom_sum_squares_i16.expect("s");
+                    sub(bh, bw, p0, bw as _, sb, ss as _, q0, bw as _);
+                    (u1, u2) = (ssq(p0, n as u32), ssq(r1p, n as u32));
+                    wdsq(p0, p0, r1p, n);
+                    r0.set_filled(n);
+                }
+                F::WsseBuf(bs, wi, r1, d10) => {
+                    u1 = wsse(r1.filled(n), d10.filled(n), smask(wi, 0, bs), n)
+                }
+                F::WsseSelf(bs, wi, ws) => u1 = wsse(r1p, d10p, smask(wi, ws, bs), n),
+                F::Wsign(bs, wi, r0, lm) => i8o = wsign(r0.filled(n), smask(wi, 0, bs), n, lm),
+                F::Sms(bs, mv, wi) => {
+                    _ = csms(
+                        c,
+                        x,
+                        bs,
+                        &raw mut (*mv).as_mv,
+                        ip,
+                        smask(wi, 1, bs),
+                        bw,
+                        pr,
+                        0,
+                    )
+                }
+                F::Sbuf(bs, i) => {
+                    sbuf(xd, bs, 0, 0, i, if i == 0 { p0a } else { p1a }, sa);
+                    e.fill.pred[i as usize] = true;
+                }
+                F::VfPreds(bs) => {
+                    _ = (*(*c).ppi).fn_ptr[bs as usize].vf.expect("v")(q0, ps0, q1, ps0, ps)
+                }
+                F::VfQuad(bs, i) => {
+                    let (q, vf) = (
+                        if i == 0 { q0 } else { q1 },
+                        (*(*c).ppi).fn_ptr[core::split_qtr_bsize(bs) as usize]
+                            .vf
+                            .expect("v"),
+                    );
+                    let so = ((bh >> 1) * ss + (bw >> 1)) as isize;
+                    _ = (
+                        vf(sb, ss, q, bw, ps),
+                        vf(sb.offset(so), ss, q.offset(bwo), bw, psb),
+                    );
+                }
+                F::Dw(_, mt, sm) => {
+                    let mp = if mt == 0 {
+                        (*xd).seg_mask
+                    } else {
+                        sm.storage()
+                    };
+                    if hbd {
+                        dwmh(mp, mt, q0, bw, q1, bw, bh, bw, (*xd).bd)
+                    } else {
+                        dwm(mp, mt, q0, bw, q1, bw, bh, bw)
+                    }
+                    if mt == 0 {
+                        e.fill.mask = true;
+                    } else {
+                        sm.set_filled(n);
+                    }
+                    u1 = wsse(r1p, d10p, mp, n);
+                }
+                F::Cpm(_, sm) => {
+                    ptr::copy_nonoverlapping(sm.filled::<u8>(n), (*xd).seg_mask, n as usize);
+                    e.fill.mask = true;
+                }
+                F::SegFill(v) => {
+                    ptr::write_bytes((*xd).seg_mask, v, 2 * MAX_SB_SQUARE as usize);
+                    e.fill.mask = true;
+                }
+                F::Glvl(bs, en) => v1 = gtl(en, gl, bs, TC, 0) as i64,
+                F::Ctxf(bs, r_, s, l) => v1 = check_txfm_eval(x, bs, r_, s, l, 1) as i64,
+                F::PdvY(pbs) => {
+                    _ = gvd(x, 0, pbs, 0, 0, bw, bh, true, pbw, pbh);
+                    v1 = pdv(c, x, sb, ss, db, ds, pbs, bh, bw, vbh, vbw) as i64;
+                }
+                F::Cms(bs, m) => v1 = icms(c, x, cmv, bs, m) as i64,
+                F::Wp(bs) => wip(xd, bs, 0, 0, p0a, sa, p1a, sa),
+                F::Dwf => dww(cm, mb, pf, pb, pu, 1),
+                F::Gmv(t) => v1 = is_global_mv_block(mb, t) as i64,
+            }
+        }
+        FO {
+            r,
+            d,
+            s32,
+            s32b,
+            f,
+            v1,
+            u1,
+            u2,
+            i8o,
+        }
+    }
+
+    pub(super) type A16 = MaybeUninit<crate::platform::Aligned16<[u8; 2048]>>;
+
+    #[inline(always)]
+    pub(super) fn p_ii_bufs(
+        cpi: *const AV1_COMP,
+        x: *mut MACROBLOCK,
+        mbmi: *mut MB_MODE_INFO,
+        args: *mut HandleInterModeArgs,
+        orig_dst: *const BUFFER_SET,
+        tb: &mut A16,
+        ip: &mut A16,
+    ) -> Ptrs {
+        p_ii(
+            cpi,
+            x,
+            mbmi,
+            args,
+            orig_dst,
+            tb.as_mut_ptr().cast(),
+            ip.as_mut_ptr().cast(),
+        )
+    }
+
+    #[inline(always)]
+    pub(super) fn p_ii(
+        cpi: *const AV1_COMP,
+        x: *mut MACROBLOCK,
+        mbmi: *mut MB_MODE_INFO,
+        args: *mut HandleInterModeArgs,
+        orig_dst: *const BUFFER_SET,
+        tmp_buf_raw: *mut u8,
+        intrapred_raw: *mut u8,
+    ) -> Ptrs {
+        Ptrs {
+            cpi,
+            x,
+            mbmi,
+            args,
+            orig_dst,
+            tmp_dst: ptr::null(),
+            cur_mv: ptr::null(),
+            preds0: [ptr::null_mut()],
+            preds1: [ptr::null_mut()],
+            strides: [0],
+            residual1: ptr::null_mut(),
+            diff10: ptr::null_mut(),
+            tmp_buf_raw,
+            intrapred_raw,
+            tmp_buf: ptr::null_mut(),
+            intrapred: ptr::null_mut(),
+        }
+    }
+
+    #[cfg(test)]
+    impl Ptrs {
+        pub(super) fn set_compound(
+            &mut self,
+            preds: [*mut u8; 2],
+            res: [*mut i16; 2],
+            cur_mv: *const int_mv,
+        ) {
+            (self.preds0, self.preds1) = ([preds[0]], [preds[1]]);
+            (self.residual1, self.diff10, self.cur_mv) = (res[0], res[1], cur_mv);
+        }
+
+        pub(super) fn set_stride(&mut self, stride: i32) {
+            self.strides = [stride];
+        }
+    }
+
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn p_rd(
+        cpi: *const AV1_COMP,
+        x: *mut MACROBLOCK,
+        args: *mut HandleInterModeArgs,
+        bsize: BLOCK_SIZE,
+        cur_mv: *const int_mv,
+        orig_dst: *const BUFFER_SET,
+        tmp_dst: *const BUFFER_SET,
+    ) -> Ptrs {
+        Ptrs {
+            cpi,
+            x,
+            mbmi: ptr::null_mut(),
+            args,
+            orig_dst,
+            tmp_dst,
+            cur_mv,
+            preds0: [ptr::null_mut()],
+            preds1: [ptr::null_mut()],
+            strides: [i32::from(block_size_wide[bsize as usize])],
+            residual1: ptr::null_mut(),
+            diff10: ptr::null_mut(),
+            tmp_buf_raw: ptr::null_mut(),
+            intrapred_raw: ptr::null_mut(),
+            tmp_buf: ptr::null_mut(),
+            intrapred: ptr::null_mut(),
         }
     }
 
     pub(super) struct CompEnv<'a> {
         p: Ptrs,
+        /// Block size of the mode info; every request must use it.
+        bs: BLOCK_SIZE,
+        fill: Fill,
         _marker: PhantomData<&'a mut MACROBLOCK>,
     }
 
-    enum Enter<'b> {
-        State,
-        Seq,
-        Op(super::core::CompOp<'b>),
+    /// Buffers that a request of this environment has already written.
+    #[derive(Default)]
+    struct Fill {
+        pred: [bool; 2],
+        res: bool,
+        tmp: bool,
+        intra: bool,
+        mask: bool,
     }
 
-    enum Access<'a> {
-        State(
+    #[cold]
+    #[inline(never)]
+    pub(super) fn fail_comp(msg: &str) -> ! {
+        panic!("compound_type: {msg}")
+    }
+
+    #[inline(always)]
+    fn need(ok: bool, msg: &str) {
+        if !ok {
+            fail_comp(msg);
+        }
+    }
+
+    /// Dimensions of `bs`, which must be the block size of this environment.
+    #[inline(always)]
+    fn blk(e: &mut CompEnv<'_>, bs: BLOCK_SIZE) -> (i32, i32) {
+        let i = bs as usize;
+        if i >= BLOCK_SIZES_ALL as usize {
+            fail_comp("bsize OOB");
+        }
+        if bs != e.bs || e.state_mut().3.bsize != bs {
+            fail_comp("bsize mismatch");
+        }
+        (i32::from(block_size_wide[i]), i32::from(block_size_high[i]))
+    }
+
+    #[inline(always)]
+    fn wedge_ok(e: &mut CompEnv<'_>, bs: BLOCK_SIZE, wi: i8, ws: i8) {
+        let i = bs as usize;
+        if i >= BLOCK_SIZES_ALL as usize {
+            fail_comp("wedge bsize OOB");
+        }
+        let BO::Int(wt) = ct_brw(e, B::WedgeTypes(i)) else {
+            unreachable!()
+        };
+        if wi < 0 || i32::from(wi) >= wt || (ws != 0 && ws != 1) {
+            fail_comp("wedge index/sign OOB");
+        }
+    }
+
+    /// Checks the mask selection of the mode info before a masked prediction
+    /// reads it; `mask` asks for an already computed difference-weighted mask.
+    #[inline(always)]
+    fn seg_ok(e: &mut CompEnv<'_>, bs: BLOCK_SIZE, mask: bool) {
+        let m = &*e.state_mut().3;
+        let (ic, second) = (m.interinter_comp, m.ref_frame[1]);
+        let (iw, ii) = (m.use_wedge_interintra() != 0, m.interintra_wedge_index);
+        if i32::from(second) > INTRA_FRAME as i32 {
+            match u32::from(ic.type_0) {
+                COMPOUND_WEDGE => wedge_ok(e, bs, ic.wedge_index, ic.wedge_sign),
+                COMPOUND_DIFFWTD => need(
+                    !e.state_mut().2.e_mbd.seg_mask.is_null() && (e.fill.mask || !mask),
+                    "seg_mask not filled",
+                ),
+                _ => {}
+            }
+        } else if i32::from(second) == INTRA_FRAME as i32 && iw {
+            wedge_ok(e, bs, ii, 0);
+        }
+    }
+
+    #[inline(always)]
+    fn comp_bufs_ok(e: &mut CompEnv<'_>, bs: BLOCK_SIZE) -> (i32, i32) {
+        let (bw, bh) = blk(e, bs);
+        let p = &e.p;
+        let n = (bw as usize).checked_mul(bh as usize).unwrap_or(usize::MAX);
+        if n > 16384
+            || p.strides[0] != bw
+            || p.preds0[0].is_null()
+            || p.preds1[0].is_null()
+            || p.residual1.is_null()
+            || p.diff10.is_null()
+        {
+            fail_comp("compound buffers invalid");
+        }
+        (bw, bh)
+    }
+
+    pub(super) enum B {
+        State,
+        Seq,
+        Hbd,
+        WedgeTypes(usize),
+        ArgsIi(usize),
+        CurMv(usize),
+        MbmiF,
+        MbmiMv(usize),
+        StatF(usize),
+        StatMv(usize, usize),
+        GmType(usize),
+    }
+
+    pub(super) enum BO<'a> {
+        St(
             &'a AV1EncoderConfig,
             &'a SPEED_FEATURES,
             &'a mut MACROBLOCK,
@@ -2049,68 +2682,158 @@ mod env {
             &'a mut HandleInterModeArgs,
         ),
         Seq(&'a SequenceHeader, &'a SPEED_FEATURES),
-        Out(super::core::CompOut),
+        Bool(bool),
+        Int(i32),
+        U32(u32),
+        Ii(&'a mut INTERINTRA_MODE),
+        Gm(TransformationType),
+    }
+
+    pub(super) enum F<'b> {
+        Rft,
+        Cgc,
+        Cic,
+        Ip(BLOCK_SIZE, bool, i32, i32),
+        Rdst(bool, i32),
+        Ii(BLOCK_SIZE),
+        Cii(BLOCK_SIZE, bool),
+        Mrd(BLOCK_SIZE, usize),
+        Msse(BLOCK_SIZE, i64),
+        Eyrd(BLOCK_SIZE, i64, &'b mut RD_STATS),
+        Sctx,
+        SubIi(BLOCK_SIZE, &'b mut ResBuf, &'b mut ResBuf),
+        SubComp(BLOCK_SIZE),
+        PrepRes0(BLOCK_SIZE, &'b mut ResBuf),
+        WsseBuf(BLOCK_SIZE, i8, &'b ResBuf, &'b ResBuf),
+        WsseSelf(BLOCK_SIZE, i8, i8),
+        Wsign(BLOCK_SIZE, i8, &'b ResBuf, i64),
+        Sms(BLOCK_SIZE, &'b mut int_mv, i8),
+        Sbuf(BLOCK_SIZE, i32),
+        VfPreds(BLOCK_SIZE),
+        VfQuad(BLOCK_SIZE, usize),
+        Dw(BLOCK_SIZE, u8, &'b mut MaskBuf),
+        Cpm(BLOCK_SIZE, &'b MaskBuf),
+        SegFill(u8),
+        Glvl(BLOCK_SIZE, i32),
+        Ctxf(BLOCK_SIZE, i64, i64, i32),
+        PdvY(BLOCK_SIZE),
+        Cms(BLOCK_SIZE, PREDICTION_MODE),
+        Wp(BLOCK_SIZE),
+        Dwf,
+        Gmv(TransformationType),
+    }
+
+    pub(super) struct FO {
+        pub(super) r: i32,
+        pub(super) d: i64,
+        pub(super) s32: u32,
+        pub(super) s32b: u32,
+        pub(super) f: i32,
+        pub(super) v1: i64,
+        pub(super) u1: u64,
+        pub(super) u2: u64,
+        pub(super) i8o: i8,
     }
 
     impl CompEnv<'_> {
-        // SAFETY: `cpi` (disjoint `common`/`oxcf`/`sf`/`ppi`), `x`, `mbmi`,
-        // `args`, `orig_dst`, `tmp_buf_raw`, and `intrapred_raw` (each 2048
-        // bytes, 16-byte aligned) must be valid and non-aliasing for `'a`.
+        // SAFETY: Every non-null pointer in `p` and `b` must be valid and non-aliasing for `'a`
+        // (`cpi` is accessed only via disjoint leaf fields). The encoder state behind `cpi` and
+        // `x` must be set up for the block that `x.e_mbd` points at: reference buffers, source and
+        // destination planes, neighbor mode info and `fn_ptr` belong to the current frame, and
+        // `mbmi` describes a block inside the current tile. `orig_dst`, `tmp_dst` and `seg_mask`
+        // cover that block (`seg_mask` with `2 * MAX_SB_SQUARE` bytes); the buffers of `b` hold
+        // `2 * MAX_SB_SQUARE` bytes and `MAX_SB_SQUARE` residuals, `tmp_buf_raw` and
+        // `intrapred_raw` hold 2048 bytes, `cur_mv` two and `inter_intra_mode` `REF_FRAMES`
+        // entries. The buffers may be uninitialized; `fill` tracks what has been written.
         #[inline(always)]
-        pub(super) unsafe fn new_inter_intra(
-            cpi: *const AV1_COMP,
-            x: *mut MACROBLOCK,
-            mbmi: *mut MB_MODE_INFO,
-            args: *mut HandleInterModeArgs,
-            orig_dst: *const BUFFER_SET,
-            tmp_buf_raw: *mut u8,
-            intrapred_raw: *mut u8,
-        ) -> Self {
-            let xd = &raw mut (*x).e_mbd;
-            let mut p = Ptrs::base(cpi, x, mbmi, args, orig_dst);
-            p.tmp_buf_raw = tmp_buf_raw;
-            p.intrapred_raw = intrapred_raw;
-            p.tmp_buf = get_buf_by_bd(xd, tmp_buf_raw);
-            p.intrapred = get_buf_by_bd(xd, intrapred_raw);
-            Self {
-                p,
-                _marker: PhantomData,
+        pub(super) unsafe fn new(mut p: Ptrs, b: *const CompoundTypeRdBuffers, ii: bool) -> Self {
+            if !ii {
+                p.mbmi = *(*p.x).e_mbd.mi;
             }
+            let _marker = PhantomData;
+            let (bs, fill) = ((*p.mbmi).bsize, Fill::default());
+            let mut e = Self {
+                p,
+                bs,
+                fill,
+                _marker,
+            };
+            e.init_bufs(b.as_ref(), ii);
+            e
         }
 
-        // SAFETY: `cpi` (disjoint `common`/`oxcf`/`sf`/`ppi`), `x`, `*x->e_mbd.mi`,
-        // `args`, `cur_mv` (2 entries), `orig_dst`, `tmp_dst`, and `buffers`
-        // must be valid and non-aliasing for `'a`.
-        #[inline(always)]
-        #[allow(clippy::too_many_arguments)]
-        pub(super) unsafe fn new_compound_rd(
-            cpi: *const AV1_COMP,
-            x: *mut MACROBLOCK,
-            args: *mut HandleInterModeArgs,
-            bsize: BLOCK_SIZE,
-            cur_mv: *const int_mv,
-            orig_dst: *const BUFFER_SET,
-            tmp_dst: *const BUFFER_SET,
-            buffers: *const CompoundTypeRdBuffers,
-        ) -> Self {
-            let mut p = Ptrs::base(cpi, x, *(*x).e_mbd.mi, args, orig_dst);
-            p.tmp_dst = tmp_dst;
-            p.cur_mv = cur_mv;
-            p.preds0 = [(*buffers).pred0];
-            p.preds1 = [(*buffers).pred1];
-            p.strides = [i32::from(block_size_wide[bsize as usize])];
-            p.residual1 = (*buffers).residual1;
-            p.diff10 = (*buffers).diff10;
-            Self {
-                p,
-                _marker: PhantomData,
-            }
+        /// Marks both prediction buffers as written, as after `F::SubComp`.
+        #[cfg(test)]
+        pub(super) fn mark_predicted(&mut self) {
+            self.fill.pred = [true; 2];
         }
 
         #[inline(always)]
-        fn enter(&mut self, req: Enter<'_>) -> Access<'_> {
-            // SAFETY: `self` was constructed via `unsafe fn` with valid, disjoint pointers.
-            unsafe { dispatch(self, req) }
+        pub(super) fn run_ii(
+            &mut self,
+            bs: BLOCK_SIZE,
+            r0: i64,
+            rm: &mut i32,
+            r2: &mut i32,
+        ) -> i32 {
+            super::core::handle_inter_intra_mode(self, bs, r0, rm, r2)
+        }
+
+        #[inline(always)]
+        fn init_bufs(&mut self, b: Option<&CompoundTypeRdBuffers>, is_ii: bool) {
+            if is_ii {
+                let BO::Bool(h) = ct_brw(self, B::Hbd) else {
+                    unreachable!()
+                };
+                let cv = |q: *mut u8| {
+                    if h {
+                        convert_to_byteptr(q).cast_mut()
+                    } else {
+                        q
+                    }
+                };
+                (self.p.tmp_buf, self.p.intrapred) =
+                    (cv(self.p.tmp_buf_raw), cv(self.p.intrapred_raw));
+            } else if let Some(b) = b {
+                (
+                    self.p.preds0,
+                    self.p.preds1,
+                    self.p.residual1,
+                    self.p.diff10,
+                ) = ([b.pred0], [b.pred1], b.residual1, b.diff10);
+            }
+        }
+
+        #[inline(always)]
+        pub(super) fn run_rd(
+            &mut self,
+            a: (BLOCK_SIZE, i32, i32, i64, i64, i64),
+            rm: &mut i32,
+            rd: &mut i64,
+            rs: &mut RD_STATS,
+            dn: &mut i32,
+        ) -> i32 {
+            let BO::U32(m0) = ct_brw(self, B::CurMv(0)) else {
+                unreachable!()
+            };
+            let BO::U32(m1) = ct_brw(self, B::CurMv(1)) else {
+                unreachable!()
+            };
+            let cmv = [int_mv { as_int: m0 }, int_mv { as_int: m1 }];
+            super::core::compound_type_rd(
+                self,
+                a.0,
+                &cmv,
+                a.1,
+                a.2 != 0,
+                rm,
+                rd,
+                rs,
+                a.3,
+                a.4,
+                dn,
+                a.5,
+            )
         }
 
         #[inline(always)]
@@ -2123,550 +2846,301 @@ mod env {
             &mut MB_MODE_INFO,
             &mut HandleInterModeArgs,
         ) {
-            match self.enter(Enter::State) {
-                Access::State(oxcf, sf, x, mbmi, args) => (oxcf, sf, x, mbmi, args),
-                _ => unreachable!(),
-            }
+            let BO::St(o, s, x, m, a) = ct_brw(self, B::State) else {
+                unreachable!()
+            };
+            (o, s, x, m, a)
         }
 
         #[inline(always)]
         pub(super) fn seq_and_sf(&mut self) -> (&SequenceHeader, &SPEED_FEATURES) {
-            match self.enter(Enter::Seq) {
-                Access::Seq(sp, sf) => (sp, sf),
-                _ => unreachable!(),
-            }
+            let BO::Seq(sp, sf) = ct_brw(self, B::Seq) else {
+                unreachable!()
+            };
+            (sp, sf)
         }
 
         #[inline(always)]
         pub(super) fn exec(&mut self, op: super::core::CompOp<'_>) -> super::core::CompOut {
-            match self.enter(Enter::Op(op)) {
-                Access::Out(out) => out,
-                _ => unreachable!(),
-            }
+            dispatch_c(self, op)
         }
     }
 
-    // SAFETY: `env` must hold valid pointers satisfying `CompEnv`'s constructor
-    // invariants; `(*cpi).oxcf`, `(*cpi).sf`, and `*(*cpi).common.seq_params`
-    // are disjoint from `(*cpi).td` (which `x` may alias) and immutable during
-    // tile encoding.
-    #[inline(always)]
-    unsafe fn dispatch<'a>(env: &'a mut CompEnv<'_>, req: Enter<'_>) -> Access<'a> {
-        use super::core::{self as c, CompOp as Op, CompOut as Out};
-        let p = &mut env.p;
-        let (cpi, x, mbmi, args) = (p.cpi, p.x, p.mbmi, p.args);
-        let op = match req {
-            Enter::State => {
-                return Access::State(&(*cpi).oxcf, &(*cpi).sf, &mut *x, &mut *mbmi, &mut *args);
-            }
-            Enter::Seq => {
-                return Access::Seq(&*(*cpi).common.seq_params, &(*cpi).sf);
-            }
-            Enter::Op(op) => op,
+    fn is_hbd(e: &mut CompEnv<'_>) -> bool {
+        let BO::Bool(b) = ct_brw(e, B::Hbd) else {
+            unreachable!()
         };
-        let (cm, xd) = (&raw const (*cpi).common, &raw mut (*x).e_mbd);
-        let dims = |bs: BLOCK_SIZE| -> (i32, i32) {
-            let i = bs as usize;
-            assert!(i < BLOCK_SIZES_ALL as usize);
-            (i32::from(block_size_wide[i]), i32::from(block_size_high[i]))
-        };
-        let ii_dims = |p: &Ptrs, bs: BLOCK_SIZE| -> (i32, i32) {
-            let (bw, bh) = dims(bs);
-            let bytes = (bw * bh) as usize * if is_cur_buf_hbd(xd) != 0 { 2 } else { 1 };
-            assert!(bytes <= 2048 && !p.tmp_buf.is_null() && !p.intrapred.is_null());
-            (bw, bh)
-        };
-        let comp_bufs_ok = |p: &Ptrs, bs: BLOCK_SIZE| -> (i32, i32) {
-            let (bw, bh) = dims(bs);
-            assert!(
-                bw * bh <= 16384
-                    && !p.preds0[0].is_null()
-                    && !p.preds1[0].is_null()
-                    && !p.residual1.is_null()
-                    && !p.diff10.is_null()
-            );
-            (bw, bh)
-        };
-        let wedge_ok = |bs: BLOCK_SIZE, wi: i8, ws: i8| {
-            let wt = av1_wedge_params_lookup[bs as usize].wedge_types;
-            assert!(wi >= 0 && i32::from(wi) < wt && (ws == 0 || ws == 1));
-        };
-        let bp = |ptr: *const u8, hbd: bool| if hbd { convert_to_byteptr(ptr) } else { ptr };
-        let sub = |bh, bw, d, a, sa, b, sb, hbd: bool| {
-            (if hbd {
-                *aom_highbd_subtract_block
-            } else {
-                *aom_subtract_block
-            })
-            .expect("non-null")(bh, bw, d, bw as isize, a, sa, b, sb)
-        };
-        let sse_rd = |bs: BLOCK_SIZE, r1, d10, mask, n, ws| -> Out {
-            let bdr = if is_cur_buf_hbd(xd) != 0 {
-                ((*xd).bd - 8) * 2
-            } else {
-                0
-            };
-            let sse = c::round_bd_sse(av1_wedge_sse_from_residuals_c(r1, d10, mask, n), bdr);
-            let (mut r, mut d) = (0, 0i64);
-            model_rd_sse_fn[MODELRD_TYPE_MASKED_COMPOUND as usize].expect("non-null")(
-                cpi, x, bs, 0, sse as i64, n, &raw mut r, &raw mut d,
-            );
-            Out::WedgeEval(ws, sse, r, d)
-        };
-        let singles = |p: &mut Ptrs, bs: BLOCK_SIZE| {
-            let s = p.strides.as_mut_ptr();
-            av1_build_inter_predictors_for_planes_single_buf(
-                xd,
-                bs,
-                0,
-                0,
-                0,
-                p.preds0.as_mut_ptr(),
-                s,
-            );
-            av1_build_inter_predictors_for_planes_single_buf(
-                xd,
-                bs,
-                0,
-                0,
-                1,
-                p.preds1.as_mut_ptr(),
-                s,
-            );
-        };
-        let mut out = Out::Unit;
+        b
+    }
+
+    fn bd_round(e: &mut CompEnv<'_>) -> i32 {
+        if is_hbd(e) {
+            (e.state_mut().2.e_mbd.bd - 8) * 2
+        } else {
+            0
+        }
+    }
+
+    fn ii_dims(e: &mut CompEnv<'_>, bs: BLOCK_SIZE) -> (i32, i32) {
+        let (bw, bh) = blk(e, bs);
+        let hbd = is_hbd(e);
+        let bytes = (bw as usize)
+            .checked_mul(bh as usize)
+            .and_then(|n| n.checked_mul(if hbd { 2 } else { 1 }))
+            .unwrap_or(usize::MAX);
+        if bytes > 2048 || e.p.tmp_buf.is_null() || e.p.intrapred.is_null() {
+            fail_comp("interintra dims/bufs invalid");
+        }
+        (bw, bh)
+    }
+
+    fn checked_ii_ref(e: &mut CompEnv<'_>) -> usize {
+        if e.p.args.is_null() {
+            fail_comp("null args");
+        }
+        let (_, _, _, mbmi, args) = e.state_mut();
+        let r = usize::try_from(mbmi.ref_frame[0]).unwrap_or(usize::MAX);
+        if args.inter_intra_mode.is_null() || r >= REF_FRAMES as usize {
+            fail_comp("inter_intra_mode OOB");
+        }
+        r
+    }
+
+    fn eval_sse_rd(e: &mut CompEnv<'_>, bs: BLOCK_SIZE, raw: u64, bdr: i32) -> (u64, i32, i64) {
+        let s = super::core::round_bd_sse(raw, bdr);
+        let o = ct_ffi(e, F::Msse(bs, s as i64));
+        (s, o.r, o.d)
+    }
+
+    fn dispatch_c(e: &mut CompEnv<'_>, op: super::core::CompOp<'_>) -> super::core::CompOut {
+        use super::core::{CompOp as Op, CompOut as Out};
         match op {
             Op::WedgeTypesLookup(bs) => {
-                assert!((bs as usize) < BLOCK_SIZES_ALL as usize);
-                out = Out::Int(av1_wedge_params_lookup[bs as usize].wedge_types);
+                let i = bs as usize;
+                if i >= BLOCK_SIZES_ALL as usize {
+                    fail_comp("WedgeTypesLookup: bsize OOB");
+                }
+                let BO::Int(wt) = ct_brw(e, B::WedgeTypes(i)) else {
+                    unreachable!()
+                };
+                Out::Int(wt)
             }
-            Op::RefFrameType => {
-                out = Out::Int(i32::from(av1_ref_frame_type((*mbmi).ref_frame.as_ptr())))
-            }
+            Op::RefFrameType => Out::Int(ct_ffi(e, F::Rft).v1 as i32),
             Op::CompContexts => {
-                out = Out::Contexts(
-                    get_comp_group_idx_context(xd) as usize,
-                    get_comp_index_context(cm, xd) as usize,
-                )
+                Out::Contexts(ct_ffi(e, F::Cgc).v1 as usize, ct_ffi(e, F::Cic).v1 as usize)
             }
             Op::BuildInterPredToTmpBuf(bs) => {
-                let (bw, _) = ii_dims(p, bs);
-                (*xd).plane[0].dst.buf = p.tmp_buf;
-                (*xd).plane[0].dst.stride = bw;
-                av1_enc_build_inter_predictor(
-                    cm,
-                    xd,
-                    (*xd).mi_row,
-                    (*xd).mi_col,
-                    ptr::null(),
-                    bs,
-                    AOM_PLANE_Y,
-                    AOM_PLANE_Y,
-                );
+                let (bw, _) = ii_dims(e, bs);
+                let tb = e.p.tmp_buf;
+                let xd = &mut e.state_mut().2.e_mbd;
+                xd.plane[0].dst.buf = tb;
+                xd.plane[0].dst.stride = bw;
+                ct_ffi(e, F::Ip(bs, false, AOM_PLANE_Y, AOM_PLANE_Y));
+                Out::Unit
             }
             Op::BuildInterPredOrigDst(bs, p0, p1) => {
-                assert!(p0 >= 0 && p1 >= p0 && p1 < MAX_MB_PLANE);
-                av1_enc_build_inter_predictor(
-                    cm,
-                    xd,
-                    (*xd).mi_row,
-                    (*xd).mi_col,
-                    p.orig_dst,
-                    bs,
-                    p0,
-                    p1,
-                );
+                ct_ffi(e, F::Ip(bs, true, p0, p1));
+                Out::Unit
             }
             Op::RestoreDstOrig(np) => {
-                assert!((0..=MAX_MB_PLANE).contains(&np));
-                restore_dst_buf(xd, *p.orig_dst, np);
+                ct_ffi(e, F::Rdst(false, np));
+                Out::Unit
             }
             Op::RestoreDstTmp => {
-                assert!(!p.tmp_dst.is_null());
-                restore_dst_buf(xd, *p.tmp_dst, 1);
+                ct_ffi(e, F::Rdst(true, 1));
+                Out::Unit
             }
             Op::ReadArgsInterIntraMode => {
-                let r = (*mbmi).ref_frame[0] as usize;
-                assert!(
-                    !args.is_null()
-                        && !(*args).inter_intra_mode.is_null()
-                        && r < REF_FRAMES as usize
-                );
-                out = Out::InterIntraMode(*(*args).inter_intra_mode.add(r));
+                let r = checked_ii_ref(e);
+                let BO::Ii(m) = ct_brw(e, B::ArgsIi(r)) else {
+                    unreachable!()
+                };
+                Out::InterIntraMode(*m)
             }
-            Op::WriteArgsInterIntraMode(m) => {
-                let r = (*mbmi).ref_frame[0] as usize;
-                assert!(
-                    !args.is_null()
-                        && !(*args).inter_intra_mode.is_null()
-                        && r < REF_FRAMES as usize
-                );
-                *(*args).inter_intra_mode.add(r) = m;
+            Op::WriteArgsInterIntraMode(val) => {
+                let r = checked_ii_ref(e);
+                let BO::Ii(m) = ct_brw(e, B::ArgsIi(r)) else {
+                    unreachable!()
+                };
+                *m = val;
+                Out::Unit
             }
-            Op::BuildIntraForInterIntra(bs) => av1_build_intra_predictors_for_interintra(
-                cm,
-                xd,
-                bs,
-                0,
-                p.orig_dst,
-                p.intrapred,
-                ii_dims(p, bs).0,
-            ),
+            Op::BuildIntraForInterIntra(bs) => {
+                ct_ffi(e, F::Ii(bs));
+                Out::Unit
+            }
             Op::CombineInterIntraFromTmp(bs) => {
-                let bw = ii_dims(p, bs).0;
-                av1_combine_interintra(xd, bs, 0, p.tmp_buf, bw, p.intrapred, bw);
+                ct_ffi(e, F::Cii(bs, true));
+                Out::Unit
             }
-            Op::CombineInterIntraFromDst(bs) => av1_combine_interintra(
-                xd,
-                bs,
-                0,
-                (*xd).plane[0].dst.buf,
-                (*xd).plane[0].dst.stride,
-                p.intrapred,
-                ii_dims(p, bs).0,
-            ),
+            Op::CombineInterIntraFromDst(bs) => {
+                ct_ffi(e, F::Cii(bs, false));
+                Out::Unit
+            }
             Op::ModelRdSb(bs, ty) => {
-                let (mut r, mut d, mut sk, mut sse) = (0, 0i64, 0u8, 0i64);
-                model_rd_sb_fn[ty].expect("non-null")(
-                    cpi,
-                    bs,
-                    x,
-                    xd,
-                    0,
-                    0,
-                    &raw mut r,
-                    &raw mut d,
-                    &raw mut sk,
-                    &raw mut sse,
-                    ptr::null_mut(),
-                    ptr::null_mut(),
-                    ptr::null_mut(),
-                );
-                out = Out::ModelRd(r, d);
+                let o = ct_ffi(e, F::Mrd(bs, ty));
+                Out::ModelRd(o.r, o.d)
             }
-            Op::EstimateYrdForSb(bs, th, rds) => {
-                out = Out::I64(av1_estimate_txfm_yrd(
-                    cpi,
-                    x,
-                    rds,
-                    th,
-                    bs,
-                    max_txsize_rect_lookup[bs as usize],
-                ))
-            }
-            Op::SkipTxfmCtx => out = Out::Int(av1_get_skip_txfm_context(xd)),
+            Op::EstimateYrdForSb(bs, th, rds) => Out::I64(ct_ffi(e, F::Eyrd(bs, th, rds)).v1),
+            Op::SkipTxfmCtx => Out::Int(ct_ffi(e, F::Sctx).v1 as i32),
             Op::SubInterIntraResiduals(bs, r1, d10) => {
-                let ((bw, bh), hbd) = (ii_dims(p, bs), is_cur_buf_hbd(xd) != 0);
-                let (p0, p1) = (bp(p.intrapred_raw, hbd), bp(p.tmp_buf_raw, hbd));
-                let sp = &raw const (*x).plane[0].src;
-                sub(
-                    bh,
-                    bw,
-                    r1.as_mut_ptr().cast(),
-                    (*sp).buf,
-                    (*sp).stride as isize,
-                    p1,
-                    bw as isize,
-                    hbd,
-                );
-                sub(
-                    bh,
-                    bw,
-                    d10.as_mut_ptr().cast(),
-                    p1,
-                    bw as isize,
-                    p0,
-                    bw as isize,
-                    hbd,
-                );
+                ct_ffi(e, F::SubIi(bs, r1, d10));
+                Out::Unit
             }
             Op::WedgeSseModelRdBuf(bs, wi, r1, d10) => {
-                let (bw, bh) = dims(bs);
-                assert!(bw * bh <= 16384);
-                wedge_ok(bs, wi, 0);
-                out = sse_rd(
-                    bs,
-                    r1.as_ptr().cast(),
-                    d10.as_ptr().cast(),
-                    av1_get_contiguous_soft_mask(wi, 0, bs),
-                    bw * bh,
-                    0,
-                );
+                let bdr = bd_round(e);
+                let raw = ct_ffi(e, F::WsseBuf(bs, wi, r1, d10)).u1;
+                let (sse, r, d) = eval_sse_rd(e, bs, raw, bdr);
+                Out::WedgeEval(0, sse, r, d)
             }
-            Op::CompoundSingleMotionSearch(bs, mut mv) => {
-                let bw = ii_dims(p, bs).0;
-                wedge_ok(bs, (*mbmi).interintra_wedge_index, 1);
-                let mut rmv = 0;
-                let m = av1_get_contiguous_soft_mask((*mbmi).interintra_wedge_index, 1, bs);
-                av1_compound_single_motion_search(
-                    cpi,
-                    x,
-                    bs,
-                    &raw mut mv.as_mv,
-                    p.intrapred,
-                    m,
-                    bw,
-                    &raw mut rmv,
-                    0,
-                );
-                out = Out::SingleMotion(mv, rmv, (*mbmi).mv[0].as_int != mv.as_int);
+            Op::CompoundSingleMotionSearch(bs, mv) => {
+                let wi = e.state_mut().3.interintra_wedge_index;
+                let BO::U32(old_mv0) = ct_brw(e, B::MbmiMv(0)) else {
+                    unreachable!()
+                };
+                let mut mvo = mv;
+                let rmv = ct_ffi(e, F::Sms(bs, &mut mvo, wi)).r;
+                let new_int = {
+                    let prev = e.state_mut().3.mv[0];
+                    e.state_mut().3.mv[0] = mvo;
+                    let BO::U32(m0) = ct_brw(e, B::MbmiMv(0)) else {
+                        unreachable!()
+                    };
+                    e.state_mut().3.mv[0] = prev;
+                    m0
+                };
+                Out::SingleMotion(mvo, rmv, old_mv0 != new_int)
             }
             Op::GetInterPredsMaskedCompound(bs) => {
-                let ((bw, bh), hbd) = (comp_bufs_ok(p, bs), is_cur_buf_hbd(xd) != 0);
-                singles(p, bs);
-                let (p0, p1, sp) = (
-                    bp(p.preds0[0], hbd),
-                    bp(p.preds1[0], hbd),
-                    &raw const (*x).plane[0].src,
-                );
-                sub(
-                    bh,
-                    bw,
-                    p.residual1,
-                    (*sp).buf,
-                    (*sp).stride as isize,
-                    p1,
-                    bw as isize,
-                    hbd,
-                );
-                sub(bh, bw, p.diff10, p1, bw as isize, p0, bw as isize, hbd);
+                ct_ffi(e, F::SubComp(bs));
+                Out::Unit
             }
             Op::WedgeQuadrantSse(bs) => {
-                let ((bw, bh), hbd) = (comp_bufs_ok(p, bs), is_cur_buf_hbd(xd) != 0);
-                let (bw2, bh2, sp) = (bw >> 1, bh >> 1, &raw const (*x).plane[0].src);
-                let (src, ss, ps) = (
-                    (*sp).buf,
-                    (*sp).stride,
-                    [bp(p.preds0[0], hbd), bp(p.preds1[0], hbd)],
-                );
-                let vf = (*(*cpi).ppi).fn_ptr[c::split_qtr_bsize(bs) as usize]
-                    .vf
-                    .expect("non-null");
-                let mut esq = [[0u32; 2]; 2];
-                for i in 0..2 {
-                    vf(src, ss, ps[i], bw, &raw mut esq[i][0]);
-                    vf(
-                        src.offset((bh2 * ss + bw2) as isize),
-                        ss,
-                        ps[i].offset((bh2 * bw + bw2) as isize),
-                        bw,
-                        &raw mut esq[i][1],
-                    );
-                }
-                out = Out::Quadrants(esq);
+                let (o0, o1) = (ct_ffi(e, F::VfQuad(bs, 0)), ct_ffi(e, F::VfQuad(bs, 1)));
+                Out::Quadrants([[o0.s32, o0.s32b], [o1.s32, o1.s32b]])
             }
             Op::PrepareWedgeRes0(bs, res0) => {
-                let ((bw, bh), hbd) = (comp_bufs_ok(p, bs), is_cur_buf_hbd(xd) != 0);
-                let (n, r0p, sp) = (
-                    bw * bh,
-                    res0.as_mut_ptr().cast::<i16>(),
-                    &raw const (*x).plane[0].src,
-                );
-                sub(
-                    bh,
-                    bw,
-                    r0p,
-                    (*sp).buf,
-                    (*sp).stride as isize,
-                    bp(p.preds0[0], hbd),
-                    bw as isize,
-                    hbd,
-                );
-                let ssq = aom_sum_squares_i16.expect("non-null");
-                out = Out::I64(c::wedge_sign_limit(
-                    ssq(r0p, n as u32),
-                    ssq(p.residual1, n as u32),
-                ));
-                av1_wedge_compute_delta_squares_c(r0p, r0p, p.residual1, n);
+                let o = ct_ffi(e, F::PrepRes0(bs, res0));
+                Out::I64(super::core::wedge_sign_limit(o.u1, o.u2))
             }
             Op::WedgeSseModelRdSelf(bs, wi, ws) => {
-                let (bw, bh) = comp_bufs_ok(p, bs);
-                wedge_ok(bs, wi, ws);
-                out = sse_rd(
-                    bs,
-                    p.residual1,
-                    p.diff10,
-                    av1_get_contiguous_soft_mask(wi, ws, bs),
-                    bw * bh,
-                    ws,
-                );
+                let bdr = bd_round(e);
+                let raw = ct_ffi(e, F::WsseSelf(bs, wi, ws)).u1;
+                let (sse, r, d) = eval_sse_rd(e, bs, raw, bdr);
+                Out::WedgeEval(ws, sse, r, d)
             }
             Op::WedgeSignSseModelRdSelf(bs, wi, res0, lim) => {
-                let (bw, bh) = comp_bufs_ok(p, bs);
-                wedge_ok(bs, wi, 0);
-                let n = bw * bh;
-                let ws = av1_wedge_sign_from_residuals_c(
-                    res0.as_ptr().cast(),
-                    av1_get_contiguous_soft_mask(wi, 0, bs),
-                    n,
-                    lim,
-                );
-                wedge_ok(bs, wi, ws);
-                out = sse_rd(
-                    bs,
-                    p.residual1,
-                    p.diff10,
-                    av1_get_contiguous_soft_mask(wi, ws, bs),
-                    n,
-                    ws,
-                );
+                let ws = ct_ffi(e, F::Wsign(bs, wi, res0, lim)).i8o;
+                let bdr = bd_round(e);
+                let raw = ct_ffi(e, F::WsseSelf(bs, wi, ws)).u1;
+                let (sse, r, d) = eval_sse_rd(e, bs, raw, bdr);
+                Out::WedgeEval(ws, sse, r, d)
             }
             Op::DiffWtdMaskSse(bs, mt, sm) => {
-                assert!((mt as u32) < DIFFWTD_MASK_TYPES && !(*xd).seg_mask.is_null());
-                let ((bw, bh), hbd) = (comp_bufs_ok(p, bs), is_cur_buf_hbd(xd) != 0);
-                let n = 1 << i32::from(num_pels_log2_lookup[bs as usize]);
-                let mp = if mt == 0 {
-                    (*xd).seg_mask
-                } else {
-                    sm.as_mut_ptr().cast()
-                };
-                let (p0, p1) = (bp(p.preds0[0], hbd), bp(p.preds1[0], hbd));
-                if hbd {
-                    av1_build_compound_diffwtd_mask_highbd_c(
-                        mp,
-                        mt,
-                        p0,
-                        bw,
-                        p1,
-                        bw,
-                        bh,
-                        bw,
-                        (*xd).bd,
-                    );
-                } else {
-                    av1_build_compound_diffwtd_mask_c(mp, mt, p0, bw, p1, bw, bh, bw);
-                }
-                out = sse_rd(bs, p.residual1, p.diff10, mp, n, 0);
+                let bdr = bd_round(e);
+                let raw = ct_ffi(e, F::Dw(bs, mt, sm)).u1;
+                let (sse, r, d) = eval_sse_rd(e, bs, raw, bdr);
+                Out::WedgeEval(0, sse, r, d)
             }
             Op::CopyScratchSegMask(bs, sm) => {
-                assert!((bs as usize) < BLOCK_SIZES_ALL as usize && !(*xd).seg_mask.is_null());
-                let len = 2usize << usize::from(num_pels_log2_lookup[bs as usize]);
-                assert!(len <= 32768);
-                ptr::copy_nonoverlapping(
-                    sm.as_ptr().cast::<MaybeUninit<u8>>(),
-                    (*xd).seg_mask.cast(),
-                    len,
-                );
+                ct_ffi(e, F::Cpm(bs, sm));
+                Out::Unit
             }
             Op::TxfmRdGateLevel(bs) => {
-                out = Out::Int(get_txfm_rd_gate_level(
-                    i32::from((*(*cm).seq_params).enable_masked_compound),
-                    (&raw const (*cpi).sf.inter_sf.txfm_rd_gate_level).cast::<i32>(),
-                    bs,
-                    TX_SEARCH_COMP_TYPE_MODE as TX_SEARCH_CASE,
-                    0,
-                ))
+                let en = i32::from(e.seq_and_sf().0.enable_masked_compound);
+                Out::Int(ct_ffi(e, F::Glvl(bs, en)).v1 as i32)
             }
-            Op::CheckTxfmEval(bs, r, s, l) => out = Out::Int(check_txfm_eval(x, bs, r, s, l, 1)),
+            Op::CheckTxfmEval(bs, r, s, l) => Out::Int(ct_ffi(e, F::Ctxf(bs, r, s, l)).v1 as i32),
             Op::ComputeSsePlaneY(bs) => {
-                let (pd, pl) = (&raw const (*xd).plane[0], &raw const (*x).plane[0]);
-                let pbs = get_plane_block_size(bs, (*pd).subsampling_x, (*pd).subsampling_y);
-                let ((bw0, bh0), mut bw, mut bh) = (dims(pbs), 0, 0);
-                get_visible_dimensions(x, 0, pbs, 0, 0, bw0, bh0, true, &raw mut bw, &raw mut bh);
-                out = Out::I64(pixel_dist_visible_only(
-                    cpi,
-                    x,
-                    (*pl).src.buf,
-                    (*pl).src.stride,
-                    (*pd).dst.buf,
-                    (*pd).dst.stride,
-                    pbs,
-                    bh0,
-                    bw0,
-                    bh,
-                    bw,
-                ) as i64);
+                let (sx, sy) = {
+                    let pd = &e.state_mut().2.e_mbd.plane[0];
+                    (pd.subsampling_x, pd.subsampling_y)
+                };
+                let pbs = get_plane_block_size(bs, sx, sy);
+                Out::I64(ct_ffi(e, F::PdvY(pbs)).v1)
             }
             Op::InterInterCompoundMotionSearch(bs, m) => {
-                assert!(!p.cur_mv.is_null());
-                out = Out::Int(av1_interinter_compound_motion_search(
-                    cpi, x, p.cur_mv, bs, m,
-                ))
+                Out::Int(ct_ffi(e, F::Cms(bs, m)).v1 as i32)
             }
             Op::BuildWedgeInterPredFromBuf(bs) => {
-                comp_bufs_ok(p, bs);
-                let s = p.strides.as_mut_ptr();
-                av1_build_wedge_inter_predictor_from_buf(
-                    xd,
-                    bs,
-                    0,
-                    0,
-                    p.preds0.as_mut_ptr(),
-                    s,
-                    p.preds1.as_mut_ptr(),
-                    s,
-                );
+                ct_ffi(e, F::Wp(bs));
+                Out::Unit
             }
             Op::MbmiMatchesCurMv => {
-                assert!(!p.cur_mv.is_null());
-                out = Out::Bool(
-                    (*mbmi).mv[0].as_int == (*p.cur_mv.add(0)).as_int
-                        && (*mbmi).mv[1].as_int == (*p.cur_mv.add(1)).as_int,
-                )
+                let BO::U32(mm0) = ct_brw(e, B::MbmiMv(0)) else {
+                    unreachable!()
+                };
+                let BO::U32(mm1) = ct_brw(e, B::MbmiMv(1)) else {
+                    unreachable!()
+                };
+                let BO::U32(cm0) = ct_brw(e, B::CurMv(0)) else {
+                    unreachable!()
+                };
+                let BO::U32(cm1) = ct_brw(e, B::CurMv(1)) else {
+                    unreachable!()
+                };
+                Out::Bool(mm0 == cm0 && mm1 == cm1)
             }
             Op::ReadMbmiUnions => {
-                out = Out::Unions(
-                    (*mbmi).interp_filters.as_int,
-                    [(*mbmi).mv[0].as_int, (*mbmi).mv[1].as_int],
-                )
+                let BO::U32(f) = ct_brw(e, B::MbmiF) else {
+                    unreachable!()
+                };
+                let BO::U32(m0) = ct_brw(e, B::MbmiMv(0)) else {
+                    unreachable!()
+                };
+                let BO::U32(m1) = ct_brw(e, B::MbmiMv(1)) else {
+                    unreachable!()
+                };
+                Out::Unions(f, [m0, m1])
             }
             Op::ReadCompStatUnions(j) => {
-                assert!(j < MAX_COMP_RD_STATS as usize);
-                let st = &raw const (*x).comp_rd_stats[j];
-                out = Out::Unions(
-                    (*st).filter.as_int,
-                    [(*st).mv[0].as_int, (*st).mv[1].as_int],
-                );
+                let BO::U32(f) = ct_brw(e, B::StatF(j)) else {
+                    unreachable!()
+                };
+                let BO::U32(m0) = ct_brw(e, B::StatMv(j, 0)) else {
+                    unreachable!()
+                };
+                let BO::U32(m1) = ct_brw(e, B::StatMv(j, 1)) else {
+                    unreachable!()
+                };
+                Out::Unions(f, [m0, m1])
             }
             Op::GlobalMvFlags => {
-                let (gm, rf) = ((*xd).global_motion, (*mbmi).ref_frame);
-                assert!(
-                    rf[0] >= 0
-                        && (rf[0] as usize) < REF_FRAMES as usize
-                        && rf[1] >= 0
-                        && (rf[1] as usize) < REF_FRAMES as usize
+                let rf = e.state_mut().3.ref_frame;
+                let (r0, r1) = (
+                    usize::try_from(rf[0]).unwrap_or(usize::MAX),
+                    usize::try_from(rf[1]).unwrap_or(usize::MAX),
                 );
-                out = Out::GlobalFlags([
-                    is_global_mv_block(mbmi, (*gm.offset(rf[0] as isize)).wmtype),
-                    is_global_mv_block(mbmi, (*gm.offset(rf[1] as isize)).wmtype),
-                ]);
+                let BO::Gm(t0) = ct_brw(e, B::GmType(r0)) else {
+                    unreachable!()
+                };
+                let BO::Gm(t1) = ct_brw(e, B::GmType(r1)) else {
+                    unreachable!()
+                };
+                Out::GlobalFlags([
+                    ct_ffi(e, F::Gmv(t0)).v1 as i32,
+                    ct_ffi(e, F::Gmv(t1)).v1 as i32,
+                ])
             }
             Op::FillDistWtdSegMask => {
-                assert!(!(*xd).seg_mask.is_null());
-                let (mut fwd, mut bck, mut udw) = (0, 0, 0);
-                av1_dist_wtd_comp_weight_assign(
-                    cm,
-                    mbmi,
-                    &raw mut fwd,
-                    &raw mut bck,
-                    &raw mut udw,
-                    1,
-                );
-                ptr::write_bytes((*xd).seg_mask, (fwd * 4) as u8, 2 * MAX_SB_SQUARE as usize);
+                if e.state_mut().2.e_mbd.seg_mask.is_null() {
+                    fail_comp("FillDistWtdSegMask: null seg_mask");
+                }
+                let fwd = ct_ffi(e, F::Dwf).f;
+                ct_ffi(e, F::SegFill((fwd * 4) as u8));
+                Out::Unit
             }
             Op::FillConstSegMask(v) => {
-                assert!(!(*xd).seg_mask.is_null());
-                ptr::write_bytes((*xd).seg_mask, v, 2 * MAX_SB_SQUARE as usize)
+                ct_ffi(e, F::SegFill(v));
+                Out::Unit
             }
             Op::BuildSingleInterPreds(bs) => {
-                comp_bufs_ok(p, bs);
-                singles(p, bs);
+                ct_ffi(e, F::Sbuf(bs, 0));
+                ct_ffi(e, F::Sbuf(bs, 1));
+                Out::Unit
             }
-            Op::ComputePredsMse(bs) => {
-                comp_bufs_ok(p, bs);
-                let (mut sse, hbd) = (0u32, is_cur_buf_hbd(xd) != 0);
-                let vf = (*(*cpi).ppi).fn_ptr[bs as usize].vf.expect("non-null");
-                vf(
-                    bp(p.preds0[0], hbd),
-                    p.strides[0],
-                    bp(p.preds1[0], hbd),
-                    p.strides[0],
-                    &raw mut sse,
-                );
-                out = Out::U32(sse);
-            }
+            Op::ComputePredsMse(bs) => Out::U32(ct_ffi(e, F::VfPreds(bs)).s32),
         }
-        Access::Out(out)
     }
 }
 
@@ -2674,74 +3148,59 @@ mod env {
 // and `orig_dst` point to valid encoder structures for inter-intra mode search.
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C-unwind" fn av1_handle_inter_intra_mode(
-    cpi: *const AV1_COMP,
+    c: *const AV1_COMP,
     x: *mut MACROBLOCK,
-    bsize: BLOCK_SIZE,
-    mbmi: *mut MB_MODE_INFO,
-    args: *mut HandleInterModeArgs,
-    ref_best_rd: i64,
-    rate_mv: *mut i32,
-    tmp_rate2: *mut i32,
-    orig_dst: *const BUFFER_SET,
+    bs: BLOCK_SIZE,
+    m: *mut MB_MODE_INFO,
+    a: *mut HandleInterModeArgs,
+    r0: i64,
+    rm: *mut i32,
+    r2: *mut i32,
+    od: *const BUFFER_SET,
 ) -> i32 {
-    let mut tb = MaybeUninit::<crate::platform::Aligned16<[u8; 2048]>>::uninit();
-    let mut ip = MaybeUninit::<crate::platform::Aligned16<[u8; 2048]>>::uninit();
-    let mut env = env::CompEnv::new_inter_intra(
-        cpi,
-        x,
-        mbmi,
-        args,
-        orig_dst,
-        tb.as_mut_ptr().cast(),
-        ip.as_mut_ptr().cast(),
-    );
-    core::handle_inter_intra_mode(&mut env, bsize, ref_best_rd, &mut *rate_mv, &mut *tmp_rate2)
+    let (mut tb, mut ip) = (env::A16::uninit(), env::A16::uninit());
+    let p = env::p_ii_bufs(c, x, m, a, od, &mut tb, &mut ip);
+    env::CompEnv::new(p, ptr::null(), true).run_ii(bs, r0, &mut *rm, &mut *r2)
 }
 
 // SAFETY: caller guarantees all pointers are valid encoder structures for
 // compound-type RD search on the calling worker thread.
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C-unwind" fn av1_compound_type_rd(
-    cpi: *const AV1_COMP,
+    c: *const AV1_COMP,
     x: *mut MACROBLOCK,
-    args: *mut HandleInterModeArgs,
-    bsize: BLOCK_SIZE,
-    cur_mv: *mut int_mv,
-    mode_search_mask: i32,
-    masked_compound_used: i32,
-    orig_dst: *const BUFFER_SET,
-    tmp_dst: *const BUFFER_SET,
-    buffers: *const CompoundTypeRdBuffers,
-    rate_mv: *mut i32,
+    a: *mut HandleInterModeArgs,
+    bs: BLOCK_SIZE,
+    cm: *mut int_mv,
+    mk: i32,
+    md: i32,
+    od: *const BUFFER_SET,
+    td: *const BUFFER_SET,
+    bf: *const CompoundTypeRdBuffers,
+    rm: *mut i32,
     rd: *mut i64,
-    rd_stats: *mut RD_STATS,
-    ref_best_rd: i64,
-    ref_skip_rd: i64,
-    is_luma_interp_done: *mut i32,
-    rd_thresh: i64,
+    rs: *mut RD_STATS,
+    r0: i64,
+    r1: i64,
+    dn: *mut i32,
+    rt: i64,
 ) -> i32 {
-    let mut env =
-        env::CompEnv::new_compound_rd(cpi, x, args, bsize, cur_mv, orig_dst, tmp_dst, buffers);
-    let cmv = [*cur_mv.add(0), *cur_mv.add(1)];
-    core::compound_type_rd(
-        &mut env,
-        bsize,
-        &cmv,
-        mode_search_mask,
-        masked_compound_used != 0,
-        &mut *rate_mv,
+    let mut e = env::CompEnv::new(env::p_rd(c, x, a, bs, cm, od, td), bf, false);
+    e.run_rd(
+        (bs, mk, md, r0, r1, rt),
+        &mut *rm,
         &mut *rd,
-        &mut *rd_stats,
-        ref_best_rd,
-        ref_skip_rd,
-        &mut *is_luma_interp_done,
-        rd_thresh,
+        &mut *rs,
+        &mut *dn,
     )
 }
 
 #[cfg(test)]
 mod tests {
     use super::core::*;
+    use super::env::{p_ii, CompEnv, F};
+    use super::{block_size_wide, MaskBuf, ResBuf};
+    use crate::av1::encoder::types::*;
     use crate::types::*;
 
     #[test]
@@ -2804,5 +3263,288 @@ mod tests {
         assert_eq!(fast_wedge_mask_step(7, 4, 16), None);
         assert_eq!(wedge_sign_from_quadrant_sse([[100, 50], [80, 90]]), 1);
         assert_eq!(wedge_sign_from_quadrant_sse([[50, 90], [100, 80]]), 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "compound_type: inter_intra_mode OOB")]
+    fn args_inter_intra_rejects_negative_ref_frame() {
+        // SAFETY: Zeroed POD structs live for the duration of the test.
+        unsafe {
+            let cpi: Box<AV1_COMP> = {
+                let l = std::alloc::Layout::new::<AV1_COMP>();
+                Box::from_raw(std::alloc::alloc_zeroed(l).cast())
+            };
+            let mut x: Box<MACROBLOCK> = {
+                let l = std::alloc::Layout::new::<MACROBLOCK>();
+                Box::from_raw(std::alloc::alloc_zeroed(l).cast())
+            };
+            let mut cur_buf: YV12_BUFFER_CONFIG = ::core::mem::zeroed();
+            x.e_mbd.cur_buf = &raw mut cur_buf;
+            let mut mbmi: MB_MODE_INFO = ::core::mem::zeroed();
+            mbmi.ref_frame[0] = -1;
+            let mut modes = [0 as INTERINTRA_MODE; 8];
+            let mut args: HandleInterModeArgs = ::core::mem::zeroed();
+            args.inter_intra_mode = modes.as_mut_ptr();
+            let mut tb = [0u8; 2048];
+            let mut ip = [0u8; 2048];
+            let mut env = super::env::CompEnv::new(
+                super::env::p_ii(
+                    &raw const *cpi,
+                    &raw mut *x,
+                    &raw mut mbmi,
+                    &raw mut args,
+                    ::core::ptr::null(),
+                    tb.as_mut_ptr(),
+                    ip.as_mut_ptr(),
+                ),
+                ::core::ptr::null(),
+                true,
+            );
+            env.exec(CompOp::ReadArgsInterIntraMode);
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "compound_type: SegFill null")]
+    fn fill_const_seg_mask_rejects_null_seg_mask() {
+        // SAFETY: Zeroed POD structs live for the duration of the test.
+        unsafe {
+            let cpi: Box<AV1_COMP> = {
+                let l = std::alloc::Layout::new::<AV1_COMP>();
+                Box::from_raw(std::alloc::alloc_zeroed(l).cast())
+            };
+            let mut x: Box<MACROBLOCK> = {
+                let l = std::alloc::Layout::new::<MACROBLOCK>();
+                Box::from_raw(std::alloc::alloc_zeroed(l).cast())
+            };
+            let mut cur_buf: YV12_BUFFER_CONFIG = ::core::mem::zeroed();
+            x.e_mbd.cur_buf = &raw mut cur_buf;
+            let mut mbmi: MB_MODE_INFO = ::core::mem::zeroed();
+            let mut args: HandleInterModeArgs = ::core::mem::zeroed();
+            let mut tb = [0u8; 2048];
+            let mut ip = [0u8; 2048];
+            let mut env = super::env::CompEnv::new(
+                super::env::p_ii(
+                    &raw const *cpi,
+                    &raw mut *x,
+                    &raw mut mbmi,
+                    &raw mut args,
+                    ::core::ptr::null(),
+                    tb.as_mut_ptr(),
+                    ip.as_mut_ptr(),
+                ),
+                ::core::ptr::null(),
+                true,
+            );
+            env.exec(CompOp::FillConstSegMask(32));
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "compound_type: GmType OOB")]
+    fn global_mv_flags_rejects_oob_ref_frame() {
+        // SAFETY: Zeroed POD structs live for the duration of the test.
+        unsafe {
+            let cpi: Box<AV1_COMP> = {
+                let l = std::alloc::Layout::new::<AV1_COMP>();
+                Box::from_raw(std::alloc::alloc_zeroed(l).cast())
+            };
+            let mut x: Box<MACROBLOCK> = {
+                let l = std::alloc::Layout::new::<MACROBLOCK>();
+                Box::from_raw(std::alloc::alloc_zeroed(l).cast())
+            };
+            let mut cur_buf: YV12_BUFFER_CONFIG = ::core::mem::zeroed();
+            x.e_mbd.cur_buf = &raw mut cur_buf;
+            let mut gm = [::core::mem::zeroed::<WarpedMotionParams>(); 8];
+            x.e_mbd.global_motion = gm.as_mut_ptr();
+            let mut mbmi: MB_MODE_INFO = ::core::mem::zeroed();
+            mbmi.ref_frame = [0, 8];
+            let mut args: HandleInterModeArgs = ::core::mem::zeroed();
+            let mut tb = [0u8; 2048];
+            let mut ip = [0u8; 2048];
+            let mut env = super::env::CompEnv::new(
+                super::env::p_ii(
+                    &raw const *cpi,
+                    &raw mut *x,
+                    &raw mut mbmi,
+                    &raw mut args,
+                    ::core::ptr::null(),
+                    tb.as_mut_ptr(),
+                    ip.as_mut_ptr(),
+                ),
+                ::core::ptr::null(),
+                true,
+            );
+            env.exec(CompOp::GlobalMvFlags);
+        }
+    }
+
+    struct Fixture {
+        cpi: Box<AV1_COMP>,
+        x: Box<MACROBLOCK>,
+        mbmi: MB_MODE_INFO,
+        args: HandleInterModeArgs,
+        cur_buf: YV12_BUFFER_CONFIG,
+        seq: SequenceHeader,
+        mv: Option<[int_mv; 2]>,
+        bytes: Vec<u8>,
+        res: Vec<i16>,
+    }
+
+    impl Fixture {
+        fn new(bs: BLOCK_SIZE) -> Self {
+            // SAFETY: the C structs are plain data that is valid when zeroed.
+            unsafe {
+                let l = std::alloc::Layout::new::<AV1_COMP>();
+                let cpi = Box::from_raw(std::alloc::alloc_zeroed(l).cast());
+                let l = std::alloc::Layout::new::<MACROBLOCK>();
+                let x = Box::from_raw(std::alloc::alloc_zeroed(l).cast());
+                let mut mbmi: MB_MODE_INFO = ::core::mem::zeroed();
+                mbmi.bsize = bs;
+                Self {
+                    cpi,
+                    x,
+                    mbmi,
+                    args: ::core::mem::zeroed(),
+                    cur_buf: ::core::mem::zeroed(),
+                    seq: ::core::mem::zeroed(),
+                    mv: None,
+                    bytes: vec![0; 4 * 2048],
+                    res: vec![0; 2 * 1024],
+                }
+            }
+        }
+
+        /// Runs one request on an environment for an inter-intra block that also
+        /// has compound buffers for blocks up to 1024 pixels.
+        fn call(&mut self, f: F<'_>) {
+            self.call_with(false, f);
+        }
+
+        /// Blends two finished predictions with the mask of compound type `t`.
+        fn wedge_pred(&mut self, t: COMPOUND_TYPE) {
+            self.mbmi.interinter_comp.type_0 = t;
+            self.mv = Some([int_mv { as_int: 0 }; 2]);
+            self.call_with(true, F::Wp(B8));
+        }
+
+        fn call_with(&mut self, predicted: bool, f: F<'_>) {
+            self.x.e_mbd.cur_buf = &raw const self.cur_buf;
+            self.cpi.common.seq_params = &raw mut self.seq;
+            let (b, r) = (self.bytes.as_mut_ptr(), self.res.as_mut_ptr());
+            // SAFETY: all pointers refer to live, disjoint storage of this fixture.
+            unsafe {
+                let mut p = p_ii(
+                    &raw const *self.cpi,
+                    &raw mut *self.x,
+                    &raw mut self.mbmi,
+                    &raw mut self.args,
+                    ::core::ptr::null(),
+                    b,
+                    b.add(2048),
+                );
+                let mv = self.mv.as_ref().map_or(::core::ptr::null(), |m| m.as_ptr());
+                p.set_compound([b.add(4096), b.add(6144)], [r, r.add(1024)], mv);
+                p.set_stride(i32::from(block_size_wide[self.mbmi.bsize as usize]));
+                let mut e = CompEnv::new(p, ::core::ptr::null(), true);
+                if predicted {
+                    e.mark_predicted();
+                }
+                super::env::ct_ffi(&mut e, f);
+            }
+        }
+    }
+
+    macro_rules! rejects {
+        ($($name:ident, $msg:literal, |$fx:ident| $body:block)*) => {$(
+            #[test]
+            #[should_panic(expected = $msg)]
+            fn $name() {
+                let mut $fx = Fixture::new(BLOCK_8X8 as BLOCK_SIZE);
+                $body
+            }
+        )*};
+    }
+
+    const B8: BLOCK_SIZE = BLOCK_8X8 as BLOCK_SIZE;
+
+    rejects! {
+        ct_wsse_buf_rejects_unfilled_buffers, "scratch buffer not filled", |fx| {
+            fx.call(F::WsseBuf(B8, 0, &ResBuf::new(), &ResBuf::new()));
+        }
+        ct_wsign_rejects_unfilled_buffer, "scratch buffer not filled", |fx| {
+            fx.call(F::Wsign(B8, 0, &ResBuf::new(), 0));
+        }
+        ct_cpm_rejects_unfilled_buffer, "scratch buffer not filled", |fx| {
+            let mut mask = vec![0u8; 2 * MAX_SB_SQUARE as usize];
+            fx.x.e_mbd.seg_mask = mask.as_mut_ptr();
+            fx.call(F::Cpm(B8, &MaskBuf::new()));
+        }
+        ct_seg_fill_rejects_null_mask, "SegFill null", |fx| {
+            fx.call(F::SegFill(32));
+        }
+        ct_rejects_foreign_block_size, "bsize mismatch", |fx| {
+            fx.call(F::WsseBuf(BLOCK_16X16 as BLOCK_SIZE, 0, &ResBuf::new(), &ResBuf::new()));
+        }
+        ct_rejects_invalid_block_size, "bsize OOB", |fx| {
+            fx.call(F::Ip(BLOCK_SIZES_ALL as BLOCK_SIZE, false, 0, 0));
+        }
+        ct_rejects_wedge_index_oob, "wedge index/sign OOB", |fx| {
+            fx.call(F::WsseBuf(B8, 16, &ResBuf::new(), &ResBuf::new()));
+        }
+        ct_rejects_stale_wedge_index_in_mode_info, "wedge index/sign OOB", |fx| {
+            fx.mbmi.ref_frame = [1, 2];
+            fx.mbmi.interinter_comp.type_0 = COMPOUND_WEDGE as COMPOUND_TYPE;
+            fx.mbmi.interinter_comp.wedge_index = 100;
+            fx.mv = Some([int_mv { as_int: 0 }; 2]);
+            fx.call(F::Ip(B8, false, 0, 0));
+        }
+        ct_rejects_plane_range_oob, "Ip invalid", |fx| {
+            fx.call(F::Ip(B8, false, 0, 3));
+        }
+        ct_rejects_chroma_of_monochrome, "Ip invalid", |fx| {
+            fx.seq.monochrome = 1;
+            fx.call(F::Ip(B8, false, 0, 1));
+        }
+        ct_rejects_second_reference_outside_compound, "Ip second reference", |fx| {
+            fx.mbmi.ref_frame = [1, 2];
+            fx.call(F::Ip(B8, false, 0, 0));
+        }
+        ct_compound_search_needs_second_reference, "Cms second reference", |fx| {
+            fx.mv = Some([int_mv { as_int: 0 }; 2]);
+            fx.call(F::Cms(B8, NEW_NEWMV as PREDICTION_MODE));
+        }
+        ct_restore_dst_rejects_null_dst, "Rdst invalid", |fx| {
+            fx.call(F::Rdst(false, 1));
+        }
+        ct_combine_interintra_rejects_unfilled_buffers, "interintra buffer not filled", |fx| {
+            fx.call(F::Cii(B8, true));
+        }
+        ct_sub_interintra_rejects_unfilled_buffers, "interintra buffer not filled", |fx| {
+            fx.call(F::SubIi(B8, &mut ResBuf::new(), &mut ResBuf::new()));
+        }
+        ct_vf_preds_rejects_unfilled_predictions, "prediction not filled", |fx| {
+            fx.call(F::VfPreds(B8));
+        }
+        ct_wedge_pred_from_buf_rejects_unfilled_predictions, "prediction not filled", |fx| {
+            fx.call(F::Wp(B8));
+        }
+        ct_wedge_pred_from_buf_rejects_block_without_mask, "no compound mask", |fx| {
+            fx.mbmi.ref_frame = [1, 2];
+            fx.wedge_pred(0);
+        }
+        ct_wedge_pred_from_buf_rejects_single_reference, "no compound mask", |fx| {
+            fx.mbmi.ref_frame = [1, 0];
+            fx.wedge_pred(COMPOUND_WEDGE as COMPOUND_TYPE);
+        }
+        ct_wsse_self_rejects_unfilled_residuals, "residual not filled", |fx| {
+            fx.call(F::WsseSelf(B8, 0, 0));
+        }
+        ct_model_rd_rejects_type_oob, "Mrd OOB", |fx| {
+            fx.call(F::Mrd(B8, 1000));
+        }
+        ct_motion_search_rejects_null_mv, "Cms null cur_mv", |fx| {
+            fx.call(F::Cms(B8, NEW_NEWMV as PREDICTION_MODE));
+        }
     }
 }

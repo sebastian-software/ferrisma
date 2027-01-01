@@ -1403,15 +1403,17 @@ pub unsafe extern "C-unwind" fn av1_highbd_dr_prediction_z1_avx2(
     _dy: i32,
     bd: i32,
 ) {
-    // SAFETY: Caller guarantees AVX2 is available, `dst` has `bh` writable rows of `bw` `u16`s at `stride`, and `above` covers the directional reference extent.
+    // SAFETY: Caller guarantees AVX2 is available, `dst` has `bh` writable rows of `bw` `u16`s at `stride`, and `above` covers the directional extent.
+    let w64 = _wru::<u16, i64>(dst);
+    let s64 = move |o, v| w64(o, _mm_cvtsi128_si64(v));
     av1_highbd_dr_prediction_z1_body(
         (stride, bw, bh, upsample_above, dx, bd),
-        |o| unsafe { *above.offset(o) },
-        |o| unsafe { _mm_loadu_si128(above.offset(o) as *const __m128i) },
-        |o| unsafe { _mm256_loadu_si256(above.offset(o) as *const __m256i) },
-        |o, v| unsafe { _mm_storel_epi64(dst.offset(o) as *mut __m128i, v) },
-        |o, v| unsafe { _mm_storeu_si128(dst.offset(o) as *mut __m128i, v) },
-        |o, v| unsafe { _mm256_storeu_si256(dst.offset(o) as *mut __m256i, v) },
+        _rd(above),
+        _rdu(above),
+        _rdu(above),
+        s64,
+        _wru(dst),
+        _wru(dst),
     );
 }
 
@@ -2745,14 +2747,16 @@ pub unsafe extern "C-unwind" fn av1_highbd_dr_prediction_z2_avx2(
     dy: i32,
     bd: i32,
 ) {
-    // SAFETY: Caller guarantees AVX2 is available, `dst` has `bh` writable rows of `bw` `u16`s at `stride`, and `above`/`left` cover the directional reference extents.
+    // SAFETY: Caller guarantees AVX2 is available, `dst` has `bh` writable rows of `bw` `u16`s at `stride`, and `above`/`left` cover the directional extent.
+    let w64 = _wru::<u16, i64>(dst);
+    let s64 = move |o, v| w64(o, _mm_cvtsi128_si64(v));
     av1_highbd_dr_prediction_z2_body(
         (stride, bw, bh, upsample_above, upsample_left, dx, dy, bd),
-        |o| unsafe { _mm_loadu_si128(above.offset(o) as *const __m128i) },
-        |o| unsafe { *left.offset(o) },
-        |o, v| unsafe { _mm_storel_epi64(dst.offset(o) as *mut __m128i, v) },
-        |o, v| unsafe { _mm_storeu_si128(dst.offset(o) as *mut __m128i, v) },
-        |o, v| unsafe { _mm256_storeu_si256(dst.offset(o) as *mut __m256i, v) },
+        _rdu(above),
+        _rd(left),
+        s64,
+        _wru(dst),
+        _wru(dst),
     );
 }
 
@@ -3592,15 +3596,17 @@ pub unsafe extern "C-unwind" fn av1_highbd_dr_prediction_z3_avx2(
     dy: i32,
     bd: i32,
 ) {
-    // SAFETY: Caller guarantees AVX2 is available, `dst` has `bh` writable rows of `bw` `u16`s at `stride`, and `left` covers the directional reference extent.
+    // SAFETY: Caller guarantees AVX2 is available, `dst` has `bh` writable rows of `bw` `u16`s at `stride`, and `left` covers the directional extent.
+    let w64 = _wru::<u16, i64>(dst);
+    let s64 = move |o, v| w64(o, _mm_cvtsi128_si64(v));
     av1_highbd_dr_prediction_z3_body(
         (stride, bw, bh, upsample_left, dx, dy, bd),
-        |o| unsafe { *left.offset(o) },
-        |o| unsafe { _mm_loadu_si128(left.offset(o) as *const __m128i) },
-        |o| unsafe { _mm256_loadu_si256(left.offset(o) as *const __m256i) },
-        |o, v| unsafe { _mm_storel_epi64(dst.offset(o) as *mut __m128i, v) },
-        |o, v| unsafe { _mm_storeu_si128(dst.offset(o) as *mut __m128i, v) },
-        |o, v| unsafe { _mm256_storeu_si256(dst.offset(o) as *mut __m256i, v) },
+        _rd(left),
+        _rdu(left),
+        _rdu(left),
+        s64,
+        _wru(dst),
+        _wru(dst),
     );
 }
 
@@ -3609,116 +3615,94 @@ pub(crate) mod ptr_ops {
     //! Unsafe pointer-closure factories shared by `x86_c2r`-generated SIMD shims.
     //! Every factory is `unsafe fn` so safe `*_body` kernels never touch raw pointers (Rule A).
 
-    #[inline]
-    pub(crate) unsafe fn _rd<T: Copy>(p: *const T) -> impl Fn(isize) -> T {
-        // SAFETY: Caller guarantees every offset `o` passed to the closure is readable and in-bounds for `p`.
-        move |o| unsafe { *p.offset(o) }
+    macro_rules! _rd_pair {
+        ($s:ident, $n:ident, $off:ident, $op:ident) => {
+            #[inline]
+            pub(crate) unsafe fn $s<P, T: Copy>(p: *const P) -> impl Fn(isize) -> T {
+                // SAFETY: Caller guarantees `p.$off(o)` is readable as `T` for every offset `o`.
+                move |o| unsafe { core::ptr::$op(p.$off(o).cast::<T>()) }
+            }
+            #[inline]
+            pub(crate) unsafe fn $n<const N: usize, P, T: Copy>(ps: [*const P; N]) -> impl Fn(usize, isize) -> T {
+                // SAFETY: Caller guarantees `ps[i].$off(o)` is readable as `T` for every `(i, o)`.
+                move |i, o| unsafe { core::ptr::$op(ps[i].$off(o).cast::<T>()) }
+            }
+        };
     }
-    #[inline]
-    pub(crate) unsafe fn _rd_n<const N: usize, T: Copy>(ps: [*const T; N]) -> impl Fn(usize, isize) -> T {
-        // SAFETY: Caller guarantees every `(i, o)` selects a valid pointer `ps[i]` and readable in-bounds offset `o`.
-        move |i, o| unsafe { *ps[i].offset(o) }
+    macro_rules! _wr_pair {
+        ($s:ident, $n:ident, $off:ident, $op:ident) => {
+            #[inline]
+            pub(crate) unsafe fn $s<P, T: Copy>(p: *mut P) -> impl Fn(isize, T) {
+                // SAFETY: Caller guarantees `p.$off(o)` is writable as `T` for every offset `o`.
+                move |o, v| unsafe { core::ptr::$op(p.$off(o).cast::<T>(), v) }
+            }
+            #[inline]
+            pub(crate) unsafe fn $n<const N: usize, P, T: Copy>(ps: [*mut P; N]) -> impl Fn(usize, isize, T) {
+                // SAFETY: Caller guarantees `ps[i].$off(o)` is writable as `T` for every `(i, o)`.
+                move |i, o, v| unsafe { core::ptr::$op(ps[i].$off(o).cast::<T>(), v) }
+            }
+        };
     }
-    #[inline]
-    pub(crate) unsafe fn _rdm_n<const N: usize, T: Copy>(ps: [*mut T; N]) -> impl Fn(usize, isize) -> T {
-        // SAFETY: Caller guarantees every `(i, o)` selects a valid pointer `ps[i]` and readable in-bounds offset `o`.
-        move |i, o| unsafe { *ps[i].offset(o) }
-    }
-    #[inline]
-    pub(crate) unsafe fn _wr<T: Copy>(p: *mut T) -> impl Fn(isize, T) {
-        // SAFETY: Caller guarantees every offset `o` passed to the closure is writable and in-bounds for `p`.
-        move |o, v| unsafe { *p.offset(o) = v }
-    }
-    #[inline]
-    pub(crate) unsafe fn _wr_n<const N: usize, T: Copy>(ps: [*mut T; N]) -> impl Fn(usize, isize, T) {
-        // SAFETY: Caller guarantees every `(i, o)` selects a valid pointer `ps[i]` and writable in-bounds offset `o`.
-        move |i, o, v| unsafe { *ps[i].offset(o) = v }
-    }
-    #[inline]
-    pub(crate) unsafe fn _rdu<P, T: Copy>(p: *const P) -> impl Fn(isize) -> T {
-        // SAFETY: Caller guarantees `p.offset(o)` is readable for `size_of::<T>()` bytes for every offset `o`.
-        move |o| unsafe { core::ptr::read_unaligned(p.offset(o).cast::<T>()) }
-    }
-    #[inline]
-    pub(crate) unsafe fn _rdu_n<const N: usize, P, T: Copy>(ps: [*const P; N]) -> impl Fn(usize, isize) -> T {
-        // SAFETY: Caller guarantees `ps[i].offset(o)` is readable for `size_of::<T>()` bytes for every `(i, o)`.
-        move |i, o| unsafe { core::ptr::read_unaligned(ps[i].offset(o).cast::<T>()) }
-    }
-    #[inline]
-    pub(crate) unsafe fn _wru<P, T: Copy>(p: *mut P) -> impl Fn(isize, T) {
-        // SAFETY: Caller guarantees `p.offset(o)` is writable for `size_of::<T>()` bytes for every offset `o`.
-        move |o, v| unsafe { core::ptr::write_unaligned(p.offset(o).cast::<T>(), v) }
-    }
-    #[inline]
-    pub(crate) unsafe fn _wru_n<const N: usize, P, T: Copy>(ps: [*mut P; N]) -> impl Fn(usize, isize, T) {
-        // SAFETY: Caller guarantees `ps[i].offset(o)` is writable for `size_of::<T>()` bytes for every `(i, o)`.
-        move |i, o, v| unsafe { core::ptr::write_unaligned(ps[i].offset(o).cast::<T>(), v) }
-    }
-    #[inline]
-    pub(crate) unsafe fn _rda<P, T: Copy>(p: *const P) -> impl Fn(isize) -> T {
-        // SAFETY: Caller guarantees `p.offset(o)` is properly aligned and readable as `T` for every offset `o`.
-        move |o| unsafe { core::ptr::read(p.offset(o).cast::<T>()) }
-    }
-    #[inline]
-    pub(crate) unsafe fn _rda_n<const N: usize, P, T: Copy>(ps: [*const P; N]) -> impl Fn(usize, isize) -> T {
-        // SAFETY: Caller guarantees `ps[i].offset(o)` is properly aligned and readable as `T` for every `(i, o)`.
-        move |i, o| unsafe { core::ptr::read(ps[i].offset(o).cast::<T>()) }
-    }
+    _rd_pair!(_rdu, _rdu_n, offset, read_unaligned);
+    _rd_pair!(_rdu_b, _rdu_bn, byte_offset, read_unaligned);
+    _rd_pair!(_rda, _rda_n, offset, read);
+    _rd_pair!(_rda_b, _rda_bn, byte_offset, read);
+    _wr_pair!(_wru, _wru_n, offset, write_unaligned);
+    _wr_pair!(_wru_b, _wru_bn, byte_offset, write_unaligned);
+    _wr_pair!(_wra_b, _wra_bn, byte_offset, write);
     #[inline]
     pub(crate) unsafe fn _wra<P, T: Copy>(p: *mut P) -> impl Fn(isize, T) {
-        // SAFETY: Caller guarantees `p.offset(o)` is properly aligned and writable as `T` for every offset `o`.
+        // SAFETY: Caller guarantees `p.offset(o)` is writable and aligned as `T`.
         move |o, v| unsafe { core::ptr::write(p.offset(o).cast::<T>(), v) }
     }
-    #[inline]
-    pub(crate) unsafe fn _wra_n<const N: usize, P, T: Copy>(ps: [*mut P; N]) -> impl Fn(usize, isize, T) {
-        // SAFETY: Caller guarantees `ps[i].offset(o)` is properly aligned and writable as `T` for every `(i, o)`.
-        move |i, o, v| unsafe { core::ptr::write(ps[i].offset(o).cast::<T>(), v) }
+
+    macro_rules! _rw_plain {
+        ($rd:ident, $rdn:ident, $rdmn:ident, $wr:ident, $wrn:ident, $wra:ident) => {
+            #[inline]
+            pub(crate) unsafe fn $rd<T: Copy>(p: *const T) -> impl Fn(isize) -> T {
+                // SAFETY: Caller guarantees every offset `o` passed to the closure is readable and in-bounds for `p`.
+                move |o| unsafe { *p.offset(o) }
+            }
+            #[inline]
+            pub(crate) unsafe fn $rdn<const N: usize, T: Copy>(ps: [*const T; N]) -> impl Fn(usize, isize) -> T {
+                // SAFETY: Caller guarantees every `(i, o)` selects a valid pointer `ps[i]` and readable in-bounds offset `o`.
+                move |i, o| unsafe { *ps[i].offset(o) }
+            }
+            #[inline]
+            pub(crate) unsafe fn $rdmn<const N: usize, T: Copy>(ps: [*mut T; N]) -> impl Fn(usize, isize) -> T {
+                // SAFETY: Caller guarantees every `(i, o)` selects a valid pointer `ps[i]` and readable in-bounds offset `o`.
+                move |i, o| unsafe { *ps[i].offset(o) }
+            }
+            #[inline]
+            pub(crate) unsafe fn $wr<T: Copy>(p: *mut T) -> impl Fn(isize, T) {
+                // SAFETY: Caller guarantees every offset `o` passed to the closure is writable and in-bounds for `p`.
+                move |o, v| unsafe { *p.offset(o) = v }
+            }
+            #[inline]
+            pub(crate) unsafe fn $wrn<const N: usize, T: Copy>(ps: [*mut T; N]) -> impl Fn(usize, isize, T) {
+                // SAFETY: Caller guarantees every `(i, o)` selects a valid pointer `ps[i]` and writable in-bounds offset `o`.
+                move |i, o, v| unsafe { *ps[i].offset(o) = v }
+            }
+            #[inline]
+            pub(crate) unsafe fn $wra<T: Copy + core::ops::AddAssign>(p: *mut T) -> impl Fn(isize, T) {
+                // SAFETY: Caller guarantees every offset `o` is readable/writable and in-bounds for `p`.
+                move |o, v| unsafe { *p.offset(o) += v }
+            }
+        };
     }
-    #[inline]
-    pub(crate) unsafe fn _rdu_b<P, T: Copy>(p: *const P) -> impl Fn(isize) -> T {
-        // SAFETY: Caller guarantees `p.byte_offset(o)` is readable for `size_of::<T>()` bytes for every offset `o`.
-        move |o| unsafe { core::ptr::read_unaligned(p.byte_offset(o).cast::<T>()) }
-    }
-    #[inline]
-    pub(crate) unsafe fn _rdu_bn<const N: usize, P, T: Copy>(ps: [*const P; N]) -> impl Fn(usize, isize) -> T {
-        // SAFETY: Caller guarantees `ps[i].byte_offset(o)` is readable for `size_of::<T>()` bytes for every `(i, o)`.
-        move |i, o| unsafe { core::ptr::read_unaligned(ps[i].byte_offset(o).cast::<T>()) }
-    }
-    #[inline]
-    pub(crate) unsafe fn _wru_b<P, T: Copy>(p: *mut P) -> impl Fn(isize, T) {
-        // SAFETY: Caller guarantees `p.byte_offset(o)` is writable for `size_of::<T>()` bytes for every offset `o`.
-        move |o, v| unsafe { core::ptr::write_unaligned(p.byte_offset(o).cast::<T>(), v) }
-    }
-    #[inline]
-    pub(crate) unsafe fn _wru_bn<const N: usize, P, T: Copy>(ps: [*mut P; N]) -> impl Fn(usize, isize, T) {
-        // SAFETY: Caller guarantees `ps[i].byte_offset(o)` is writable for `size_of::<T>()` bytes for every `(i, o)`.
-        move |i, o, v| unsafe { core::ptr::write_unaligned(ps[i].byte_offset(o).cast::<T>(), v) }
-    }
-    #[inline]
-    pub(crate) unsafe fn _rda_b<P, T: Copy>(p: *const P) -> impl Fn(isize) -> T {
-        // SAFETY: Caller guarantees `p.byte_offset(o)` is properly aligned and readable as `T` for every offset `o`.
-        move |o| unsafe { core::ptr::read(p.byte_offset(o).cast::<T>()) }
-    }
-    #[inline]
-    pub(crate) unsafe fn _rda_bn<const N: usize, P, T: Copy>(ps: [*const P; N]) -> impl Fn(usize, isize) -> T {
-        // SAFETY: Caller guarantees `ps[i].byte_offset(o)` is properly aligned and readable as `T` for every `(i, o)`.
-        move |i, o| unsafe { core::ptr::read(ps[i].byte_offset(o).cast::<T>()) }
-    }
-    #[inline]
-    pub(crate) unsafe fn _wra_b<P, T: Copy>(p: *mut P) -> impl Fn(isize, T) {
-        // SAFETY: Caller guarantees `p.byte_offset(o)` is properly aligned and writable as `T` for every offset `o`.
-        move |o, v| unsafe { core::ptr::write(p.byte_offset(o).cast::<T>(), v) }
-    }
-    #[inline]
-    pub(crate) unsafe fn _wra_bn<const N: usize, P, T: Copy>(ps: [*mut P; N]) -> impl Fn(usize, isize, T) {
-        // SAFETY: Caller guarantees `ps[i].byte_offset(o)` is properly aligned and writable as `T` for every `(i, o)`.
-        move |i, o, v| unsafe { core::ptr::write(ps[i].byte_offset(o).cast::<T>(), v) }
-    }
+    _rw_plain!(_rd, _rd_n, _rdm_n, _wr, _wr_n, _wr_add);
+
     #[inline]
     pub(crate) unsafe fn _rd_tab<const N: usize, T: Copy>(tab: *const [*const T; N]) -> impl Fn(usize, isize) -> T {
         // SAFETY: Caller guarantees `(*tab)[ti].offset(o)` is readable and in-bounds for every `(ti, o)`.
         let p = tab.cast::<*const T>();
         move |ti, o| unsafe { *(*p.add(ti)).offset(o) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _rdu_tab<const N: usize, P, T: Copy>(tab: *const [*const P; N]) -> impl Fn(usize, isize) -> T {
+        // SAFETY: Caller guarantees `(*tab)[ti].offset(o)` is readable as `T` for every `(ti, o)`.
+        let p = tab.cast::<*const P>();
+        move |ti, o| unsafe { core::ptr::read_unaligned((*p.add(ti)).offset(o).cast::<T>()) }
     }
     #[inline]
     pub(crate) unsafe fn _wbytes<P>(p: *mut P) -> impl Fn(isize, u8, usize) {
@@ -3727,76 +3711,335 @@ pub(crate) mod ptr_ops {
     }
     #[inline]
     pub(crate) unsafe fn _fn_var<P, Q, F>(
-        a: *const P,
-        b: *const Q,
+        a: *const P, b: *const Q,
     ) -> impl Fn(Option<unsafe fn(*const F, i32, *const F, i32, *mut u32, *mut i32)>, isize, i32, isize, i32, &mut u32, &mut i32) {
         // SAFETY: Caller guarantees `f` is `Some` and `a.offset(o0)` / `b.offset(o2)` satisfy `f`'s preconditions.
-        move |f, o0, s0, o2, s2, sse, sum| unsafe {
-            f.unwrap()(a.offset(o0).cast::<F>(), s0, b.offset(o2).cast::<F>(), s2, sse as *mut _, sum as *mut _)
+        move |f, o0, s0, o2, s2, sse, sum| unsafe { f.unwrap()(a.offset(o0).cast(), s0, b.offset(o2).cast(), s2, sse, sum) }
+    }
+    macro_rules! _fn_tx_pair {
+        ($s:ident, $n:ident, ($($at:ident),*), ($($av:ident),*)) => {
+            #[inline]
+            pub(crate) unsafe fn $s<P, $($at),*>(p: *mut P) -> impl Fn(Option<unsafe fn(*const P, *mut P $(, $at)*)>, isize, isize $(, $at)*) {
+                // SAFETY: Caller guarantees `f` is `Some` and `p.offset(o0)` / `p.offset(o1)` satisfy `f`'s preconditions.
+                move |f, a, b $(, $av)*| unsafe { f.unwrap()(p.offset(a).cast_const(), p.offset(b) $(, $av)*) }
+            }
+            #[inline]
+            pub(crate) unsafe fn $n<const N: usize, P, $($at),*>(ps: [*mut P; N]) -> impl Fn(usize, Option<unsafe fn(*const P, *mut P $(, $at)*)>, isize, isize $(, $at)*) {
+                // SAFETY: Caller guarantees `f` is `Some` and `ps[i].offset(o0)` / `ps[i].offset(o1)` satisfy `f`'s preconditions.
+                move |i, f, a, b $(, $av)*| unsafe { f.unwrap()(ps[i].offset(a).cast_const(), ps[i].offset(b) $(, $av)*) }
+            }
+        };
+    }
+    _fn_tx_pair!(_fn_tx2, _fn_tx2_n, (), ());
+    _fn_tx_pair!(_fn_tx3, _fn_tx3_n, (A), (a));
+
+    #[inline]
+    pub(crate) unsafe fn _ldh_pd<P>(p: *const P) -> impl Fn(core::arch::x86_64::__m128d, isize) -> core::arch::x86_64::__m128d {
+        // SAFETY: Caller guarantees `p.byte_offset(o)` is readable for 8 bytes for every offset `o`.
+        move |a, o| unsafe { core::arch::x86_64::_mm_loadh_pd(a, p.byte_offset(o).cast()) }
+    }
+    macro_rules! _dptr_ops {
+        ($drd:ident, $drdu:ident, $dwr:ident, $dwru:ident) => {
+            #[inline]
+            pub(crate) unsafe fn $drd<P, T: Copy>(p: *const *const P) -> impl Fn(isize, isize) -> T {
+                // SAFETY: Caller guarantees `(*p.offset(di)).offset(o)` is readable as `T` for every `(di, o)`.
+                move |d, o| unsafe { *(*p.offset(d)).offset(o).cast::<T>() }
+            }
+            #[inline]
+            pub(crate) unsafe fn $drdu<P, T: Copy>(p: *const *const P) -> impl Fn(isize, isize) -> T {
+                // SAFETY: Caller guarantees `(*p.offset(di)).offset(o)` is readable for `size_of::<T>()` bytes.
+                move |d, o| unsafe { core::ptr::read_unaligned((*p.offset(d)).offset(o).cast::<T>()) }
+            }
+            #[inline]
+            pub(crate) unsafe fn $dwr<P, T: Copy>(p: *const *mut P) -> impl Fn(isize, isize, T) {
+                // SAFETY: Caller guarantees `(*p.offset(di)).offset(o)` is writable as `T` for every `(di, o)`.
+                move |d, o, v| unsafe { *(*p.offset(d)).offset(o).cast::<T>() = v }
+            }
+            #[inline]
+            pub(crate) unsafe fn $dwru<P, T: Copy>(p: *const *mut P) -> impl Fn(isize, isize, T) {
+                // SAFETY: Caller guarantees `(*p.offset(di)).offset(o)` is writable for `size_of::<T>()` bytes.
+                move |d, o, v| unsafe { core::ptr::write_unaligned((*p.offset(d)).offset(o).cast::<T>(), v) }
+            }
+        };
+    }
+    _dptr_ops!(_drd, _drdu, _dwr, _dwru);
+
+    macro_rules! _c0p2_n {
+        ($n:ident, ($($at:ident),*), ($($av:ident),*)) => {
+            #[inline]
+            pub(crate) unsafe fn $n<P0, Q0, P1, Q1, $($at,)* R>(
+                p0: *const P0, p1: *mut P1, f: unsafe fn(*const Q0, *mut Q1 $(, $at)*) -> R,
+            ) -> impl Fn($($at),*) -> R {
+                // SAFETY: Caller guarantees `p0`/`p1` and all call arguments satisfy `f`'s preconditions.
+                move |$($av),*| unsafe { f(p0.cast(), p1.cast() $(, $av)*) }
+            }
+        };
+    }
+    _c0p2_n!(_c0p2_a3, (A, B, C), (a, b, c));
+    _c0p2_n!(_c0p2_a4, (A, B, C, D), (a, b, c, d));
+
+    #[inline]
+    pub(crate) unsafe fn _c_ss<U0, Q0, U1, Q1, R>(
+        f: unsafe fn(*mut Q0, *mut Q1) -> R,
+    ) -> impl Fn(&mut [U0], isize, &mut [U1], isize) -> R {
+        // SAFETY: Caller guarantees slice offsets satisfy `f`'s pointer and alignment preconditions.
+        move |s0, o0, s1, o1| unsafe { f(s0.as_mut_ptr().offset(o0).cast(), s1.as_mut_ptr().offset(o1).cast()) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _c_drz1<A, U, Q1, B, P, Q3, C, D, R>(
+        p: *const P, f: unsafe fn(A, *mut Q1, B, *const Q3, C, D) -> R,
+    ) -> impl Fn(A, &mut [U], isize, B, isize, C, D) -> R {
+        // SAFETY: Caller guarantees `p.offset(o3)` and slice offsets satisfy `f`'s preconditions.
+        move |a, s, o1, b, o3, c, d| unsafe { f(a, s.as_mut_ptr().offset(o1).cast(), b, p.offset(o3).cast(), c, d) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _c_tr<U, Q0, A, P, Q2, B, C, D, R>(
+        p: *mut P, f: unsafe fn(*const Q0, A, *mut Q2, B, C, D) -> R,
+    ) -> impl Fn(&[U], isize, A, isize, B, C, D) -> R {
+        // SAFETY: Caller guarantees `p.offset(o2)` and slice offsets satisfy `f`'s preconditions.
+        move |s, o0, a, o2, b, c, d| unsafe { f(s.as_ptr().offset(o0).cast(), a, p.offset(o2).cast(), b, c, d) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _c_drz2a<A, P0, Q0, B, P1, Q1, P2, Q2, C, D, E, F, R>(
+        p0: *mut P0, p1: *const P1, p2: *const P2,
+        f: unsafe fn(A, *mut Q0, B, *const Q1, *const Q2, C, D, E, F) -> R,
+    ) -> impl Fn(A, B, C, D, E, F) -> R {
+        // SAFETY: Caller guarantees `p0`/`p1`/`p2` satisfy `f`'s pointer preconditions.
+        move |a, b, c, d, e, g| unsafe { f(a, p0.cast(), b, p1.cast(), p2.cast(), c, d, e, g) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _c_drz2b<A, B, P0, Q0, C, P1, Q1, P2, Q2, D, E, F, G, R>(
+        p0: *mut P0, p1: *const P1, p2: *const P2,
+        f: unsafe fn(A, B, *mut Q0, C, *const Q1, *const Q2, D, E, F, G) -> R,
+    ) -> impl Fn(A, B, C, D, E, F, G) -> R {
+        // SAFETY: Caller guarantees `p0`/`p1`/`p2` satisfy `f`'s pointer preconditions.
+        move |a, b, c, d, e, g, h| unsafe { f(a, b, p0.cast(), c, p1.cast(), p2.cast(), d, e, g, h) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _c_sel2p<P, Q, P2, Q2, R>(
+        ps: [*mut P; 2], p2: *mut P2, f: unsafe fn(*const Q, *const Q, *mut Q2) -> R,
+    ) -> impl Fn((bool, isize), (bool, isize), isize) -> R {
+        // SAFETY: Caller guarantees selected offsets in `ps` and `p2` satisfy `f`'s preconditions.
+        move |(a, x), (b, y), z| unsafe { f(ps[a as usize].offset(x).cast(), ps[b as usize].offset(y).cast(), p2.offset(z).cast()) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _c1a1p1b_a1<P0, Q0, A, P1, Q1, B, R>(
+        p0: *const P0, p1: *mut P1, f: unsafe fn(*const Q0, A, *mut Q1, B) -> R,
+    ) -> impl Fn(isize, A, isize, B) -> R {
+        // SAFETY: Caller guarantees `p0.offset(x)` and `p1.byte_offset(y)` satisfy `f`'s preconditions.
+        move |x, a, y, b| unsafe { f(p0.offset(x).cast(), a, p1.byte_offset(y).cast(), b) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _c1a1_rm<const N: usize, P0, Q0, A, P1, Q1, R>(
+        p0: *const P0, p1: *mut P1, f: unsafe fn(*const Q0, A, &mut [Q1; N]) -> R,
+    ) -> impl Fn(isize, A, isize) -> R {
+        // SAFETY: Caller guarantees `p0.offset(x)` and `p1.offset(y)` as `&mut [Q1; N]` satisfy `f`'s preconditions.
+        move |x, a, y| unsafe { f(p0.offset(x).cast(), a, &mut *(p1.offset(y) as *mut [Q1; N])) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _c1rm_a2<const N: usize, P0, Q0, P1, Q1, A, B, R>(
+        p0: *const P0, p1: *mut P1, f: unsafe fn(*const Q0, &mut [Q1; N], A, B) -> R,
+    ) -> impl Fn(isize, isize, A, B) -> R {
+        // SAFETY: Caller guarantees `p0.offset(x)` and `p1.offset(y)` as `&mut [Q1; N]` satisfy `f`'s preconditions.
+        move |x, y, a, b| unsafe { f(p0.offset(x).cast(), &mut *(p1.offset(y) as *mut [Q1; N]), a, b) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _c_cnn10<P0, P1, P2>(
+        p0: *mut *const P0, p1: *const P1, p2: *mut *mut P2,
+        f: unsafe fn(*mut *const P0, i32, i32, i32, *const P1, *mut *mut P2, i32, i32, i32, i32),
+    ) -> impl Fn(i32, i32, i32, &P1, i32, i32, i32, i32) {
+        // SAFETY: Caller guarantees `p0`/`p1`/`p2` satisfy `f`'s pointer preconditions.
+        move |a, b, c, _, d, e, g, h| unsafe { f(p0, a, b, c, p1, p2, d, e, g, h) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _c_cnn8<P0, P1, P2>(
+        p0: *mut *const P0, p1: *const P1, p2: *mut *mut P2,
+        f: unsafe fn(*mut *const P0, i32, *const P1, *mut *mut P2, i32, i32, i32, i32),
+    ) -> impl Fn(i32, &P1, i32, i32, i32, i32) {
+        // SAFETY: Caller guarantees `p0`/`p1`/`p2` satisfy `f`'s pointer preconditions.
+        move |a, _, b, c, d, e| unsafe { f(p0, a, p1, p2, b, c, d, e) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _c1a1_rm_a1<const N: usize, P0, Q0, A, P1, Q1, B, R>(
+        p0: *const P0, p1: *mut P1, f: unsafe fn(*const Q0, A, &mut [Q1; N], B) -> R,
+    ) -> impl Fn(isize, A, isize, B) -> R {
+        // SAFETY: Caller guarantees `p0.offset(x)` and `p1.offset(y)` as `&mut [Q1; N]` satisfy `f`'s preconditions.
+        move |x, a, y, b| unsafe { f(p0.offset(x).cast(), a, &mut *(p1.offset(y) as *mut [Q1; N]), b) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _c_a2p2<A, B, P0, Q0, P1, Q1, R>(
+        p0: *mut P0, p1: *mut P1, f: unsafe fn(A, B, *mut Q0, *mut Q1) -> R,
+    ) -> impl Fn(A, B, isize, isize) -> R {
+        // SAFETY: Caller guarantees `p0.offset(x)` and `p1.offset(y)` satisfy `f`'s preconditions.
+        move |a, b, x, y| unsafe { f(a, b, p0.offset(x).cast(), p1.offset(y).cast()) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _c_a2p1s<A, B, P0, Q0, U, Q1, R>(
+        p0: *mut P0, f: unsafe fn(A, B, *mut Q0, *mut Q1) -> R,
+    ) -> impl Fn(A, B, isize, &mut [U], isize) -> R {
+        // SAFETY: Caller guarantees `p0.offset(x)` and `s` at offset `y` satisfy `f`'s preconditions.
+        move |a, b, x, s, y| unsafe { f(a, b, p0.offset(x).cast(), s.as_mut_ptr().offset(y).cast()) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _c0p2<P0, Q0, A, P1, Q1, B, R>(
+        p0: *const P0, p1: *mut P1, f: unsafe fn(*const Q0, A, *mut Q1, B) -> R,
+    ) -> impl Fn(A, B) -> R {
+        // SAFETY: Caller guarantees `p0`/`p1` satisfy `f`'s preconditions.
+        move |a, b| unsafe { f(p0.cast(), a, p1.cast(), b) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _c_psel_a1<P0, Q0, P1, Q1, A, R>(
+        p0: *mut P0, ps: [*mut P1; 2], f: unsafe fn(*mut Q0, *mut Q1, A) -> R,
+    ) -> impl Fn(isize, (bool, isize), A) -> R {
+        // SAFETY: Caller guarantees `p0.offset(x)` and `ps[s].offset(y)` satisfy `f`'s preconditions.
+        move |x, (s, y), a| unsafe { f(p0.offset(x).cast(), ps[s as usize].offset(y).cast(), a) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _c_sel_a2<P, Q, A, B, R>(
+        ps: [*mut P; 2], f: unsafe fn(*mut Q, A, B) -> R,
+    ) -> impl Fn((bool, isize), A, B) -> R {
+        // SAFETY: Caller guarantees `ps[s].offset(x)` satisfies `f`'s preconditions.
+        move |(s, x), a, b| unsafe { f(ps[s as usize].offset(x).cast(), a, b) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _c_qphase2<U0, Q0, U1, Q1, S, Q2, U3, Q3, A, B, P6, Q6, P7, Q7, R>(
+        p6: *mut P6, p7: *mut P7, f: unsafe fn(*mut Q0, *mut Q1, *const Q2, *const Q3, A, B, *mut Q6, *mut Q7) -> R,
+    ) -> impl Fn(&mut [U0], isize, &mut [U1], isize, &S, &[U3], isize, A, B, isize, isize) -> R {
+        // SAFETY: Caller guarantees slice offsets and `p6`/`p7` offsets satisfy `f`'s preconditions.
+        move |a0, o0, a1, o1, a2, a3, o3, a4, a5, o6, o7| unsafe {
+            f(a0.as_mut_ptr().offset(o0).cast(), a1.as_mut_ptr().offset(o1).cast(), (a2 as *const S).cast(), a3.as_ptr().offset(o3).cast(), a4, a5, p6.offset(o6).cast(), p7.offset(o7).cast())
         }
     }
     #[inline]
-    pub(crate) unsafe fn _fn_tx2<P>(
-        p: *mut P,
-    ) -> impl Fn(Option<unsafe fn(*const P, *mut P)>, isize, isize) {
-        // SAFETY: Caller guarantees `f` is `Some` and `p.offset(o0)` / `p.offset(o1)` satisfy `f`'s preconditions.
-        move |f, o0, o1| unsafe { f.unwrap()(p.offset(o0).cast_const(), p.offset(o1)) }
+    pub(crate) unsafe fn _c1s1r<P0, Q0, U, Q1, S, R>(
+        p0: *const P0, f: unsafe extern "C-unwind" fn(*const Q0, *mut Q1, *const S) -> R,
+    ) -> impl Fn(isize, &mut [U], isize, &S) -> R {
+        // SAFETY: Caller guarantees every `(o0, s, o1, r)` satisfies `f`'s pointer, alignment, and target-feature preconditions.
+        move |o, s, d, r| unsafe { f(p0.offset(o).cast(), s.as_mut_ptr().offset(d).cast(), r) }
     }
     #[inline]
-    pub(crate) unsafe fn _fn_tx2_n<const N: usize, P>(
-        ps: [*mut P; N],
-    ) -> impl Fn(usize, Option<unsafe fn(*const P, *mut P)>, isize, isize) {
-        // SAFETY: Caller guarantees `f` is `Some` and `ps[i].offset(o0)` / `ps[i].offset(o1)` satisfy `f`'s preconditions.
-        move |i, f, o0, o1| unsafe { f.unwrap()(ps[i].offset(o0).cast_const(), ps[i].offset(o1)) }
+    pub(crate) unsafe fn _c2p1a2<P0, Q0, A, P1, Q1, B, R>(
+        p0: *mut P0, p1: *mut P1, f: unsafe fn(*mut Q0, *mut Q0, A, *mut Q1, B) -> R,
+    ) -> impl Fn(isize, isize, A, isize, B) -> R {
+        // SAFETY: Caller guarantees every `(o0, o1, a, o3, b)` satisfies `f`'s pointer and target-feature preconditions.
+        move |x, y, a, z, b| unsafe { f(p0.offset(x).cast(), p0.offset(y).cast(), a, p1.offset(z).cast(), b) }
     }
     #[inline]
-    pub(crate) unsafe fn _fn_tx3<P, A>(
-        p: *mut P,
-    ) -> impl Fn(Option<unsafe fn(*const P, *mut P, A)>, isize, isize, A) {
-        // SAFETY: Caller guarantees `f` is `Some` and `p.offset(o0)` / `p.offset(o1)` satisfy `f`'s preconditions.
-        move |f, o0, o1, a| unsafe { f.unwrap()(p.offset(o0).cast_const(), p.offset(o1), a) }
+    pub(crate) unsafe fn _c2<P0, Q0, P1, Q1, R>(
+        p0: *const P0, p1: *mut P1, f: unsafe fn(*const Q0, *mut Q1) -> R,
+    ) -> impl Fn(isize, isize) -> R {
+        // SAFETY: Caller guarantees every `(o0, o1)` satisfies `f`'s pointer, alignment, and target-feature preconditions.
+        move |x, y| unsafe { f(p0.offset(x).cast(), p1.offset(y).cast()) }
     }
     #[inline]
-    pub(crate) unsafe fn _fn_tx3_n<const N: usize, P, A>(
-        ps: [*mut P; N],
-    ) -> impl Fn(usize, Option<unsafe fn(*const P, *mut P, A)>, isize, isize, A) {
-        // SAFETY: Caller guarantees `f` is `Some` and `ps[i].offset(o0)` / `ps[i].offset(o1)` satisfy `f`'s preconditions.
-        move |i, f, o0, o1, a| unsafe { f.unwrap()(ps[i].offset(o0).cast_const(), ps[i].offset(o1), a) }
+    pub(crate) unsafe fn _c2ca<P0, Q0, P1, Q1, A, R>(
+        p0: *const P0, p1: *mut P1, f: unsafe fn(*const Q0, *mut Q1, A) -> R,
+    ) -> impl Fn(isize, isize, A) -> R {
+        // SAFETY: Caller guarantees every `(o0, o1, a)` satisfies `f`'s pointer, alignment, and target-feature preconditions.
+        move |x, y, a| unsafe { f(p0.offset(x).cast(), p1.offset(y).cast(), a) }
     }
     #[inline]
-    #[target_feature(enable = "sse2")]
-    pub(crate) unsafe fn _tr4x4(
-        a: *const core::arch::x86_64::__m128i,
-        b: *mut core::arch::x86_64::__m128i,
-    ) -> impl Fn(isize, isize) {
-        // SAFETY: Caller guarantees SSE2 is available and `a.offset(o0)` / `b.offset(o1)` point to valid 4-vector buffers.
-        move |o0, o1| unsafe { crate::simd::aom_dsp__x86__transpose_sse2::transpose_16bit_4x4(a.offset(o0), b.offset(o1)) }
+    pub(crate) unsafe fn _c1a2<P0, Q0, A, B, R>(
+        p0: *mut P0, f: unsafe fn(*mut Q0, A, B) -> R,
+    ) -> impl Fn(isize, A, B) -> R {
+        // SAFETY: Caller guarantees every `(o0, a, b)` satisfies `f`'s pointer, alignment, and target-feature preconditions.
+        move |o, a, b| unsafe { f(p0.offset(o).cast(), a, b) }
     }
     #[inline]
-    #[target_feature(enable = "sse2")]
-    pub(crate) unsafe fn _tr8x8(
-        a: *const core::arch::x86_64::__m128i,
-        b: *mut core::arch::x86_64::__m128i,
-    ) -> impl Fn(isize, isize) {
-        // SAFETY: Caller guarantees SSE2 is available and `a.offset(o0)` / `b.offset(o1)` point to valid 8-vector buffers.
-        move |o0, o1| unsafe { crate::simd::aom_dsp__x86__transpose_sse2::transpose_16bit_8x8(a.offset(o0), b.offset(o1)) }
+    pub(crate) unsafe fn _c3<P0, Q0, P1, Q1, P2, Q2, R>(
+        p0: *const P0, p1: *const P1, p2: *mut P2, f: unsafe fn(*const Q0, *const Q1, *mut Q2) -> R,
+    ) -> impl Fn(isize, isize, isize) -> R {
+        // SAFETY: Caller guarantees every `(o0, o1, o2)` satisfies `f`'s pointer, alignment, and target-feature preconditions.
+        move |a, b, c| unsafe { f(p0.offset(a).cast(), p1.offset(b).cast(), p2.offset(c).cast()) }
     }
     #[inline]
-    #[target_feature(enable = "sse2")]
-    pub(crate) unsafe fn _tr4x8(
-        a: *const core::arch::x86_64::__m128i,
-        b: *mut core::arch::x86_64::__m128i,
-    ) -> impl Fn(isize, isize) {
-        // SAFETY: Caller guarantees SSE2 is available and `a.offset(o0)` / `b.offset(o1)` point to valid 4x8-vector buffers.
-        move |o0, o1| unsafe { crate::simd::aom_dsp__x86__transpose_sse2::transpose_16bit_4x8(a.offset(o0), b.offset(o1)) }
+    pub(crate) unsafe fn _c1p2<P0, Q0, A, P1, Q1, B, R>(
+        p0: *const P0, p1: *mut P1, f: unsafe fn(*const Q0, A, *mut Q1, B) -> R,
+    ) -> impl Fn(isize, A, B) -> R {
+        // SAFETY: Caller guarantees every `(o0, a, b)` satisfies `f`'s pointer, alignment, and target-feature preconditions.
+        move |o, a, b| unsafe { f(p0.offset(o).cast(), a, p1.cast(), b) }
     }
     #[inline]
-    #[target_feature(enable = "sse2")]
-    pub(crate) unsafe fn _tr8x4(
-        a: *const core::arch::x86_64::__m128i,
-        b: *mut core::arch::x86_64::__m128i,
-    ) -> impl Fn(isize, isize) {
-        // SAFETY: Caller guarantees SSE2 is available and `a.offset(o0)` / `b.offset(o1)` point to valid 8x4-vector buffers.
-        move |o0, o1| unsafe { crate::simd::aom_dsp__x86__transpose_sse2::transpose_16bit_8x4(a.offset(o0), b.offset(o1)) }
+    pub(crate) unsafe fn _c2a3<P0, Q0, P1, Q1, A, B, C, R>(
+        p0: *mut P0, p1: *mut P1, f: unsafe fn(*mut Q0, *mut Q1, A, B, C) -> R,
+    ) -> impl Fn(isize, isize, A, B, C) -> R {
+        // SAFETY: Caller guarantees every `(o0, o1, a, b, c)` satisfies `f`'s pointer, alignment, and target-feature preconditions.
+        move |x, y, a, b, c| unsafe { f(p0.offset(x).cast(), p1.offset(y).cast(), a, b, c) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _c1s1a<P0, Q0, U, Q1, A, R>(
+        p0: *mut P0, f: unsafe fn(*mut Q0, *mut Q1, A) -> R,
+    ) -> impl Fn(isize, &mut [U], isize, A) -> R {
+        // SAFETY: Caller guarantees every `(o0, s, o1, a)` satisfies `f`'s pointer, alignment, and target-feature preconditions.
+        move |o, s, d, a| unsafe { f(p0.offset(o).cast(), s.as_mut_ptr().offset(d).cast(), a) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _cs1p<U, Q0, P1, Q1, R>(
+        p1: *mut P1, f: unsafe fn(*const Q0, *mut Q1) -> R,
+    ) -> impl Fn(&[U], isize, isize) -> R {
+        // SAFETY: Caller guarantees every `(s, o0, o1)` satisfies `f`'s pointer, alignment, and target-feature preconditions.
+        move |s, a, b| unsafe { f(s.as_ptr().offset(a).cast(), p1.offset(b).cast()) }
+    }
+    macro_rules! _cn_pair {
+        ($n2:ident, $n3:ident, $q:tt) => {
+            #[inline]
+            pub(crate) unsafe fn $n2<const N: usize, P, Q, A, B, R>(ps: [*mut P; N], f: unsafe fn(*$q Q, *mut Q, A, B) -> R) -> impl Fn(usize, A, B) -> R {
+                // SAFETY: Caller guarantees every `(i, a, b)` satisfies `f`'s pointer, alignment, and target-feature preconditions.
+                move |i, a, b| unsafe { f(ps[i].cast(), ps[i].cast(), a, b) }
+            }
+            #[inline]
+            pub(crate) unsafe fn $n3<const N: usize, P, Q, A, B, C, R>(ps: [*mut P; N], f: unsafe fn(*$q Q, *mut Q, A, B, C) -> R) -> impl Fn(usize, A, B, C) -> R {
+                // SAFETY: Caller guarantees every `(i, a, b, c)` satisfies `f`'s pointer, alignment, and target-feature preconditions.
+                move |i, a, b, c| unsafe { f(ps[i].cast(), ps[i].cast(), a, b, c) }
+            }
+        };
+    }
+    _cn_pair!(_cn_a2, _cn_a3, const);
+    _cn_pair!(_cnm_a2, _cnm_a3, mut);
+    #[inline]
+    pub(crate) unsafe fn _cn_o1a2<const N: usize, P, Q, A, B, R>(
+        ps: [*mut P; N], f: unsafe fn(*mut Q, A, B) -> R,
+    ) -> impl Fn(usize, isize, A, B) -> R {
+        // SAFETY: Caller guarantees every `(i, o, a, b)` satisfies `f`'s pointer, alignment, and target-feature preconditions.
+        move |i, o, a, b| unsafe { f(ps[i].offset(o).cast(), a, b) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _c1_r<P, Q, R>(p: *const P, f: unsafe fn(*const Q) -> R) -> impl Fn(isize) -> R {
+        // SAFETY: Caller guarantees every `o` satisfies `f`'s pointer, alignment, and target-feature preconditions.
+        move |o| unsafe { f(p.offset(o).cast()) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _c1v<A, P, Q, R>(p: *mut P, f: unsafe fn(A, *mut Q) -> R) -> impl Fn(A, isize) -> R {
+        // SAFETY: Caller guarantees every `(a, o)` satisfies `f`'s pointer, alignment, and target-feature preconditions.
+        move |a, o| unsafe { f(a, p.offset(o).cast()) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _c1b_a3<P, Q, A, B, C, R>(
+        p: *const P, f: unsafe fn(*const Q, A, B, C) -> R,
+    ) -> impl Fn(isize, A, B, C) -> R {
+        // SAFETY: Caller guarantees every `(o, a, b, c)` satisfies `f`'s pointer, alignment, and target-feature preconditions.
+        move |o, a, b, c| unsafe { f(p.byte_offset(o).cast(), a, b, c) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _w_sel<T: Copy>(ps: [*mut T; 2]) -> impl Fn((bool, isize), T) {
+        // SAFETY: Caller guarantees every `(s, o)` selects a writable, aligned element of `ps[s as usize]`.
+        move |(s, o), v| unsafe { *ps[s as usize].offset(o) = v }
+    }
+    #[inline]
+    pub(crate) unsafe fn _wru_sel<P, T: Copy>(ps: [*mut P; 2]) -> impl Fn((bool, isize), T) {
+        // SAFETY: Caller guarantees every `(s, o)` selects a writable region of `ps[s as usize]` for `T`.
+        move |(s, o), v| unsafe { core::ptr::write_unaligned(ps[s as usize].offset(o).cast::<T>(), v) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _rdu_sel3<P, T: Copy>(ps: [*const P; 3]) -> impl Fn((u8, isize)) -> T {
+        // SAFETY: Caller guarantees every `(t, o)` selects a readable region of `ps[t as usize]` for `T`.
+        move |(t, o)| unsafe { core::ptr::read_unaligned(ps[t as usize].offset(o).cast::<T>()) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _tx3_sel<P, A>(
+        ps: [*mut P; 2],
+    ) -> impl Fn(Option<unsafe fn(*const P, *mut P, A)>, (bool, isize), (bool, isize), A) {
+        // SAFETY: Caller guarantees `f` is `Some` and the selected pointers satisfy `f`'s preconditions.
+        move |f, (a, x), (b, y), c| unsafe { f.unwrap()(ps[a as usize].offset(x), ps[b as usize].offset(y), c) }
     }
 }

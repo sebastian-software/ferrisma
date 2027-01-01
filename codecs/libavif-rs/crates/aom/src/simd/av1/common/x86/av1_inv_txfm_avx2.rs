@@ -371,13 +371,18 @@ fn idct16_avx2_core(input: &[__m256i; 16], output: &mut [__m256i; 16]) {
     idct16_stage7_avx2_core(output, &x1);
 }
 
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn idct16_avx2(input: *const __m256i, output: *mut __m256i) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 16 `__m256i`), `output` (>= 16 `__m256i`).
-    let input_v: [__m256i; 16] = core::ptr::read(input as *const [__m256i; 16]);
-    idct16_avx2_core(&input_v, &mut *(output as *mut [__m256i; 16]));
+macro_rules! _w_av1_inv_txfm_avx2_0 {
+    ($name:ident, $a0:literal, $a1:ident, $a2:literal) => {
+        #[inline]
+        #[target_feature(enable = "avx2")]
+        unsafe fn $name(input: *const __m256i, output: *mut __m256i) {
+            // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            let input_v: [__m256i; $a0] = core::ptr::read(input as *const [__m256i; $a0]);
+            $a1(&input_v, &mut *(output as *mut [__m256i; $a2]));
+        }
+    };
 }
+_w_av1_inv_txfm_avx2_0!(idct16_avx2, 16, idct16_avx2_core, 16);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -434,13 +439,7 @@ fn idct16_low8_avx2_core(input: &[__m256i; 8], output: &mut [__m256i; 16]) {
     idct16_stage7_avx2_core(output, &x1);
 }
 
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn idct16_low8_avx2(input: *const __m256i, output: *mut __m256i) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 8 `__m256i`), `output` (>= 16 `__m256i`).
-    let input_v: [__m256i; 8] = core::ptr::read(input as *const [__m256i; 8]);
-    idct16_low8_avx2_core(&input_v, &mut *(output as *mut [__m256i; 16]));
-}
+_w_av1_inv_txfm_avx2_0!(idct16_low8_avx2, 8, idct16_low8_avx2_core, 16);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -473,13 +472,7 @@ fn idct16_low1_avx2_core(input: &[__m256i; 1], output: &mut [__m256i; 16]) {
     output[15] = x1[0];
 }
 
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn idct16_low1_avx2(input: *const __m256i, output: *mut __m256i) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 1 `__m256i`), `output` (>= 16 `__m256i`).
-    let input_v: [__m256i; 1] = core::ptr::read(input as *const [__m256i; 1]);
-    idct16_low1_avx2_core(&input_v, &mut *(output as *mut [__m256i; 16]));
-}
+_w_av1_inv_txfm_avx2_0!(idct16_low1_avx2, 1, idct16_low1_avx2_core, 16);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -729,13 +722,7 @@ fn iadst16_avx2_core(input: &[__m256i; 16], output: &mut [__m256i; 16]) {
     iadst16_stage9_avx2_core(output, &x1);
 }
 
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn iadst16_avx2(input: *const __m256i, output: *mut __m256i) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 16 `__m256i`), `output` (>= 16 `__m256i`).
-    let input_v: [__m256i; 16] = core::ptr::read(input as *const [__m256i; 16]);
-    iadst16_avx2_core(&input_v, &mut *(output as *mut [__m256i; 16]));
-}
+_w_av1_inv_txfm_avx2_0!(iadst16_avx2, 16, iadst16_avx2_core, 16);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -770,13 +757,7 @@ fn iadst16_low8_avx2_core(input: &[__m256i; 8], output: &mut [__m256i; 16]) {
     iadst16_stage9_avx2_core(output, &x1);
 }
 
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn iadst16_low8_avx2(input: *const __m256i, output: *mut __m256i) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 8 `__m256i`), `output` (>= 16 `__m256i`).
-    let input_v: [__m256i; 8] = core::ptr::read(input as *const [__m256i; 8]);
-    iadst16_low8_avx2_core(&input_v, &mut *(output as *mut [__m256i; 16]));
-}
+_w_av1_inv_txfm_avx2_0!(iadst16_low8_avx2, 8, iadst16_low8_avx2_core, 16);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -827,13 +808,7 @@ fn iadst16_low1_avx2_core(input: &[__m256i; 1], output: &mut [__m256i; 16]) {
     iadst16_stage9_avx2_core(output, &x1);
 }
 
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn iadst16_low1_avx2(input: *const __m256i, output: *mut __m256i) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 1 `__m256i`), `output` (>= 16 `__m256i`).
-    let input_v: [__m256i; 1] = core::ptr::read(input as *const [__m256i; 1]);
-    iadst16_low1_avx2_core(&input_v, &mut *(output as *mut [__m256i; 16]));
-}
+_w_av1_inv_txfm_avx2_0!(iadst16_low1_avx2, 1, iadst16_low1_avx2_core, 16);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -1139,13 +1114,7 @@ fn idct32_low1_avx2_core(input: &[__m256i; 1], output: &mut [__m256i; 32]) {
     output[16] = x[0];
 }
 
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn idct32_low1_avx2(input: *const __m256i, output: *mut __m256i) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 1 `__m256i`), `output` (>= 32 `__m256i`).
-    let input_v: [__m256i; 1] = core::ptr::read(input as *const [__m256i; 1]);
-    idct32_low1_avx2_core(&input_v, &mut *(output as *mut [__m256i; 32]));
-}
+_w_av1_inv_txfm_avx2_0!(idct32_low1_avx2, 1, idct32_low1_avx2_core, 32);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -1214,13 +1183,7 @@ fn idct32_low8_avx2_core(input: &[__m256i; 8], output: &mut [__m256i; 32]) {
     idct32_stage9_avx2_core(output, &x);
 }
 
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn idct32_low8_avx2(input: *const __m256i, output: *mut __m256i) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 8 `__m256i`), `output` (>= 32 `__m256i`).
-    let input_v: [__m256i; 8] = core::ptr::read(input as *const [__m256i; 8]);
-    idct32_low8_avx2_core(&input_v, &mut *(output as *mut [__m256i; 32]));
-}
+_w_av1_inv_txfm_avx2_0!(idct32_low8_avx2, 8, idct32_low8_avx2_core, 32);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -1297,13 +1260,7 @@ fn idct32_low16_avx2_core(input: &[__m256i; 16], output: &mut [__m256i; 32]) {
     idct32_stage9_avx2_core(output, &x);
 }
 
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn idct32_low16_avx2(input: *const __m256i, output: *mut __m256i) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 16 `__m256i`), `output` (>= 32 `__m256i`).
-    let input_v: [__m256i; 16] = core::ptr::read(input as *const [__m256i; 16]);
-    idct32_low16_avx2_core(&input_v, &mut *(output as *mut [__m256i; 32]));
-}
+_w_av1_inv_txfm_avx2_0!(idct32_low16_avx2, 16, idct32_low16_avx2_core, 32);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -1505,13 +1462,7 @@ fn idct32_avx2_core(input: &[__m256i; 32], output: &mut [__m256i; 32]) {
     idct32_stage9_avx2_core(output, &x1);
 }
 
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn idct32_avx2(input: *const __m256i, output: *mut __m256i) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 32 `__m256i`), `output` (>= 32 `__m256i`).
-    let input_v: [__m256i; 32] = core::ptr::read(input as *const [__m256i; 32]);
-    idct32_avx2_core(&input_v, &mut *(output as *mut [__m256i; 32]));
-}
+_w_av1_inv_txfm_avx2_0!(idct32_avx2, 32, idct32_avx2_core, 32);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -2186,13 +2137,7 @@ fn idct64_low1_avx2_core(input: &[__m256i; 1], output: &mut [__m256i; 64]) {
     output[32] = x[0];
 }
 
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn idct64_low1_avx2(input: *const __m256i, output: *mut __m256i) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 1 `__m256i`), `output` (>= 64 `__m256i`).
-    let input_v: [__m256i; 1] = core::ptr::read(input as *const [__m256i; 1]);
-    idct64_low1_avx2_core(&input_v, &mut *(output as *mut [__m256i; 64]));
-}
+_w_av1_inv_txfm_avx2_0!(idct64_low1_avx2, 1, idct64_low1_avx2_core, 64);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -2328,13 +2273,7 @@ fn idct64_low8_avx2_core(input: &[__m256i; 8], output: &mut [__m256i; 64]) {
     idct64_stage11_avx2_core(output, &x);
 }
 
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn idct64_low8_avx2(input: *const __m256i, output: *mut __m256i) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 8 `__m256i`), `output` (>= 64 `__m256i`).
-    let input_v: [__m256i; 8] = core::ptr::read(input as *const [__m256i; 8]);
-    idct64_low8_avx2_core(&input_v, &mut *(output as *mut [__m256i; 64]));
-}
+_w_av1_inv_txfm_avx2_0!(idct64_low8_avx2, 8, idct64_low8_avx2_core, 64);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -2465,13 +2404,7 @@ fn idct64_low16_avx2_core(input: &[__m256i; 16], output: &mut [__m256i; 64]) {
     idct64_stage11_avx2_core(output, &x);
 }
 
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn idct64_low16_avx2(input: *const __m256i, output: *mut __m256i) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 16 `__m256i`), `output` (>= 64 `__m256i`).
-    let input_v: [__m256i; 16] = core::ptr::read(input as *const [__m256i; 16]);
-    idct64_low16_avx2_core(&input_v, &mut *(output as *mut [__m256i; 64]));
-}
+_w_av1_inv_txfm_avx2_0!(idct64_low16_avx2, 16, idct64_low16_avx2_core, 64);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -2635,13 +2568,7 @@ fn idct64_low32_avx2_core(input: &[__m256i; 32], output: &mut [__m256i; 64]) {
     idct64_stage11_avx2_core(output, &x);
 }
 
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn idct64_low32_avx2(input: *const __m256i, output: *mut __m256i) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 32 `__m256i`), `output` (>= 64 `__m256i`).
-    let input_v: [__m256i; 32] = core::ptr::read(input as *const [__m256i; 32]);
-    idct64_low32_avx2_core(&input_v, &mut *(output as *mut [__m256i; 64]));
-}
+_w_av1_inv_txfm_avx2_0!(idct64_low32_avx2, 32, idct64_low32_avx2_core, 64);
 
 // 1D functions process 16 pixels at one time.
 static lowbd_txfm_all_1d_zeros_w16_arr: [[[transform_1d_avx2; 4]; (ITX_TYPES_1D) as usize];
@@ -2697,20 +2624,21 @@ static lowbd_txfm_all_1d_zeros_w16_arr: [[[transform_1d_avx2; 4]; (ITX_TYPES_1D)
 #[inline]
 #[target_feature(enable = "avx2")]
 fn lowbd_inv_txfm2d_add_no_identity_avx2_body<
-    _F0: Fn(usize, isize) -> i8,
-    _F1: Fn(usize, transform_1d_avx2, isize, isize),
-    _F2: Fn(usize, isize) -> __m256i,
-    _F3: Fn(usize, isize, __m256i),
+    _F0: Fn(&[__m256i], isize, isize),
+    _F1: Fn(usize, isize) -> i8,
+    _F2: Fn(isize, &mut [__m256i], isize, i32),
+    _F3: Fn(usize, isize) -> __m256i,
+    _F4: Fn(usize, isize, __m256i),
 >(
-    (_op0, tx_type): (_F0, u8),
-    (_op3, tx_size, stride, eob): (_F1, u8, i32, i32),
-    (_op4, _op5): (_F2, _F3),
-    _op1: impl Fn(isize, i32, i32),
     _op2: impl Fn(isize, isize, i32),
-    _op6: impl Fn(isize, &mut [__m256i], isize, i32),
-    _op7: impl Fn(&[__m256i], isize, isize),
-    _op8: impl Fn(isize, isize),
     _op12: impl Fn(isize, isize, i32, i32, i32),
+    (_op7, tx_type): (_F0, u8),
+    (_op0, tx_size): (_F1, u8),
+    (_op6, stride, eob): (_F2, i32, i32),
+    _op3: impl Fn(usize, transform_1d_avx2, isize, isize),
+    (_op4, _op5): (_F3, _F4),
+    _op1: impl Fn(isize, i32, i32),
+    _op8: impl Fn(isize, isize),
 ) {
     let mut eobx: i32 = 0;
     let mut eoby: i32 = 0;
@@ -2815,35 +2743,24 @@ unsafe fn lowbd_inv_txfm2d_add_no_identity_avx2(
     let mut buf0 = [_mm256_setzero_si256(); 64];
     let (_p_buf1, _p_buf0) = (buf1.as_mut_ptr(), buf0.as_mut_ptr());
     lowbd_inv_txfm2d_add_no_identity_avx2_body(
-        (_rd_tab(&raw const av1_inv_txfm_shift_ls), tx_type),
-        (_fn_tx2_n([_p_buf0, _p_buf1]), tx_size, stride, eob),
+        _c2ca(_p_buf0.cast_const(), _p_buf0, round_shift_avx2),
+        _c2a3(_p_buf1, output, lowbd_write_buffer_16xn_avx2),
+        (_cs1p(_p_buf1, transpose_16bit_16x16_avx2), tx_type),
+        (_rd_tab(&raw const av1_inv_txfm_shift_ls), tx_size),
+        (_c1s1a(_p_buf0, flip_buf_avx2), stride, eob),
+        _fn_tx2_n([_p_buf0, _p_buf1]),
         (_rdm_n([_p_buf0, _p_buf1]), _wr_n([_p_buf0, _p_buf1])),
-        |o0, a1, a3| unsafe {
-            load_buffer_32bit_to_16bit_w16_avx2(input.offset(o0), a1, _p_buf0, a3)
-        },
-        |o0, o1, a2| unsafe {
-            round_shift_avx2(_p_buf0.offset(o0) as *const _, _p_buf0.offset(o1), a2)
-        },
-        |o0, a1, o1, a2| unsafe {
-            flip_buf_avx2(_p_buf0.offset(o0), a1.as_mut_ptr().offset(o1), a2)
-        },
-        |a0, o0, o1| unsafe {
-            transpose_16bit_16x16_avx2(a0.as_ptr().offset(o0), _p_buf1.offset(o1))
-        },
-        |o0, o1| unsafe {
-            transpose_16bit_16x16_avx2(_p_buf0.offset(o0) as *const _, _p_buf1.offset(o1))
-        },
-        |o0, o1, a2, a3, a4| unsafe {
-            lowbd_write_buffer_16xn_avx2(_p_buf1.offset(o0), output.offset(o1), a2, a3, a4)
-        },
+        _c1p2(input, _p_buf0, load_buffer_32bit_to_16bit_w16_avx2),
+        _c2(_p_buf0.cast_const(), _p_buf1, transpose_16bit_16x16_avx2),
     );
 }
 
 #[inline]
 #[target_feature(enable = "avx2")]
-fn iidentity_row_16xn_avx2_ref_body(
-    (out, stride, shift, height, txw_idx, rect_type): (&mut [__m256i], i32, i32, i32, i32, i32),
+fn iidentity_row_16xn_avx2_body(
+    (stride, shift, height, txw_idx, rect_type): (i32, i32, i32, i32, i32),
     _op0: impl Fn(isize) -> __m256i,
+    mut _op1: impl FnMut(isize, __m256i),
 ) {
     let mut input_row: isize = 0_isize;
     let scale: __m256i = _mm256_set1_epi16(NewSqrt2list[txw_idx as usize] as i16);
@@ -2861,7 +2778,7 @@ fn iidentity_row_16xn_avx2_ref_body(
             hi = _mm256_madd_epi16(hi, scale__r);
             lo = _mm256_sra_epi32(lo, _mm_cvtsi32_si128(NewSqrt2Bits - shift));
             hi = _mm256_sra_epi32(hi, _mm_cvtsi32_si128(NewSqrt2Bits - shift));
-            out[i as usize] = _mm256_packs_epi32(lo, hi);
+            _op1(i as isize, _mm256_packs_epi32(lo, hi));
         }
     } else {
         let rect_scale: __m256i = _mm256_set1_epi16((NewInvSqrt2 << (15 - NewSqrt2Bits)) as i16);
@@ -2875,50 +2792,9 @@ fn iidentity_row_16xn_avx2_ref_body(
             hi = _mm256_madd_epi16(hi, scale__r);
             lo = _mm256_sra_epi32(lo, _mm_cvtsi32_si128(NewSqrt2Bits - shift));
             hi = _mm256_sra_epi32(hi, _mm_cvtsi32_si128(NewSqrt2Bits - shift));
-            out[i as usize] = _mm256_packs_epi32(lo, hi);
+            _op1(i as isize, _mm256_packs_epi32(lo, hi));
         }
     }
-}
-
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn iidentity_row_16xn_avx2_ref(
-    out: &mut [__m256i],
-    input: *const i32,
-    stride: i32,
-    shift: i32,
-    height: i32,
-    txw_idx: i32,
-    rect_type: i32,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`input`) are valid for the region and alignment accessed by `iidentity_row_16xn_avx2_ref`.
-    iidentity_row_16xn_avx2_ref_body(
-        (out, stride, shift, height, txw_idx, rect_type),
-        |o0| unsafe { load_32bit_to_16bit_w16_avx2(input.offset(o0)) },
-    );
-}
-
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn iidentity_row_16xn_avx2(
-    out: *mut __m256i,
-    input: *const i32,
-    stride: i32,
-    shift: i32,
-    height: i32,
-    txw_idx: i32,
-    rect_type: i32,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`out`, `input`) are valid for the region and alignment accessed by `iidentity_row_16xn_avx2`.
-    iidentity_row_16xn_avx2_ref(
-        core::slice::from_raw_parts_mut(out, height as usize),
-        input,
-        stride,
-        shift,
-        height,
-        txw_idx,
-        rect_type,
-    );
 }
 
 #[inline]
@@ -2953,12 +2829,17 @@ fn iidentity_col_16xn_avx2_body(
 
 #[inline]
 #[target_feature(enable = "avx2")]
-fn lowbd_inv_txfm2d_add_idtx_avx2_body<_F0: Fn(usize, isize) -> i8, _F1: Fn(isize) -> __m256i>(
-    (_op0, tx_size): (_F0, u8),
-    (_op3, stride, eob): (_F1, i32, i32),
-    _op1: impl Fn(isize, i32, i32, i32, i32, i32),
-    _op2: impl Fn(isize, isize),
-    _op4: impl Fn(__m256i, isize),
+fn lowbd_inv_txfm2d_add_idtx_avx2_body<
+    _F0: Fn(isize) -> __m256i,
+    _F1: Fn(usize, isize) -> i8,
+    _F2: Fn(isize, __m256i),
+    _F3: Fn(__m256i, isize),
+>(
+    (_op1, tx_size): (_F0, u8),
+    (_op0, _op2): (_F1, _F2),
+    (_op5, stride, eob): (_F3, i32, i32),
+    _op4: impl Fn(isize) -> __m256i,
+    _op3: impl Fn(isize, isize),
 ) {
     let _ = eob;
     let _shift_ti: usize = tx_size as usize;
@@ -2973,20 +2854,23 @@ fn lowbd_inv_txfm2d_add_idtx_avx2_body<_F0: Fn(usize, isize) -> i8, _F1: Fn(isiz
     let rect_type: i32 = get_rect_tx_log_ratio(txfm_size_col, txfm_size_row);
     for i in 0..(col_max >> 4) {
         for j in 0..(row_max >> 4) {
-            _op1(
-                ((j * 16) as isize) + ((i * 16 * input_stride) as isize),
-                row_max,
-                _op0(_shift_ti, shift) as i32,
-                16,
-                txw_idx,
-                rect_type,
+            iidentity_row_16xn_avx2_body(
+                (
+                    row_max,
+                    _op0(_shift_ti, shift) as i32,
+                    16,
+                    txw_idx,
+                    rect_type,
+                ),
+                |o0| _op1((((j * 16) as isize) + ((i * 16 * input_stride) as isize)) + o0),
+                &_op2,
             );
-            _op2(0_isize, 0_isize);
+            _op3(0_isize, 0_isize);
             iidentity_col_16xn_avx2_body(
                 (stride, _op0(_shift_ti, shift + 1_isize) as i32, 16, txh_idx),
-                &_op3,
+                &_op4,
                 |a0, o1| {
-                    _op4(
+                    _op5(
                         a0,
                         (((i * 16) as isize) + ((j * 16 * stride) as isize)) + o1,
                     )
@@ -3009,31 +2893,29 @@ unsafe fn lowbd_inv_txfm2d_add_idtx_avx2(
     let mut buf = [_mm256_setzero_si256(); 32];
     let _p_buf = buf.as_mut_ptr();
     lowbd_inv_txfm2d_add_idtx_avx2_body(
-        (_rd_tab(&raw const av1_inv_txfm_shift_ls), tx_size),
-        (_rd(_p_buf.cast_const()), stride, eob),
-        |o1, a2, a3, a4, a5, a6| unsafe {
-            iidentity_row_16xn_avx2(_p_buf, input.offset(o1), a2, a3, a4, a5, a6)
-        },
-        |o0, o1| unsafe {
-            transpose_16bit_16x16_avx2(_p_buf.offset(o0) as *const _, _p_buf.offset(o1))
-        },
-        |a0, o1| unsafe { write_recon_w16_avx2(a0, output.offset(o1)) },
+        (_c1_r(input, load_32bit_to_16bit_w16_avx2), tx_size),
+        (_rd_tab(&raw const av1_inv_txfm_shift_ls), _wr(_p_buf)),
+        (_c1v(output, write_recon_w16_avx2), stride, eob),
+        _rd(_p_buf.cast_const()),
+        _c2(_p_buf.cast_const(), _p_buf, transpose_16bit_16x16_avx2),
     );
 }
 
 #[inline]
 #[target_feature(enable = "avx2")]
 fn lowbd_inv_txfm2d_add_h_identity_avx2_body<
-    _F0: Fn(usize, isize) -> i8,
-    _F1: Fn(isize) -> __m256i,
-    _F2: Fn(transform_1d_avx2, isize, isize),
+    _F0: Fn(isize) -> __m256i,
+    _F1: Fn(usize, isize) -> i8,
+    _F2: Fn(__m256i, isize),
+    _F3: Fn(transform_1d_avx2, isize, isize),
+    _F4: Fn(isize) -> __m256i,
+    _F5: Fn(isize, __m256i),
 >(
-    (_op0, tx_type): (_F0, u8),
-    (_op4, _op3, tx_size): (_F1, _F2, u8),
-    (stride, eob): (i32, i32),
-    _op1: impl Fn(isize, isize, i32, i32, i32, i32, i32),
-    _op2: impl Fn(isize, isize),
-    _op5: impl Fn(__m256i, isize),
+    (_op1, tx_type): (_F0, u8),
+    (_op0, tx_size): (_F1, u8),
+    (_op6, _op4): (_F2, _F3),
+    (_op5, _op2, stride, eob): (_F4, _F5, i32, i32),
+    _op3: impl Fn(isize, isize),
 ) {
     let mut eobx: i32 = 0;
     let mut eoby: i32 = 0;
@@ -3071,18 +2953,20 @@ fn lowbd_inv_txfm2d_add_h_identity_avx2_body<
         for j in 0..buf_size_h_div16 {
             let mut buf0_cur: isize = (j * 16) as isize;
             let mut input_cur: isize = ((i * 16 * input_stride) as isize) + ((j * 16) as isize);
-            _op1(
-                buf0_cur,
-                input_cur,
-                input_stride,
-                _op0(_shift_ti, shift) as i32,
-                16,
-                txw_idx,
-                rect_type,
+            iidentity_row_16xn_avx2_body(
+                (
+                    input_stride,
+                    _op0(_shift_ti, shift) as i32,
+                    16,
+                    txw_idx,
+                    rect_type,
+                ),
+                |o0| _op1((input_cur) + o0),
+                |o, v| _op2((buf0_cur) + o, v),
             );
-            _op2(buf0_cur, buf0_cur);
+            _op3(buf0_cur, buf0_cur);
         }
-        _op3(col_txfm, 0_isize, 0_isize);
+        _op4(col_txfm, 0_isize, 0_isize);
         let mut mshift: __m256i =
             _mm256_set1_epi16((1 << (15 + _op0(_shift_ti, shift + 1_isize) as i32)) as i16);
         let mut k: i32 = if ud_flip != 0 { txfm_size_row - 1 } else { 0 };
@@ -3090,8 +2974,8 @@ fn lowbd_inv_txfm2d_add_h_identity_avx2_body<
         {
             let mut j: i32 = 0;
             while j < txfm_size_row {
-                let mut res: __m256i = _mm256_mulhrs_epi16(_op4(k as isize), mshift);
-                _op5(res, ((i << 4) as isize) + ((j * stride) as isize));
+                let mut res: __m256i = _mm256_mulhrs_epi16(_op5(k as isize), mshift);
+                _op6(res, ((i << 4) as isize) + ((j * stride) as isize));
                 j += 1;
                 k += step;
             }
@@ -3113,36 +2997,32 @@ unsafe fn lowbd_inv_txfm2d_add_h_identity_avx2(
     let mut buf0 = [_mm256_setzero_si256(); 64];
     let _p_buf0 = buf0.as_mut_ptr();
     lowbd_inv_txfm2d_add_h_identity_avx2_body(
-        (_rd_tab(&raw const av1_inv_txfm_shift_ls), tx_type),
-        (_rd(_p_buf0.cast_const()), _fn_tx2(_p_buf0), tx_size),
-        (stride, eob),
-        |o0, o1, a2, a3, a4, a5, a6| unsafe {
-            iidentity_row_16xn_avx2(_p_buf0.offset(o0), input.offset(o1), a2, a3, a4, a5, a6)
-        },
-        |o0, o1| unsafe {
-            transpose_16bit_16x16_avx2(_p_buf0.offset(o0) as *const _, _p_buf0.offset(o1))
-        },
-        |a0, o1| unsafe { write_recon_w16_avx2(a0, output.offset(o1)) },
+        (_c1_r(input, load_32bit_to_16bit_w16_avx2), tx_type),
+        (_rd_tab(&raw const av1_inv_txfm_shift_ls), tx_size),
+        (_c1v(output, write_recon_w16_avx2), _fn_tx2(_p_buf0)),
+        (_rd(_p_buf0.cast_const()), _wr(_p_buf0), stride, eob),
+        _c2(_p_buf0.cast_const(), _p_buf0, transpose_16bit_16x16_avx2),
     );
 }
 
 #[inline]
 #[target_feature(enable = "avx2")]
 fn lowbd_inv_txfm2d_add_v_identity_avx2_body<
-    _F0: Fn(usize, isize) -> i8,
-    _F1: Fn(isize) -> __m256i,
-    _F2: Fn(transform_1d_avx2, isize, isize),
+    _F0: Fn(isize, i32, i32),
+    _F1: Fn(&[__m256i], isize, isize),
+    _F2: Fn(usize, isize) -> i8,
+    _F3: Fn(__m256i, isize),
+    _F4: Fn(transform_1d_avx2, isize, isize),
 >(
-    (_op3, tx_type): (_F0, u8),
-    (_op8, _op2, tx_size): (_F1, _F2, u8),
-    (stride, eob): (i32, i32),
-    _op0: impl Fn(isize, i32, i32),
     _op1: impl Fn(isize, isize, i32),
-    _op4: impl Fn(isize, i32, i32),
+    (_op4, tx_type): (_F0, u8),
+    (_op6, tx_size): (_F1, u8),
+    (_op3, stride, eob): (_F2, i32, i32),
+    (_op9, _op2): (_F3, _F4),
     _op5: impl Fn(isize, &mut [__m256i], isize, i32),
-    _op6: impl Fn(&[__m256i], isize, isize),
+    _op8: impl Fn(isize) -> __m256i,
+    _op0: impl Fn(isize, i32, i32),
     _op7: impl Fn(isize, isize),
-    _op9: impl Fn(__m256i, isize),
 ) {
     let mut eobx: i32 = 0;
     let mut eoby: i32 = 0;
@@ -3229,26 +3109,15 @@ unsafe fn lowbd_inv_txfm2d_add_v_identity_avx2(
     let mut buf0 = [_mm256_setzero_si256(); 64];
     let (_p_buf1, _p_buf0) = (buf1.as_mut_ptr(), buf0.as_mut_ptr());
     lowbd_inv_txfm2d_add_v_identity_avx2_body(
-        (_rd_tab(&raw const av1_inv_txfm_shift_ls), tx_type),
-        (_rd(_p_buf1.cast_const()), _fn_tx2(_p_buf0), tx_size),
-        (stride, eob),
-        |o0, a1, a3| unsafe {
-            load_buffer_32bit_to_16bit_w16_avx2(input.offset(o0), a1, _p_buf0, a3)
-        },
-        |o0, o1, a2| unsafe {
-            round_shift_avx2(_p_buf0.offset(o0) as *const _, _p_buf0.offset(o1), a2)
-        },
-        |o0, a1, a2| unsafe { round_shift_16bit_w16_avx2(_p_buf0.offset(o0), a1, a2) },
-        |o0, a1, o1, a2| unsafe {
-            flip_buf_avx2(_p_buf0.offset(o0), a1.as_mut_ptr().offset(o1), a2)
-        },
-        |a0, o0, o1| unsafe {
-            transpose_16bit_16x16_avx2(a0.as_ptr().offset(o0), _p_buf1.offset(o1))
-        },
-        |o0, o1| unsafe {
-            transpose_16bit_16x16_avx2(_p_buf0.offset(o0) as *const _, _p_buf1.offset(o1))
-        },
-        |a0, o1| unsafe { write_recon_w16_avx2(a0, output.offset(o1)) },
+        _c2ca(_p_buf0.cast_const(), _p_buf0, round_shift_avx2),
+        (_c1a2(_p_buf0, round_shift_16bit_w16_avx2), tx_type),
+        (_cs1p(_p_buf1, transpose_16bit_16x16_avx2), tx_size),
+        (_rd_tab(&raw const av1_inv_txfm_shift_ls), stride, eob),
+        (_c1v(output, write_recon_w16_avx2), _fn_tx2(_p_buf0)),
+        _c1s1a(_p_buf0, flip_buf_avx2),
+        _rd(_p_buf1.cast_const()),
+        _c1p2(input, _p_buf0, load_buffer_32bit_to_16bit_w16_avx2),
+        _c2(_p_buf0.cast_const(), _p_buf1, transpose_16bit_16x16_avx2),
     );
 }
 
@@ -3405,7 +3274,7 @@ fn round_shift_lowbd_write_buffer_avx2_body(
     (bit, stride, flipud): (i32, i32, i32),
     _op0: impl Fn(isize) -> __m128i,
     _op1: impl Fn(isize) -> i64,
-    _op2: impl Fn(isize, i64),
+    mut _op2: impl FnMut(isize, i64),
 ) {
     let mut in_256: [__m256i; 4] = [_mm256_setzero_si256(); 4];
     let mut v_256: [__m256i; 4] = [_mm256_setzero_si256(); 4];
@@ -3515,17 +3384,18 @@ fn round_shift_lowbd_write_buffer_avx2_body(
 #[inline]
 #[target_feature(enable = "avx2")]
 fn lowbd_inv_txfm2d_8x8_no_identity_avx2_body<
-    _F0: Fn(usize, isize) -> i8,
-    _F1: Fn(usize, transform_1d_ssse3, isize, isize),
-    _F2: Fn(isize, i64),
-    _F3: Fn(isize) -> __m128i,
-    _F4: Fn(isize) -> i64,
+    _F0: Fn(isize, i32, isize),
+    _F1: Fn(usize, isize) -> i8,
+    _F2: Fn(usize, transform_1d_ssse3, isize, isize),
+    _F3: Fn(isize, i64),
+    _F4: Fn(isize) -> __m128i,
+    _F5: Fn(isize) -> i64,
 >(
-    (_op2, tx_type): (_F0, u8),
-    (_op1, _op7, tx_size): (_F1, _F2, u8),
-    (_op5, _op6): (_F3, _F4),
-    (stride, eob): (i32, i32),
-    _op0: impl Fn(isize, i32, isize),
+    (_op0, stride): (_F0, i32),
+    (_op2, tx_type): (_F1, u8),
+    (_op1, _op7, tx_size): (_F2, _F3, u8),
+    (_op5, _op6): (_F4, _F5),
+    eob: i32,
     _op3: impl Fn(isize, isize, i32, i32),
 ) {
     let input_stride: i32 = 8;
@@ -3576,25 +3446,12 @@ unsafe fn lowbd_inv_txfm2d_8x8_no_identity_avx2(
     let (mut buf1, mut buf0) = ([_mm_setzero_si128(); 8], [_mm_setzero_si128(); 8]);
     let (_p_buf1, _p_buf0) = (buf1.as_mut_ptr(), buf0.as_mut_ptr());
     lowbd_inv_txfm2d_8x8_no_identity_avx2_body(
+        (_c1a1_rm(input, _p_buf0, load_buffer_avx2_ref), stride),
         (_rd_tab(&raw const av1_inv_txfm_shift_ls), tx_type),
         (_fn_tx2_n([_p_buf0, _p_buf1]), _wru(output), tx_size),
         (_rd(_p_buf1.cast_const()), _rdu(output.cast_const())),
-        (stride, eob),
-        |o0, a1, o2| unsafe {
-            load_buffer_avx2_ref(
-                input.offset(o0),
-                a1,
-                &mut *(_p_buf0.offset(o2) as *mut [__m128i; 8]),
-            )
-        },
-        |o0, o1, a2, a3| unsafe {
-            round_and_transpose_avx2_ref(
-                _p_buf0.offset(o0) as *const _,
-                &mut *(_p_buf1.offset(o1) as *mut [__m128i; 8]),
-                a2,
-                a3,
-            )
-        },
+        eob,
+        _c1rm_a2(_p_buf0.cast_const(), _p_buf1, round_and_transpose_avx2_ref),
     );
 }
 
@@ -3645,9 +3502,7 @@ unsafe fn lowbd_inv_txfm2d_add_8x8_avx2(
         |a2, a3, a4, a5| unsafe {
             av1_lowbd_inv_txfm2d_add_v_identity_ssse3(input, output, a2, a3, a4, a5)
         },
-        |a2, a3, a4, a5| unsafe {
-            lowbd_inv_txfm2d_8x8_no_identity_avx2(input, output, a2, a3, a4, a5)
-        },
+        _c0p2_a4(input, output, lowbd_inv_txfm2d_8x8_no_identity_avx2),
     );
 }
 
@@ -3699,16 +3554,10 @@ unsafe fn lowbd_inv_txfm2d_add_universe_avx2(
     // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `lowbd_inv_txfm2d_add_universe_avx2`.
     lowbd_inv_txfm2d_add_universe_avx2_body(
         (stride, tx_type, tx_size, eob),
-        |a2, a3, a4, a5| unsafe {
-            lowbd_inv_txfm2d_add_no_identity_avx2(input, output, a2, a3, a4, a5)
-        },
-        |a2, a3, a4| unsafe { lowbd_inv_txfm2d_add_idtx_avx2(input, output, a2, a3, a4) },
-        |a2, a3, a4, a5| unsafe {
-            lowbd_inv_txfm2d_add_h_identity_avx2(input, output, a2, a3, a4, a5)
-        },
-        |a2, a3, a4, a5| unsafe {
-            lowbd_inv_txfm2d_add_v_identity_avx2(input, output, a2, a3, a4, a5)
-        },
+        _c0p2_a4(input, output, lowbd_inv_txfm2d_add_no_identity_avx2),
+        _c0p2_a3(input, output, lowbd_inv_txfm2d_add_idtx_avx2),
+        _c0p2_a4(input, output, lowbd_inv_txfm2d_add_h_identity_avx2),
+        _c0p2_a4(input, output, lowbd_inv_txfm2d_add_v_identity_avx2),
         |a2, a3, a4, a5| unsafe { av1_lowbd_inv_txfm2d_add_ssse3(input, output, a2, a3, a4, a5) },
     );
 }
@@ -3740,19 +3589,15 @@ pub unsafe extern "C-unwind" fn av1_lowbd_inv_txfm2d_add_avx2(
 #[inline]
 #[target_feature(enable = "avx2")]
 fn av1_inv_txfm_add_avx2_body(
-    stride: i32,
-    _op0: impl Fn(isize) -> u8,
-    _op1: impl Fn(isize) -> i32,
-    _op2: impl Fn(isize) -> u8,
-    _op3: impl Fn(isize) -> i32,
-    _op4: impl Fn(i32, u8, u8, i32),
-    _op5: impl Fn(i32),
+    (txfm_param, stride): (&TxfmParam, i32),
+    _op0: impl Fn(i32, u8, u8, i32),
+    _op1: impl Fn(i32, &TxfmParam),
 ) {
-    let tx_type: u8 = _op0(0_isize);
-    if !(_op1(0_isize) != 0) {
-        _op4(stride, tx_type, _op2(0_isize), _op3(0_isize));
+    let tx_type: u8 = txfm_param.tx_type;
+    if !(txfm_param.lossless != 0) {
+        _op0(stride, tx_type, txfm_param.tx_size, txfm_param.eob);
     } else {
-        _op5(stride);
+        _op1(stride, txfm_param);
     }
 }
 
@@ -3765,12 +3610,8 @@ pub unsafe extern "C-unwind" fn av1_inv_txfm_add_avx2(
 ) {
     // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dqcoeff`, `dst`, `txfm_param`) are valid for the region and alignment accessed by `av1_inv_txfm_add_avx2`.
     av1_inv_txfm_add_avx2_body(
-        stride,
-        |o| unsafe { (*txfm_param.offset(o)).tx_type },
-        |o| unsafe { (*txfm_param.offset(o)).lossless },
-        |o| unsafe { (*txfm_param.offset(o)).tx_size },
-        |o| unsafe { (*txfm_param.offset(o)).eob },
+        (&*txfm_param, stride),
         |a2, a3, a4, a5| unsafe { av1_lowbd_inv_txfm2d_add_avx2(dqcoeff, dst, a2, a3, a4, a5) },
-        |a2| unsafe { av1_inv_txfm_add_c(dqcoeff, dst, a2, txfm_param) },
+        |a2, a3| unsafe { av1_inv_txfm_add_c(dqcoeff, dst, a2, a3 as *const _) },
     );
 }
