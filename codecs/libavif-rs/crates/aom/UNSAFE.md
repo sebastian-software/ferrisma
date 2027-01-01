@@ -25,8 +25,8 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 | Measure | Value |
 | --- | ---: |
 | Safe share of function-body lines | 84.27 % |
-| Function-body lines | 276,862 |
-| Safe function-body lines | 233,330 |
+| Function-body lines | 276,865 |
+| Safe function-body lines | 233,333 |
 | `unsafe` function-body lines | 43,532 |
 | `unsafe` regions | 3,464 |
 | Regions without a `SAFETY:` comment | 0 |
@@ -1298,7 +1298,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/reconintra.rs` | `unsafe` block in `row_mut` | translated C | `r < self.bh` and `DstRows::new` guarantees `bw` writable elements per row. |
 | `libaom/av1/common/reconintra.rs` | `unsafe` block in `dispatch_dir` | translated C | `!d.is_null()`, predictor/transform dimensions fit within `(self.bw, self.bh)` per `DstRows::new`, `ab`/`lf` point into `[T; NEIGHBOR_BUF_LEN]` at `EDGE_OFFSET`, `dx`/`dy` and indices were validated above, and RTCD statics are initialized. |
 | `libaom/av1/common/reconintra.rs` | `unsafe` block in `load_raw_or_fill_val` | translated C | `r0` covers the neighbor spans established by `IntraRef`, and `left_dst` was bounds-checked against `left_data`. |
-| `libaom/av1/common/reconintra.rs` | `unsafe` block in `run_edge_op` | translated C | `p` points into `edge` with `EDGE_OFFSET` samples (or one less) in front of it. Filtering touches `n_px` samples, which fit per the check above; upsampling at most 16 samples stays within `-2..=2 * 16 - 2`. `T` is `u16` exactly when `T::IS_HIGHBD`. |
+| `libaom/av1/common/reconintra.rs` | `unsafe` block in `run_edge_op` | translated C | `p` points into `edge` with `EDGE_OFFSET` samples (or one less) in front of it. Filtering writes at most 16 samples of padding behind the `n_px` samples, and the look-ahead of its loads fits into `edge` per the assertion at `NEIGHBOR_BUF_LEN`. Upsampling at most 16 samples stays within `-2..64`, including the padding that SSE4.1 writes. `T` is `u16` exactly when `T::IS_HIGHBD`. |
 | `libaom/av1/common/reconintra.rs` | `fn new` | translated C | caller guarantees all raw pointers in `op` satisfy `av1_predict_intra_block` or `av1_predict_intra_block_facade`. |
 | `libaom/av1/common/reconintra.rs` | `unsafe` block in `run_block` | translated C | non-null `xd`, `*xd.mi`, neighbor pointers, and palette map bounds were validated above. |
 | `libaom/av1/common/reconintra.rs` | `unsafe` block in `run_block` | translated C | `pm_ptr` is non-null and covers `len` elements at `pm_off` per `EntryEnv::new`. |
@@ -3592,7 +3592,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/pred_common.rs` | 37 | 0 | 474 | 37 | translated C |
 | `libaom/av1/common/quant_common.rs` | 5 | 0 | 92 | 25 | translated C |
 | `libaom/av1/common/reconinter.rs` | 37 | 0 | 932 | 484 | translated C |
-| `libaom/av1/common/reconintra.rs` | 26 | 0 | 2,623 | 160 | translated C |
+| `libaom/av1/common/reconintra.rs` | 26 | 0 | 2,626 | 160 | translated C |
 | `libaom/av1/common/resize.rs` | 17 | 0 | 1,354 | 225 | translated C |
 | `libaom/av1/common/restoration.rs` | 26 | 0 | 1,595 | 384 | translated C |
 | `libaom/av1/common/scale.rs` | 6 | 0 | 41 | 20 | translated C |

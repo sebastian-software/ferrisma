@@ -338,11 +338,22 @@ mod core {
 
     use super::{
         av1_filter_intra_taps, INTRA_EDGE_TAPS, NEED_ABOVE, NEED_ABOVELEFT, NEED_ABOVERIGHT,
-        NEED_BOTTOMLEFT, NEED_LEFT,
+        NEED_BOTTOMLEFT, NEED_LEFT, NUM_INTRA_NEIGHBOUR_PIXELS,
     };
 
     pub(super) const EDGE_OFFSET: usize = 16;
-    pub(super) const NEIGHBOR_BUF_LEN: usize = 160;
+    /// The most samples behind `EDGE_OFFSET` that a directional predictor may use.
+    pub(super) const MAX_NEIGHBOR: usize = NUM_INTRA_NEIGHBOUR_PIXELS as usize - EDGE_OFFSET;
+    /// The most samples an edge filter gets: the corner and two sides of the largest transform.
+    pub(super) const MAX_EDGE_FILTER_PX: usize = 2 * MAX_TX_SIZE as usize + 1;
+    /// 16 samples more than in C, for the look-ahead of the SSE4.1 edge filter.
+    pub(super) const NEIGHBOR_BUF_LEN: usize = NUM_INTRA_NEIGHBOUR_PIXELS as usize + 16;
+
+    // The SSE4.1 edge filter works in steps of 8 samples and loads up to 24 samples past the last
+    // step. It starts at the corner, one sample in front of `EDGE_OFFSET`.
+    const _: () = assert!(
+        EDGE_OFFSET - 1 + (MAX_EDGE_FILTER_PX - 1).next_multiple_of(8) + 24 <= NEIGHBOR_BUF_LEN
+    );
 
     pub(super) trait ReconPixel: Copy + Default {
         const IS_HIGHBD: bool;
@@ -2684,7 +2695,7 @@ mod raw_intra {
             left: &[T; core::NEIGHBOR_BUF_LEN],
             bd: i32,
         ) {
-            const MAX_NEIGHBOR: usize = core::NEIGHBOR_BUF_LEN - core::EDGE_OFFSET;
+            const MAX_NEIGHBOR: usize = core::MAX_NEIGHBOR;
             assert!(
                 !self.dst.is_null()
                     && self.bw > 0
@@ -3070,16 +3081,21 @@ mod raw_intra {
         let max = match strength {
             Some(s) => {
                 assert!((0..=3).contains(&s), "invalid edge filter strength");
-                core::NEIGHBOR_BUF_LEN - start
+                core::MAX_EDGE_FILTER_PX
             }
             None => 16,
         };
-        assert!(n_px >= 0 && n_px as usize <= max);
+        assert!(
+            n_px >= 0 && n_px as usize <= max,
+            "edge has too many samples"
+        );
         // The kernels also touch samples in front of `p`, so it is derived from the whole array.
         let p = edge.as_mut_ptr().wrapping_add(start);
         // SAFETY: `p` points into `edge` with `EDGE_OFFSET` samples (or one less) in front of it.
-        // Filtering touches `n_px` samples, which fit per the check above; upsampling at most 16
-        // samples stays within `-2..=2 * 16 - 2`. `T` is `u16` exactly when `T::IS_HIGHBD`.
+        // Filtering writes at most 16 samples of padding behind the `n_px` samples, and the
+        // look-ahead of its loads fits into `edge` per the assertion at `NEIGHBOR_BUF_LEN`.
+        // Upsampling at most 16 samples stays within `-2..64`, including the padding that SSE4.1
+        // writes. `T` is `u16` exactly when `T::IS_HIGHBD`.
         unsafe {
             match (strength, T::IS_HIGHBD) {
                 (Some(s), true) => av1_highbd_filter_intra_edge.unwrap()(p.cast(), n_px, s),
@@ -4665,6 +4681,39 @@ mod tests {
         crate::av1::common::av1_rtcd::av1_rtcd();
         check::<u8>(8);
         check::<u16>(10);
+    }
+
+    /// A 64x64 block at 45 degrees filters this many samples.
+    #[test]
+    fn edge_filter_takes_the_longest_edge() {
+        const START: usize = core::EDGE_OFFSET - 1;
+        const N: usize = core::MAX_EDGE_FILTER_PX;
+        fn check<T: core::ReconPixel + PartialEq + ::core::fmt::Debug>(bd: i32) {
+            let ramp: [T; core::NEIGHBOR_BUF_LEN] =
+                ::core::array::from_fn(|i| T::from_i32((i * i % 200) as i32));
+            let mut plan =
+                core::compute_edge_filter_plan(64, 64, 45, 0, 64, 64, true, true, true, 0);
+            assert_eq!(plan.above_filter.map(|(n_px, _)| n_px), Some(N as i32));
+            for strength in 0..=3 {
+                plan.above_filter = Some((N as i32, strength));
+                let (mut above, mut left, mut expected) = (ramp, ramp, ramp);
+                raw_intra::apply_edge_filters_and_upsample(&mut above, &mut left, &plan, bd);
+                core::filter_intra_edge(&mut expected[START..START + N], strength);
+                assert_eq!(above[START..START + N], expected[START..START + N]);
+            }
+        }
+        crate::av1::common::av1_rtcd::av1_rtcd();
+        check::<u8>(8);
+        check::<u16>(10);
+    }
+
+    #[test]
+    #[should_panic(expected = "edge has too many samples")]
+    fn edge_operations_reject_too_many_samples() {
+        let mut plan = core::compute_edge_filter_plan(8, 8, 45, 1, 8, 8, true, false, true, 0);
+        plan.above_filter = Some((core::MAX_EDGE_FILTER_PX as i32 + 1, 1));
+        let (mut above, mut left) = ([0u8; core::NEIGHBOR_BUF_LEN], [0u8; core::NEIGHBOR_BUF_LEN]);
+        raw_intra::apply_edge_filters_and_upsample(&mut above, &mut left, &plan, 8);
     }
 
     #[test]
