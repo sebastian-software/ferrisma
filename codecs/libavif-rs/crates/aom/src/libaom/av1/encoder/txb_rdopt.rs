@@ -15,35 +15,32 @@
 use core::mem::MaybeUninit;
 
 use crate::av1::common::av1_rtcd::{av1_get_nz_map_contexts, av1_txb_init_levels};
-use crate::av1::common::blockd::{fimode_to_intradir, get_plane_type, is_inter_block};
-use crate::av1::common::common_data::txsize_log2_minus4;
-use crate::av1::common::entropy::get_txsize_entropy_ctx;
-use crate::av1::common::idct::av1_get_tx_scale;
+use crate::av1::common::blockd::is_inter_block;
 use crate::av1::common::quant_common::{av1_get_iqmatrix, av1_get_qmatrix};
 use crate::av1::common::scan::get_scan;
-use crate::av1::common::txb_common::{get_txb_bhl, get_txb_high, get_txb_wide, tx_type_to_class};
 use crate::av1::encoder::encodemb::av1_cost_skip_txb;
-use crate::av1::encoder::encodetxb::{
-    core_impl::get_txb_entropy_context as get_txb_entropy_context_safe, nz_map_ctx_offset_slice,
-};
+use crate::av1::encoder::encodetxb::core_impl::get_txb_entropy_context as get_txb_entropy_context_safe;
 use crate::av1::encoder::types::*;
-use crate::platform::c_assert;
 use crate::types::*;
 
 #[forbid(unsafe_code)]
 pub(crate) mod core_impl {
     use crate::av1::common::blockd::{
-        av1_get_ext_tx_set_type, av1_num_ext_tx_set, ext_tx_set_index,
+        av1_get_ext_tx_set_type, av1_num_ext_tx_set, ext_tx_set_index, fimode_to_intradir,
+        get_plane_type,
     };
-    use crate::av1::common::common_data::txsize_sqr_map;
+    use crate::av1::common::common_data::{txsize_log2_minus4, txsize_sqr_map};
+    use crate::av1::common::entropy::get_txsize_entropy_ctx;
+    use crate::av1::common::idct::av1_get_tx_scale;
     use crate::av1::common::txb_common::{
-        av1_eob_offset_bits, get_br_ctx_eob, get_lower_levels_ctx_eob, get_padded_idx,
+        av1_eob_offset_bits, get_br_ctx_eob, get_lower_levels_ctx_eob, get_padded_idx, get_txb_bhl,
+        get_txb_high, get_txb_wide, tx_type_to_class,
     };
     use crate::av1::encoder::encodetxb::{
         core_impl::{
             get_br_ctx_at, get_br_ctx_slice, get_lower_levels_ctx_at, get_lower_levels_ctx_slice,
         },
-        eob_pos_token,
+        eob_pos_token, nz_map_ctx_offset_slice,
     };
     use crate::av1::encoder::txb_rdopt_utils::core_impl::get_dqv_at;
     use crate::av1::encoder::types::*;
@@ -1495,39 +1492,417 @@ pub(crate) mod core_impl {
         cost += cost_coeffs_txb_estimate(qcoeff, scan, eob);
         cost
     }
-}
 
-// SAFETY: caller guarantees `x`, `xd`, and `(*xd).mi[0]` are valid readable structs.
-#[inline(always)]
-unsafe fn read_tx_type_cost(
-    x: *const MACROBLOCK,
-    xd: *const MACROBLOCKD,
-    plane: i32,
-    tx_size: TX_SIZE,
-    tx_type: TX_TYPE,
-    reduced_tx_set_used: i32,
-) -> i32 {
-    if plane > 0 {
-        return 0;
+    #[derive(Clone, Copy)]
+    pub(crate) struct TxbLayout {
+        pub(crate) txs_ctx: usize,
+        pub(crate) eob_multi_size: usize,
+        pub(crate) tx_class: TX_CLASS,
+        pub(crate) bhl: i32,
+        pub(crate) width: i32,
+        pub(crate) height: i32,
+        pub(crate) n_coeffs: usize,
+        pub(crate) levels_offset: usize,
+        pub(crate) levels_len: usize,
     }
-    let mbmi = *(*xd).mi;
-    let is_inter = is_inter_block(mbmi);
-    let lossless = (*xd).lossless[(*mbmi).segment_id() as usize] != 0;
-    let intra_dir = if (*mbmi).filter_intra_mode_info.use_filter_intra != 0 {
-        fimode_to_intradir[(*mbmi).filter_intra_mode_info.filter_intra_mode as usize]
-    } else {
-        (*mbmi).mode
-    };
-    core_impl::get_tx_type_cost(
-        &(*x).mode_costs,
-        plane,
-        is_inter,
-        lossless,
-        tx_size,
-        tx_type,
-        reduced_tx_set_used,
-        intra_dir,
-    )
+
+    #[inline(always)]
+    pub(crate) fn txb_layout(tx_size: TX_SIZE, tx_type: TX_TYPE) -> TxbLayout {
+        let bhl = get_txb_bhl(tx_size);
+        let width = get_txb_wide(tx_size);
+        let height = get_txb_high(tx_size);
+        let (w_usize, h_usize) = (width as usize, height as usize);
+        let stride = h_usize + TX_PAD_HOR as usize;
+        TxbLayout {
+            txs_ctx: get_txsize_entropy_ctx(tx_size) as usize,
+            eob_multi_size: txsize_log2_minus4[tx_size as usize] as usize,
+            tx_class: tx_type_to_class[tx_type as usize],
+            bhl,
+            width,
+            height,
+            n_coeffs: w_usize * h_usize,
+            levels_offset: (TX_PAD_TOP * (height + TX_PAD_HOR)) as usize,
+            levels_len: stride * (w_usize + TX_PAD_BOTTOM as usize),
+        }
+    }
+
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn tx_type_cost_for_mbmi(
+        mode_costs: &ModeCosts,
+        mbmi: &MB_MODE_INFO,
+        is_inter: i32,
+        lossless: bool,
+        plane: i32,
+        tx_size: TX_SIZE,
+        tx_type: TX_TYPE,
+        reduced_tx_set_used: i32,
+    ) -> i32 {
+        if plane > 0 {
+            return 0;
+        }
+        let intra_dir = if mbmi.filter_intra_mode_info.use_filter_intra != 0 {
+            fimode_to_intradir[mbmi.filter_intra_mode_info.filter_intra_mode as usize]
+        } else {
+            mbmi.mode
+        };
+        get_tx_type_cost(
+            mode_costs,
+            plane,
+            is_inter,
+            lossless,
+            tx_size,
+            tx_type,
+            reduced_tx_set_used,
+            intra_dir,
+        )
+    }
+
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn optimize_txb_prep(
+        eob: i32,
+        layout: &TxbLayout,
+        tuning: aom_tune_metric,
+        use_chroma_trellis_rd_mult: i32,
+        x_rdmult: i32,
+        sharpness: i32,
+        is_inter: i32,
+        plane_type: PLANE_TYPE,
+        bd: i32,
+    ) -> i64 {
+        c_assert!(
+            eob > 0,
+            c"eob > 0",
+            c"upstream/aom/av1/encoder/txb_rdopt.c",
+            425,
+            c"av1_optimize_txb"
+        );
+        c_assert!(
+            layout.height == (1 << layout.bhl),
+            c"height == (1 << bhl)",
+            c"upstream/aom/av1/encoder/txb_rdopt.c",
+            435,
+            c"av1_optimize_txb"
+        );
+        let rshift = if tuning == AOM_TUNE_IQ || tuning == AOM_TUNE_SSIMULACRA2 {
+            7
+        } else {
+            5
+        };
+        let trellis_rd_mult = if use_chroma_trellis_rd_mult != 0 {
+            &PLANE_RD_MULT_CHROMA
+        } else {
+            &PLANE_RD_MULT
+        };
+        (i64::from(x_rdmult)
+            * i64::from(8 - sharpness)
+            * i64::from(trellis_rd_mult[is_inter as usize][plane_type as usize] << (2 * (bd - 8)))
+            + i64::from((1 << rshift) >> 1))
+            >> rshift
+    }
+
+    #[inline(always)]
+    pub(crate) fn active_coeff_buf_len(eob: usize, scan0: i16, n_coeffs: usize) -> usize {
+        if eob == 1 {
+            (scan0 as usize) + 1
+        } else {
+            n_coeffs
+        }
+    }
+
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn dispatch_warehouse_efficients_txb(
+        tx_class: TX_CLASS,
+        eob: usize,
+        bhl: usize,
+        txb_ctx: &TXB_CTX,
+        tx_type_cost: i32,
+        eob_costs: &LV_MAP_EOB_COST,
+        coeff_costs: &LV_MAP_COEFF_COST,
+        qcoeff: &[tran_low_t],
+        scan: &[i16],
+        levels: &[u8],
+        coeff_ctx_at: impl Fn(usize) -> i8,
+    ) -> i32 {
+        match u32::from(tx_class) {
+            TX_CLASS_2D => warehouse_efficients_txb_core::<{ TX_CLASS_2D as u8 }>(
+                eob,
+                bhl,
+                txb_ctx,
+                tx_type_cost,
+                eob_costs,
+                coeff_costs,
+                qcoeff,
+                scan,
+                levels,
+                coeff_ctx_at,
+            ),
+            TX_CLASS_VERT => warehouse_efficients_txb_core::<{ TX_CLASS_VERT as u8 }>(
+                eob,
+                bhl,
+                txb_ctx,
+                tx_type_cost,
+                eob_costs,
+                coeff_costs,
+                qcoeff,
+                scan,
+                levels,
+                coeff_ctx_at,
+            ),
+            TX_CLASS_HORIZ => warehouse_efficients_txb_core::<{ TX_CLASS_HORIZ as u8 }>(
+                eob,
+                bhl,
+                txb_ctx,
+                tx_type_cost,
+                eob_costs,
+                coeff_costs,
+                qcoeff,
+                scan,
+                levels,
+                coeff_ctx_at,
+            ),
+            _ => {
+                c_assert!(
+                    false,
+                    c"0 && \"Invalid TX_CLASS\"",
+                    c"upstream/aom/av1/encoder/txb_rdopt.c",
+                    781,
+                    c"av1_cost_coeffs_txb"
+                );
+                0
+            }
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn assert_laplacian_luma_plane(plane: i32) {
+        c_assert!(
+            plane == 0,
+            c"plane == 0",
+            c"upstream/aom/av1/encoder/txb_rdopt.c",
+            694,
+            c"av1_cost_coeffs_txb_estimate"
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[inline]
+    pub(crate) fn optimize_txb_entry(
+        costs: (&ModeCosts, &CoeffCosts, &[i32; 8], &MB_MODE_INFO, &TXB_CTX),
+        cfg: (
+            i32,
+            i32,
+            i32,
+            aom_tune_metric,
+            i32,
+            i32,
+            i32,
+            TX_SIZE,
+            TX_TYPE,
+            i32,
+            i32,
+            i32,
+        ),
+        dequant: &[i16; 2],
+        scan: &[i16],
+        bufs: (
+            &[tran_low_t],
+            &mut [tran_low_t],
+            &mut [tran_low_t],
+            &mut [u8],
+        ),
+        qms: (Option<&[qm_val_t]>, Option<&[qm_val_t]>),
+    ) -> OptimizeTxbResult {
+        let (mode_costs, coeff_costs, lossless, mbmi, txb_ctx) = costs;
+        let (
+            rdmult_in,
+            bd,
+            is_inter,
+            tuning,
+            use_chroma_rd,
+            reduced_tx,
+            plane,
+            tx_size,
+            tx_type,
+            sharpness,
+            rate_limit,
+            eob,
+        ) = cfg;
+        let (tcoeff, qcoeff, dqcoeff, levels) = bufs;
+        let (iqm, qm) = qms;
+        let layout = txb_layout(tx_size, tx_type);
+        let plane_type = get_plane_type(plane);
+        let rdmult = optimize_txb_prep(
+            eob,
+            &layout,
+            tuning,
+            use_chroma_rd,
+            rdmult_in,
+            sharpness,
+            is_inter,
+            plane_type,
+            bd,
+        );
+        let tx_type_cost = tx_type_cost_for_mbmi(
+            mode_costs,
+            mbmi,
+            is_inter,
+            lossless[mbmi.segment_id() as usize] != 0,
+            plane,
+            tx_size,
+            tx_type,
+            reduced_tx,
+        );
+        let eob_u = eob as usize;
+        let buf_len = active_coeff_buf_len(eob_u, scan[0], layout.n_coeffs);
+        optimize_txb_core(
+            eob_u,
+            layout.tx_class,
+            layout.bhl as usize,
+            layout.width as usize,
+            rdmult,
+            av1_get_tx_scale(tx_size),
+            txb_ctx,
+            sharpness,
+            rate_limit,
+            tx_type_cost,
+            dequant,
+            &scan[..eob_u],
+            nz_map_ctx_offset_slice(tx_size, layout.n_coeffs),
+            &coeff_costs.eob_costs[layout.eob_multi_size][plane_type as usize],
+            &coeff_costs.coeff_costs[layout.txs_ctx][plane_type as usize],
+            &tcoeff[..buf_len],
+            &mut qcoeff[..buf_len],
+            &mut dqcoeff[..buf_len],
+            levels,
+            iqm.map(|s| &s[..buf_len]),
+            qm.map(|s| &s[..buf_len]),
+        )
+    }
+
+    #[inline]
+    pub(crate) fn cost_coeffs_txb_small(
+        refs: (&ModeCosts, &CoeffCosts, &[i32; 8], &MB_MODE_INFO, &TXB_CTX),
+        cfg: (i32, i32, TX_SIZE, TX_TYPE, i32, usize, tran_low_t, usize),
+    ) -> Result<i32, (TxbLayout, i32, usize)> {
+        let (mc, cc, ll, mbmi, txb_ctx) = refs;
+        let (is_inter, plane, tx_size, tx_type, red, eob, eob1_q, eob1_pos) = cfg;
+        let l = txb_layout(tx_size, tx_type);
+        let pt = get_plane_type(plane) as usize;
+        let c = &cc.coeff_costs[l.txs_ctx][pt];
+        if eob == 0 {
+            return Ok(c.txb_skip_cost[txb_ctx.txb_skip_ctx as usize][1]);
+        }
+        let ttc = tx_type_cost_for_mbmi(
+            mc,
+            mbmi,
+            is_inter,
+            ll[mbmi.segment_id() as usize] != 0,
+            plane,
+            tx_size,
+            tx_type,
+            red,
+        );
+        if eob == 1 {
+            return Ok(warehouse_efficients_txb_eob1(
+                l.tx_class,
+                l.bhl as usize,
+                txb_ctx,
+                ttc,
+                &cc.eob_costs[l.eob_multi_size][pt],
+                c,
+                eob1_q,
+                eob1_pos,
+            ));
+        }
+        Err((l, ttc, pt))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[inline]
+    pub(crate) fn cost_coeffs_txb_multi(
+        cc: &CoeffCosts,
+        l: &TxbLayout,
+        pt: usize,
+        ttc: i32,
+        eob: usize,
+        txb_ctx: &TXB_CTX,
+        qc: &[tran_low_t],
+        scan: &[i16],
+        levels: &[u8],
+        ctx_at: impl Fn(usize) -> i8,
+    ) -> i32 {
+        dispatch_warehouse_efficients_txb(
+            l.tx_class,
+            eob,
+            l.bhl as usize,
+            txb_ctx,
+            ttc,
+            &cc.eob_costs[l.eob_multi_size][pt],
+            &cc.coeff_costs[l.txs_ctx][pt],
+            qc,
+            scan,
+            levels,
+            ctx_at,
+        )
+    }
+
+    #[inline]
+    pub(crate) fn cost_coeffs_txb_laplacian_entry(
+        refs: (&ModeCosts, &CoeffCosts, &[i32; 8], &MB_MODE_INFO, &TXB_CTX),
+        cfg: (i32, i32, TX_SIZE, TX_TYPE, i32, bool, [i16; 2]),
+        eob_slot: &mut u16,
+        bufs: (&[i16], &[tran_low_t], &mut [tran_low_t], &mut [tran_low_t]),
+    ) -> i32 {
+        let (mode_costs, coeff_costs_all, lossless, mbmi, txb_ctx) = refs;
+        let (is_inter, plane, tx_size, tx_type, reduced_tx, adjust_eob, dequant) = cfg;
+        let (scan_all, coeff, qcoeff, dqcoeff) = bufs;
+        let mut eob = usize::from(*eob_slot);
+        let layout = txb_layout(tx_size, tx_type);
+        if adjust_eob && eob > 0 {
+            let scan_init = &scan_all[..eob];
+            update_coeff_eob_fast(
+                &mut eob,
+                av1_get_tx_scale(tx_size),
+                dequant,
+                scan_init,
+                coeff,
+                qcoeff,
+                dqcoeff,
+            );
+            *eob_slot = eob as u16;
+        }
+        let plane_type = get_plane_type(plane);
+        let coeff_costs = &coeff_costs_all.coeff_costs[layout.txs_ctx][plane_type as usize];
+        if eob == 0 {
+            return coeff_costs.txb_skip_cost[txb_ctx.txb_skip_ctx as usize][1];
+        }
+        assert_laplacian_luma_plane(plane);
+        let tx_type_cost = tx_type_cost_for_mbmi(
+            mode_costs,
+            mbmi,
+            is_inter,
+            lossless[mbmi.segment_id() as usize] != 0,
+            plane,
+            tx_size,
+            tx_type,
+            reduced_tx,
+        );
+        let scan_s = &scan_all[..eob];
+        let buf_len = active_coeff_buf_len(eob, scan_s[0], layout.n_coeffs);
+        warehouse_efficients_txb_laplacian_core(
+            eob,
+            layout.tx_class,
+            txb_ctx,
+            tx_type_cost,
+            &coeff_costs_all.eob_costs[layout.eob_multi_size][plane_type as usize],
+            coeff_costs,
+            &qcoeff[..buf_len],
+            scan_s,
+        )
+    }
 }
 
 // SAFETY: caller guarantees `cpi`, `x`, `txb_ctx`, and `rate_cost` point to valid
@@ -1536,26 +1911,15 @@ unsafe fn read_tx_type_cost(
 pub unsafe extern "C-unwind" fn av1_optimize_txb(
     cpi: *const AV1_COMP,
     x: *mut MACROBLOCK,
-    plane: i32,
-    block: i32,
-    tx_size: TX_SIZE,
-    tx_type: TX_TYPE,
-    txb_ctx: *const TXB_CTX,
-    rate_cost: *mut i32,
-    sharpness: i32,
+    p: i32,
+    blk: i32,
+    txs: TX_SIZE,
+    txt: TX_TYPE,
+    tc: *const TXB_CTX,
+    rc: *mut i32,
+    sharp: i32,
 ) -> i32 {
-    optimize_txb_below(
-        cpi,
-        x,
-        plane,
-        block,
-        tx_size,
-        tx_type,
-        txb_ctx,
-        rate_cost,
-        sharpness,
-        i32::MAX,
-    )
+    optimize_txb_below(cpi, x, p, blk, txs, txt, tc, rc, sharp, i32::MAX)
 }
 
 // SAFETY: caller guarantees `cpi`, `x`, `txb_ctx`, and `rate_cost` point to valid
@@ -1564,46 +1928,39 @@ pub unsafe extern "C-unwind" fn av1_optimize_txb(
 pub(crate) unsafe fn optimize_b_below(
     cpi: *const AV1_COMP,
     x: *mut MACROBLOCK,
-    plane: i32,
-    block: i32,
-    tx_size: TX_SIZE,
-    tx_type: TX_TYPE,
-    txb_ctx: *const TXB_CTX,
-    rate_cost: *mut i32,
-    rate_limit: i32,
+    p: i32,
+    blk: i32,
+    txs: TX_SIZE,
+    txt: TX_TYPE,
+    tc: *const TXB_CTX,
+    rc: *mut i32,
+    limit: i32,
 ) -> i32 {
-    let xd = &raw mut (*x).e_mbd;
-    let p = &raw mut (*x).plane[plane as usize];
-    let eob = i32::from(*(*p).eobs.offset(block as isize));
-    let segment_id = (*(*(*xd).mi)).segment_id() as usize;
-    if eob == 0 || (*cpi).optimize_seg_arr[segment_id] == 0 || (*xd).lossless[segment_id] != 0 {
-        rate_cost.write(av1_cost_skip_txb(
-            &raw const (*x).coeff_costs,
-            txb_ctx,
-            plane,
-            tx_size,
-        ));
+    let (xd, eob) = (
+        &raw const (*x).e_mbd,
+        i32::from(*(*x).plane[p as usize].eobs.offset(blk as isize)),
+    );
+    let seg = (*(*(*xd).mi)).segment_id() as usize;
+    if eob == 0 || (&raw const (*cpi).optimize_seg_arr[seg]).read() == 0 || (*xd).lossless[seg] != 0
+    {
+        rc.write(av1_cost_skip_txb(&raw const (*x).coeff_costs, tc, p, txs));
         return eob;
     }
     optimize_txb_below(
         cpi,
         x,
-        plane,
-        block,
-        tx_size,
-        tx_type,
-        txb_ctx,
-        rate_cost,
-        (*cpi).oxcf.algo_cfg.sharpness,
-        rate_limit,
+        p,
+        blk,
+        txs,
+        txt,
+        tc,
+        rc,
+        (&raw const (*cpi).oxcf.algo_cfg.sharpness).read(),
+        limit,
     )
 }
 
-/// `av1_optimize_txb` for a caller that has no use for a block costing
-/// `rate_limit` or more. The rate only grows, so the search ends as soon as it
-/// gets there. `rate_cost` is then a lower bound of at least `rate_limit`, and
-/// the coefficients, the eob and the entropy context are not final. `i32::MAX`
-/// is the full search.
+/// `av1_optimize_txb` with a rate ceiling (`i32::MAX` for full search).
 // SAFETY: caller guarantees `cpi`, `x`, `txb_ctx`, and `rate_cost` point to valid
 // encoder/block state with `eob > 0`, non-aliasing `coeff`/`qcoeff`/`dqcoeff` buffers
 // covering the active block coefficients, and initialized `av1_txb_init_levels` RTCD.
@@ -1611,159 +1968,97 @@ pub(crate) unsafe fn optimize_b_below(
 unsafe fn optimize_txb_below(
     cpi: *const AV1_COMP,
     x: *mut MACROBLOCK,
-    plane: i32,
-    block: i32,
-    tx_size: TX_SIZE,
-    tx_type: TX_TYPE,
-    txb_ctx: *const TXB_CTX,
-    rate_cost: *mut i32,
-    sharpness: i32,
-    rate_limit: i32,
+    pl: i32,
+    blk: i32,
+    txs: TX_SIZE,
+    txt: TX_TYPE,
+    tcx: *const TXB_CTX,
+    rc: *mut i32,
+    sharp: i32,
+    limit: i32,
 ) -> i32 {
-    let xd = &raw mut (*x).e_mbd;
-    let p = &raw mut (*x).plane[plane as usize];
-    let scan_order = get_scan(tx_size, tx_type);
-    let scan_ptr = (*scan_order).scan;
-    let shift = av1_get_tx_scale(tx_size);
-    let eob = i32::from(*(*p).eobs.offset(block as isize));
-    c_assert!(
-        eob > 0,
-        c"eob > 0",
-        c"upstream/aom/av1/encoder/txb_rdopt.c",
-        425,
-        c"av1_optimize_txb"
+    use core::slice::{from_raw_parts as rs, from_raw_parts_mut as rsm};
+    let (cm, xd, p) = (
+        &raw const (*cpi).common,
+        &raw mut (*x).e_mbd,
+        &raw mut (*x).plane[pl as usize],
     );
-
-    let dequant = [*(*p).dequant_QTX, *(*p).dequant_QTX.add(1)];
-    let cm = &raw const (*cpi).common;
-    let iqmatrix_ptr = av1_get_iqmatrix(&raw const (*cm).quant_params, xd, plane, tx_size, tx_type);
-    let qmatrix_ptr = if (*cpi).oxcf.tune_cfg.dist_metric == AOM_DIST_METRIC_QM_PSNR {
-        av1_get_qmatrix(&raw const (*cm).quant_params, xd, plane, tx_size, tx_type)
+    let (mbmi, eob, off) = (
+        *(*xd).mi,
+        i32::from(*(*p).eobs.offset(blk as isize)),
+        (blk << 4) as isize,
+    );
+    let (l, sp, qmp) = (
+        core_impl::txb_layout(txs, txt),
+        (*get_scan(txs, txt)).scan,
+        &raw const (*cm).quant_params,
+    );
+    let (qc, dq, tc, deq) = (
+        (*p).qcoeff.offset(off),
+        (*p).dqcoeff.offset(off),
+        (*p).coeff.offset(off),
+        [*(*p).dequant_QTX, *(*p).dequant_QTX.add(1)],
+    );
+    let iqm = av1_get_iqmatrix(qmp, xd, pl, txs, txt);
+    let qm = if (&raw const (*cpi).oxcf.tune_cfg.dist_metric).read() == AOM_DIST_METRIC_QM_PSNR {
+        av1_get_qmatrix(qmp, xd, pl, txs, txt)
     } else {
         core::ptr::null()
     };
-
-    let block_offset = (block << 4) as isize;
-    let qcoeff_ptr = (*p).qcoeff.offset(block_offset);
-    let dqcoeff_ptr = (*p).dqcoeff.offset(block_offset);
-    let tcoeff_ptr = (*p).coeff.offset(block_offset);
-
-    let plane_type = get_plane_type(plane);
-    let txs_ctx = get_txsize_entropy_ctx(tx_size) as usize;
-    let tx_class = tx_type_to_class[tx_type as usize];
-    let mbmi = *(*xd).mi;
-    let bhl = get_txb_bhl(tx_size);
-    let width = get_txb_wide(tx_size);
-    let height = get_txb_high(tx_size);
-    c_assert!(
-        height == (1 << bhl),
-        c"height == (1 << bhl)",
-        c"upstream/aom/av1/encoder/txb_rdopt.c",
-        435,
-        c"av1_optimize_txb"
+    let (mut lb, mut one) = (MaybeUninit::<[u8; 1312]>::uninit(), [0u8; 1]);
+    let lv = if eob > 1 {
+        let lp = lb.as_mut_ptr().cast::<u8>().add(l.levels_offset);
+        av1_txb_init_levels.unwrap()(qc, l.width, l.height, lp);
+        rsm(lp, l.levels_len)
+    } else {
+        &mut one[..]
+    };
+    let ss = rs(sp, eob as usize);
+    let n = core_impl::active_coeff_buf_len(eob as usize, ss[0], l.n_coeffs);
+    let costs = (
+        &(*x).mode_costs,
+        &(*x).coeff_costs,
+        &(*xd).lossless,
+        &*mbmi,
+        &*tcx,
     );
-    let (w_usize, h_usize) = (width as usize, height as usize);
-    let n_coeffs = w_usize * h_usize;
-    let eob_usize = eob as usize;
-    let is_inter = is_inter_block(mbmi);
-
-    let txb_costs = &(*x).coeff_costs.coeff_costs[txs_ctx][plane_type as usize];
-    let eob_multi_size = txsize_log2_minus4[tx_size as usize] as usize;
-    let txb_eob_costs = &(*x).coeff_costs.eob_costs[eob_multi_size][plane_type as usize];
-
-    let rshift = if (*cpi).oxcf.tune_cfg.tuning == AOM_TUNE_IQ
-        || (*cpi).oxcf.tune_cfg.tuning == AOM_TUNE_SSIMULACRA2
-    {
-        7
-    } else {
-        5
-    };
-    let trellis_rd_mult = if (*cpi).sf.tx_sf.use_chroma_trellis_rd_mult != 0 {
-        &core_impl::PLANE_RD_MULT_CHROMA
-    } else {
-        &core_impl::PLANE_RD_MULT
-    };
-    let rdmult = (i64::from((*x).rdmult)
-        * i64::from(8 - sharpness)
-        * i64::from(
-            trellis_rd_mult[is_inter as usize][plane_type as usize] << (2 * ((*xd).bd - 8)),
-        )
-        + i64::from((1 << rshift) >> 1))
-        >> rshift;
-
-    let stride = h_usize + TX_PAD_HOR as usize;
-    let levels_offset = (TX_PAD_TOP * (height + TX_PAD_HOR)) as usize;
-    // x86-64 SSE4.1/AVX2 `av1_txb_init_levels` only initializes `stride * (w + TX_PAD_BOTTOM)`
-    // bytes while `levels_buf` keeps 1312 bytes of total headroom for SIMD vector loads.
-    let levels_len = stride * (w_usize + TX_PAD_BOTTOM as usize);
-    let mut levels_buf = MaybeUninit::<[u8; 1312]>::uninit();
-    let mut single_level = [0u8; 1];
-    let levels_slice: &mut [u8] = if eob > 1 {
-        let levels_ptr = levels_buf.as_mut_ptr().cast::<u8>().add(levels_offset);
-        av1_txb_init_levels.expect("non-null function pointer")(
-            qcoeff_ptr, width, height, levels_ptr,
-        );
-        core::slice::from_raw_parts_mut(levels_ptr, levels_len)
-    } else {
-        &mut single_level
-    };
-
-    let tx_type_cost = read_tx_type_cost(
-        x,
-        xd,
-        plane,
-        tx_size,
-        tx_type,
-        i32::from((*cm).features.reduced_tx_set_used),
+    let (tn, uct, red) = (
+        (&raw const (*cpi).oxcf.tune_cfg.tuning).read(),
+        (&raw const (*cpi).sf.tx_sf.use_chroma_trellis_rd_mult).read(),
+        i32::from((&raw const (*cm).features.reduced_tx_set_used).read()),
     );
-    let scan_slice = core::slice::from_raw_parts(scan_ptr, eob_usize);
-    let buf_len = if eob == 1 {
-        (scan_slice[0] as usize) + 1
-    } else {
-        n_coeffs
-    };
-    let nz_ctx_offset = nz_map_ctx_offset_slice(tx_size, n_coeffs);
-    let tcoeff_slice = core::slice::from_raw_parts(tcoeff_ptr, buf_len);
-    let qcoeff_slice = core::slice::from_raw_parts_mut(qcoeff_ptr, buf_len);
-    let dqcoeff_slice = core::slice::from_raw_parts_mut(dqcoeff_ptr, buf_len);
-    let iqmatrix_slice =
-        (!iqmatrix_ptr.is_null()).then(|| core::slice::from_raw_parts(iqmatrix_ptr, buf_len));
-    let qmatrix_slice =
-        (!qmatrix_ptr.is_null()).then(|| core::slice::from_raw_parts(qmatrix_ptr, buf_len));
-
-    let res = core_impl::optimize_txb_core(
-        eob_usize,
-        tx_class,
-        bhl as usize,
-        w_usize,
-        rdmult,
-        shift,
-        &*txb_ctx,
-        sharpness,
-        rate_limit,
-        tx_type_cost,
-        &dequant,
-        scan_slice,
-        nz_ctx_offset,
-        txb_eob_costs,
-        txb_costs,
-        tcoeff_slice,
-        qcoeff_slice,
-        dqcoeff_slice,
-        levels_slice,
-        iqmatrix_slice,
-        qmatrix_slice,
+    let cfg = (
+        (*x).rdmult,
+        (*xd).bd,
+        is_inter_block(mbmi),
+        tn,
+        uct,
+        red,
+        pl,
+        txs,
+        txt,
+        sharp,
+        limit,
+        eob,
     );
-
-    if res.early_exit {
-        rate_cost.write(res.rate_cost);
-        return res.eob as i32;
+    let qms = (
+        (!iqm.is_null()).then(|| rs(iqm, n)),
+        (!qm.is_null()).then(|| rs(qm, n)),
+    );
+    let res = core_impl::optimize_txb_entry(
+        costs,
+        cfg,
+        &deq,
+        ss,
+        (rs(tc, n), rsm(qc, n), rsm(dq, n), lv),
+        qms,
+    );
+    if !res.early_exit {
+        *(*p).eobs.offset(blk as isize) = res.eob as u16;
+        *(*p).txb_entropy_ctx.offset(blk as isize) =
+            get_txb_entropy_context_safe(rs(qc, n), ss, res.eob);
     }
-
-    *(*p).eobs.offset(block as isize) = res.eob as u16;
-    *(*p).txb_entropy_ctx.offset(block as isize) =
-        get_txb_entropy_context_safe(qcoeff_slice, scan_slice, res.eob);
-    rate_cost.write(res.rate_cost);
+    rc.write(res.rate_cost);
     res.eob as i32
 }
 
@@ -1772,122 +2067,61 @@ unsafe fn optimize_txb_below(
 // `av1_txb_init_levels` and `av1_get_nz_map_contexts` are initialized.
 pub unsafe extern "C-unwind" fn av1_cost_coeffs_txb(
     x: *const MACROBLOCK,
-    plane: i32,
-    block: i32,
-    tx_size: TX_SIZE,
-    tx_type: TX_TYPE,
-    txb_ctx: *const TXB_CTX,
-    reduced_tx_set_used: i32,
+    pl: i32,
+    blk: i32,
+    txs: TX_SIZE,
+    txt: TX_TYPE,
+    tcx: *const TXB_CTX,
+    red: i32,
 ) -> i32 {
-    let p = &raw const (*x).plane[plane as usize];
-    let eob = i32::from(*(*p).eobs.offset(block as isize));
-    let txs_ctx = get_txsize_entropy_ctx(tx_size) as usize;
-    let plane_type = get_plane_type(plane);
-    let coeff_costs = &(*x).coeff_costs.coeff_costs[txs_ctx][plane_type as usize];
-    if eob == 0 {
-        return coeff_costs.txb_skip_cost[(*txb_ctx).txb_skip_ctx as usize][1];
-    }
-
-    let xd = &raw const (*x).e_mbd;
-    let tx_class = tx_type_to_class[tx_type as usize];
-    let qcoeff_ptr = (*p).qcoeff.offset((block << 4) as isize);
-    let bhl = get_txb_bhl(tx_size);
-    let width = get_txb_wide(tx_size);
-    let height = get_txb_high(tx_size);
-    let (w_usize, h_usize) = (width as usize, height as usize);
-    let n_coeffs = w_usize * h_usize;
-    let eob_usize = eob as usize;
-
-    let scan_order = get_scan(tx_size, tx_type);
-    let scan_ptr = (*scan_order).scan;
-    let eob_multi_size = txsize_log2_minus4[tx_size as usize] as usize;
-    let eob_costs = &(*x).coeff_costs.eob_costs[eob_multi_size][plane_type as usize];
-
-    let tx_type_cost = read_tx_type_cost(x, xd, plane, tx_size, tx_type, reduced_tx_set_used);
-    if eob == 1 {
-        let last_pos = *scan_ptr as usize;
-        return core_impl::warehouse_efficients_txb_eob1(
-            tx_class,
-            bhl as usize,
-            &*txb_ctx,
-            tx_type_cost,
-            eob_costs,
-            coeff_costs,
-            *qcoeff_ptr.add(last_pos),
-            last_pos,
-        );
-    }
-
-    let stride = h_usize + TX_PAD_HOR as usize;
-    let levels_offset = (TX_PAD_TOP * (height + TX_PAD_HOR)) as usize;
-    // x86-64 SSE4.1/AVX2 `av1_txb_init_levels` only initializes `stride * (w + TX_PAD_BOTTOM)`
-    // bytes while `levels_buf` keeps 1312 bytes of total headroom for SIMD vector loads.
-    let levels_len = stride * (w_usize + TX_PAD_BOTTOM as usize);
-    let mut levels_buf = MaybeUninit::<[u8; 1312]>::uninit();
-    let levels_ptr = levels_buf.as_mut_ptr().cast::<u8>().add(levels_offset);
-    let mut coeff_contexts = MaybeUninit::<crate::platform::Aligned16<[i8; 4096]>>::uninit();
-    let ctx_ptr = coeff_contexts.as_mut_ptr().cast::<i8>();
-    av1_txb_init_levels.expect("non-null function pointer")(qcoeff_ptr, width, height, levels_ptr);
-    // SAFETY: `coeff_contexts` is 16-byte aligned with 4096 bytes of headroom as
-    // required by SSE2/NEON `av1_get_nz_map_contexts` kernels; `levels_buf` has 1312
-    // bytes total and `av1_txb_init_levels` initialized `levels_ptr[..levels_len]`,
-    // while `av1_get_nz_map_contexts` initializes `ctx_ptr[scan[i]]` for `0..eob`.
-    av1_get_nz_map_contexts.expect("non-null function pointer")(
-        levels_ptr, scan_ptr, eob, tx_size, tx_class, ctx_ptr,
+    use core::slice::from_raw_parts as rs;
+    let (p, xd) = (&raw const (*x).plane[pl as usize], &raw const (*x).e_mbd);
+    let (eob, m, qc, sp) = (
+        usize::from(*(*p).eobs.offset(blk as isize)),
+        *(*xd).mi,
+        (*p).qcoeff.offset((blk << 4) as isize),
+        (*get_scan(txs, txt)).scan,
     );
-
-    let scan_slice = core::slice::from_raw_parts(scan_ptr, eob_usize);
-    let qcoeff_slice = core::slice::from_raw_parts(qcoeff_ptr, n_coeffs);
-    let levels_slice = core::slice::from_raw_parts(levels_ptr, levels_len);
-
-    match u32::from(tx_class) {
-        TX_CLASS_2D => core_impl::warehouse_efficients_txb_core::<{ TX_CLASS_2D as u8 }>(
-            eob_usize,
-            bhl as usize,
-            &*txb_ctx,
-            tx_type_cost,
-            eob_costs,
-            coeff_costs,
-            qcoeff_slice,
-            scan_slice,
-            levels_slice,
-            |pos| *ctx_ptr.add(pos),
-        ),
-        TX_CLASS_VERT => core_impl::warehouse_efficients_txb_core::<{ TX_CLASS_VERT as u8 }>(
-            eob_usize,
-            bhl as usize,
-            &*txb_ctx,
-            tx_type_cost,
-            eob_costs,
-            coeff_costs,
-            qcoeff_slice,
-            scan_slice,
-            levels_slice,
-            |pos| *ctx_ptr.add(pos),
-        ),
-        TX_CLASS_HORIZ => core_impl::warehouse_efficients_txb_core::<{ TX_CLASS_HORIZ as u8 }>(
-            eob_usize,
-            bhl as usize,
-            &*txb_ctx,
-            tx_type_cost,
-            eob_costs,
-            coeff_costs,
-            qcoeff_slice,
-            scan_slice,
-            levels_slice,
-            |pos| *ctx_ptr.add(pos),
-        ),
-        _ => {
-            c_assert!(
-                false,
-                c"0 && \"Invalid TX_CLASS\"",
-                c"upstream/aom/av1/encoder/txb_rdopt.c",
-                781,
-                c"av1_cost_coeffs_txb"
-            );
-            0
-        }
-    }
+    let (q1, p1) = if eob == 1 {
+        let i = *sp as usize;
+        (*qc.add(i), i)
+    } else {
+        (0, 0)
+    };
+    let refs = (
+        &(*x).mode_costs,
+        &(*x).coeff_costs,
+        &(*xd).lossless,
+        &*m,
+        &*tcx,
+    );
+    let (l, ttc, pt) = match core_impl::cost_coeffs_txb_small(
+        refs,
+        (is_inter_block(m), pl, txs, txt, red, eob, q1, p1),
+    ) {
+        Ok(c) => return c,
+        Err(v) => v,
+    };
+    let mut lb = MaybeUninit::<[u8; 1312]>::uninit();
+    let mut cb = MaybeUninit::<crate::platform::Aligned16<[i8; 4096]>>::uninit();
+    let (lp, cp) = (
+        lb.as_mut_ptr().cast::<u8>().add(l.levels_offset),
+        cb.as_mut_ptr().cast::<i8>(),
+    );
+    av1_txb_init_levels.unwrap()(qc, l.width, l.height, lp);
+    av1_get_nz_map_contexts.unwrap()(lp, sp, eob as i32, txs, l.tx_class, cp);
+    core_impl::cost_coeffs_txb_multi(
+        &(*x).coeff_costs,
+        &l,
+        pt,
+        ttc,
+        eob,
+        &*tcx,
+        rs(qc, l.n_coeffs),
+        rs(sp, eob),
+        rs(lp, l.levels_len),
+        |i| *cp.add(i),
+    )
 }
 
 // SAFETY: caller guarantees `x` and `txb_ctx` point to valid macroblock/context state,
@@ -1895,76 +2129,54 @@ pub unsafe extern "C-unwind" fn av1_cost_coeffs_txb(
 // and `eobs` are exclusively writable for this thread.
 pub unsafe extern "C-unwind" fn av1_cost_coeffs_txb_laplacian(
     x: *const MACROBLOCK,
-    plane: i32,
-    block: i32,
-    tx_size: TX_SIZE,
-    tx_type: TX_TYPE,
-    txb_ctx: *const TXB_CTX,
-    reduced_tx_set_used: i32,
-    adjust_eob: i32,
+    pl: i32,
+    blk: i32,
+    txs: TX_SIZE,
+    txt: TX_TYPE,
+    tcx: *const TXB_CTX,
+    red: i32,
+    adj: i32,
 ) -> i32 {
-    let p = &raw const (*x).plane[plane as usize];
-    let mut eob = usize::from(*(*p).eobs.offset(block as isize));
-    let scan_order = get_scan(tx_size, tx_type);
-    let scan_ptr = (*scan_order).scan;
-    let n_coeffs = (get_txb_wide(tx_size) * get_txb_high(tx_size)) as usize;
-    let block_offset = (block << 4) as isize;
-
-    if adjust_eob != 0 && eob > 0 {
-        let scan_slice = core::slice::from_raw_parts(scan_ptr, eob);
-        let dequant = [*(*p).dequant_QTX, *(*p).dequant_QTX.add(1)];
-        let coeff_slice = core::slice::from_raw_parts((*p).coeff.offset(block_offset), n_coeffs);
-        let qcoeff_slice =
-            core::slice::from_raw_parts_mut((*p).qcoeff.offset(block_offset), n_coeffs);
-        let dqcoeff_slice =
-            core::slice::from_raw_parts_mut((*p).dqcoeff.offset(block_offset), n_coeffs);
-        core_impl::update_coeff_eob_fast(
-            &mut eob,
-            av1_get_tx_scale(tx_size),
-            dequant,
-            scan_slice,
-            coeff_slice,
-            qcoeff_slice,
-            dqcoeff_slice,
-        );
-        *(*p).eobs.offset(block as isize) = eob as u16;
-    }
-
-    let txs_ctx = get_txsize_entropy_ctx(tx_size) as usize;
-    let plane_type = get_plane_type(plane);
-    let coeff_costs = &(*x).coeff_costs.coeff_costs[txs_ctx][plane_type as usize];
-    if eob == 0 {
-        return coeff_costs.txb_skip_cost[(*txb_ctx).txb_skip_ctx as usize][1];
-    }
-
-    c_assert!(
-        plane == 0,
-        c"plane == 0",
-        c"upstream/aom/av1/encoder/txb_rdopt.c",
-        694,
-        c"av1_cost_coeffs_txb_estimate"
+    use core::slice::{from_raw_parts as rs, from_raw_parts_mut as rsm};
+    let (p, xd) = (&raw const (*x).plane[pl as usize], &raw const (*x).e_mbd);
+    let (m, off, l, sp) = (
+        *(*xd).mi,
+        (blk << 4) as isize,
+        core_impl::txb_layout(txs, txt),
+        (*get_scan(txs, txt)).scan,
     );
-    let xd = &raw const (*x).e_mbd;
-    let tx_class = tx_type_to_class[tx_type as usize];
-    let eob_multi_size = txsize_log2_minus4[tx_size as usize] as usize;
-    let eob_costs = &(*x).coeff_costs.eob_costs[eob_multi_size][plane_type as usize];
-    let tx_type_cost = read_tx_type_cost(x, xd, plane, tx_size, tx_type, reduced_tx_set_used);
-    let scan_slice = core::slice::from_raw_parts(scan_ptr, eob);
-    let buf_len = if eob == 1 {
-        (scan_slice[0] as usize) + 1
+    let eob_s = &mut *(*p).eobs.offset(blk as isize);
+    let ein = usize::from(*eob_s);
+    let n = if adj != 0 {
+        l.n_coeffs
+    } else if ein > 0 {
+        core_impl::active_coeff_buf_len(ein, *sp, l.n_coeffs)
     } else {
-        n_coeffs
+        0
     };
-    let qcoeff_slice = core::slice::from_raw_parts((*p).qcoeff.offset(block_offset), buf_len);
-    core_impl::warehouse_efficients_txb_laplacian_core(
-        eob,
-        tx_class,
-        &*txb_ctx,
-        tx_type_cost,
-        eob_costs,
-        coeff_costs,
-        qcoeff_slice,
-        scan_slice,
+    let deq = if adj != 0 && ein > 0 {
+        [*(*p).dequant_QTX, *(*p).dequant_QTX.add(1)]
+    } else {
+        [0, 0]
+    };
+    let refs = (
+        &(*x).mode_costs,
+        &(*x).coeff_costs,
+        &(*xd).lossless,
+        &*m,
+        &*tcx,
+    );
+    let bufs = (
+        rs(sp, ein),
+        rs((*p).coeff.offset(off), n),
+        rsm((*p).qcoeff.offset(off), n),
+        rsm((*p).dqcoeff.offset(off), n),
+    );
+    core_impl::cost_coeffs_txb_laplacian_entry(
+        refs,
+        (is_inter_block(m), pl, txs, txt, red, adj != 0, deq),
+        eob_s,
+        bufs,
     )
 }
 
