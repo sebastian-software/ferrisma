@@ -12,7 +12,8 @@
 // Ported from upstream/aom/av1/common/cdef_block.c.
 
 use core::ffi::c_void;
-use core::slice::{from_raw_parts, from_raw_parts_mut};
+use core::ptr::copy_nonoverlapping as cpy;
+use core::slice::{from_raw_parts as sr, from_raw_parts_mut as srm};
 
 use crate::av1::common::av1_rtcd::{
     cdef_filter_16_0, cdef_filter_16_1, cdef_filter_16_2, cdef_filter_16_3, cdef_filter_8_0,
@@ -168,6 +169,25 @@ mod core_impl {
         fn from_i16(v: i16) -> Self {
             v as u16
         }
+    }
+
+    #[inline]
+    pub(super) fn block_dims(p: [i32; 8], ds: i32) -> (usize, isize, isize, isize) {
+        (
+            p[6].max(0) as usize,
+            p[7].max(0) as isize,
+            ds as isize,
+            CDEF_BSTRIDE as isize,
+        )
+    }
+
+    #[inline]
+    pub(super) fn cdef_filter_row_p<T: CdefPixel, const PRI: bool, const SEC: bool>(
+        dst_row: &mut [MaybeUninit<T>],
+        src_rows: [&[u16]; 5],
+        p: [i32; 8],
+    ) {
+        cdef_filter_row::<T, PRI, SEC>(dst_row, src_rows, p[0], p[1], p[2], p[3], p[4], p[5]);
     }
 
     #[inline]
@@ -412,61 +432,69 @@ mod core_impl {
         }
     }
 
-    pub(super) fn run_filter_fb_phase1_and_2(
-        fp: FbParams,
+    pub(super) enum FbStep {
+        Cp(isize, isize, usize),
+        D2(isize, isize),
+        D1(isize),
+        Flt(isize, isize, i32, i32, i32, usize),
+    }
+
+    #[inline(always)]
+    pub(super) fn run_filter_fb(
+        cfg: [i32; 8],
         dl: &[cdef_list],
-        ds: i32,
-        pli: i32,
-        has_dirinit: bool,
-        dirinit_is_zero: bool,
-        mut copy_row: impl FnMut(isize, isize, usize),
-        mut find_dir: impl FnMut(isize, usize, usize, Option<(isize, usize, usize)>),
-    ) -> (bool, bool) {
-        if has_dirinit && fp.pri == 0 && fp.sec == 0 {
+        is8: bool,
+        dirinit: Option<&mut i32>,
+        dir: &mut [[i32; 16]],
+        var: &mut [[i32; 16]],
+        mut exec: impl FnMut(FbStep, FbParams, &mut [i32; 4]),
+    ) {
+        let [ds, xdec, ydec, pli, level, sec, damp, cs] = cfg;
+        let fp = FbParams::new(xdec, ydec, pli, level, sec, damp, cs);
+        let has_di = dirinit.is_some();
+        let mut out = [0i32; 4];
+        if has_di && fp.pri == 0 && fp.sec == 0 {
             for (bi, &e) in dl.iter().enumerate() {
                 let (bd, bs) = fp.block_offsets(bi, e, ds as isize, true);
                 for iy in 0..fp.bh {
-                    copy_row(
-                        bd + (iy << fp.bw_l2) as isize,
-                        bs + iy as isize * CDEF_BSTRIDE as isize,
-                        fp.bw,
+                    exec(
+                        FbStep::Cp(
+                            bd + (iy << fp.bw_l2) as isize,
+                            bs + iy as isize * CDEF_BSTRIDE as isize,
+                            fp.bw,
+                        ),
+                        fp,
+                        &mut out,
                     );
                 }
             }
-            return (true, false);
+            return;
         }
-        let ran_dir = pli == 0 && (!has_dirinit || dirinit_is_zero);
+        let di0 = dirinit.as_deref().is_none_or(|&v| v == 0);
+        let ran_dir = pli == 0 && (!has_di || di0);
         if ran_dir {
             let mut bi = 0usize;
             while bi + 1 < dl.len() {
                 let ((y1, x1, p1), (y2, x2, p2)) =
                     (FbParams::dir_pos(dl[bi]), FbParams::dir_pos(dl[bi + 1]));
-                find_dir(p1, y1, x1, Some((p2, y2, x2)));
+                exec(FbStep::D2(p1, p2), fp, &mut out);
+                let [v1, v2, d1, d2] = out;
+                (var[y1][x1], var[y2][x2], dir[y1][x1], dir[y2][x2]) = (v1, v2, d1, d2);
                 bi += 2;
             }
             if bi < dl.len() {
-                let (by, bx, pos) = FbParams::dir_pos(dl[bi]);
-                find_dir(pos, by, bx, None);
+                let (y1, x1, p1) = FbParams::dir_pos(dl[bi]);
+                exec(FbStep::D1(p1), fp, &mut out);
+                (var[y1][x1], dir[y1][x1]) = (out[0], out[2]);
+            }
+            if let Some(di) = dirinit {
+                *di = 1;
             }
         }
-        (false, ran_dir && has_dirinit)
-    }
-
-    pub(super) fn run_filter_fb_phase3(
-        fp: FbParams,
-        dl: &[cdef_list],
-        ds: i32,
-        xdec: i32,
-        ydec: i32,
-        pli: i32,
-        packed: bool,
-        dir: &mut [[i32; 16]],
-        var: &[[i32; 16]],
-        mut filter: impl FnMut(isize, isize, i32, i32, i32, usize),
-    ) {
         if pli == 1 && xdec != ydec && !dl.is_empty() {
             convert_chroma_directions(dl, dir, xdec);
         }
+        let packed = !is8 && has_di;
         let out_s = if packed { 1 << fp.bw_l2 } else { ds };
         for (bi, &e) in dl.iter().enumerate() {
             let (by, bx) = (usize::from(e.by), usize::from(e.bx));
@@ -477,9 +505,62 @@ mod core_impl {
             };
             let (doff, ioff) = fp.block_offsets(bi, e, ds as isize, packed);
             let bdir = if fp.pri != 0 { dir[by][bx] } else { 0 };
-            filter(doff, ioff, out_s, t, bdir, cdef_strength_index(t, fp.sec));
+            exec(
+                FbStep::Flt(doff, ioff, out_s, t, bdir, cdef_strength_index(t, fp.sec)),
+                fp,
+                &mut out,
+            );
         }
     }
+}
+
+type CdefFilterFn = unsafe extern "C-unwind" fn(
+    *mut c_void,
+    i32,
+    *const u16,
+    i32,
+    i32,
+    i32,
+    i32,
+    i32,
+    i32,
+    i32,
+    i32,
+);
+type CdefFindDirFn = unsafe extern "C-unwind" fn(*const u16, i32, *mut i32, i32) -> i32;
+type CdefFindDirDualFn = unsafe extern "C-unwind" fn(
+    *const u16,
+    *const u16,
+    i32,
+    *mut i32,
+    *mut i32,
+    i32,
+    *mut i32,
+    *mut i32,
+);
+
+#[inline]
+fn select_cdef_rtcd(is8: bool) -> ([CdefFilterFn; 4], CdefFindDirFn, CdefFindDirDualFn) {
+    let fns = if is8 {
+        [
+            cdef_filter_8_0.expect("non-null"),
+            cdef_filter_8_1.expect("non-null"),
+            cdef_filter_8_2.expect("non-null"),
+            cdef_filter_8_3.expect("non-null"),
+        ]
+    } else {
+        [
+            cdef_filter_16_0.expect("non-null"),
+            cdef_filter_16_1.expect("non-null"),
+            cdef_filter_16_2.expect("non-null"),
+            cdef_filter_16_3.expect("non-null"),
+        ]
+    };
+    (
+        fns,
+        cdef_find_dir.expect("non-null"),
+        cdef_find_dir_dual.expect("non-null"),
+    )
 }
 
 // SAFETY: caller guarantees `img` is aligned for `u16` and points to 8 readable
@@ -487,15 +568,14 @@ mod core_impl {
 // valid and aligned for writing an `i32` (possibly uninitialized).
 pub unsafe extern "C-unwind" fn cdef_find_dir_c(
     img: *const u16,
-    stride: i32,
+    st: i32,
     var: *mut i32,
     cs: i32,
 ) -> i32 {
-    let rows: [&[u16; 8]; 8] =
-        core::array::from_fn(|i| &*(img.offset(i as isize * stride as isize) as *const [u16; 8]));
-    let (best_dir, var_out) = core_impl::cdef_find_dir_rows(rows, cs);
-    var.write(var_out);
-    best_dir
+    let rows = core::array::from_fn(|i| &*img.offset(i as isize * st as isize).cast());
+    let (dir, v) = core_impl::cdef_find_dir_rows(rows, cs);
+    var.write(v);
+    dir
 }
 
 // SAFETY: caller guarantees `img1` and `img2` each point to 8 readable
@@ -526,21 +606,14 @@ unsafe fn cdef_filter_block_raw<T: core_impl::CdefPixel, const PRI: bool, const 
     in_0: *const u16,
     p: [i32; 8],
 ) {
-    let (bw, bh, ds, s) = (
-        p[6].max(0) as usize,
-        p[7].max(0) as usize,
-        ds as isize,
-        CDEF_BSTRIDE as isize,
-    );
-    for i in 0..bh as isize {
-        let dr = from_raw_parts_mut(dst.offset(i * ds).cast(), bw);
+    let (bw, bh, d, s) = core_impl::block_dims(p, ds);
+    for i in 0..bh {
+        let dr = srm(dst.offset(i * d).cast(), bw);
         if !PRI && !SEC {
-            core_impl::cdef_copy_row::<T>(dr, from_raw_parts(in_0.offset(i * s), bw));
+            core_impl::cdef_copy_row::<T>(dr, sr(in_0.offset(i * s), bw));
         } else {
-            let sr = core::array::from_fn(|r| {
-                from_raw_parts(in_0.offset((i + r as isize - 2) * s - 2), bw + 4)
-            });
-            core_impl::cdef_filter_row::<T, PRI, SEC>(dr, sr, p[0], p[1], p[2], p[3], p[4], p[5]);
+            let r = core::array::from_fn(|k| sr(in_0.offset((i + k as isize - 2) * s - 2), bw + 4));
+            core_impl::cdef_filter_row_p::<T, PRI, SEC>(dr, r, p);
         }
     }
 }
@@ -689,123 +762,60 @@ pub unsafe extern "C-unwind" fn cdef_filter_16_3_c(
     cdef_filter_block_raw::<u16, false, false>(d.cast(), ds, s, [ps, ss, dir, pd, sd, cs, bw, bh]);
 }
 
+#[inline(always)]
+fn fb_dst(is8: bool, d8: *mut u8, d16: *mut u16, o: isize) -> *mut c_void {
+    if is8 {
+        d8.wrapping_offset(o).cast()
+    } else {
+        d16.wrapping_offset(o).cast()
+    }
+}
+
 // SAFETY: caller guarantees `dlist` points to `cnt` valid `cdef_list` entries
 // with `by, bx < 16`, `dir` and `var` point to `[[i32; 16]; 16]` grids,
 // `dirinit` is null or valid for read/write, `in_0` is 16-byte aligned for SIMD
 // and covers the padded CDEF input at `CDEF_BSTRIDE`, exactly one of `dst8` or
 // `dst16` is non-null and covers all listed blocks, and CDEF RTCD is initialized.
 pub unsafe extern "C-unwind" fn av1_cdef_filter_fb(
-    dst8: *mut u8,
-    dst16: *mut u16,
+    d8: *mut u8,
+    d16: *mut u16,
     ds: i32,
-    in_0: *const u16,
+    in0: *const u16,
     xdec: i32,
     ydec: i32,
     dir: *mut [i32; 16],
-    dirinit: *mut i32,
+    di: *mut i32,
     var: *mut [i32; 16],
     pli: i32,
-    dlist: *mut cdef_list,
+    dl: *mut cdef_list,
     cnt: i32,
-    level: i32,
+    lv: i32,
     sec: i32,
-    damp: i32,
+    dm: i32,
     cs: i32,
 ) {
-    let fp = core_impl::FbParams::new(xdec, ydec, pli, level, sec, damp, cs);
-    let dl = if cnt > 0 {
-        from_raw_parts(dlist, cnt as usize)
-    } else {
-        &[]
-    };
-    let (is8, has_di) = (!dst8.is_null(), !dirinit.is_null());
-    let fns = if is8 {
-        [
-            *cdef_filter_8_0,
-            *cdef_filter_8_1,
-            *cdef_filter_8_2,
-            *cdef_filter_8_3,
-        ]
-    } else {
-        [
-            *cdef_filter_16_0,
-            *cdef_filter_16_1,
-            *cdef_filter_16_2,
-            *cdef_filter_16_3,
-        ]
-    };
-    let di0 = !has_di || *dirinit == 0;
-    let at = |m: *mut [i32; 16], y, x| m.add(y).cast::<i32>().add(x);
-    let (done, mark) = core_impl::run_filter_fb_phase1_and_2(
-        fp,
-        dl,
-        ds,
-        pli,
-        has_di,
-        di0,
-        |d, s, n| {
-            core_impl::copy_u16_to_uninit(
-                from_raw_parts(in_0.offset(s), n),
-                from_raw_parts_mut(dst16.offset(d).cast(), n),
-            )
-        },
-        |p1, y1, x1, p2| match p2 {
-            Some((p2, y2, x2)) => cdef_find_dir_dual.expect("non-null")(
-                in_0.offset(p1),
-                in_0.offset(p2),
-                CDEF_BSTRIDE,
-                at(var, y1, x1),
-                at(var, y2, x2),
-                cs,
-                at(dir, y1, x1),
-                at(dir, y2, x2),
-            ),
-            None => at(dir, y1, x1).write(cdef_find_dir.expect("non-null")(
-                in_0.offset(p1),
-                CDEF_BSTRIDE,
-                at(var, y1, x1),
-                cs,
-            )),
-        },
+    use core_impl::FbStep as S;
+    let (is8, (fns, fd, fdd)) = (!d8.is_null(), select_cdef_rtcd(!d8.is_null()));
+    let dls = (cnt > 0).then(|| sr(dl, cnt as usize)).unwrap_or(&[]);
+    let (dip, d, v) = (
+        (!di.is_null()).then(|| &mut *di),
+        srm(dir, 16),
+        srm(var, 16),
     );
-    if done {
-        return;
-    }
-    if mark {
-        *dirinit = 1;
-    }
-    let (ds_sl, vs_sl) = (from_raw_parts_mut(dir, 16), from_raw_parts(var, 16));
-    core_impl::run_filter_fb_phase3(
-        fp,
-        dl,
-        ds,
-        xdec,
-        ydec,
-        pli,
-        !is8 && has_di,
-        ds_sl,
-        vs_sl,
-        |doff, ioff, os, t, bd, fi| {
-            let dp = if is8 {
-                dst8.offset(doff).cast::<c_void>()
-            } else {
-                dst16.offset(doff).cast::<c_void>()
-            };
-            fns[fi].expect("non-null")(
-                dp,
-                os,
-                in_0.offset(ioff),
-                t,
-                fp.sec,
-                bd,
-                fp.damp,
-                fp.damp,
-                cs,
-                fp.block_w,
-                fp.block_h,
-            );
-        },
-    );
+    let cfg = [ds, xdec, ydec, pli, lv, sec, dm, cs];
+    core_impl::run_filter_fb(cfg, dls, is8, dip, d, v, |st, fp, o| match st {
+        S::Cp(a, s, n) => cpy(in0.offset(s), d16.offset(a), n),
+        S::D2(a, b) => {
+            let ([p1, p2], [v1, v2, d1, d2]) = ([in0.offset(a), in0.offset(b)], o.each_mut());
+            fdd(p1, p2, CDEF_BSTRIDE, v1, v2, cs, d1, d2);
+        }
+        S::D1(a) => o[2] = fd(in0.offset(a), CDEF_BSTRIDE, &raw mut o[0], cs),
+        S::Flt(df, io, os, t, bd, fi) => {
+            let (dp, ip) = (fb_dst(is8, d8, d16, df), in0.offset(io));
+            let (s, m, w, h) = (fp.sec, fp.damp, fp.block_w, fp.block_h);
+            fns[fi](dp, os, ip, t, s, bd, m, m, cs, w, h);
+        }
+    });
 }
 
 // SAFETY: caller guarantees `dst` is aligned for `u16` and, when `v > 0 && h >
@@ -813,14 +823,8 @@ pub unsafe extern "C-unwind" fn av1_cdef_filter_fb(
 // elements at element stride `dstride`.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn fill_rect(dst: *mut u16, ds: i32, v: i32, h: i32, x: u16) {
-    if v <= 0 || h <= 0 {
-        return;
-    }
-    for i in 0..v as usize {
-        core_impl::fill_rect_row(
-            from_raw_parts_mut(dst.offset(i as isize * ds as isize).cast(), h as usize),
-            x,
-        );
+    for i in 0..if h > 0 { v.max(0) as isize } else { 0 } {
+        core_impl::fill_rect_row(srm(dst.offset(i * ds as isize).cast(), h as usize), x);
     }
 }
 
