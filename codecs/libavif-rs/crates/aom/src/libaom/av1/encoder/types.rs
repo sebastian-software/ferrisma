@@ -2380,6 +2380,8 @@ pub struct AV1_COMP {
     pub mb_weber_stats: *mut WeberStats,
     pub prep_rate_estimates: *mut i32,
     pub ext_rate_distribution: *mut f64,
+    /// Allocated entries for Weber stats, prepared rates, external rates, and the Delta-Q map.
+    pub allintra_slot_caps: [usize; 4],
     pub ext_rate_scale: f64,
     pub weber_bsize: BLOCK_SIZE,
     pub norm_wiener_variance: i64,

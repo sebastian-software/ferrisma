@@ -956,6 +956,8 @@ impl Encoder {
     /// do not match the encoder's active configuration (including after
     /// [`Encoder::set_config`]), or if its chroma subsampling differs from
     /// that of frames still queued for encoding.
+    /// Returns [`ErrorCode::UnsupportedBitstream`] if an all-intra frame using
+    /// perceptual or user-rating Delta-Q exceeds the locked sequence dimensions.
     pub fn encode(
         &mut self,
         frame: &Frame<'_>,

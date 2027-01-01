@@ -93,6 +93,47 @@ fn size_changes_require_zero_lag() {
 
 #[cfg(feature = "encode")]
 #[test]
+fn allintra_deltaq_refuses_frames_outside_sequence_limits() {
+    use aom::{
+        EncodeConfig, EncodeFlags, Encoder, EncoderControl, ErrorCode, Frame, Packet, PixelFormat,
+        Usage,
+    };
+
+    let plane = [128; 64 * 64];
+    let initial = Frame::from_u8(32, 32, PixelFormat::I420, [&plane; 3], [32, 16, 16]).unwrap();
+    let larger = Frame::from_u8(64, 64, PixelFormat::I420, [&plane; 3], [64, 32, 32]).unwrap();
+    let mut cfg = EncodeConfig::default_for(Usage::AllIntra).unwrap();
+    cfg.set_size(32, 32);
+    let mut larger_cfg = cfg;
+    larger_cfg.set_size(64, 64);
+
+    for mode in [3, 4] {
+        let mut encoder = Encoder::open(&cfg).unwrap();
+        encoder
+            .set_control(EncoderControl::DeltaqMode(mode))
+            .unwrap();
+        let mut packets = encoder.encode(&initial, 0, 1, EncodeFlags::NONE).unwrap();
+        assert!(matches!(packets.next_packet(), Some(Packet::Frame(frame)) if frame.pts == 0));
+
+        encoder.set_config(&larger_cfg).unwrap();
+        let error = encoder
+            .encode(&larger, 1, 1, EncodeFlags::NONE)
+            .err()
+            .unwrap();
+        assert_eq!(error.code(), ErrorCode::UnsupportedBitstream);
+        assert_eq!(
+            error.detail(),
+            Some("Frame dimensions are larger than the maximum values")
+        );
+
+        encoder.set_config(&cfg).unwrap();
+        let mut packets = encoder.encode(&initial, 1, 1, EncodeFlags::NONE).unwrap();
+        assert!(matches!(packets.next_packet(), Some(Packet::Frame(frame)) if frame.pts == 1));
+    }
+}
+
+#[cfg(feature = "encode")]
+#[test]
 fn queued_frames_keep_their_chroma_subsampling() {
     use aom::{EncodeConfig, EncodeFlags, Encoder, ErrorCode, Frame, Packet, PixelFormat, Usage};
 

@@ -3906,6 +3906,22 @@ mod core {
         AOM_CODEC_OK
     }
 
+    pub(super) fn all_intra_deltaq_exceeds_sequence(env: &mut super::env::CxEnv<'_>) -> bool {
+        env.with_ppi(|c, p| {
+            let seq = p.seq_params;
+            let deltaq = c.oxcf.q_cfg.deltaq_mode as i32;
+            c.cfg.g_usage == AOM_USAGE_ALL_INTRA
+                && (deltaq == DELTA_Q_PERCEPTUAL_AI as i32
+                    || deltaq == DELTA_Q_USER_RATING_BASED as i32)
+                && c.cfg.rc_resize_mode == RESIZE_NONE as u32
+                && *p.number_spatial_layers == 1
+                && *p.seq_params_locked != 0
+                && seq.reduced_still_picture_hdr == 0
+                && (c.cfg.g_w as i32 > seq.max_frame_width
+                    || c.cfg.g_h as i32 > seq.max_frame_height)
+        })
+    }
+
     pub(super) fn prepare_init(
         env: &mut super::env::CxEnv<'_>,
         init_flags: aom_codec_flags_t,
@@ -6922,6 +6938,13 @@ mod life {
         let mut res = AOM_CODEC_OK;
         if has_img {
             res = validate_img_via_env(env);
+            if res == AOM_CODEC_OK && all_intra_deltaq_exceeds_sequence(env) {
+                env.with_ctx(|c| {
+                    c.base.err_detail =
+                        c"Frame dimensions are larger than the maximum values".as_ptr();
+                });
+                return AOM_CODEC_UNSUP_BITSTREAM;
+            }
             // Refused before the picture is queued: a frame that fails while it is encoded would
             // stay in the look-ahead, and rate control would still have the previous size.
             if res == AOM_CODEC_OK

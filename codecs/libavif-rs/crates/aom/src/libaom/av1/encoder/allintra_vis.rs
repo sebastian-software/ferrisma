@@ -791,9 +791,6 @@ mod safe {
     pub(super) fn init_wiener_var_buffer_safe(e: &mut super::env::AllIntraEnv) {
         let s = e.read_setup();
         e.set_weber_bsize(BLOCK_8X8);
-        if s.has_weber_stats && (!s.enable_rg || (s.has_prep_rate && s.has_ext_rate)) {
-            return;
-        }
         let count = s.frame_grid_len;
         let func = c"av1_init_mb_wiener_var_buffer";
         let specs: [(u8, &CStr, &CStr, u32); 3] = [
@@ -827,10 +824,8 @@ mod safe {
 
     pub(super) fn init_ur_var_buffer_safe(e: &mut super::env::AllIntraEnv) {
         let s = e.read_setup();
-        if s.has_mb_delta_q {
-            return;
-        }
-        let (ok, setjmp) = e.alloc_zeroed_slot(3, s.ur_mb_len);
+        let (_, _, _, _, ur_len) = ur_grid_dims(s.sb_size, s.mi_rows, s.mi_cols);
+        let (ok, setjmp) = e.alloc_zeroed_slot(3, s.ur_mb_len.max(ur_len));
         check_alloc_or_report(
             setjmp,
             ok,
@@ -1204,10 +1199,6 @@ mod env {
         pub(super) ext_rate_scale: f64,
         pub(super) enable_rg: bool,
         pub(super) auto_intra_tools_off: bool,
-        pub(super) has_weber_stats: bool,
-        pub(super) has_prep_rate: bool,
-        pub(super) has_ext_rate: bool,
-        pub(super) has_mb_delta_q: bool,
         pub(super) use_mt_wiener: bool,
     }
 
@@ -1285,10 +1276,8 @@ mod env {
 
     #[derive(Clone, Copy, Default)]
     struct EnvCaps {
-        mb_delta_q_cap: usize,
-        weber_stats_cap: usize,
-        prep_rate_cap: usize,
-        ext_rate_cap: usize,
+        slots: [usize; 4],
+        weber_grid: (i32, i32),
         mi_rows: i32,
         mi_cols: i32,
         src_max_y: i64,
@@ -1407,7 +1396,7 @@ mod env {
     use core::ptr::null_mut as nul;
     use core::slice::{from_raw_parts as rslice, from_raw_parts_mut as rslice_mut};
 
-    fn read_setup_inner(c: *mut AV1_COMP) -> SetupSnap {
+    fn read_setup_inner(c: *mut AV1_COMP, (weber_rows, weber_cols): (i32, i32)) -> SetupSnap {
         if c.is_null() {
             return SetupSnap {
                 weber_bsize: BLOCK_8X8,
@@ -1429,10 +1418,6 @@ mod env {
                 ext_rate_scale: 0.0,
                 enable_rg: false,
                 auto_intra_tools_off: false,
-                has_weber_stats: false,
-                has_prep_rate: false,
-                has_ext_rate: false,
-                has_mb_delta_q: false,
                 use_mt_wiener: false,
             };
         }
@@ -1440,7 +1425,7 @@ mod env {
         // sub-structs (`oxcf`/`frame_info`/`quant_params`/`delta_q_info`) and
         // disjoint leaf raw fields (including `seq_params`) are read (never
         // `&*cpi`/`&*cm`/`&*seq_params`).
-        let (ox, fi, qp, dq, sq_fields, r0, r1, fl) = unsafe {
+        let (ox, fi, qp, dq, sq_fields, r0, r1) = unsafe {
             let (cm, mt) = (&raw const (*c).common, &raw const (*c).mt_info);
             let nw = (&raw const (*mt).num_mod_workers[MOD_AI as usize])
                 .read()
@@ -1456,12 +1441,6 @@ mod env {
                 (&raw const (*c).norm_wiener_variance).read(),
                 (&raw const (*c).ext_rate_scale).read(),
                 nw,
-            );
-            let fl = (
-                !(&raw const (*c).mb_weber_stats).read().is_null(),
-                !(&raw const (*c).prep_rate_estimates).read().is_null(),
-                !(&raw const (*c).ext_rate_distribution).read().is_null(),
-                !(&raw const (*c).mb_delta_q).read().is_null(),
             );
             let s = (&raw const (*cm).seq_params).read();
             let sq_fields = if s.is_null() {
@@ -1480,7 +1459,6 @@ mod env {
                 sq_fields,
                 r0,
                 r1,
-                fl,
             )
         };
         SetupSnap {
@@ -1490,10 +1468,10 @@ mod env {
             mi_cols: r0.2,
             cm_w: r0.3,
             cm_h: r0.4,
-            frame_mi_rows: fi.mi_rows,
-            frame_mi_cols: fi.mi_cols,
-            frame_grid_len: (fi.mi_rows.max(0) as usize).saturating_mul(fi.mi_cols.max(0) as usize),
-            ur_mb_len: (fi.mb_rows.max(0) as usize).saturating_mul(fi.mb_cols.max(0) as usize),
+            frame_mi_rows: weber_rows,
+            frame_mi_cols: weber_cols,
+            frame_grid_len: grid_len(weber_rows, weber_cols),
+            ur_mb_len: grid_len(fi.mb_rows, fi.mb_cols),
             base_qindex: qp.base_qindex,
             bit_depth: sq_fields.1,
             delta_q_res: dq.delta_q_res,
@@ -1503,10 +1481,6 @@ mod env {
             ext_rate_scale: r1.1,
             enable_rg: ox.enable_rate_guide_deltaq != 0,
             auto_intra_tools_off: ox.intra_mode_cfg.auto_intra_tools_off,
-            has_weber_stats: fl.0,
-            has_prep_rate: fl.1,
-            has_ext_rate: fl.2,
-            has_mb_delta_q: fl.3,
             use_mt_wiener: r1.2 > 1 && !ox.intra_mode_cfg.auto_intra_tools_off,
         }
     }
@@ -1600,12 +1574,12 @@ mod env {
         }
         match (TAG, &op) {
             (OP_STORE_PREP_RATE, Op::StorePrepRate(off, _)) => {
-                if *off >= caps.prep_rate_cap {
+                if *off >= caps.slots[1] {
                     invalid_allintra_arg("prep_rate_estimates index out of range");
                 }
             }
             (OP_STORE_WEBER_STATS, Op::StoreWeberStats(off, _)) => {
-                if *off >= caps.weber_stats_cap {
+                if *off >= caps.slots[0] {
                     invalid_allintra_arg("mb_weber_stats index out of range");
                 }
             }
@@ -1698,12 +1672,12 @@ mod env {
                             (&raw const (*c).mb_delta_q).read()
                         };
                         if !dst.is_null() {
-                            if n > e.caps.mb_delta_q_cap {
+                            if n > e.caps.slots[3] {
                                 aom_free(q0.cast());
                                 aom_free(q1.cast());
                                 panic!(
                                     "ur_finalize_and_free: ur_len {n} exceeds mb_delta_q capacity {}",
-                                    e.caps.mb_delta_q_cap
+                                    e.caps.slots[3]
                                 );
                             }
                             let (a, b, d) = (rslice(q0, n), rslice(q1, n), rslice_mut(dst, n));
@@ -1720,27 +1694,23 @@ mod env {
                 }
                 (OP_ALLOC_ZEROED_SLOT, Op::AllocZeroedSlot(s, n)) => {
                     let sj = (*(&raw const (*c).common.error).read()).setjmp;
-                    let q = aom_calloc(n, slot_sz(s));
-                    let cap = if q.is_null() { 0 } else { n };
-                    match s {
-                        0 => {
-                            (&raw mut (*c).mb_weber_stats).write(q.cast());
-                            e.caps.weber_stats_cap = cap;
-                        }
-                        1 => {
-                            (&raw mut (*c).prep_rate_estimates).write(q.cast());
-                            e.caps.prep_rate_cap = cap;
-                        }
-                        2 => {
-                            (&raw mut (*c).ext_rate_distribution).write(q.cast());
-                            e.caps.ext_rate_cap = cap;
-                        }
-                        _ => {
-                            (&raw mut (*c).mb_delta_q).write(q.cast());
-                            e.caps.mb_delta_q_cap = cap;
-                        }
+                    if n <= e.caps.slots[usize::from(s)] {
+                        return Res::Alloc(true, sj);
                     }
-                    Res::Alloc(!q.is_null(), sj)
+                    let q = aom_calloc(n, slot_sz(s));
+                    if q.is_null() {
+                        return Res::Alloc(false, sj);
+                    }
+                    let slot: *mut *mut core::ffi::c_void = match s {
+                        0 => (&raw mut (*c).mb_weber_stats).cast(),
+                        1 => (&raw mut (*c).prep_rate_estimates).cast(),
+                        2 => (&raw mut (*c).ext_rate_distribution).cast(),
+                        _ => (&raw mut (*c).mb_delta_q).cast(),
+                    };
+                    aom_free(slot.replace(q));
+                    e.caps.slots[usize::from(s)] = n;
+                    (&raw mut (*c).allintra_slot_caps).write(e.caps.slots);
+                    Res::Alloc(true, sj)
                 }
                 (OP_ROW_SYNC_READ, Op::RowSyncRead(tid, col)) => {
                     let pp = (&raw const (*c).ppi).read();
@@ -2075,7 +2045,7 @@ mod env {
                     Res::Unit
                 }
                 (OP_LOAD_EXT_RATE_DIST, Op::LoadExtRateDist(mr, mc, wb)) => {
-                    let n = e.caps.prep_rate_cap.min(e.caps.ext_rate_cap);
+                    let n = e.caps.slots[1].min(e.caps.slots[2]);
                     let (f, prp, exp) = (
                         (*c).oxcf.rate_distribution_info,
                         (*c).prep_rate_estimates,
@@ -2135,7 +2105,7 @@ mod env {
                 }
                 (OP_READ_MB_DELTA_Q, Op::ReadMbDeltaQ(i)) => {
                     let q = (&raw const (*c).mb_delta_q).read();
-                    Res::I32(if !q.is_null() && i < e.caps.mb_delta_q_cap {
+                    Res::I32(if !q.is_null() && i < e.caps.slots[3] {
                         q.add(i).read()
                     } else {
                         0
@@ -2230,21 +2200,30 @@ mod env {
         }
     }
 
+    fn grid_len(rows: i32, cols: i32) -> usize {
+        (rows.max(0) as usize).saturating_mul(cols.max(0) as usize)
+    }
+
     fn build_caps(
         fi_mi: (i32, i32),
-        fi_mb: (i32, i32),
-        has: [bool; 4],
+        slots: [usize; 4],
         cm_mi: (i32, i32),
         src_max: (i64, i64),
         sync_rows: i32,
     ) -> EnvCaps {
-        let grid_cap = (fi_mi.0.max(0) as usize).saturating_mul(fi_mi.1.max(0) as usize);
-        let ur_cap = (fi_mb.0.max(0) as usize).saturating_mul(fi_mb.1.max(0) as usize);
+        // The original uses MI dimensions as the stride and capacity of an 8x8 grid.
+        // Keep that layout until the active grid no longer fits without wrapping rows.
+        let step = i32::from(mi_size_wide[BLOCK_8X8 as usize]);
+        let active_rows = (cm_mi.0 + step - 1) / step;
+        let active_cols = (cm_mi.1 + step - 1) / step;
+        let weber_grid = if active_rows > fi_mi.0 || active_cols > fi_mi.1 {
+            cm_mi
+        } else {
+            fi_mi
+        };
         EnvCaps {
-            weber_stats_cap: if has[0] { grid_cap } else { 0 },
-            prep_rate_cap: if has[1] { grid_cap } else { 0 },
-            ext_rate_cap: if has[2] { grid_cap } else { 0 },
-            mb_delta_q_cap: if has[3] { ur_cap } else { 0 },
+            slots,
+            weber_grid,
             mi_rows: fi_mi.0.max(cm_mi.0),
             mi_cols: fi_mi.1.max(cm_mi.1),
             src_max_x: src_max.0,
@@ -2288,16 +2267,7 @@ mod env {
                         (&raw const (*fi).mi_rows).read(),
                         (&raw const (*fi).mi_cols).read(),
                     ),
-                    (
-                        (&raw const (*fi).mb_rows).read(),
-                        (&raw const (*fi).mb_cols).read(),
-                    ),
-                    [
-                        !(&raw const (*c).mb_weber_stats).read().is_null(),
-                        !(&raw const (*c).prep_rate_estimates).read().is_null(),
-                        !(&raw const (*c).ext_rate_distribution).read().is_null(),
-                        !(&raw const (*c).mb_delta_q).read().is_null(),
-                    ],
+                    (&raw const (*c).allintra_slot_caps).read(),
                     (
                         (&raw const (*cm).mi_params.mi_rows).read(),
                         (&raw const (*cm).mi_params.mi_cols).read(),
@@ -2316,7 +2286,7 @@ mod env {
         }
 
         pub(super) fn read_setup(&self) -> SetupSnap {
-            read_setup_inner(self.p.cpi)
+            read_setup_inner(self.p.cpi, self.caps.weber_grid)
         }
 
         #[inline]
@@ -2341,39 +2311,34 @@ mod env {
                     None,
                 );
             }
-            // SAFETY: `self.p.cpi` is non-null and each slice length uses `self.caps`'s
-            // tracked slot capacity (`weber_stats_cap`, `ext_rate_cap`, `prep_rate_cap`),
-            // which is initialized from `frame_info` under `AllIntraEnv::new`'s caller
-            // contract and updated on every `alloc_zeroed_slot` call.
-            let (st, mc, wb, mr, mcol, ext, prep) = unsafe {
+            let [stats_len, prep_len, ext_len, _] = self.caps.slots;
+            // SAFETY: `self.p.cpi` is non-null and each slice length uses the capacity
+            // recorded by `alloc_zeroed_slot` for the corresponding allocation.
+            let (st, wb, mr, mcol, ext, prep) = unsafe {
                 let (c, cm) = (self.p.cpi, &raw const (*self.p.cpi).common);
-                let mc = (&raw const (*c).frame_info.mi_cols).read().max(0) as usize;
                 let (wp, ep, pp) = (
                     (&raw const (*c).mb_weber_stats).read(),
                     (&raw const (*c).ext_rate_distribution).read(),
                     (&raw const (*c).prep_rate_estimates).read(),
                 );
-                let st = if self.caps.weber_stats_cap == 0 || wp.is_null() {
+                let st = if stats_len == 0 || wp.is_null() {
                     &[][..]
                 } else {
-                    rslice(wp, self.caps.weber_stats_cap)
+                    rslice(wp, stats_len)
                 };
                 (
                     st,
-                    mc,
                     (&raw const (*c).weber_bsize).read(),
                     (&raw const (*cm).mi_params.mi_rows).read(),
                     (&raw const (*cm).mi_params.mi_cols).read(),
-                    (!ep.is_null() && self.caps.ext_rate_cap > 0)
-                        .then(|| rslice(ep, self.caps.ext_rate_cap)),
-                    (!pp.is_null() && self.caps.prep_rate_cap > 0)
-                        .then(|| rslice(pp, self.caps.prep_rate_cap)),
+                    (!ep.is_null() && ext_len > 0).then(|| rslice(ep, ext_len)),
+                    (!pp.is_null() && prep_len > 0).then(|| rslice(pp, prep_len)),
                 )
             };
             f(
                 safe::WeberGrid {
                     stats: st,
-                    mb_stride: mc,
+                    mb_stride: self.caps.weber_grid.1.max(0) as usize,
                     weber_bsize: wb,
                     mi_rows: mr,
                     mi_cols: mcol,
@@ -2958,6 +2923,54 @@ mod tests {
         let mut e =
             unsafe { super::env::AllIntraEnv::new(super::env::EnvPtrs::cpi(&raw mut *cpi)) };
         let _ = e.ur_block_var(1000, 0);
+    }
+
+    #[cfg(all(not(miri), feature = "encode", feature = "decode"))]
+    #[test]
+    fn allintra_deltaq_buffers_grow_with_the_frame() {
+        use crate::aom::aom_encoder::{
+            enc_config_default, enc_encode, enc_next_packet, enc_open, enc_set_config,
+        };
+        use crate::aom::aom_image::{build_frame_image, PlaneRef};
+        use crate::{DecodeConfig, Decoder, Packet, PixelFormat};
+
+        for (mode, threads) in [(3, 1), (3, 2), (4, 1)] {
+            let mut cfg = enc_config_default(AOM_USAGE_ALL_INTRA).unwrap().0;
+            (cfg.g_w, cfg.g_h, cfg.g_threads) = (32, 32, threads);
+            (cfg.g_forced_max_frame_width, cfg.g_forced_max_frame_height) = (160, 144);
+            let mut encoder = enc_open(&cfg, 0).unwrap();
+            encoder.control_int(AOME_SET_CPUUSED as i32, 6).unwrap();
+            encoder
+                .control_int(AV1E_SET_DELTAQ_MODE as i32, mode)
+                .unwrap();
+            let mut decoder = Decoder::open(DecodeConfig::default()).unwrap();
+
+            for (pts, width, height) in [(0, 32, 32), (1, 160, 144), (2, 160, 144)] {
+                (cfg.g_w, cfg.g_h) = (width, height);
+                enc_set_config(&mut encoder, &cfg).unwrap();
+                let stride = width as usize;
+                let y = vec![128u8; stride * height as usize];
+                let uv = vec![128u8; y.len() / 4];
+                let frame = build_frame_image(
+                    width,
+                    height,
+                    false,
+                    PixelFormat::I420,
+                    [
+                        Some(PlaneRef::from_u8(&y, stride)),
+                        Some(PlaneRef::from_u8(&uv, stride / 2)),
+                        Some(PlaneRef::from_u8(&uv, stride / 2)),
+                    ],
+                );
+                enc_encode(&mut encoder, Some(&frame), pts, 1, 0).unwrap();
+                let Some(Packet::Frame(packet)) = enc_next_packet(&mut encoder) else {
+                    panic!("expected a packet for Delta-Q mode {mode}, frame {pts}");
+                };
+                decoder.decode(packet.data).unwrap();
+                let pic = decoder.next_picture().unwrap().unwrap();
+                assert_eq!((pic.width(), pic.height()), (width, height));
+            }
+        }
     }
 
     #[cfg(all(not(miri), feature = "encode", feature = "decode"))]
