@@ -16,6 +16,7 @@ use ::core::ptr;
 use crate::aom::aom_codec::aom_internal_error;
 use crate::aom_dsp::prob::update_cdf;
 use crate::aom_mem::aom_mem::{aom_free, aom_malloc, aom_memalign};
+use crate::aom_scale::generic::yv12config::plane_extent;
 use crate::av1::common::av1_common_int::{classify_partition, get_y_mode_cdf};
 use crate::av1::common::blockd::get_partition_subsize;
 use crate::av1::common::cfl::is_cfl_allowed;
@@ -3042,6 +3043,8 @@ mod env {
         Pl0(bool),
         PlB(&'b YV12_BUFFER_CONFIG, usize),
         PlW(&'b YV12_BUFFER_CONFIG, usize),
+        /// Columns and rows of a plane that may be used, see `plane_extent!`.
+        PlX(&'b YV12_BUFFER_CONFIG, usize),
         PlS(&'b YV12_BUFFER_CONFIG, usize),
         Ae(usize, usize, usize),
         Ap(usize, usize),
@@ -3228,20 +3231,15 @@ mod env {
             .unwrap_or(false)
     }
 
-    /// Samples readable from a plane pointer: the last bottom-border row ends one
-    /// border after the plane width. `bdr` holds the plane's own `(right, bottom)`
-    /// borders, which shrink with chroma subsampling.
+    /// Samples readable from a plane pointer with the extent from `plane_extent!`.
     #[inline(always)]
-    fn efu_yv_cap(w: i32, h: i32, st: i32, bdr: (i32, i32)) -> usize {
-        let hb = i64::from(h).saturating_add(i64::from(bdr.1));
-        let wb = i64::from(w).saturating_add(i64::from(bdr.0));
-        if bdr.0 < 0 || bdr.1 < 0 || hb <= 0 || wb <= 0 || i64::from(st) < wb {
+    fn efu_yv_cap([columns, rows]: [i32; 2], st: i32) -> usize {
+        if rows <= 0 || columns <= 0 || st < columns {
             return 0;
         }
-        usize::try_from(hb - 1)
-            .ok()
-            .and_then(|r| usize::try_from(st).ok().and_then(|s| r.checked_mul(s)))
-            .and_then(|v| usize::try_from(wb).ok().and_then(|c| v.checked_add(c)))
+        (rows as usize - 1)
+            .checked_mul(st as usize)
+            .and_then(|v| v.checked_add(columns as usize))
             .unwrap_or(0)
     }
 
@@ -3252,8 +3250,8 @@ mod env {
         lo: usize,
         ss: i32,
         ls: i32,
-        sd: (i32, i32, i32, i32),
-        ld: (i32, i32, i32, i32),
+        sd: ([i32; 2], i32, i32),
+        ld: ([i32; 2], i32, i32),
         pad: bool,
     ) -> bool {
         use crate::av1::common::common_data::{block_size_high, block_size_wide};
@@ -3261,18 +3259,15 @@ mod env {
             usize::from(block_size_wide[bs as usize]),
             usize::from(block_size_high[bs as usize]),
         );
-        let (sc, lc) = (
-            efu_yv_cap(sd.0, sd.1, sd.2, (sd.3, sd.3)),
-            efu_yv_cap(ld.0, ld.1, ld.2, (ld.3, ld.3)),
-        );
+        let (sc, lc) = (efu_yv_cap(sd.0, sd.1), efu_yv_cap(ld.0, ld.1));
         let sn = (bh - 1)
             .checked_mul(usize::try_from(ss).unwrap_or(usize::MAX))
             .and_then(|v| v.checked_add(bw));
         let ln = (bh - 1)
             .checked_mul(usize::try_from(ls).unwrap_or(usize::MAX))
             .and_then(|v| v.checked_add(bw));
-        let ok_s = ss == sd.2 && sn.and_then(|n| so.checked_add(n)).is_some_and(|e| e <= sc);
-        let ok_l = ls == ld.2
+        let ok_s = ss == sd.1 && sn.and_then(|n| so.checked_add(n)).is_some_and(|e| e <= sc);
+        let ok_l = ls == ld.1
             && ln
                 .and_then(|n| lo.checked_add(n))
                 .and_then(|e| {
@@ -3283,7 +3278,7 @@ mod env {
                     }
                 })
                 .is_some_and(|e| e <= lc)
-            && (!pad || ld.3 >= 1 || lo >= ls as usize);
+            && (!pad || ld.2 >= 1 || lo >= ls as usize);
         ok_s && ok_l
     }
 
@@ -3362,10 +3357,10 @@ mod env {
     }
 
     #[inline(always)]
-    fn efu_yv_off(s: usize, n: usize, w: i32, h: i32, st: i32, bdr: (i32, i32)) -> usize {
+    fn efu_yv_off(s: usize, n: usize, extent: [i32; 2], st: i32) -> usize {
         efu_chk(
             s.checked_add(n)
-                .is_some_and(|e| e <= efu_yv_cap(w, h, st, bdr)),
+                .is_some_and(|e| e <= efu_yv_cap(extent, st)),
             "yv oob",
         );
         s
@@ -3398,7 +3393,7 @@ mod env {
         };
         let tde = if !sb_bt.is_null() { sb_bt } else { e.p.tile };
         match &req {
-            R::PlB(_, pl) => efu_chk(*pl < 3, "PlB OOB"),
+            R::PlB(_, pl) | R::PlX(_, pl) => efu_chk(*pl < 3, "PlB/X OOB"),
             R::PlW(_, u) | R::PlS(_, u) => efu_chk(*u < 2, "PlW/S OOB"),
             R::Mv(_) => {}
             R::ResetMp => efu_chk(!rmp.is_null(), "null rmp"),
@@ -3505,6 +3500,10 @@ mod env {
                 R::Pl0(l) => O::Yv((if l { (*c).last_source } else { (*c).source }).as_ref()),
                 R::PlB(y, pl) => O::Bool(!y.c2rust_unnamed_4.buffers[pl].is_null()),
                 R::PlW(y, u) => O::I2(y.c2rust_unnamed.widths[u], y.c2rust_unnamed_0.heights[u]),
+                R::PlX(y, pl) => {
+                    let [columns, rows] = plane_extent!(y, pl);
+                    O::I2(columns, rows)
+                }
                 R::PlS(y, u) => O::I32(y.c2rust_unnamed_3.strides[u]),
                 R::Ae(k, o, n) => O::I8(sl(
                     efu_nnc((*efu_nnc(xd)).above_entropy_context[k]).add(efu_col_ok(
@@ -3621,14 +3620,7 @@ mod env {
                         && (y.flags & YV12_FLAG_HIGHBITDEPTH) == 0,
                     "yv format",
                 );
-                let off = efu_yv_off(
-                    s,
-                    n,
-                    y.c2rust_unnamed.widths[u],
-                    y.c2rust_unnamed_0.heights[u],
-                    y.c2rust_unnamed_3.strides[u],
-                    (y.border >> sx, y.border >> sy),
-                );
+                let off = efu_yv_off(s, n, plane_extent!(y, p), y.c2rust_unnamed_3.strides[u]);
                 efu_nn(y.c2rust_unnamed_4.buffers[p]).add(off)
             };
             match req {
@@ -3852,18 +3844,8 @@ mod env {
                     efu_nnc(s.c2rust_unnamed_4.buffers[0]),
                     efu_nnc(l.c2rust_unnamed_4.buffers[0]),
                 );
-                let sd = (
-                    s.c2rust_unnamed.widths[0],
-                    s.c2rust_unnamed_0.heights[0],
-                    s.c2rust_unnamed_3.strides[0],
-                    s.border,
-                );
-                let ld = (
-                    l.c2rust_unnamed.widths[0],
-                    l.c2rust_unnamed_0.heights[0],
-                    l.c2rust_unnamed_3.strides[0],
-                    l.border,
-                );
+                let sd = (plane_extent!(s, 0), s.c2rust_unnamed_3.strides[0], s.border);
+                let ld = (plane_extent!(l, 0), l.c2rust_unnamed_3.strides[0], l.border);
                 efu_chk(
                     (s.flags ^ l.flags) & YV12_FLAG_HIGHBITDEPTH == 0,
                     "sample size",
@@ -4203,6 +4185,8 @@ mod env {
         has_buf: bool,
         w: i32,
         h: i32,
+        /// Columns and rows that may be used, see `plane_extent!`.
+        extent: [i32; 2],
         b: i32,
         s: i32,
         sx: i32,
@@ -4232,19 +4216,9 @@ mod env {
             .ok()
             .and_then(|v| v.checked_shl((2 - sx) as u32))
             .unwrap_or_else(|| fail_bounds("mi_col out of range"));
-        let lim = |dim: i32, b: i32, sh: i32| -> usize {
-            usize::try_from(dim.checked_add(b >> sh).unwrap_or(-1)).unwrap_or(0)
-        };
-        let (sw, sh, ss) = (
-            lim(src.w, src.b, sx),
-            lim(src.h, src.b, sy),
-            usize::try_from(src.s).unwrap_or(0),
-        );
-        let (lw, lh, lss) = (
-            lim(lsrc.w, lsrc.b, sx),
-            lim(lsrc.h, lsrc.b, sy),
-            usize::try_from(lsrc.s).unwrap_or(0),
-        );
+        let limit = |v: i32| usize::try_from(v).unwrap_or(0);
+        let ([sw, sh], ss) = (src.extent.map(limit), limit(src.s));
+        let ([lw, lh], lss) = (lsrc.extent.map(limit), limit(lsrc.s));
         let (lbx, lby) = (
             usize::try_from(lsrc.b >> sx).unwrap_or(0),
             usize::try_from(lsrc.b >> sy).unwrap_or(0),
@@ -4477,6 +4451,9 @@ mod env {
             let EfuRO::I2(w, h) = efu_ro(e, EfuBR::PlW(y, uv)) else {
                 unreachable!()
             };
+            let EfuRO::I2(columns, rows) = efu_ro(e, EfuBR::PlX(y, pl)) else {
+                unreachable!()
+            };
             let EfuRO::I32(s) = efu_ro(e, EfuBR::PlS(y, uv)) else {
                 unreachable!()
             };
@@ -4484,6 +4461,7 @@ mod env {
                 has_buf,
                 w,
                 h,
+                extent: [columns, rows],
                 b: y.border,
                 s,
                 sx: y.subsampling_x,
