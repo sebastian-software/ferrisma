@@ -8616,6 +8616,8 @@ mod env_boundary {
         y_ptr: *mut u8,
         crop_h: [i32; 2],
         alloc_sz: usize,
+        /// Number of samples from the first luma sample to the end of the allocation.
+        y_room: usize,
         sx: i32,
         sy: i32,
         flags: i32,
@@ -10021,6 +10023,10 @@ mod env_boundary {
             };
             let b = b_opt?;
             let (cw, ch, w, h, stride, yb, crop_h) = yv12_info(b);
+            // A high bit depth buffer stores half the address of its samples.
+            let shift = u32::from(b.flags & YV12_FLAG_HIGHBITDEPTH != 0);
+            let end = (b.buffer_alloc as usize).saturating_add(b.buffer_alloc_sz);
+            let y_room = end.saturating_sub((yb as usize) << shift) >> shift;
             Some(YvMeta {
                 cfg: b,
                 cw,
@@ -10033,6 +10039,7 @@ mod env_boundary {
                 y_ptr: yb,
                 crop_h,
                 alloc_sz: b.buffer_alloc_sz,
+                y_room,
                 sx: b.subsampling_x,
                 sy: b.subsampling_y,
                 flags: b.flags,
@@ -11135,6 +11142,23 @@ mod env_boundary {
             })
         }
 
+        /// Whether `av1_is_integer_mv` stays inside the last source. It walks over the size of the
+        /// current source. After a frame has grown, it reads on into the planes behind the luma of
+        /// the last one, and libaom's output depends on these samples.
+        #[inline]
+        fn can_compare_last_source(&self) -> bool {
+            let (last, cur) = (YvSlot::UnscaledLastSource, YvSlot::Source);
+            self.yv_meta(last)
+                .zip(self.yv_meta(cur))
+                .is_some_and(|(l, c)| {
+                    let [w, h, stride] = [c.w, c.h, l.stride].map(|v| i64::from(v.max(0)));
+                    l.y_non_null
+                        && c.y_non_null
+                        && (l.flags ^ c.flags) & YV12_FLAG_HIGHBITDEPTH == 0
+                        && (w < 8 || h < 8 || (h - 1) * stride + w <= l.y_room as i64)
+                })
+        }
+
         /// Number of segment ids that the current frame can take over from the previous one.
         /// After a change of the frame size the previous map may be smaller.
         #[inline]
@@ -11203,7 +11227,7 @@ mod env_boundary {
                 38 => self.yv_meta(YvSlot::UnfilteredSource).is_some_and(|m| {
                     below(a, i64::from(m.h) / 8 + 1) && below(b, i64::from(m.w) / 8 + 1)
                 }),
-                39 => self.covers(YvSlot::UnscaledLastSource, YvSlot::Source),
+                39 => self.can_compare_last_source(),
                 40 => self
                     .yv_meta(YvSlot::Source)
                     .is_some_and(|m| m.y_non_null && m.w > 1),
@@ -12090,9 +12114,7 @@ mod env_boundary {
                     let fimv = self.rd(fld!(SequenceHeader, force_integer_mv));
                     let force_int = if ns && sc && !io && nonrd {
                         if fimv == 2 {
-                            // A smaller last frame, as after a size change, cannot be compared.
-                            self.covers(YvSlot::UnscaledLastSource, YvSlot::Source)
-                                && self.enc_op(39, 0, 0, 0) != 0
+                            self.can_compare_last_source() && self.enc_op(39, 0, 0, 0) != 0
                         } else {
                             fimv != 0
                         }
@@ -13506,26 +13528,29 @@ mod env_boundary {
 
         #[test]
         #[should_panic(expected = "arguments of op 39 are out of range")]
-        fn a_smaller_last_frame_is_not_compared() {
+        fn a_last_frame_is_compared_up_to_the_end_of_its_allocation() {
             with_env(|e| {
                 let (mut cur, mut last) = (
                     zeroed::<YV12_BUFFER_CONFIG>(),
                     zeroed::<YV12_BUFFER_CONFIG>(),
                 );
-                let mut luma = [0_u8; 16];
-                for (f, h) in [(&mut cur, 2), (&mut last, 1)] {
-                    f.c2rust_unnamed_4.c2rust_unnamed.y_buffer = luma.as_mut_ptr();
-                    (
-                        f.c2rust_unnamed.c2rust_unnamed.y_width,
-                        f.c2rust_unnamed_0.c2rust_unnamed.y_height,
-                        f.c2rust_unnamed_1.c2rust_unnamed.y_crop_width,
-                        f.c2rust_unnamed_2.c2rust_unnamed.y_crop_height,
-                    ) = (8, h, 8, h);
+                // A frame of 8x16 follows one of 8x8, whose allocation ends after 16 rows.
+                let mut luma = [0_u8; 128];
+                for (f, h) in [(&mut cur, 16), (&mut last, 8)] {
+                    (f.buffer_alloc, f.buffer_alloc_sz) = (luma.as_mut_ptr(), luma.len());
+                    f.c2rust_unnamed_4.c2rust_unnamed.y_buffer = f.buffer_alloc;
+                    f.c2rust_unnamed_3.c2rust_unnamed.y_stride = 8;
+                    f.c2rust_unnamed.c2rust_unnamed.y_width = 8;
+                    f.c2rust_unnamed_0.c2rust_unnamed.y_height = h;
                 }
                 e.wr(fld!(AV1_COMP, source), cur.as_mut());
                 e.wr(fld!(AV1_COMP, unscaled_last_source), last.as_mut());
                 assert!(!e.covers(YvSlot::UnscaledLastSource, YvSlot::Source));
-                assert!(e.covers(YvSlot::Source, YvSlot::UnscaledLastSource));
+                assert!(e.can_compare_last_source());
+                _ = e.enc_op(39, 0, 0, 0);
+                last.buffer_alloc_sz -= 1;
+                e.wr(fld!(AV1_COMP, unscaled_last_source), last.as_mut());
+                assert!(!e.can_compare_last_source());
                 _ = e.enc_op(39, 0, 0, 0);
             });
         }
@@ -14602,6 +14627,63 @@ mod tests {
     use ::core::mem::MaybeUninit;
 
     use super::*;
+
+    /// Still content that grows by 8 rows. libaom compares the new rows with the border of the
+    /// last frame, so that it signals integer motion vectors. The hashes are those of libaom.
+    #[test]
+    #[cfg_attr(miri, ignore = "encodes two frames")]
+    fn a_grown_frame_is_compared_with_the_last_one_like_in_libaom() {
+        use crate::aom::aom_encoder::{
+            enc_config_default, enc_encode, enc_next_packet, enc_open, enc_set_config,
+        };
+        use crate::aom::aom_image::{build_frame_image, PlaneRef};
+
+        for (bits, expected) in [(8, 0xa1c0_e67c_e005_60af_u64), (10, 0xfb28_551e_69f9_6e08)] {
+            let mut cfg = enc_config_default(0).expect("default config").0;
+            (cfg.g_w, cfg.g_h, cfg.g_lag_in_frames, cfg.g_threads) = (64, 64, 0, 1);
+            (cfg.g_forced_max_frame_width, cfg.g_forced_max_frame_height) = (200, 200);
+            cfg.rc_end_usage = AOM_Q;
+            let hbd = bits > 8;
+            if hbd {
+                (cfg.g_bit_depth, cfg.g_input_bit_depth) = (AOM_BITS_10, 10);
+            }
+            let flags = i32::from(hbd) * AOM_CODEC_USE_HIGHBITDEPTH;
+            let mut enc = enc_open(&cfg, flags as aom_codec_flags_t).expect("open");
+            for (id, v) in [
+                (AOME_SET_CPUUSED, 6),
+                (AOME_SET_CQ_LEVEL, 30),
+                (AV1E_SET_TUNE_CONTENT, 1),
+            ] {
+                enc.control_int(id as i32, v).expect("control");
+            }
+            let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+            for (t, h) in [(0, 64_u32), (1, 72)] {
+                cfg.g_h = h;
+                enc_set_config(&mut enc, &cfg).expect("size");
+                let narrow = [90_u8, 110, 130].map(|v| vec![v; 64 * 72]);
+                let wide = [90_u16, 110, 130].map(|v| vec![v << 2; 64 * 72]);
+                let plane = |i: usize| {
+                    let w = [64, 32, 32][i];
+                    Some(if hbd {
+                        PlaneRef::from_u16(&wide[i], w)
+                    } else {
+                        PlaneRef::from_u8(&narrow[i], w)
+                    })
+                };
+                let format = crate::PixelFormat::I420;
+                let image = build_frame_image(64, h, hbd, format, [plane(0), plane(1), plane(2)]);
+                enc_encode(&mut enc, Some(&image), t, 1, 0).expect("encode");
+                while let Some(packet) = enc_next_packet(&mut enc) {
+                    if let crate::Packet::Frame(f) = packet {
+                        for &b in f.data {
+                            hash = (hash ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
+                        }
+                    }
+                }
+            }
+            assert_eq!(hash, expected, "{bits} bit: {hash:016x}");
+        }
+    }
 
     #[test]
     fn test_level_selection_and_compression_ratio() {
