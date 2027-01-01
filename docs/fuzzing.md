@@ -257,10 +257,13 @@ three (3) behind two big-endian `u16` lengths for EXIF and XMP. A refusal must b
 `MalformedInput`, `InputLimitExceeded`, `OutputLimitExceeded` or
 `ResourceExhausted`. A successful result must stay within 64 KiB of EXIF and
 256 KiB of XMP, and it must be a fixed point: the same policy accepts it again,
-drops nothing, and returns the same bytes. `seed_campaign.py` writes 17 seeds:
-the metadata of the JPEG and PNG files that `tests/metadata_preservation.rs`
-reads, one small sample of each kind, and short versions of the costly shapes
-below.
+drops nothing, and returns the same bytes. Nothing may disappear silently either:
+if the sanitizer reports no dropped field for an XMP packet without IPTC, the
+output must hold the same character data, apart from white space. The driver has
+its own small scanner for that (`character_data` in `fuzz/src/metadata.rs`). It
+does not look at attributes. `seed_campaign.py` writes 18 seeds: the metadata of
+the JPEG and PNG files that `tests/metadata_preservation.rs` reads, small samples
+of each kind, and short versions of the costly shapes below.
 
 ### Findings and local ASan run, 2027-01-01
 

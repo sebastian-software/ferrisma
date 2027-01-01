@@ -624,6 +624,13 @@ for kind, payload in split_png(avif_pngs["paris_icc_exif_xmp_at_end"]):
 seed("sanitize_metadata", "valid-exif-little", 0, sample_tiff("<"))
 seed("sanitize_metadata", "valid-exif-big-prefixed", 0, b"Exif\x00\x00" + sample_tiff(">"))
 seed("sanitize_metadata", "valid-xmp", 1, SAMPLE_XMP)
+# Nothing else in this packet is dropped, so the text alone has to be reported.
+seed("sanitize_metadata", "valid-xmp-stray-text", 1, (
+    '<x:xmpmeta xmlns:x="adobe:ns:meta/">'
+    '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">stray'
+    '<rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/"><![CDATA[stray]]>'
+    '<dc:rights>(c) Owner &amp; Co</dc:rights></rdf:Description></rdf:RDF></x:xmpmeta>'
+).encode("ascii"))
 seed("sanitize_metadata", "valid-iptc", 2, SAMPLE_IPTC)
 seed("sanitize_metadata", "valid-all-three", 3,
      struct.pack(">HH", len(sample_tiff("<")), len(SAMPLE_XMP)) + sample_tiff("<") + SAMPLE_XMP + SAMPLE_IPTC)

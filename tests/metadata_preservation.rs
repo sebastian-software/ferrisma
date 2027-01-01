@@ -1408,6 +1408,55 @@ fn jxl_level10_16bit_lossless_and_high_depth_alpha_round_trip_with_metadata() {
 // 9. Multiple EXIF / XMP packets across JPEG, PNG, WebP, and JPEG XL
 // ---------------------------------------------------------------------------
 
+/// Text directly inside `rdf:RDF` or `rdf:Description` belongs to no property. It
+/// is left out of the output, and the report says so (ADR-0042).
+#[test]
+fn xmp_text_outside_properties_is_reported_as_discarded() {
+    let packet = |in_rdf: &str, in_description: &str| {
+        format!(
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">{in_rdf}<rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/">{in_description}<dc:rights>Clean Rights</dc:rights></rdf:Description></rdf:RDF></x:xmpmeta>"#
+        )
+    };
+    let options = TransformOptions::new(OutputGeometry::Exact {
+        width: 8,
+        height: 8,
+    })
+    .with_output(fast_settings(OutputFormat::Png))
+    .with_profile_policy(InputProfilePolicy::AssumeSrgbIfMissing)
+    .with_transform_threads(Threads::ONE);
+    let jpeg = read("tests/fixtures/sample.jpg");
+    let png = transcode(&jpeg, ImageFormat::Jpeg, &options).unwrap().bytes;
+
+    for policy in [MetadataPolicy::RightsOnly, MetadataPolicy::KeepSafe] {
+        let options = options.clone().with_metadata_policy(policy);
+        let run = |xmp: &str| {
+            let mut itxt = b"XML:com.adobe.xmp\0\0\0\0\0".to_vec();
+            itxt.extend_from_slice(xmp.as_bytes());
+            let jpeg = inject_jpeg_segments(&jpeg, None, Some(xmp.as_bytes()), None);
+            let png = inject_png_chunks_before_idat(&png, &[png_chunk(*b"iTXt", &itxt)]);
+            [(ImageFormat::Jpeg, jpeg), (ImageFormat::Png, png)]
+                .map(|(format, input)| transcode(&input, format, &options).unwrap())
+        };
+        let clean = run(&packet("\n", "\n"));
+        for (in_rdf, in_description) in [
+            ("stray", ""),
+            ("", "stray"),
+            ("<![CDATA[stray]]>", ""),
+            ("", "<![CDATA[stray]]>"),
+        ] {
+            let stray = run(&packet(in_rdf, in_description));
+            for (clean, stray) in clean.iter().zip(&stray) {
+                let xmp = ferrisma::pipeline::Discarded::Xmp;
+                assert!(clean.report.preserved_metadata.xmp);
+                assert!(!clean.report.discarded.contains(xmp));
+                assert!(stray.report.preserved_metadata.xmp);
+                assert!(stray.report.discarded.contains(xmp));
+                assert_eq!(stray.bytes, clean.bytes, "the text is not carried over");
+            }
+        }
+    }
+}
+
 #[test]
 #[allow(clippy::too_many_lines)]
 fn multiple_exif_or_xmp_packets_report_discarded_across_all_container_formats() {
