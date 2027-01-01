@@ -149,8 +149,8 @@ mod consumer {
         assume_srgb: bool,
     ) -> Result<InputProfilePolicy, ProcessingError> {
         if !matches!(format, ImageFormat::Jpeg | ImageFormat::WebP) {
-            // Header inspection covers JPEG and WebP; other formats decide
-            // during transcode and fail closed under the strict policy.
+            // This service preflights JPEG and WebP headers; other formats
+            // decide during transcode and fail closed under the strict policy.
             return Ok(if assume_srgb {
                 InputProfilePolicy::AssumeSrgbIfMissing
             } else {

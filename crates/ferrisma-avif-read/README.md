@@ -21,7 +21,7 @@ its own.
   ([ADR-0026](https://github.com/sebastian-software/ferrisma/blob/main/docs/adr/0026-codecs-in-one-repository-and-workspace.md)).
 - A dependent's build profile must keep `panic = "unwind"` (Cargo's default;
   `panic = "abort"` is a compile error). Turning overflow checks off for the
-  four AVIF packages is recommended; see
+  AVIF packages is recommended; see
   [publishing](https://github.com/sebastian-software/ferrisma/blob/main/docs/publishing.md),
   blocker 3.
 

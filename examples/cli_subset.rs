@@ -1,9 +1,10 @@
 //! The `ferrisma` command line with any feature subset, for benchmarks on
-//! targets where the full `cli` feature set does not build (the generated
-//! libavif/AOM code supports only macOS ARM64 and GNU Linux x86-64).
+//! targets where the full `cli` feature set does not build (the AVIF ports
+//! support only the native targets in `docs/supported-matrix.md`) or where a
+//! benchmark leaves AVIF out.
 //!
 //! It runs exactly what `src/bin/ferrisma.rs` runs; formats whose features
-//! are not enabled report `FeatureDisabled`. Example for Linux ARM64:
+//! are not enabled report `FeatureDisabled`. Example without AVIF:
 //!
 //! ```sh
 //! cargo build --release -p ferrisma --example cli_subset \

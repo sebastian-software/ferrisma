@@ -1,5 +1,6 @@
 //! The processing facade. Codec implementations are opt-in and remain
-//! private. Output is SDR AVIF, WebP or JPEG XL (lossy or lossless);
+//! private. Output is AVIF, still WebP, PNG, JPEG or JPEG XL
+//! ([`OutputFormat`]), in SDR unless [`HdrPolicy::Preserve`] is set;
 //! unsupported color fails closed.
 
 use std::fmt;
@@ -86,7 +87,7 @@ pub enum ChromaSubsampling {
     Yuv420,
 }
 
-/// The encoded container format. WebP and JPEG XL have no selectable chroma
+/// The encoded container format. Only AVIF and JPEG have a selectable chroma
 /// layout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[non_exhaustive]
@@ -108,8 +109,8 @@ pub enum OutputFormat {
 }
 
 /// Bits per sample of the output, one setting of every format that has more
-/// than one depth ([`AvifOptions::depth`], [`JpegXlOptions::depth`]; WebP is
-/// 8-bit by its format). The rule is ADR-0021's amendment of 2026-11-15:
+/// than one depth ([`AvifOptions::depth`], [`PngOptions::depth`],
+/// [`JpegXlOptions::depth`]; WebP and JPEG output is 8-bit). The rule is ADR-0021's amendment of 2026-11-15:
 /// the output follows the input's depth, capped at what the output admits,
 /// unless a depth is given. Non-exhaustive (since 2026-11-16; an
 /// `Option<u8>` before), so that a later release can add a float output or
@@ -126,7 +127,8 @@ pub enum OutputFormat {
 #[non_exhaustive]
 pub enum BitDepth {
     /// The input's depth, capped at the largest the output admits (AVIF
-    /// 12, JPEG XL 16), as the original tools do (`avifenc`, `cjxl`).
+    /// 12, JPEG XL 16), as the original tools do (`avifenc`, `cjxl`). PNG
+    /// holds 8 or 16 bits and writes a 9- to 16-bit input as 16.
     #[default]
     FollowInput,
     /// Exactly this many bits per sample; a depth the output does not
@@ -1416,9 +1418,9 @@ impl TransformOptions {
     );
     setting!(
         /// Maximum retained encoded output bytes; default 256 MiB.
-        /// WebP and JPEG XL check while draining encoded output. AVIF first
-        /// checks the codec-owned output before copying it. External
-        /// backends receive the limit and the facade checks what they return.
+        /// WebP, PNG, JPEG and JPEG XL check while producing encoded output.
+        /// AVIF first checks the codec-owned output before copying it.
+        /// External backends receive the limit and the facade checks what they return.
         max_output_bytes, with_max_output_bytes: usize
     );
 
@@ -1508,9 +1510,9 @@ pub struct DecoderWork {
     /// half-size coordinates when the JPEG decoder produces a smaller image.
     pub requested: Crop,
     /// The rectangle whose samples the codec adapter delivers, in the codec's
-    /// own frame: stored order when the engine reorients (JPEG, WebP, AVIF;
-    /// ADR-0019), upright display coordinates when the decoder applies the
-    /// orientation itself (both JPEG XL backends). Context an adapter adds
+    /// own frame: stored order when the engine reorients (JPEG, WebP, PNG,
+    /// AVIF; ADR-0019), upright display coordinates when the decoder applies
+    /// the orientation itself (JPEG XL). Context an adapter adds
     /// to its codec call, such as the JPEG adapter's extra column on each
     /// side for chroma upsampling, is not part of it; it appears in
     /// `codec_output` and therefore in `overfetch_pixels`. Both codec
@@ -1685,21 +1687,23 @@ pub struct ProcessingReport {
     /// a port of, not the Rust package, so a renamed package does not change
     /// it (owner decision of 2026-11-16; until then the package names
     /// `"libjpeg-turbo-rs"`, `"libwebp-rs"`, `"libjxl-rs"` and
-    /// `"libavif-rs/aom"`). The strings are observations; new readers add
+    /// `"libavif-rs/aom"`). PNG has no original: its reader is Ferrisma's
+    /// own, `"ferrisma-png"` (ADR-0050). The strings are observations; new readers add
     /// new values.
     pub decoder_backend: &'static str,
     /// The encoder that wrote the output: `"libavif/aom"` (AVIF),
     /// `"libwebp"` (WebP), `"libjxl"` (JPEG XL), the ported originals as
-    /// for [`Self::decoder_backend`] (the package names until 2026-11-16),
-    /// or the [`EncoderBackend::name`] of an external backend (ADR-0024).
+    /// for [`Self::decoder_backend`] (the package names until 2026-11-16);
+    /// Ferrisma's own `"ferrisma-png"` (PNG) and `"ferrisma-jpeg-enc"`
+    /// (JPEG); or the [`EncoderBackend::name`] of an external backend (ADR-0024).
     pub encoder_backend: &'static str,
     /// Bits per sample of the decoded input, color and alpha (the larger):
-    /// 8 for JPEG and WebP, 8, 10 or 12 for AVIF, 1 to 16 for JPEG XL
+    /// 8 for JPEG and WebP, 8, 10 or 12 for AVIF, 1 to 16 for PNG and JPEG XL
     /// (since 2026-11-15, ADR-0021 amendment).
     pub input_depth: u8,
     /// Bits per sample written: the input's by default, capped at what the
-    /// output admits (AVIF 12, JPEG XL 16, WebP 8), or the explicit depth
-    /// setting. When it is below `input_depth`, `discarded` names
+    /// output admits (AVIF 12, JPEG XL 16, WebP and JPEG 8; PNG holds 8 or
+    /// 16 and writes deeper than 8 as 16), or the explicit depth setting. When it is below `input_depth`, `discarded` names
     /// [`Discarded::PrecisionReduced`] (since 2026-11-15).
     pub output_depth: u8,
     /// The native AVIF YUV policy requested in [`TransformOptions`] (ADR-0046,
@@ -2308,7 +2312,7 @@ pub(crate) fn decoder_backend(format: ImageFormat, avif_decoder: AvifDecoder) ->
     }
 }
 
-/// Limits applied before and after parsing a JPEG or WebP header, in the
+/// Limits [`inspect`] applies before and after parsing a header, in the
 /// construction style of [`TransformOptions`] (since 2026-11-16; public
 /// fields before).
 ///
@@ -2347,7 +2351,7 @@ impl InspectionLimits {
     );
 }
 
-/// Metadata for samples emitted by a JPEG or WebP decoder, before any
+/// Metadata [`inspect`] reads for the samples a decoder emits, before any
 /// profile assumption or color transform. Dimensions distinguish stored from
 /// upright display coordinates; ICC and CICP are evidence, not a conversion.
 #[derive(Clone, Debug)]
@@ -2411,9 +2415,10 @@ impl Cicp {
     }
 }
 
-/// Inspect JPEG or WebP headers without requesting pixel decoding. Limits do
-/// not bound opaque codec allocations, and a valid header does not guarantee
-/// a complete decodable image or a supported output color. The JPEG scan
+/// Inspect JPEG, WebP or PNG headers without requesting pixel decoding. Other
+/// formats return [`ProcessingErrorKind::UnsupportedInput`]. Limits do not
+/// bound opaque codec allocations, and a valid header does not guarantee a
+/// complete decodable image or a supported output color. The JPEG scan
 /// budget is enforced during pixel decoding.
 ///
 /// # Errors
@@ -2483,8 +2488,8 @@ fn inspect_headers(
     })
 }
 
-/// Convert one input to the output of `options` (AVIF, WebP or JPEG XL,
-/// [`TransformOptions::output`]) at the size of
+/// Convert one input to the output of `options` (AVIF, WebP, PNG, JPEG or
+/// JPEG XL, [`TransformOptions::output`]) at the size of
 /// [`TransformOptions::geometry`]: exact, or aspect-aware thumbnail
 /// geometry (ADR-0034). Quality and profile constraints are enforced before
 /// executing a pixel transform. The encoder's known input frames are

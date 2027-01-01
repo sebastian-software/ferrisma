@@ -1,4 +1,4 @@
-# ferrisma-libavif
+# ferrisma-avif-adapter
 
 See the [Ferrisma README](../../README.md), [project status](../../docs/status.md),
 and [codec guide](../../docs/codecs.md) for workspace context and current gates.
@@ -19,13 +19,13 @@ Ferrisma decodes, converts color, crops, resamples and quantizes as usual; this 
 The `ferrisma-libavif` command (feature `cli`) is Ferrisma's command line with this backend: same arguments, same `report:` line, with `encoder=libavif/aom` (the name of the ported original; `libavif-rs/aom`, the package, until 2026-11-16).
 
 ```sh
-cargo run -p ferrisma-libavif --release --features cli -- input.jpg output.avif 1600 1067 --assume-srgb --avif-quality=56 --avif-speed=6 --encoder-threads=0
+cargo run -p ferrisma-avif-adapter --release --features cli -- input.jpg output.avif 1600 1067 --assume-srgb --avif-quality=56 --avif-speed=6 --encoder-threads=0
 ```
 
 ## Requirements and limits
 
-- **Toolchain:** the root workspace pins the nightly required by libavif-rs. The adapter uses the local codec package and root lockfile; the engine retains explicit stable/MSRV checks (ADR-0026).
-- **Platforms:** aarch64 macOS and x86-64 GNU Linux, the targets libavif-rs validates.
+- **Toolchain:** stable Rust 1.99 or later, like the engine. The adapter uses the local codec package and root lockfile (ADR-0026).
+- **Platforms:** the [native targets](../../docs/supported-matrix.md#native-targets) of the AVIF features.
 - **No native libraries.** libavif-rs builds its AOM without VMAF tuning ([libavif-rs ADR 0057](../../codecs/libavif-rs/docs/adr/0057-translate-libaom-without-vmaf-tuning.md)), so libvmaf, pkg-config and a C++ runtime are no longer needed. AOM rejects VMAF tuning modes, which Ferrisma never selects.
 - **AVIF input in the same binary:** Ferrisma's `avif-read` decodes through
   `ferrisma-avif-read` with the workspace dav1d port by default (since
@@ -40,7 +40,7 @@ cargo run -p ferrisma-libavif --release --features cli -- input.jpg output.avif 
   memory, and compressed output remain outside that reservation
   (`opaque_encoder_memory`). `max_output_bytes` is checked after encoding and
   does not cap the codec's temporary output allocation.
-- **`unsafe`:** calls into libavif's C ABI live in the independent `ferrisma-avif-write` bridge, each with its safety argument; guards release every libavif object.
+- **`unsafe`:** none here or in the `ferrisma-avif-write` bridge, which forbids it and calls the safe interface of `ferrisma-libavif`.
 
 ## Licenses
 

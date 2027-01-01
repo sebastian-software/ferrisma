@@ -20,9 +20,9 @@ scalar build and the SIMD build matches libwebp's SIMD build at the same
 instruction-set level ([SIMD status](docs/SIMD-STATUS.md)). Each module records its deviations
 and excluded undefined behavior.
 
-**Engine integration:** Ferrisma does not currently provide WebP input or
-output adapters. The port's APIs are the intended adoption boundary, subject
-to the gates in [ADR 0010](docs/adr/0010-ferrisma-adoption.md); see the
+**Engine integration:** Ferrisma reads and writes still WebP through this
+port's safe APIs (`webp-read` and `webp-write`). The adoption boundary and its
+gates are in [ADR 0010](docs/adr/0010-ferrisma-adoption.md); see the
 [project status](../../docs/status.md) for current integration work.
 
 ## Using the library

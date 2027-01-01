@@ -1,7 +1,7 @@
 // Restore the exact (`=`) requirements of `ferrisma` on its internal crates
 // after Release Please rewrites them (docs/release-automation.md).
 //
-// `ferrisma` requires its kernels and its four bridges with `=`: they are
+// `ferrisma` requires the crates of `EXACT_PINS` below with `=`: they are
 // internal to the engine and follow no SemVer of their own (ADR-0040 problem
 // 7, amendment of 2026-11-16). Release Please's Rust updater writes the new
 // version without the `=`, so `.github/workflows/publish.yml` runs this script

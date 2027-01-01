@@ -87,7 +87,7 @@ notices](../THIRD-PARTY-NOTICES.md). Generate separately for every target and
 feature combination. Since 2026-11-12 `cli` includes `jpeg-xl-own-read` and
 `jpeg-xl-write` (root `Cargo.toml`; `jpeg-xl-own-read` joined in `139a37d5`).
 This tool selects the `ferrisma` package only; it does not inventory the separate
-`ferrisma-libavif` compatibility adapter or its CLI as a root package. Audit
+`ferrisma-avif-adapter` compatibility adapter or its CLI as a root package. Audit
 those artifacts separately before distribution.
 
 The ordinary engine CI runs the bundle's contract tests alongside the existing

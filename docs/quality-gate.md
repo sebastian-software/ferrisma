@@ -458,9 +458,9 @@ python3 tools/check_aom_simd_identity.py
   Results). In that route the port runs in an x86-64 Ubuntu 20.04 container
   and the originals run on macOS, so the two sides use different C
   libraries and libm.
-- **x86-64 limits.** The port builds only for macOS ARM64 and GNU Linux
-  x86-64: its translation profiles are platform-specific, so
-  `x86_64-apple-darwin` is not a target (port ADR 0058, amendment of
+- **x86-64 limits.** The port builds only for its
+  [native targets](supported-matrix.md#native-targets), and
+  `x86_64-apple-darwin` is not one of them (port ADR 0058, amendment of
   2026-11-13). Rosetta for Linux does not execute AVX, so the `avx2` level
   runs under QEMU instead (since 2026-11-14), which is an emulator, not
   x86-64 hardware: it ran on no x86-64 hardware until the hosted run of 2026-11-23

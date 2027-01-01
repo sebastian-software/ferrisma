@@ -2007,7 +2007,8 @@ fn max_input_pixels_exceeded_is_refused_alike_in_every_format() {
             "Engine::run {name} ({format:?}) over max_input_pixels"
         );
 
-        // `inspect` supports JPEG and WebP only (`docs/supported-matrix.md`).
+        // Of the formats tested here, `inspect` supports JPEG and WebP only
+        // (`docs/supported-matrix.md`).
         if matches!(format, ImageFormat::Jpeg | ImageFormat::WebP) {
             let inspect_err = inspect(
                 bytes,

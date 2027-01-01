@@ -29,7 +29,7 @@ use crate::pipeline::{OutputFormat, OutputSettings, TransformOptions};
 pub struct EncodeRequest {
     /// The requested output format and its encoder settings: quality,
     /// speed, depth and chroma layout for AVIF ([`AvifOptions`]), the
-    /// profile for WebP and JPEG XL.
+    /// options of the other formats likewise.
     ///
     /// [`AvifOptions`]: crate::pipeline::AvifOptions
     pub output: OutputSettings,

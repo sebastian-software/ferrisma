@@ -1,41 +1,36 @@
 # Publishing the crates.io dependency chain
 
-[Ferrisma](https://crates.io/crates/ferrisma) ships all 18 workspace crates
-under one shared version. The current preview is
-[0.4.0](https://crates.io/crates/ferrisma/0.4.0)
-([`ferrisma-v0.4.0`](https://github.com/sebastian-software/ferrisma/releases/tag/ferrisma-v0.4.0),
-released December 22, 2026 at
-[commit `bd91d728`](https://github.com/sebastian-software/ferrisma/commit/bd91d728ecf1b57bb7e7c76faa84b2680d497ecb)
-through Release Please and
-[`.github/workflows/publish.yml`](../.github/workflows/publish.yml)).
-Earlier previews:
-[0.3.0](https://crates.io/crates/ferrisma/0.3.0)
-([`ferrisma-v0.3.0`](https://github.com/sebastian-software/ferrisma/releases/tag/ferrisma-v0.3.0),
-December 20, 2026, 16 crates adding `ferrisma-simd`),
-[0.2.0](https://crates.io/crates/ferrisma/0.2.0)
-([`ferrisma-v0.2.0`](https://github.com/sebastian-software/ferrisma/releases/tag/ferrisma-v0.2.0),
-December 8, 2026, 15 crates, first automated Trusted Publishing release), and
-[0.1.0](https://crates.io/crates/ferrisma/0.1.0) (initial manual Rust preview,
-published November 27, 2026 from
-[commit `2d88b09b`](https://github.com/sebastian-software/ferrisma/commit/2d88b09b776fd3bb2e9e7bfb20babbb05db362ae)).
+[Ferrisma](https://crates.io/crates/ferrisma) and the workspace crates it
+needs ship as `0.x` previews under one shared version. The `publish-crates`
+job in [`.github/workflows/publish.yml`](../.github/workflows/publish.yml)
+holds the list of published crates; [Packages](#packages) explains its order.
+The [GitHub releases](https://github.com/sebastian-software/ferrisma/releases)
+and the [changelog](../CHANGELOG.md) show the current preview and every earlier
+one. The initial preview, [0.1.0](https://crates.io/crates/ferrisma/0.1.0), was
+published by hand on November 27, 2026 from
+[commit `2d88b09b`](https://github.com/sebastian-software/ferrisma/commit/2d88b09b776fd3bb2e9e7bfb20babbb05db362ae);
+every release since goes through Release Please.
 For installation, see [Getting started](getting-started.md#install-the-cli).
 The [0.0.0 publication archive](../publishing/ferrisma/README.md) records the
 original Rust and npm name reservations.
 
-## Active release automation (0.2.0–0.4.0)
+## Active release automation
 
 Release Please ([`release-please-config.json`](../release-please-config.json),
 [`.release-please-manifest.json`](../.release-please-manifest.json)) and
 [`.github/workflows/publish.yml`](../.github/workflows/publish.yml) have been
 active since December 8, 2026 under configuration A (one shared version across
-all published crates — 18 in `0.4.0`, 17 since `ferrisma-libavif-sharpyuv` was removed on 2026-12-27 — published to crates.io via Trusted
-Publishing). `ferrisma-v0.2.0` was tagged at
+all published crates, published to crates.io via Trusted Publishing).
+
+How the chain grew: `ferrisma-v0.2.0` was tagged at
 [commit `743922a7`](https://github.com/sebastian-software/ferrisma/commit/743922a7c9bbbb38876cb689f2cabff3cb07b2ad)
 (December 8, 2026, 15 crates), `ferrisma-v0.3.0` at
 [commit `aeb6aedc`](https://github.com/sebastian-software/ferrisma/commit/aeb6aedcd8d6e166b33138f807b750e3dd4e901e)
 (December 20, 2026, 16 crates with `ferrisma-simd`), and `ferrisma-v0.4.0` at
 [commit `bd91d728`](https://github.com/sebastian-software/ferrisma/commit/bd91d728ecf1b57bb7e7c76faa84b2680d497ecb)
 (December 22, 2026, 18 crates adding `ferrisma-png` and `ferrisma-jpeg-enc`).
+`ferrisma-libavif-sharpyuv` left the chain on December 27, 2026.
+
 The initial `0.4.0` OIDC workflow run
 ([`51165856118`](https://github.com/sebastian-software/ferrisma/actions/runs/51165856118))
 stopped at `ferrisma-png` with HTTP 403 because crates.io Trusted Publishing
@@ -111,7 +106,7 @@ committed); dev-dependencies are not resolved for consumers.
 
 ## Packages
 
-The table follows the 17-crate upload order in
+The table follows the upload order in
 [`.github/workflows/publish.yml`](../.github/workflows/publish.yml),
 [`scripts/release/verify-release-source.mjs`](../scripts/release/verify-release-source.mjs),
 and [`scripts/publish-initial-crates.py`](../scripts/publish-initial-crates.py)
@@ -409,12 +404,12 @@ functions such as `memcpy`, `snprintf`, `strtol`, and `fread` from it. Since
 
 ### 5. Versions
 
-The workspace uses one shared version (currently `0.4.0`; originally `0.1.0`)
-under the shared-version policy (owner decision O3, 2026-11-15). `ferrisma`
+The workspace uses one shared version (`version` in the root
+[`Cargo.toml`](../Cargo.toml)) under the shared-version policy (owner decision O3, 2026-11-15). `ferrisma`
 requires `ferrisma-kernels`, `ferrisma-png`, `ferrisma-jpeg-enc`, and all four
 internal bridges (`ferrisma-avif-read`, `ferrisma-avif-write`,
 `ferrisma-jxl-decoder`, `ferrisma-jxl-encoder`) at the exact shared version
-(`=0.4.0`, preserved across Release Please bumps by
+(an `=` requirement, preserved across Release Please bumps by
 [`scripts/release/preserve-exact-pins.mjs`](../scripts/release/preserve-exact-pins.mjs));
 the standalone codec ports stay caret requirements. See configuration A of
 [release automation](release-automation.md).
@@ -543,7 +538,7 @@ toolchain.
 4. Rehearse packaging the dependency chain and building the CLI from those
    archives. `scripts/publish-initial-crates.py` defaults to the workspace's
    current `ferrisma` version (or an explicit `--version <version>`) and
-   verifies the full 18-crate publish chain. Rehearse Release Please separately
+   verifies the full publish chain. Rehearse Release Please separately
    before changing its configuration or action pin.
 
    ```sh
@@ -551,7 +546,7 @@ toolchain.
    ```
 
 5. After publication, verify the CLI install outside the checkout for the
-   released version (for example `0.4.0`). Also run
+   released version. Also run
    `examples/consumer.rs --self-check` in an external project with
    `ferrisma = "=<version>"`, features `jpeg-read,webp-read,webp-write`, and
    the two fixtures it includes. Exercise AVIF from an external project with

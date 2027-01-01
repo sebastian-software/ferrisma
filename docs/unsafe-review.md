@@ -82,7 +82,7 @@ engine reaches sits in a separate package whose safe API the engine calls.
 
 ## Unpublished workspace packages outside the `cli` closure
 
-One workspace package is never published (`publish = false`) and never
+The compatibility adapter is never published (`publish = false`) and never
 appears in the `ferrisma` engine's Cargo dependency graph (the former
 `ferrisma-libjxl-abi` and `ferrisma-libwebp-abi` test crates were retired on
 2026-12-29 in issue #743):

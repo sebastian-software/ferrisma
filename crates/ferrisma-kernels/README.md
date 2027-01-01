@@ -1,6 +1,6 @@
 # ferrisma-kernels
 
-Runtime-dispatched SIMD kernels for Ferrisma behind a safe API, as decided in [ADR-0020](../../docs/adr/0020-kernel-crate-and-isa-dispatch.md). Not published; consumed by the `ferrisma` engine crate, which keeps `#![forbid(unsafe_code)]`.
+Runtime-dispatched SIMD kernels for Ferrisma behind a safe API, as decided in [ADR-0020](../../docs/adr/0020-kernel-crate-and-isa-dispatch.md). Internal to the `ferrisma` engine crate, which keeps `#![forbid(unsafe_code)]`: it is published only as a dependency of `ferrisma`, which requires exactly the version released with it.
 
 ## Levels
 

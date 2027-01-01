@@ -43,10 +43,9 @@ Ferrisma differs from the blueprint repositories in four ways that matter:
 1. **The workspace root is also the engine package** (`ferrisma`), and it
    lists `"."` in `members`. ferromark has the same root-package shape but
    does not list `"."`; ferrugo has a virtual root.
-2. **Fifteen packages ship** in the order in
-   [the bootstrap script](../scripts/publish-initial-crates.py). Three members
-   stay internal (`ferrisma-xtask`, `ferrisma-unsafe-ratchet` and
-   `ferrisma-avif-adapter`).
+2. **Not every member ships.** The published packages and their order are in
+   [the bootstrap script](../scripts/publish-initial-crates.py); tooling, test
+   support, and the compatibility adapter stay internal (`publish = false`).
 3. **Several first-party dependencies were renamed** when these drafts were
    written: `webp = { package = "libwebp-rs" }` and
    `jxl = { package = "libjxl-rs" }` in the engine, `jxl = { package =
@@ -68,7 +67,7 @@ Every package is `publish = false`. First-party requirements are **caret**
 requirements (`version = "0.1.0"`, and `"0.0.0"` for the two AVIF bridges,
 which under Cargo's 0.0.x rule is effectively exact). There was **no** `=` pin
 between first-party crates until 2026-11-16; since then `ferrisma` requires
-its kernels and its four bridges exactly (see "Pins" under configuration A). The external exact pins `libc = "=0.2.191"`
+its internal crates exactly (see "Pins" under configuration A). The external exact pins `libc = "=0.2.191"`
 (four AVIF packages) and `c2rust-bitfields = "=0.3.0"` (`libavif-aom`,
 `libavif-dav1d`) became caret requirements with the same minimum on
 2026-11-14 (branch `v1/release-plumbing`, #209); the ports dropped
@@ -104,11 +103,8 @@ File: [`release-please-config.json`](../release-please-config.json) and
 the repository root).
 
 The active configuration tracks from the published `ferrisma-v0.2.0` release
-and updates all six secondary `Cargo.lock` files (`fuzz/Cargo.lock`,
-`codecs/libjpeg-turbo-rs/fuzz/Cargo.lock`,
-`codecs/libjxl-rs/fuzz/Cargo.lock`, `codecs/libwebp-rs/fuzz/Cargo.lock`,
-`codecs/libavif-rs/crates/dav1d/fuzz/Cargo.lock`, and
-`scripts/bench/ci-perf/jxl_decode_bench/Cargo.lock`).
+and updates every secondary `Cargo.lock` file with first-party packages (the
+`extra-files` of the configuration).
 
 What A implies:
 
@@ -117,11 +113,11 @@ What A implies:
   `ferrisma-jxl-decoder = "0.2.0"` would resolve to a bridge 0.2.1 whose API
   changed, because the bridges are internal and follow no SemVer of their
   own (API review of 2026-11-16, section 2.2). Since 2026-11-16 `ferrisma`
-  therefore requires `ferrisma-kernels`, `ferrisma-avif-read`,
-  `ferrisma-avif-write`, `ferrisma-jxl-decoder` and `ferrisma-jxl-encoder`
-  with `=` (working decision, delegated, revisable by the owner; ADR-0040
-  problem 7). The Rust updater writes a plain version and drops the `=`
-  (rehearsed: all five pins lose it on every proposed release), so
+  therefore requires its internal crates with `=` (working decision,
+  delegated, revisable by the owner; ADR-0040 problem 7): the kernels, the
+  four bridges, and since `0.4.0` `ferrisma-png` and `ferrisma-jpeg-enc`. The
+  Rust updater writes a plain version and drops the `=`
+  (rehearsed: every pin loses it on every proposed release), so
   [`.github/workflows/publish.yml`](../.github/workflows/publish.yml) runs
   [`scripts/release/preserve-exact-pins.mjs`](../scripts/release/preserve-exact-pins.mjs)
   on the release branch after Release Please and pushes the correction, as
@@ -129,11 +125,8 @@ What A implies:
   script refuses a pin whose version disagrees with its package instead of
   repairing it. The other first-party requirements (the ports, which have
   their own SemVer as standalone crates) stay caret.
-- **Publish order.** Each new shared version publishes all 16 crates in the
-  [documented order](publishing.md#packages) (`ferrisma-simd` was added after
-  `0.2.0` as the first leaf crate; its `0.0.0` placeholder upload and
-  crates.io Trusted Publishing setup were completed on 2026-12-17, so the full
-  16-crate OIDC chain is ready for the next release). Any future crate added to
+- **Publish order.** Each new shared version publishes the whole chain in the
+  [documented order](publishing.md#packages). Any future crate added to
   the chain requires the same one-time initial upload and Trusted Publishing
   configuration before the first automated release that includes it. A release
   for a one-line fix therefore also versions unchanged codec crates.
@@ -430,12 +423,12 @@ the organization blueprint for crates publication (no npm or native matrix yet):
    It enforces the same
    Nightly and Deep validation gate on `source_sha`
    (`verify-release-validation.mjs --mode commit`, covering both automatic
-   releases and `workflow_dispatch` retries), and verifies all 22 workspace
-   manifests, the 16 publishable crates, the 5 exact internal pins, and all 8
+   releases and `workflow_dispatch` retries), and verifies every workspace
+   manifest, the publishable crates, the exact internal pins, and the
    secondary `Cargo.lock` files at that exact commit.
 4. `publish-crates` checks out `source_sha`, overrides `rust-toolchain.toml`
-   with `RUSTUP_TOOLCHAIN=stable` (`dtolnay/rust-toolchain`), packages all 16
-   crates up front with `cargo package --locked --no-verify --registry
+   with `RUSTUP_TOOLCHAIN=stable` (`dtolnay/rust-toolchain`), packages the
+   whole chain up front with `cargo package --locked --no-verify --registry
    crates-io`, and publishes them in dependency order through
    `sebastian-software/project-infra/.github/actions/publish-crates` using
    crates.io Trusted Publishing (`id-token: write`) in the `crates-release`
