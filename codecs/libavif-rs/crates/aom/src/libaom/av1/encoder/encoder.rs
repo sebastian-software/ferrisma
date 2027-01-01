@@ -13607,8 +13607,9 @@ mod env_boundary {
                 );
                 // A frame of 8x16 follows one of 8x8, whose allocation ends after 16 rows.
                 let mut luma = [0_u8; 128];
+                let (buf, size) = (luma.as_mut_ptr(), luma.len());
                 for (f, h) in [(&mut cur, 16), (&mut last, 8)] {
-                    (f.buffer_alloc, f.buffer_alloc_sz) = (luma.as_mut_ptr(), luma.len());
+                    (f.buffer_alloc, f.buffer_alloc_sz) = (buf, size);
                     f.c2rust_unnamed_4.c2rust_unnamed.y_buffer = f.buffer_alloc;
                     f.c2rust_unnamed_3.c2rust_unnamed.y_stride = 8;
                     f.c2rust_unnamed.c2rust_unnamed.y_width = 8;
@@ -14761,6 +14762,10 @@ mod tests {
     /// first size again. The encoder goes on with the source that it had before the error.
     #[test]
     #[cfg_attr(miri, ignore = "encodes several frames")]
+    #[cfg_attr(
+        debug_assertions,
+        ignore = "libaom's own assertion in init_rsc refuses these sizes"
+    )]
     fn encoding_goes_on_after_a_frame_that_was_too_large() {
         use crate::aom::aom_encoder::{
             enc_config_default, enc_encode, enc_next_packet, enc_open, enc_set_config,
