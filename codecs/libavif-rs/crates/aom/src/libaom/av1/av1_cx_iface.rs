@@ -48,7 +48,7 @@ use crate::av1::encoder::ethread::{
 };
 use crate::av1::encoder::firstpass::av1_twopass_zero_stats;
 use crate::av1::encoder::level::{av1_get_seq_level_idx, av1_get_target_seq_level_idx};
-use crate::av1::encoder::lookahead::av1_lookahead_init;
+use crate::av1::encoder::lookahead::{av1_lookahead_init, av1_lookahead_peek};
 use crate::av1::encoder::rc_utils::{check_reset_rc_flag, set_primary_rc_buffer_sizes};
 use crate::av1::encoder::svc_layercontext::{
     av1_alloc_layer_context, av1_free_svc_cyclic_refresh, av1_init_layer_context,
@@ -2097,7 +2097,11 @@ mod core {
     ) -> Result<bool, &'static CStr> {
         let mut force_key = false;
         if new_cfg.g_w != old_cfg.g_w || new_cfg.g_h != old_cfg.g_h {
-            if new_cfg.g_lag_in_frames > 1 || new_cfg.g_pass != AOM_RC_ONE_PASS {
+            // Even a lag of one can retain a previous source for first-pass analysis.
+            if old_cfg.g_lag_in_frames != 0
+                || new_cfg.g_lag_in_frames != 0
+                || new_cfg.g_pass != AOM_RC_ONE_PASS
+            {
                 return Err(c"Cannot change width or height after initialization");
             }
             let allow_ref_scaled_upscale = new_cfg.g_forced_max_frame_width != 0
@@ -3498,6 +3502,17 @@ mod core {
                 return AOM_CODEC_INVALID_PARAM;
             }
         };
+        // Applying either setting updates the sequence header used by queued frames.
+        if (cfg.g_profile != old_cfg.g_profile
+            || (cfg.monochrome != 0) != (old_cfg.monochrome != 0))
+            && env.queued_chroma_shifts().is_some()
+        {
+            env.with_ctx(|c| {
+                c.base.err_detail =
+                    c"Cannot change profile or monochrome while frames are queued".as_ptr();
+            });
+            return AOM_CODEC_INVALID_PARAM;
+        }
         let res = validate_config(env, cfg, &old_extra, true);
         if res == AOM_CODEC_OK {
             env.with_ctx(|c| c.cfg = *cfg);
@@ -4023,6 +4038,9 @@ mod core {
         res: aom_codec_err_t,
         enc_flags: aom_enc_frame_flags_t,
     ) -> Result<aom_enc_frame_flags_t, aom_codec_err_t> {
+        if res != AOM_CODEC_OK {
+            return Err(res);
+        }
         let mut flags = enc_flags;
         let super::env::CxOut::Bool(can_fixed_kf) =
             env.op(super::env::CxOp::ApplyFlagsAndCheckKf(flags))
@@ -4039,9 +4057,6 @@ mod core {
                     }
                 }
             });
-        }
-        if res != AOM_CODEC_OK {
-            return Err(res);
         }
         let (lag_nz, calc_psnr, freeze_state) = env.with_ctx(|c| {
             (
@@ -4317,6 +4332,7 @@ mod env {
         Pr1b,
         Pr2,
         Pr3,
+        QueuedChromaShifts,
         Pw0(i32, i32),
         Pw1(u32),
         Pw2(u32),
@@ -4356,6 +4372,7 @@ mod env {
         I1(i32),
         I2(i32, i32),
         U2(u32, u32),
+        ChromaShifts(Option<(u32, u32)>),
         ErrC(aom_codec_err_t),
         ErrP(*mut aom_internal_error_info),
         Ctx(&'a mut aom_codec_alg_priv),
@@ -4675,6 +4692,13 @@ mod env {
                 };
                 im.fmt
             }
+        }
+
+        pub(super) fn queued_chroma_shifts(&mut self) -> Option<(u32, u32)> {
+            let BO::ChromaShifts(shifts) = cx_brw(self, B::QueuedChromaShifts) else {
+                unreachable!()
+            };
+            shifts
         }
 
         #[inline(always)]
@@ -5175,17 +5199,25 @@ mod env {
                         fail_cx("ValidateImgMeta: null img");
                     }
                     let (cfg, extra) = self.with_ctx(|c| (c.cfg, c.extra_cfg));
+                    // Chroma stays uniform across the queue, so the oldest pending frame suffices.
+                    let queued_shifts = self.queued_chroma_shifts();
                     let res = {
                         let BO::Img(img) = cx_brw(self, B::Img) else {
                             unreachable!()
                         };
-                        core::validate_img_metadata(&cfg, &extra, img).map(|()| {
-                            (
+                        core::validate_img_metadata(&cfg, &extra, img).and_then(|()| {
+                            let shifts = (img.x_chroma_shift, img.y_chroma_shift);
+                            if queued_shifts.is_some_and(|queued| shifts != queued) {
+                                return Err(
+                                    c"Cannot change chroma subsampling while frames are queued",
+                                );
+                            }
+                            Ok((
                                 img.fmt,
                                 extra.validate_hbd_input != 0,
                                 cfg.g_bit_depth,
                                 cfg.monochrome != 0,
-                            )
+                            ))
                         })
                     };
                     match res {
@@ -5811,6 +5843,17 @@ mod env {
                     (*p).number_temporal_layers,
                 ),
                 B::Pr3 => O::B2((*cx_nn(p)).lookahead.is_null(), !(*p).cpi.is_null()),
+                B::QueuedChromaShifts => {
+                    // The encode stage is initialized with the queue. A null queue or an empty
+                    // encode stage returns a null entry. Only the frame metadata is borrowed here.
+                    let entry = av1_lookahead_peek((*cx_nn(p)).lookahead, 0, ENCODE_STAGE as _);
+                    O::ChromaShifts(entry.as_ref().map(|entry| {
+                        (
+                            entry.img.subsampling_x as u32,
+                            entry.img.subsampling_y as u32,
+                        )
+                    }))
+                }
                 B::Pw0(a, b) => O::S(((*cx_nn(p)).num_fp_contexts, (*p).use_svc) = (a, b)),
                 B::Pw1(a) => O::S((*cx_nn(p)).number_spatial_layers = a),
                 B::Pw2(a) => O::S((*cx_nn(p)).number_temporal_layers = a),
@@ -6970,8 +7013,7 @@ mod life {
             }
             let parallel = (0..num_fp as usize).map(CpiTarget::Parallel);
             for target in parallel.chain(has_lap.then_some(CpiTarget::Lap)) {
-                // SAFETY: the format is that of this picture. It can differ from the one that the
-                // look-ahead was opened with; `ReceiveRaw` below follows the picture as well.
+                // SAFETY: the format is that of this picture and matches any queued pictures.
                 let step = unsafe { env.op_c(CxOpC::CheckInitWidth(target, hbd, sx, sy)) };
                 let CxOut::Err(e) = step else { unreachable!() };
                 if e != AOM_CODEC_OK {
@@ -9027,7 +9069,7 @@ mod tests {
         assert!(!oxcf.superres_cfg.enable_superres);
         assert!(oxcf.dec_model_cfg.decoder_model_info_present_flag);
 
-        // Changing dimensions with lag > 1 is rejected; upscaling forces keyframe.
+        // Changing dimensions with lag is rejected; upscaling without lag forces a keyframe.
         let mut new_cfg = cfg;
         new_cfg.g_w = 1280;
         assert!(core::validate_encoder_set_config_change(

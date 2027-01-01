@@ -847,6 +847,10 @@ impl Encoder {
     }
 
     /// Updates mutable encoder settings dynamically between frames.
+    ///
+    /// Returns [`ErrorCode::InvalidParam`] for dimension changes with nonzero
+    /// `lag_in_frames`, or changes to the profile or monochrome setting while
+    /// frames are queued.
     pub fn set_config(&mut self, config: &EncodeConfig) -> Result<(), Error> {
         enc_set_config(&mut self.ctx, &config.0 .0)
     }
@@ -950,7 +954,8 @@ impl Encoder {
     /// Returns [`ErrorCode::InvalidParam`] if `frame`'s pixel format
     /// (monochrome vs. color or chroma subsampling), dimensions, or bit depth
     /// do not match the encoder's active configuration (including after
-    /// [`Encoder::set_config`]).
+    /// [`Encoder::set_config`]), or if its chroma subsampling differs from
+    /// that of frames still queued for encoding.
     pub fn encode(
         &mut self,
         frame: &Frame<'_>,

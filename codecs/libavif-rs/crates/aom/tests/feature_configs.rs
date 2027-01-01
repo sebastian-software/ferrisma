@@ -56,6 +56,119 @@ fn decode_interface_initializes_cleanly() {
     .unwrap();
 }
 
+#[cfg(feature = "encode")]
+#[test]
+fn size_changes_require_zero_lag() {
+    use aom::{EncodeConfig, EncodeFlags, Encoder, ErrorCode, Frame, Packet, PixelFormat, Usage};
+
+    let mut cfg = EncodeConfig::default_for(Usage::GoodQuality).unwrap();
+    cfg.set_size(32, 32).set_lag_in_frames(1);
+    let mut encoder = Encoder::open(&cfg).unwrap();
+    let y = [128; 32 * 32];
+    let uv = [128; 16 * 16];
+    let frame = Frame::from_u8(32, 32, PixelFormat::I420, [&y, &uv, &uv], [32, 16, 16]).unwrap();
+    let mut packets = encoder.encode(&frame, 0, 1, EncodeFlags::NONE).unwrap();
+    assert!(matches!(packets.next_packet(), Some(Packet::Frame(frame)) if frame.pts == 0));
+
+    let mut smaller = cfg;
+    smaller.set_size(24, 24);
+    let error = encoder.set_config(&smaller).unwrap_err();
+    assert_eq!(error.code(), ErrorCode::InvalidParam);
+    assert_eq!(
+        error.detail(),
+        Some("Cannot change width or height after initialization")
+    );
+    let mut packets = encoder.encode(&frame, 1, 1, EncodeFlags::NONE).unwrap();
+    assert!(matches!(packets.next_packet(), Some(Packet::Frame(frame)) if frame.pts == 1));
+
+    cfg.set_lag_in_frames(0);
+    smaller.set_lag_in_frames(0);
+    let mut encoder = Encoder::open(&cfg).unwrap();
+    encoder.encode(&frame, 0, 1, EncodeFlags::NONE).unwrap();
+    encoder.set_config(&smaller).unwrap();
+    let frame = Frame::from_u8(24, 24, PixelFormat::I420, [&y, &uv, &uv], [32, 16, 16]).unwrap();
+    let mut packets = encoder.encode(&frame, 1, 1, EncodeFlags::NONE).unwrap();
+    assert!(matches!(packets.next_packet(), Some(Packet::Frame(frame)) if frame.pts == 1));
+}
+
+#[cfg(feature = "encode")]
+#[test]
+fn queued_frames_keep_their_chroma_subsampling() {
+    use aom::{EncodeConfig, EncodeFlags, Encoder, ErrorCode, Frame, Packet, PixelFormat, Usage};
+
+    let mut cfg = EncodeConfig::default_for(Usage::GoodQuality).unwrap();
+    cfg.set_size(32, 32)
+        .set_lag_in_frames(19)
+        .set_profile(2)
+        .set_bit_depth(12);
+    let mut encoder = Encoder::open(&cfg).unwrap();
+    let y = [2048; 32 * 32];
+    let uv = [2048; 32 * 32];
+    let frame = Frame::from_u16(32, 32, PixelFormat::I420, [&y, &uv, &uv], [32, 16, 16]).unwrap();
+    let mut packets = encoder.encode(&frame, 0, 1, EncodeFlags::NONE).unwrap();
+    assert!(packets.next_packet().is_none());
+
+    for (format, stride) in [(PixelFormat::I422, 16), (PixelFormat::I444, 32)] {
+        let changed = Frame::from_u16(32, 32, format, [&y, &uv, &uv], [32, stride, stride]).unwrap();
+        let error = encoder
+            .encode(&changed, 1, 1, EncodeFlags::NONE)
+            .err()
+            .unwrap();
+        assert_eq!(error.code(), ErrorCode::InvalidParam);
+        assert_eq!(
+            error.detail(),
+            Some("Cannot change chroma subsampling while frames are queued")
+        );
+    }
+
+    encoder.encode(&frame, 1, 1, EncodeFlags::NONE).unwrap();
+    for pts in 0..2 {
+        let mut packets = encoder.flush(2, 1, EncodeFlags::NONE).unwrap();
+        assert!(matches!(packets.next_packet(), Some(Packet::Frame(frame)) if frame.pts == pts));
+    }
+    assert!(encoder
+        .flush(2, 1, EncodeFlags::NONE)
+        .unwrap()
+        .next_packet()
+        .is_none());
+}
+
+#[cfg(feature = "encode")]
+#[test]
+fn queued_frames_keep_their_profile_and_monochrome_configuration() {
+    use aom::{EncodeConfig, EncodeFlags, Encoder, ErrorCode, Frame, Packet, PixelFormat, Usage};
+
+    let mut cfg = EncodeConfig::default_for(Usage::GoodQuality).unwrap();
+    cfg.set_size(32, 32).set_lag_in_frames(19).set_profile(1);
+    let mut encoder = Encoder::open(&cfg).unwrap();
+    let plane = [128; 32 * 32];
+    let frame = Frame::from_u8(32, 32, PixelFormat::I444, [&plane; 3], [32; 3]).unwrap();
+    let mut packets = encoder.encode(&frame, 0, 1, EncodeFlags::NONE).unwrap();
+    assert!(packets.next_packet().is_none());
+
+    let mut other_profile = cfg;
+    other_profile.set_profile(0);
+    let mut monochrome = cfg;
+    monochrome.set_monochrome(true);
+    for changed in [other_profile, monochrome] {
+        let error = encoder.set_config(&changed).unwrap_err();
+        assert_eq!(error.code(), ErrorCode::InvalidParam);
+        assert_eq!(
+            error.detail(),
+            Some("Cannot change profile or monochrome while frames are queued")
+        );
+    }
+
+    let mut packets = encoder.flush(1, 1, EncodeFlags::NONE).unwrap();
+    assert!(matches!(packets.next_packet(), Some(Packet::Frame(frame)) if frame.pts == 0));
+    assert!(encoder
+        .flush(1, 1, EncodeFlags::NONE)
+        .unwrap()
+        .next_packet()
+        .is_none());
+    encoder.set_config(&other_profile).unwrap();
+}
+
 #[cfg(all(feature = "encode", feature = "decode"))]
 #[test]
 fn combined_encode_then_decode_roundtrip() {
