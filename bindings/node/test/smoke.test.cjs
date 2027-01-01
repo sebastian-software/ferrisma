@@ -230,6 +230,57 @@ test("recipes reject encoder settings out of range like transcode does", async (
   }
 });
 
+test("recipes with a single output format work and match the mixed recipe", async (t) => {
+  const caps = ferrisma.capabilities();
+  const formats = ["webp", "avif", "jxl"].filter((format) => caps[`${format}Write`]);
+  const flower = fs.readFileSync(FLOWER_JPG);
+  const recipe = (names) => ({ variants: [{ widths: [64], formats: names }] });
+
+  for (const format of formats) {
+    // Leaving out the other formats must not change the encoder settings.
+    const expected = async () => {
+      const mixed = await ferrisma.runRecipe(flower, recipe(formats));
+      return mixed.targets.filter((target) => target.format === format);
+    };
+    await t.test(`runRecipe: ${format}`, async () => {
+      const single = await ferrisma.runRecipe(flower, recipe([format]));
+      assert.equal(single.targets.length, 1);
+      assert.deepEqual(single.targets, await expected());
+    });
+    await t.test(`runRecipeBatch: ${format}`, async () => {
+      const targets = await expected();
+      for (const parallel of [0, 1, 2]) {
+        const batch = await ferrisma.runRecipeBatch([flower, flower], recipe([format]), 2, parallel);
+        assert.equal(batch.failed, 0, batch.items[0].error?.message);
+        for (const item of batch.items) assert.deepEqual(item.targets, targets);
+      }
+    });
+  }
+});
+
+// ADR-0042: an option without effect is refused, not ignored.
+test("recipes refuse encoder options for a format that no variant emits", async () => {
+  const caps = ferrisma.capabilities();
+  const flower = fs.readFileSync(FLOWER_JPG);
+  for (const [format, options] of [
+    ["jxl", { webpQuality: 80 }],
+    ["jxl", { webpMethod: 4 }],
+    ["webp", { avifQuality: 60 }],
+    ["webp", { avifSpeed: 6 }],
+    ["webp", { avifChroma: "420" }],
+    ["webp", { avifDepth: 8 }],
+  ]) {
+    if (!caps[`${format}Write`]) continue;
+    const recipe = { variants: [{ widths: [64], formats: [format] }], ...options };
+    const err = await rejection(ferrisma.runRecipe(flower, recipe));
+    assert.match(err.message, /encoder override is set, but no recipe variant emits/);
+    const batch = await ferrisma.runRecipeBatch([flower], recipe);
+    assert.equal(batch.failed, 1);
+    assert.equal(batch.items[0].error.kind, "invalid-options");
+    assert.equal(batch.items[0].error.message, err.message);
+  }
+});
+
 test("sharpen works end-to-end and rejects invalid f64 options as InvalidArg before inspecting input", async () => {
   const flower = fs.readFileSync(FLOWER_JPG);
   const unsharp = await ferrisma.transcode(flower, {
