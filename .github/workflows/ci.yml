@@ -18,6 +18,7 @@ jobs:
       kernels: ${{ steps.scope.outputs.kernels }}
       adapter: ${{ steps.scope.outputs.adapter }}
       workspace: ${{ steps.scope.outputs.workspace }}
+      responsive: ${{ steps.scope.outputs.responsive }}
       has-codecs: ${{ steps.scope.outputs.has-codecs }}
       matrix: ${{ steps.scope.outputs.matrix }}
     steps:
@@ -323,6 +324,50 @@ jobs:
           else
             cargo xtask codecs --codec avif --stage static
           fi
+  # The responsive worker (ADR-0058, ADR-0059) and the Node binding with its
+  # Vite adapter (ADR-0060), on one Linux runner; node-prebuilds.yml builds the
+  # addon for its six targets. No build cache: the repository's cache storage is
+  # full, so one more entry would only push out those of the longer jobs.
+  responsive:
+    needs: affected
+    if: needs.affected.outputs.responsive == 'true' || needs.affected.outputs.engine == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - run: cargo fetch --locked
+      # The `rust` job has these two as well, but a change to only the worker or
+      # the binding does not start it. The release contracts cover both manifests
+      # and `bindings/node/Cargo.lock`.
+      - run: cargo fmt -p ferrisma-responsive --check
+      - run: node --test scripts/release/test-release-scripts.mjs
+      # `checked` is the release profile plus the assertions and overflow checks
+      # of dev, so the Node suites below can use the worker built here. The
+      # build without AVIF comes first because both write the same binary.
+      - run: cargo test -p ferrisma-responsive --locked --profile checked --no-default-features
+      - run: cargo test -p ferrisma-responsive --locked --profile checked
+      - run: cargo clippy -p ferrisma-responsive --all-targets --no-deps --locked -- -D warnings
+      - run: cargo build -p ferrisma-responsive --locked --profile checked
+      # `npm ci` refuses the lockfile while the six `@ferrisma/*` platform
+      # packages are not on npm, so the diff keeps the locked versions binding.
+      - name: Test the Node and Vite adapter against the worker
+        working-directory: bindings/node
+        env:
+          FERRISMA_BIN: ${{ github.workspace }}/target/checked/ferrisma-responsive
+        run: |
+          npm install --ignore-scripts --no-audit --no-fund
+          git diff --exit-code -- package-lock.json
+          npm run test:responsive-types
+          npm run test:responsive
+      # The option and error handling under test is the same without AVIF, and
+      # leaving libaom out halves the build.
+      - name: Test the Node binding's Rust code
+        run: cargo test --manifest-path bindings/node/Cargo.toml --locked --no-default-features --features no-avif
   codecs:
     needs: affected
     if: needs.affected.outputs.has-codecs == 'true'
@@ -432,7 +477,7 @@ jobs:
   checks-passed:
     name: Checks passed
     if: always()
-    needs: [affected, rust, minimum-rust, kernels-arm, linux-musl, windows-msvc, native-adapters, workspace, codecs, release-gate]
+    needs: [affected, rust, minimum-rust, kernels-arm, linux-musl, windows-msvc, native-adapters, workspace, responsive, codecs, release-gate]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
@@ -442,6 +487,7 @@ jobs:
       MUSL_NEEDED: ${{ needs.affected.outputs.engine == 'true' || needs.affected.outputs.workspace == 'true' || needs.affected.outputs.adapter == 'true' }}
       WINDOWS_NEEDED: ${{ needs.affected.outputs.engine == 'true' || needs.affected.outputs.kernels == 'true' || needs.affected.outputs.workspace == 'true' || needs.affected.outputs.adapter == 'true' }}
       WORKSPACE: ${{ needs.affected.outputs.workspace == 'true' || needs.affected.outputs.adapter == 'true' }}
+      RESPONSIVE_NEEDED: ${{ needs.affected.outputs.responsive == 'true' || needs.affected.outputs.engine == 'true' }}
       CODECS: ${{ needs.affected.outputs.has-codecs }}
       READERS: ${{ needs.affected.outputs.engine == 'true' || needs.affected.outputs.adapter == 'true' }}
       RELEASE_PR: ${{ github.event_name == 'pull_request' && github.base_ref == 'main' && startsWith(github.head_ref, 'release-please--') }}
@@ -452,10 +498,11 @@ jobs:
       WINDOWS: ${{ needs.windows-msvc.result }}
       INTEGRATION: ${{ needs.workspace.result }}
       NATIVE: ${{ needs.native-adapters.result }}
+      RESPONSIVE: ${{ needs.responsive.result }}
       CODEC_RESULT: ${{ needs.codecs.result }}
       RELEASE_GATE: ${{ needs.release-gate.result }}
     steps:
       - run: |
           [ "$DETECTOR" = success ] || exit 1
           check() { if [ "$1" = true ]; then [ "$2" = success ]; else [ "$2" = skipped ]; fi; }
-          check "$CORE" "$RUST" && check "$CORE" "$MSRV" && check "$ARM_NEEDED" "$ARM" && check "$MUSL_NEEDED" "$MUSL" && check "$WINDOWS_NEEDED" "$WINDOWS" && check "$READERS" "$NATIVE" && check "$WORKSPACE" "$INTEGRATION" && check "$CODECS" "$CODEC_RESULT" && check "$RELEASE_PR" "$RELEASE_GATE"
+          check "$CORE" "$RUST" && check "$CORE" "$MSRV" && check "$ARM_NEEDED" "$ARM" && check "$MUSL_NEEDED" "$MUSL" && check "$WINDOWS_NEEDED" "$WINDOWS" && check "$READERS" "$NATIVE" && check "$WORKSPACE" "$INTEGRATION" && check "$RESPONSIVE_NEEDED" "$RESPONSIVE" && check "$CODECS" "$CODEC_RESULT" && check "$RELEASE_PR" "$RELEASE_GATE"

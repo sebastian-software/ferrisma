@@ -61,6 +61,14 @@ documentation can still select component checks. Its native Linux checks
 cover x86-64 and ARM where supported. A green scoped run does not establish all
 codec or release gates.
 
+The `responsive` job tests the [responsive worker](../crates/ferrisma-responsive/README.md)
+and the [Node binding](../bindings/node/README.md) on Linux x86-64: the worker's
+Rust tests with and without AVIF, the Node and Vite suites against that worker,
+and the binding's Rust unit tests. It runs for engine changes too. A change to
+only `crates/ferrisma-responsive/` or `bindings/node/` selects this job alone;
+[`node-prebuilds.yml`](../.github/workflows/node-prebuilds.yml) builds and
+smoke-tests the addon on its six targets when `bindings/node/` changes.
+
 The [central nightly](../.github/workflows/nightly.yml) and manually selected
 branch runs exercise deeper source, oracle, sanitizer and platform checks,
 including the RustSec advisory and yank gate (`advisory-audit`, running

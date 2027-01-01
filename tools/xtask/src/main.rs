@@ -26,6 +26,7 @@ struct Selection {
     jxl: bool,
     avif: bool,
     workspace: bool,
+    responsive: bool,
 }
 impl Selection {
     fn all(&mut self) {
@@ -38,6 +39,7 @@ impl Selection {
             jxl: true,
             avif: true,
             workspace: true,
+            responsive: true,
         };
     }
     fn classify(&mut self, path: &str) {
@@ -82,6 +84,12 @@ impl Selection {
             self.jxl = true;
             self.engine = true;
             self.workspace = true;
+        } else if path.starts_with("crates/ferrisma-responsive/")
+            || path.starts_with("bindings/node/")
+        {
+            // Nothing in the workspace depends on the responsive worker or the
+            // Node binding, so only the job that tests both has to run.
+            self.responsive = true;
         } else if path.starts_with("crates/ferrisma-simd/") {
             // Shared SIMD load/store and CPU feature snapshot leaf crate.
             self.all();
@@ -157,7 +165,7 @@ impl Selection {
             rows.push("{\"codec\":\"none\",\"runner\":\"ubuntu-24.04\"}".into());
         }
         format!(
-            "engine={}\nkernels={}\nadapter={}\njpeg={}\nwebp={}\njxl={}\navif={}\nworkspace={}\nhas-codecs={}\nmatrix={{\"include\":[{}]}}\n",
+            "engine={}\nkernels={}\nadapter={}\njpeg={}\nwebp={}\njxl={}\navif={}\nworkspace={}\nresponsive={}\nhas-codecs={}\nmatrix={{\"include\":[{}]}}\n",
             self.engine,
             self.kernels,
             self.adapter,
@@ -166,6 +174,7 @@ impl Selection {
             self.jxl,
             self.avif,
             self.workspace,
+            self.responsive,
             has,
             rows.join(",")
         )
@@ -763,6 +772,51 @@ mod tests {
                 && selection.avif
                 && selection.workspace
         );
+    }
+    #[test]
+    fn responsive_worker_and_node_binding_select_only_their_own_job() {
+        for path in [
+            "crates/ferrisma-responsive/src/framing.rs",
+            "crates/ferrisma-responsive/Cargo.toml",
+            "bindings/node/src/lib.rs",
+            "bindings/node/vite.mjs",
+            "bindings/node/package-lock.json",
+        ] {
+            let mut selection = Selection::default();
+            selection.classify(path);
+            assert_eq!(
+                selection,
+                Selection {
+                    responsive: true,
+                    ..Selection::default()
+                },
+                "{path}"
+            );
+            let out = selection.output();
+            assert!(out.contains("\nresponsive=true\n"), "{out}");
+            assert!(out.contains("\nhas-codecs=false\n"), "{out}");
+        }
+    }
+    #[test]
+    fn responsive_prefixes_do_not_hide_other_changes() {
+        // A change next to the two paths still selects everything.
+        for path in [
+            "crates/ferrisma-responsive-next/src/lib.rs",
+            "bindings/python/src/lib.rs",
+            ".github/workflows/node-prebuilds.yml",
+        ] {
+            let mut selection = Selection::default();
+            selection.classify(path);
+            let mut all = Selection::default();
+            all.all();
+            assert_eq!(selection, all, "{path}");
+        }
+        // Engine changes reach the job through `engine` in ci.yml.
+        let mut selection = Selection::default();
+        selection.classify("bindings/node/src/lib.rs");
+        selection.classify("src/pipeline.rs");
+        assert!(selection.responsive && selection.engine && selection.adapter);
+        assert!(!selection.workspace && !selection.avif);
     }
     #[test]
     fn avif_runs_on_x86_64_and_arm64() {
