@@ -427,7 +427,9 @@ use crate::av1::common::mv::default_warp_params;
 use crate::av1::common::quant_common::av1_qm_init;
 use crate::av1::common::reconinter::av1_init_wedge_masks;
 use crate::av1::common::reconintra::{av1_allow_intrabc, av1_init_intra_predictors};
-use crate::av1::common::resize::{av1_realloc_and_scale_if_required, av1_superres_scaled};
+use crate::av1::common::resize::{
+    av1_realloc_and_scale_if_required, av1_superres_scaled, superres_scaled,
+};
 use crate::av1::common::restoration::{
     av1_loop_restoration_filter_frame, av1_loop_restoration_precal,
     av1_loop_restoration_save_boundary_lines,
@@ -5570,7 +5572,7 @@ mod core {
 
     #[inline]
     pub(super) fn is_superres_scaled_p(p: &super::EncParts<'_>) -> bool {
-        *p.superres_scale_denominator as i32 != SCALE_NUMERATOR
+        superres_scaled(*p.width, *p.superres_upscaled_width)
     }
 
     #[inline]
