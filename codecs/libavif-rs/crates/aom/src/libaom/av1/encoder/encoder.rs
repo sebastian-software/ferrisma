@@ -5814,6 +5814,24 @@ mod core {
         env.call_cfg(super::CfgCall::ReallocSegMaps(max_r, max_c));
     }
 
+    /// Lets the SSIM factors grow with the frame. The original allocates them once, when the
+    /// compressor is created, and writes past them afterwards.
+    pub(super) fn grow_ssim_factors(env: &mut super::EncEnv<'_>) {
+        let (need, have) = env.with_cpi(|p| {
+            let (mc, mr) = max_mi_dims(
+                p.mi_params.mi_cols,
+                p.mi_params.mi_rows,
+                p.oxcf.frm_dim_cfg.forced_max_frame_width,
+                p.oxcf.frm_dim_cfg.forced_max_frame_height,
+            );
+            let (nc, nr) = num_16x16_blocks(mc, mr);
+            ((nr * nc) as usize, *p.ssim_rdmult_alloc_len)
+        });
+        if need > have {
+            env.call_cfg(super::CfgCall::AllocSsimFactors(need));
+        }
+    }
+
     pub(super) fn config_target_level(
         env: &mut super::EncEnv<'_>,
         target_level: AV1_LEVEL,
@@ -5935,6 +5953,7 @@ mod core {
             env.call_cfg(super::CfgCall::FreeBeforeResizeRealloc);
             env.call_cfg(super::CfgCall::AllocCompressorData);
             realloc_segmentation_maps(env);
+            grow_ssim_factors(env);
             env.with_cpi(|p| {
                 *p.data_alloc_width = if oxcf.frm_dim_cfg.forced_max_frame_width != 0 {
                     oxcf.frm_dim_cfg.forced_max_frame_width
@@ -6154,6 +6173,7 @@ mod core {
             env.call_cfg(super::CfgCall::FreeBeforeResizeRealloc);
             env.call_cfg(super::CfgCall::AllocCompressorData);
             realloc_segmentation_maps(env);
+            grow_ssim_factors(env);
             env.with_cpi(|p| {
                 *p.data_alloc_width = if p.oxcf.frm_dim_cfg.forced_max_frame_width != 0 {
                     p.oxcf.frm_dim_cfg.forced_max_frame_width
@@ -8279,6 +8299,7 @@ mod env_boundary {
         pub(super) num_tg: &'a mut i32,
         pub(super) twopass_frame: &'a mut TWO_PASS_FRAME,
         pub(super) consec_zero_mv_alloc_size: &'a mut i32,
+        pub(super) ssim_rdmult_alloc_len: &'a mut usize,
         pub(super) ref_refresh_index: &'a mut i32,
         pub(super) refresh_idx_available: &'a mut bool,
         pub(super) ref_idx_to_skip: &'a mut i32,
@@ -8885,6 +8906,7 @@ mod env_boundary {
         CalcTileRows,
         UpdateFrameSizePre,
         ReallocSegMaps(i32, i32),
+        AllocSsimFactors(usize),
         UpdateFg(&'b AV1EncoderConfig),
         ChangeConfigInitBufs,
         ResetSegHpAndFramerate,
@@ -9082,6 +9104,7 @@ mod env_boundary {
                     num_tg: &mut *(&raw mut (*cpi).num_tg),
                     twopass_frame: &mut *(&raw mut (*cpi).twopass_frame),
                     consec_zero_mv_alloc_size: &mut *(&raw mut (*cpi).consec_zero_mv_alloc_size),
+                    ssim_rdmult_alloc_len: &mut *(&raw mut (*cpi).ssim_rdmult_alloc_len),
                     ref_refresh_index: &mut *(&raw mut (*cpi).ref_refresh_index),
                     refresh_idx_available: &mut *(&raw mut (*cpi).refresh_idx_available),
                     ref_idx_to_skip: &mut *(&raw mut (*cpi).ref_idx_to_skip),
@@ -9212,7 +9235,7 @@ mod env_boundary {
                         nl,
                         if idx == 2 { 4 } else { u8::from(idx != 0) },
                     ),
-                    13 => (vp(&raw mut (*c).ssim_rdmult_scaling_factors), nl, 0),
+                    13 => (vp(&raw mut (*c).ssim_rdmult_scaling_factors), nl, 1),
                     14 => (vp(&raw mut (*c).tpl_rdmult_scaling_factors), nl, 0),
                     15 => (
                         vp(&raw mut (*td).pixel_gradient_info),
@@ -9603,6 +9626,13 @@ mod env_boundary {
                     self.raw_alloc(1, 0, AllocKind::Calloc(sz, 1), 3);
                     0
                 }
+                CfgCall::AllocSsimFactors(n) => {
+                    // An allocation failure raises; no length may be left behind then.
+                    self.with_cpi(|p| *p.ssim_rdmult_alloc_len = 0);
+                    self.raw_alloc(13, 0, AllocKind::Calloc(n, 8), 16);
+                    self.with_cpi(|p| *p.ssim_rdmult_alloc_len = n);
+                    0
+                }
                 CfgCall::UpdateFg(o) => self.raw_cfg(6, 0, 0, Some(o), b""),
                 CfgCall::ChangeConfigInitBufs => {
                     let (kls, kfm, hbd) = self.with_cpi_ppi(|p| {
@@ -9727,7 +9757,7 @@ mod env_boundary {
                     self.raw_cfg(19, i64::from(oxcf.speed), 0, None, b"");
                     self.raw_alloc(12, 0, AllocKind::Calloc(cz as usize, 1), 15);
                     self.with_cpi(|p| *p.consec_zero_mv_alloc_size = cz);
-                    self.raw_alloc(13, 0, AllocKind::Calloc(sn, 8), 16);
+                    self.call_cfg(CfgCall::AllocSsimFactors(sn));
                     self.raw_alloc(14, 0, AllocKind::Calloc(sn, 8), 17);
                     0
                 }
