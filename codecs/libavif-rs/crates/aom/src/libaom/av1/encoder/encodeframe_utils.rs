@@ -3984,18 +3984,20 @@ mod env {
                     // The map of the previous frame keeps the size of that frame.
                     let pf = efu_nnc((*m).prev_frame);
                     efu_chk(
-                        (*pf).seg_map == (*m).last_frame_seg_map
-                            && efu_mul((*pf).mi_rows, (*pf).mi_cols)
-                                >= efu_mul((*mp).mi_rows, (*mp).mi_cols),
+                        (*pf).seg_map == (*m).last_frame_seg_map,
                         "previous segment map",
                     );
-                    o = O::U8(gsid(
-                        &(*m).mi_params,
-                        efu_nnc((*m).last_frame_seg_map),
-                        b,
-                        r,
-                        k,
-                    ));
+                    // The map has the size of its own frame, and libaom reads it in the layout of this
+                    // one. Blocks that end beyond it have no prediction.
+                    let (rows, cols) = ((*mp).mi_rows, (*mp).mi_cols);
+                    let last_row = (r + i32::from(mi_size_high[b as usize])).min(rows) - 1;
+                    let end_col = (k + i32::from(mi_size_wide[b as usize])).min(cols);
+                    let end = efu_mul(last_row, cols) + end_col as usize;
+                    o = O::U8(if end <= efu_mul((*pf).mi_rows, (*pf).mi_cols) {
+                        gsid(&(*m).mi_params, efu_nnc((*m).last_frame_seg_map), b, r, k)
+                    } else {
+                        0
+                    });
                 }
                 F::CycRef(r) => {
                     efu_seg_ok(r.0, r.1, (*m).mi_params.mi_rows, (*m).mi_params.mi_cols);
@@ -6572,6 +6574,40 @@ mod tests {
                 env.op(super::env::UOp::UpdStateSegId(0, 0, BLOCK_16X16));
             }
             assert_eq!(mbmi.segment_id(), 0);
+        }
+    }
+
+    /// The previous frame had two rows of four cells, this one has four. Only blocks that end inside
+    /// the smaller map get a prediction.
+    #[test]
+    fn previous_segment_map_is_only_read_inside_a_smaller_frame() {
+        // SAFETY: all structs are valid when zeroed and live for the test.
+        unsafe {
+            let mut cpi: Box<AV1_COMP> = box_zeroed();
+            let mut td: Box<ThreadData> = box_zeroed();
+            let mut previous: Box<RefCntBuffer> = box_zeroed();
+            let mut map: Box<[u8]> = Box::new([3, 4, 5, 6, 7, 3, 2, 6]);
+            (previous.mi_rows, previous.mi_cols) = (2, 4);
+            previous.seg_map = map.as_mut_ptr();
+            let cm = &mut cpi.common;
+            (cm.mi_params.mi_rows, cm.mi_params.mi_cols) = (4, 4);
+            cm.last_frame_seg_map = previous.seg_map;
+            cm.prev_frame = &raw mut *previous;
+            let mut env = super::env::UtilsEnv::new(super::env::p_ctd(&raw mut *cpi, &raw mut *td));
+            for (bsize, row, col, segment) in [
+                (BLOCK_8X8, 0, 0, 3),
+                (BLOCK_8X8, 0, 2, 2),
+                (BLOCK_4X4, 1, 3, 6),
+                (BLOCK_8X8, 1, 0, 0),
+                (BLOCK_4X4, 2, 0, 0),
+                (BLOCK_16X16, 0, 0, 0),
+            ] {
+                let call = super::env::EfuF::SegL(bsize, row, col);
+                let super::env::EfuFO::U8(got) = super::env::efu_ffi(&mut env, call) else {
+                    unreachable!()
+                };
+                assert_eq!(got, segment, "{bsize} at {row}, {col}");
+            }
         }
     }
 

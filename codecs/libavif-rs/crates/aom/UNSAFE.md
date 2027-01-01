@@ -25,9 +25,9 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 | Measure | Value |
 | --- | ---: |
 | Safe share of function-body lines | 86.24 % |
-| Function-body lines | 279,611 |
-| Safe function-body lines | 241,146 |
-| `unsafe` function-body lines | 38,465 |
+| Function-body lines | 279,608 |
+| Safe function-body lines | 241,140 |
+| `unsafe` function-body lines | 38,468 |
 | `unsafe` regions | 3,250 |
 | Regions without a `SAFETY:` comment | 0 |
 | Modules | 324 |
@@ -1963,7 +1963,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/encoder_utils.rs` | `fn new` | translated C | Any non-null pointers in `p` must be valid, initialized, and exclusively accessible (`cpi`) or readable (`fg_table_filename`, a C string; `y0`, `y1`) for `'a`. Every non-null pointer inside `*cpi`, `*(*cpi).ppi` and the frame buffers must point to live storage of the size that the encoder allocates for the current frame dimensions; the compressor-wide requests (`EncFrm`, `GopAlloc`, `PickQ`, ...) also need `ppi`, `common.seq_params`, `common.fc` and `common.error` to be set, with `common.error.jmp` armed while `setjmp` is nonzero. `width`, `height` and `stride` of a frame buffer must describe its allocation, and so must `buffer_alloc` and `buffer_alloc_sz` unless the size is zero. |
 | `libaom/av1/encoder/encoder_utils.rs` | `fn exec_c` | translated C | each arm issues only the calls that the contract above maps it to. |
 | `libaom/av1/encoder/encoder_utils.rs` | `fn release_scaled_references` | translated C | `cpi`, `(*cpi).ppi`, and any non-null entry in `(*cpi).scaled_ref_buf` must point to valid frame buffers and encoder state. |
-| `libaom/av1/encoder/encoder_utils.rs` | `fn av1_apply_roi_map` | translated C | `cpi` and `(*cpi).ppi` must be valid; when ROI is enabled and active, `(*cpi).enc_seg.map` must be valid for `mi_rows * mi_cols` bytes and `(*cpi).roi.roi_map` for `roi.rows * roi.cols` bytes, and they must not overlap. A map that doesn't fit the frame raises `AOM_CODEC_INVALID_PARAM`. |
+| `libaom/av1/encoder/encoder_utils.rs` | `fn av1_apply_roi_map` | translated C | `cpi` and `(*cpi).ppi` must be valid; when ROI is enabled and active, `(*cpi).enc_seg.map` must be valid for `mi_rows * mi_cols` bytes and `(*cpi).roi.roi_map` for `roi.rows * roi.cols` bytes, and they must not overlap. A map with fewer cells than the frame raises `AOM_CODEC_INVALID_PARAM`. |
 | `libaom/av1/encoder/encoder_utils.rs` | `fn av1_apply_active_map` | translated C | `cpi` must be valid; when `active_map.update != 0 && active_map.enabled != 0`, `enc_seg.map` and `active_map.map` must be valid non-overlapping buffers of `mi_rows * mi_cols` bytes. |
 | `libaom/av1/encoder/encoder_utils.rs` | `fn av1_set_size_dependent_vars` | translated C | the caller hands over an opened compressor whose configuration is applied. |
 | `libaom/av1/encoder/encoder_utils.rs` | `fn av1_update_film_grain_parameters_seq` | translated C | `ppi` and `oxcf` must point to valid, initialized structs. |
@@ -3410,13 +3410,13 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/cost.rs` | 1 | 0 | 50 | 16 | translated C |
 | `libaom/av1/encoder/dwt.rs` | 2 | 0 | 108 | 24 | translated C |
 | `libaom/av1/encoder/encode_strategy.rs` | 11 | 0 | 1,761 | 496 | translated C |
-| `libaom/av1/encoder/encodeframe.rs` | 20 | 0 | 3,366 | 1,058 | translated C |
+| `libaom/av1/encoder/encodeframe.rs` | 20 | 0 | 3,367 | 1,058 | translated C |
 | `libaom/av1/encoder/encodeframe_utils.rs` | 35 | 0 | 3,657 | 532 | translated C |
 | `libaom/av1/encoder/encodemb.rs` | 22 | 0 | 772 | 426 | translated C |
 | `libaom/av1/encoder/encodemv.rs` | 8 | 0 | 382 | 27 | translated C |
 | `libaom/av1/encoder/encoder.rs` | 135 | 0 | 6,469 | 2,197 | translated C |
 | `libaom/av1/encoder/encoder_alloc.rs` | 9 | 0 | 158 | 124 | translated C |
-| `libaom/av1/encoder/encoder_utils.rs` | 22 | 0 | 1,811 | 844 | translated C |
+| `libaom/av1/encoder/encoder_utils.rs` | 22 | 0 | 1,804 | 847 | translated C |
 | `libaom/av1/encoder/encodetxb.rs` | 12 | 0 | 832 | 313 | translated C |
 | `libaom/av1/encoder/ethread.rs` | 58 | 0 | 4,245 | 1,589 | translated C |
 | `libaom/av1/encoder/extend.rs` | 2 | 0 | 115 | 56 | translated C |

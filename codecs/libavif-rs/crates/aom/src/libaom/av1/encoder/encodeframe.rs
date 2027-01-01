@@ -5315,10 +5315,11 @@ mod env {
                     };
                     (sp.subsampling_x, sp.subsampling_y, num_planes_from_seq(sp))
                 };
-                let (nsl, lf_rd, lf_md) = e.with_cpi(|c| {
+                let (nsl, new_map, lf_rd, lf_md) = e.with_cpi(|c| {
                     setup_block_planes_arr(&mut c.td.mb.e_mbd.plane, ssx, ssy, np);
                     (
                         c.svc.number_spatial_layers,
+                        c.common.seg.update_map != 0,
                         c.common.lf.ref_deltas,
                         c.common.lf.mode_deltas,
                     )
@@ -5327,10 +5328,11 @@ mod env {
                     let FBO::CurPrev(cf, pf) = frm_brw(e, FB::CurPrev) else {
                         unreachable!()
                     };
-                    // A map for a smaller frame is unusable. libaom reads past its end, and the
-                    // decoder ignores it.
+                    // Without a new map, libaom copies the whole map and reads past the end of one for
+                    // a smaller frame. With a new map it only predicts from single blocks, and
+                    // `SegL` checks each of them.
                     let covers = |p: &RefCntBuffer| {
-                        ef_mul(p.mi_rows, p.mi_cols) >= ef_mul(cf.mi_rows, cf.mi_cols)
+                        new_map || ef_mul(p.mi_rows, p.mi_cols) >= ef_mul(cf.mi_rows, cf.mi_cols)
                     };
                     let sm = pf
                         .filter(|p| p.seg.enabled != 0 && nsl == 1 && covers(p))
