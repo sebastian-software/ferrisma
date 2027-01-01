@@ -466,22 +466,24 @@ pub fn parse_metadata(
                 if trns.is_some() {
                     return Err(Error::Malformed("duplicate tRNS chunk"));
                 }
+                // Below 16 bits only the low bits of a sample value count, and the
+                // others must be masked (ISO/IEC 15948 §11.3.2.1).
+                let sample = |at: usize| {
+                    u16::from_be_bytes([payload[at], payload[at + 1]])
+                        & (u16::MAX >> (16 - ihdr.bit_depth))
+                };
                 trns = Some(match ihdr.color_type {
                     ColorType::Grayscale => {
                         if payload.len() != 2 {
                             return Err(Error::Malformed("grayscale tRNS must be 2 bytes"));
                         }
-                        Trns::Gray(u16::from_be_bytes([payload[0], payload[1]]))
+                        Trns::Gray(sample(0))
                     }
                     ColorType::Truecolor => {
                         if payload.len() != 6 {
                             return Err(Error::Malformed("truecolor tRNS must be 6 bytes"));
                         }
-                        Trns::Rgb([
-                            u16::from_be_bytes([payload[0], payload[1]]),
-                            u16::from_be_bytes([payload[2], payload[3]]),
-                            u16::from_be_bytes([payload[4], payload[5]]),
-                        ])
+                        Trns::Rgb([sample(0), sample(2), sample(4)])
                     }
                     ColorType::Indexed => {
                         let Some(plte) = palette else {

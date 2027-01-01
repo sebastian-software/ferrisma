@@ -249,6 +249,61 @@ fn differential_decode_all_color_types_depths_trns_and_filters() {
     }
 }
 
+/// For samples below 16 bits only the low bits of a `tRNS` value count, and a
+/// decoder must mask the others (ISO/IEC 15948 §11.3.2.1, as libpng does).
+#[test]
+fn trns_ignores_bits_above_the_sample_depth() {
+    let encode = |color, depth, raw: &[u8], trns: &[u16]| {
+        let mut encoded = Vec::new();
+        let mut enc = png::Encoder::new(&mut encoded, 8, 1);
+        enc.set_color(color);
+        enc.set_depth(depth);
+        enc.set_trns(
+            trns.iter()
+                .flat_map(|v| v.to_be_bytes())
+                .collect::<Vec<_>>(),
+        );
+        let mut writer = enc.write_header().unwrap();
+        writer.write_image_data(raw).unwrap();
+        writer.finish().unwrap();
+        encoded
+    };
+
+    for (bits, depth) in [
+        (1_u32, png::BitDepth::One),
+        (2, png::BitDepth::Two),
+        (4, png::BitDepth::Four),
+        (8, png::BitDepth::Eight),
+    ] {
+        let raw = [0x1b, 0xe4, 0x27, 0xd8, 0x01, 0xfe, 0x80, 0x7f];
+        let raw = &raw[..bits as usize];
+        // The value of the first pixel, so that at least one pixel is transparent.
+        let clean = u16::from(raw[0] >> (8 - bits));
+        let gray = png::ColorType::Grayscale;
+        let (_, expected) = decode_with_ferrisma_u8(&encode(gray, depth, raw, &[clean]));
+        assert_eq!(
+            expected[1], 0,
+            "gray {bits}-bit: first pixel is transparent"
+        );
+        for extra in [0x0100_u16, 0xff00, u16::MAX << bits] {
+            let dirty = encode(gray, depth, raw, &[clean | extra]);
+            let (_, actual) = decode_with_ferrisma_u8(&dirty);
+            assert_eq!(actual, expected, "gray {bits}-bit tRNS bits {extra:#06x}");
+        }
+    }
+
+    let mut raw = [0x40_u8; 24];
+    raw[..3].copy_from_slice(&[0x12, 0x34, 0x56]);
+    let rgb = png::ColorType::Rgb;
+    let eight = png::BitDepth::Eight;
+    let (_, expected) =
+        decode_with_ferrisma_u8(&encode(rgb, eight, &raw, &[0x0012, 0x0034, 0x0056]));
+    assert_eq!(expected[3], 0, "RGB: first pixel is transparent");
+    let dirty = encode(rgb, eight, &raw, &[0x0112, 0xff34, 0x8056]);
+    assert_eq!(decode_with_ferrisma_u8(&dirty).1, expected);
+    assert_eq!(decode_with_oracle_png(&dirty).1, expected);
+}
+
 #[test]
 fn adam7_interlaced_matches_oracle_across_edge_dimensions() {
     const PASSES: [(u32, u32, u32, u32); 7] = [

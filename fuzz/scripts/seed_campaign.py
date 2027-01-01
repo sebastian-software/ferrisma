@@ -4,6 +4,7 @@ from hashlib import sha256
 from pathlib import Path
 import struct
 import sys
+import zlib
 
 root = Path(__file__).resolve().parents[2]
 out = Path(sys.argv[1])
@@ -357,6 +358,305 @@ raw_seed(
         + "日</mwg-rs:Name></rdf:li></rdf:Bag></mwg-rs:RegionList></x:xmpmeta>"
     ).encode("utf-8"),
 )
+
+# PNG and metadata sanitizer lanes (issue #857). A `valid-` seed has to reach
+# the end of its lane (`campaign_seeds_report_reachability`).
+AVIF_DATA = "codecs/libavif-rs/upstream/libavif/tests/data/"
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+# `PngFraming` in fuzz/src/png.rs: bits 0-1 of the control byte.
+VERBATIM, REPAIRED_CRCS, STORED_IDAT, STORED_ALL = range(4)
+
+
+def split_png(data):
+    """Return the `(type, payload)` chunks of a well-formed PNG."""
+    assert data[:8] == PNG_SIGNATURE
+    chunks, at = [], 8
+    while at < len(data):
+        (length,) = struct.unpack_from(">I", data, at)
+        chunks.append((data[at + 4:at + 8], data[at + 8:at + 8 + length]))
+        at += 12 + length
+    return chunks
+
+
+def join_png(chunks):
+    body = b"".join(
+        struct.pack(">I", len(payload)) + kind + payload + struct.pack(">I", zlib.crc32(kind + payload))
+        for kind, payload in chunks
+    )
+    return PNG_SIGNATURE + body
+
+
+ADAM7 = [(0, 8, 0, 8), (4, 8, 0, 8), (0, 4, 4, 8), (2, 4, 0, 4), (0, 2, 2, 4), (1, 2, 0, 2), (0, 1, 1, 2)]
+SAMPLES_PER_PIXEL = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}
+
+
+def raw_scanlines(width, height, color_type, depth, interlaced):
+    """Filtered scanlines that cycle through the five filter types.
+
+    Indexed rows stay unfiltered and below index 2, so every palette admits them.
+    """
+    if interlaced:
+        passes = [(-(-(width - x) // dx), -(-(height - y) // dy))
+                  for x, dx, y, dy in ADAM7 if width > x and height > y]
+    else:
+        passes = [(width, height)]
+    rows = bytearray()
+    for pass_width, pass_height in passes:
+        row_bytes = (pass_width * SAMPLES_PER_PIXEL[color_type] * depth + 7) // 8
+        for _ in range(pass_height):
+            start = len(rows)
+            if color_type == 3:
+                rows += b"\x00" + bytes((start + i) % 2 for i in range(row_bytes))
+            else:
+                rows.append(start % 5)
+                rows += bytes((start * 7 + i * 29) & 0xFF for i in range(row_bytes))
+    return bytes(rows)
+
+
+def synthetic_png(color_type, depth, interlaced=False, before_idat=(), after_idat=(), size=(33, 9)):
+    """A PNG for the stored framings: its IDAT chunks hold raw scanlines."""
+    width, height = size
+    rows = raw_scanlines(width, height, color_type, depth, interlaced)
+    ihdr = struct.pack(">IIBBBBB", width, height, depth, color_type, 0, 0, int(interlaced))
+    chunks = [(b"IHDR", ihdr)]
+    if color_type == 3:
+        chunks.append((b"PLTE", bytes(range(0, 6 * 29, 29))))
+    chunks += before_idat
+    # Two IDAT chunks, so the stream crosses a chunk boundary inside a row.
+    chunks += [(b"IDAT", rows[:len(rows) // 2 + 1]), (b"IDAT", rows[len(rows) // 2 + 1:])]
+    chunks += after_idat
+    chunks.append((b"IEND", b""))
+    return join_png(chunks)
+
+
+def xmp_itxt(packet, compressed=False):
+    """An `iTXt` XMP payload; `compressed` leaves the text raw for `STORED_ALL`."""
+    return b"XML:com.adobe.xmp\x00" + bytes([int(compressed), 0]) + b"\x00\x00" + packet
+
+
+def build_tiff(order, ifd0, exif):
+    """TIFF bytes from `(tag, type, count, value)` entries in `order` ("<" or ">")."""
+    def table(entries, offset):
+        data_at = offset + 2 + 12 * len(entries) + 4
+        rows, data = struct.pack(order + "H", len(entries)), b""
+        for tag, kind, count, value in entries:
+            if len(value) > 4:
+                field = struct.pack(order + "I", data_at + len(data))
+                data += value + b"\x00" * (len(value) % 2)
+            else:
+                field = value.ljust(4, b"\x00")
+            rows += struct.pack(order + "HHI", tag, kind, count) + field
+        return rows + struct.pack(order + "I", 0) + data
+
+    def long(value):
+        return struct.pack(order + "I", value)
+
+    placeholder = sorted(ifd0 + [(0x8769, 4, 1, long(0))])
+    exif_at = 8 + len(table(placeholder, 8))
+    entries = sorted(ifd0 + [(0x8769, 4, 1, long(exif_at))])
+    header = (b"II" if order == "<" else b"MM") + struct.pack(order + "HI", 42, 8)
+    return header + table(entries, 8) + table(exif, exif_at)
+
+
+def sample_tiff(order):
+    """Kept rights and camera tags beside an orientation and a serial number."""
+    def ascii_tag(tag, text):
+        value = text.encode("ascii") + b"\x00"
+        return (tag, 2, len(value), value)
+
+    ifd0 = [
+        ascii_tag(0x010F, "Maker"),
+        (0x0112, 3, 1, struct.pack(order + "H", 6)),
+        ascii_tag(0x0132, "2026:12:31 23:59:59"),
+        ascii_tag(0x013B, "Artist"),
+        ascii_tag(0x8298, "(c) Owner"),
+    ]
+    exif = [
+        (0x829A, 5, 1, struct.pack(order + "II", 1, 125)),
+        (0x8827, 3, 1, struct.pack(order + "H", 200)),
+        (0x9000, 7, 4, b"0232"),
+        ascii_tag(0xA431, "serial"),
+        ascii_tag(0xA434, "Lens"),
+    ]
+    return build_tiff(order, ifd0, exif)
+
+
+SAMPLE_XMP = (
+    '<?xpacket begin="\ufeff" id="W5M0MpCehiHzreSzNTczkc9d"?>'
+    '<x:xmpmeta xmlns:x="adobe:ns:meta/">'
+    '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+    '<rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"'
+    ' xmlns:tiff="http://ns.adobe.com/tiff/1.0/" xmlns:xmp="http://ns.adobe.com/xap/1.0/"'
+    ' tiff:Orientation="6" xmp:Rating="5">'
+    '<dc:creator><rdf:Seq><rdf:li>Cr&#xE9;ator &amp; Co</rdf:li></rdf:Seq></dc:creator>'
+    '<dc:rights><rdf:Alt><rdf:li xml:lang="x-default"><![CDATA[(c) <Owner>]]></rdf:li></rdf:Alt></dc:rights>'
+    '</rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end="w"?>'
+).encode("utf-8")
+
+
+def iim_dataset(record, dataset, value):
+    return struct.pack(">BBBH", 0x1C, record, dataset, len(value)) + value
+
+
+def app13(iim):
+    return b"Photoshop 3.0\x00" + b"8BIM" + struct.pack(">HBBI", 0x0404, 0, 0, len(iim)) + iim
+
+
+SAMPLE_IPTC = app13(
+    iim_dataset(1, 90, b"\x1b%G")
+    + iim_dataset(2, 80, "Aut\u00f6r".encode("utf-8"))
+    + iim_dataset(2, 116, b"(c) Agency")
+    + iim_dataset(2, 110, b"Credit")
+    + iim_dataset(2, 5, b"Title")
+    + iim_dataset(2, 120, b"Caption")
+)
+
+avif_pngs = {
+    name: read(AVIF_DATA + name + ".png")
+    for name in [
+        "abc", "ArcTriomphe-cHRM-orig", "ArcTriomphe-cHRM-red-green-swap",
+        "circle-trns-after-plte", "circle-trns-before-plte", "draw_points", "ffffcc-gamma1.6",
+        "ffffcc-srgb", "ffffff-gamma2.2", "paris_icc_exif_xmp", "paris_icc_exif_xmp_at_end",
+    ]
+}
+
+# Direct decoder lane: control byte = framing | rows << 2.
+for index, (name, image) in enumerate(avif_pngs.items()):
+    seed("png_decode", f"valid-{name}", VERBATIM, image)
+    seed("png_decode", f"valid-{name}-repaired", REPAIRED_CRCS | (index % 4) << 2, image)
+for color_type, depths in [(0, (1, 2, 4, 8, 16)), (2, (8, 16)), (3, (1, 2, 4, 8)), (4, (8, 16)), (6, (8, 16))]:
+    for depth in depths:
+        transparency = {0: b"\x00\x01", 2: b"\x00\x01\x00\x02\x00\x03", 3: b"\x80"}.get(color_type)
+        trns = [(b"tRNS", transparency)] if transparency else []
+        for interlaced in (False, True):
+            label = f"valid-color{color_type}-depth{depth}" + ("-adam7" if interlaced else "")
+            seed("png_decode", label, STORED_IDAT, synthetic_png(color_type, depth, interlaced, trns))
+# Only the low bits of a `tRNS` value count below 16 bits. The first pixel is 0
+# (gray) or (0, 29, 58), so ignoring that rule changes its alpha.
+for color_type, depth in [(0, 1), (0, 2), (0, 4), (0, 8), (2, 8)]:
+    samples = (0,) if color_type == 0 else (0, 29, 58)
+    transparency = b"".join(struct.pack(">H", 0xFFFF << depth & 0xFFFF | sample) for sample in samples)
+    seed("png_decode", f"valid-color{color_type}-depth{depth}-trns-unused-bits", STORED_IDAT,
+         synthetic_png(color_type, depth, before_idat=[(b"tRNS", transparency)]))
+every_chunk = synthetic_png(
+    2, 16, False,
+    before_idat=[
+        (b"gAMA", struct.pack(">I", 45455)),
+        (b"cHRM", struct.pack(">8I", 31270, 32900, 64000, 33000, 30000, 60000, 15000, 6000)),
+        (b"sRGB", b"\x00"),
+        (b"iCCP", b"icc\x00\x00" + read("tests/fixtures/icc/DisplayP3-v4.icc")),
+        (b"cLLI", struct.pack(">II", 10_000_000, 4_000_000)),
+        (b"mDCV", struct.pack(">8HII", 35400, 14600, 8500, 39850, 6550, 2300, 15635, 16450, 10_000_000, 1)),
+        (b"pHYs", struct.pack(">IIB", 2835, 2835, 1)),
+        (b"tEXt", b"Comment\x00text"),
+    ],
+    after_idat=[
+        (b"eXIf", sample_tiff(">")),
+        (b"iTXt", xmp_itxt(SAMPLE_XMP, compressed=True)),
+        (b"prVt", b"private"),
+    ],
+)
+seed("png_decode", "valid-every-chunk", STORED_ALL, every_chunk)
+seed("png_decode", "apng-actl", REPAIRED_CRCS,
+     synthetic_png(6, 8, before_idat=[(b"acTL", struct.pack(">II", 2, 0))]))
+
+# Engine lane: control byte = framing | output << 2 | metadata << 4 | rendered
+# ICC << 6 | inside 256x256 << 7 (`run_png_case`).
+PNG_OUTPUTS = ["png", "jpeg", "webp", "jpeg-progressive"]
+metadata_chunks = [(b"eXIf", sample_tiff("<")), (b"iTXt", xmp_itxt(SAMPLE_XMP))]
+for output, label in enumerate(PNG_OUTPUTS):
+    selector = output << 2
+    seed("transcode_png", f"valid-srgb-to-{label}", selector, avif_pngs["ffffcc-srgb"])
+    if label != "jpeg":  # Baseline JPEG refuses the alpha of this file.
+        seed("transcode_png", f"valid-abc-to-{label}", selector | 0x80, avif_pngs["abc"])
+    for policy, policy_label in [(1, "rights"), (2, "safe")]:
+        seed("transcode_png", f"valid-metadata-{policy_label}-to-{label}",
+             STORED_IDAT | selector | policy << 4 | 0x80, synthetic_png(2, 8, False, metadata_chunks))
+    seed("transcode_png", f"valid-icc-exif-to-{label}", selector | 2 << 4 | 0x40,
+         avif_pngs["paris_icc_exif_xmp_at_end"])
+    seed("transcode_png", f"valid-gray16-adam7-to-{label}", STORED_IDAT | selector | 0x80,
+         synthetic_png(0, 16, True))
+# Alpha reaches the PNG and WebP writers; the baseline JPEG selector refuses it.
+for output, name in [(0, "valid-alpha16-to-png"), (2, "valid-alpha16-to-webp"),
+                     (1, "alpha16-to-jpeg"), (3, "valid-alpha16-to-jpeg-progressive")]:
+    seed("transcode_png", name, STORED_IDAT | output << 2 | 0x80, synthetic_png(6, 16))
+# This file keeps its EXIF and XMP in `zTXt` "Raw profile type" chunks.
+seed("transcode_png", "valid-icc-raw-profile-text", 2 << 4 | 0x40, avif_pngs["paris_icc_exif_xmp"])
+seed("transcode_png", "valid-trns-palette", STORED_IDAT | 0x80,
+     synthetic_png(3, 8, before_idat=[(b"tRNS", b"\x80")]))
+seed("transcode_png", "gray-cicp", 0, read(AVIF_DATA + "kodim03_grayscale_cicp.png"))
+seed("transcode_png", "gamma-only", 0, avif_pngs["ffffff-gamma2.2"])
+seed("transcode_png", "valid-hdr-pq-preserve", STORED_ALL | 3 << 4 | 0x80, synthetic_png(
+    2, 16, before_idat=[
+        (b"cICP", bytes([9, 16, 0, 1])),
+        (b"cLLI", struct.pack(">II", 10_000_000, 4_000_000)),
+        (b"mDCV", struct.pack(">8HII", 35400, 14600, 8500, 39850, 6550, 2300, 15635, 16450, 10_000_000, 1)),
+    ], after_idat=[(b"iTXt", xmp_itxt(SAMPLE_XMP, compressed=True))]))
+
+
+def jpeg_metadata(path):
+    """The first EXIF and XMP segments and the APP13 bytes of a JPEG."""
+    data, at, found = read(path), 2, {}
+    while data[at] == 0xFF and data[at + 1] != 0xDA:
+        length = int.from_bytes(data[at + 2:at + 4], "big")
+        marker, payload = data[at + 1], data[at + 4:at + 2 + length]
+        at += 2 + length
+        if marker == 0xE1 and payload.startswith(b"Exif\x00\x00"):
+            found.setdefault("exif", payload[6:])
+        elif marker == 0xE1 and payload.startswith(b"http://ns.adobe.com/xap/1.0/\x00"):
+            found.setdefault("xmp", payload[29:])
+        elif marker == 0xED:
+            found.setdefault("iptc", payload)
+    return found
+
+
+# Sanitizer lane: control byte 0 EXIF, 1 XMP, 2 IPTC, 3 all three behind two
+# big-endian `u16` lengths (`split_metadata_case`). The JPEG and PNG files are
+# those that `tests/metadata_preservation.rs` reads.
+LANE_KINDS = {"exif": 0, "xmp": 1, "iptc": 2}
+for name in ["paris_exif_xmp_icc", "paris_exif_orientation_5", "paris_extended_xmp",
+             "paris_xmp_trailing_null", "dog_exif_extended_xmp_icc"]:
+    for kind, payload in jpeg_metadata(AVIF_DATA + name + ".jpg").items():
+        seed("sanitize_metadata", f"{name}-{kind}", LANE_KINDS[kind], payload)
+for kind, payload in split_png(avif_pngs["paris_icc_exif_xmp_at_end"]):
+    if kind == b"eXIf":
+        seed("sanitize_metadata", "png-exif", 0, payload)
+seed("sanitize_metadata", "valid-exif-little", 0, sample_tiff("<"))
+seed("sanitize_metadata", "valid-exif-big-prefixed", 0, b"Exif\x00\x00" + sample_tiff(">"))
+seed("sanitize_metadata", "valid-xmp", 1, SAMPLE_XMP)
+seed("sanitize_metadata", "valid-iptc", 2, SAMPLE_IPTC)
+seed("sanitize_metadata", "valid-all-three", 3,
+     struct.pack(">HH", len(sample_tiff("<")), len(SAMPLE_XMP)) + sample_tiff("<") + SAMPLE_XMP + SAMPLE_IPTC)
+
+
+def short_name(index):
+    """A distinct four-letter name."""
+    letters = "abcdefghijklmnopqrstuvwxyz"
+    return "".join(letters[index // 26 ** place % 26] for place in range(4))
+
+
+def rdf_packet(declarations, body):
+    return (
+        '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF'
+        f' xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"{declarations}>'
+        f'{body}</rdf:RDF></x:xmpmeta>'
+    ).encode("ascii")
+
+
+# The shapes that once took time or memory out of proportion to their size. They
+# are short here, because large seeds slow the lane down tenfold; the full-size
+# inputs are in `hostile_xmp_and_iptc_within_the_limits_stay_cheap`.
+seed("sanitize_metadata", "xmp-prefix-collisions", 1, rdf_packet(
+    "", '<rdf:Description rdf:about="">'
+    + "".join(f'<a:p xmlns:a="u{index}"/>' for index in range(40)) + "</rdf:Description>"))
+seed("sanitize_metadata", "xmp-namespace-scopes", 1, rdf_packet(
+    "".join(f' xmlns:{short_name(index)}="u"' for index in range(40)), "<rdf:li/>" * 40))
+seed("sanitize_metadata", "xmp-long-namespace-uri", 1, rdf_packet(
+    f' xmlns:a="{"u" * 600}"', '<rdf:Description rdf:about=""><a:p'
+    + "".join(f' a:{short_name(index)}=""' for index in range(40)) + "/></rdf:Description>"))
+seed("sanitize_metadata", "valid-iptc-many-creators", 2, app13(
+    b"".join(iim_dataset(2, 80, short_name(index).encode("ascii")) for index in range(40))))
+
 
 for path in sorted(out.rglob("*")):
     if path.is_file():

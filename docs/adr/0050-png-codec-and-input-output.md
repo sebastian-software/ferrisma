@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-20
-- **Last reviewed:** 2026-12-23
+- **Last reviewed:** 2027-01-01
 - **Supersedes:** None
 - **Related:** [ADR-0010](0010-dual-licensing.md), [ADR-0015](0015-typed-output-color-signals.md), [ADR-0016](0016-working-color-space-and-transform-boundaries.md), [ADR-0018](0018-optional-codec-and-cms-dependencies.md), [ADR-0019](0019-source-side-orientation.md), [ADR-0020](0020-kernel-crate-and-isa-dispatch.md), [ADR-0021](0021-working-precision-policy.md), [ADR-0025](0025-codec-selection-reference-conformance-and-image-scope.md), [ADR-0026](0026-codecs-in-one-repository-and-workspace.md), [ADR-0040](0040-stable-public-contract-and-compatibility-policy.md), [ADR-0042](0042-no-silent-loss-refuse-or-report.md), [ADR-0043](0043-formats-behave-alike.md), [ADR-0044](0044-no-assembly-acceleration-through-rust-intrinsics.md), [ADR-0045](0045-recipe-api.md), [ADR-0047](0047-hdr-pq-hlg-tone-mapping-and-reference-white.md), [Issue #664](https://github.com/sebastian-software/ferrisma/issues/664)
 
@@ -69,7 +69,7 @@ The engine crate (`ferrisma`) keeps `#![forbid(unsafe_code)]`. All `core::arch` 
   - `Truecolor` (8-bit → `U8` `Rgb`, 16-bit → `F32` `Rgb` with `depth = 16`, or `Rgba` when `tRNS` is present).
   - `TruecolorAlpha` (8-bit → `U8` `Rgba`, 16-bit → `F32` `Rgba` with `depth = 16`).
   - `Indexed` (1/2/4/8-bit with `PLTE` and optional `tRNS`): expanded to 8-bit `Rgb` (no `tRNS` or all-255 `tRNS`) or `Rgba` (`tRNS` with alpha < 255), with `depth = 8`. Out-of-bounds palette indices are `MalformedInput`.
-  - 1/2/4-bit grayscale samples are linearly scaled to 8-bit (`v * 255 / ((1 << depth) - 1)`), with `tRNS` equality tested against the **raw unscaled** sample value before scaling, and `DecoderInfo::depth` recording the original bit depth (`1`, `2`, `4`, `8`, or `16`).
+  - 1/2/4-bit grayscale samples are linearly scaled to 8-bit (`v * 255 / ((1 << depth) - 1)`), with `tRNS` equality tested against the **raw unscaled** sample value before scaling (below 16 bits, the `tRNS` bits above the sample depth are masked first, ISO/IEC 15948 §11.3.2.1), and `DecoderInfo::depth` recording the original bit depth (`1`, `2`, `4`, `8`, or `16`).
 - **Streaming and tail verification:** Non-interlaced PNG streams scanlines in `O(width)` engine-managed memory (`streams_rows() == true`, `DecodeAccess::CodecRegionRequest` with `entropy_rows = Exact(height)` because tail verification validates the full `IDAT` stream and trailing chunk CRCs through `IEND` so truncated or corrupted tails are never silently accepted). Adam7 interlaced PNG charges its full-frame reconstruction buffer to `MemoryBudget` and reports `DecodeAccess::FullFrameFallback` and `known_full_frame_buffers = 1`.
 
 #### Output (`png-write`)
@@ -102,6 +102,7 @@ The engine crate (`ferrisma`) keeps `#![forbid(unsafe_code)]`. All `core::arch` 
 ## Validation
 
 - Differential conformance suite in `crates/ferrisma-png/tests/` cross-checking `ferrisma-png` against the independent `png` 0.18 crate across every color type (0, 2, 3, 4, 6), every bit depth (1, 2, 4, 8, 16), `PLTE`/`tRNS`, Adam7 interlacing, all 5 filter types, odd/prime dimensions, 16-bit HDR, and corrupted/truncated/oversized/zip-bomb inputs.
+- Fuzz targets `png_decode` (random comparison with the `png` crate) and `transcode_png` ([fuzzing](../fuzzing.md#png-lanes)).
 - Scalar vs SIMD (`NEON` on AArch64, `SSE2`/`SSSE3`/`AVX2` on x86-64) bit-identical unit tests for every scanline filter and unfilter kernel.
 - Engine parity tests in `tests/format_parity.rs`, `tests/supported_matrix.rs`, `tests/silent_drops.rs`, `tests/discarded_report.rs`, `tests/hdr_tone_mapping.rs`, `tests/recipe.rs`, and `tests/png_codec.rs`.
 - Reproducible decode/encode throughput benchmark (`cargo test --release -p ferrisma-png --test conformance bench_png_decode_and_encode_vs_png_crate -- --ignored --nocapture`) recorded on macOS AArch64 (Apple Silicon, NEON, 2026-12-20, best of 5 runs):
@@ -122,3 +123,4 @@ The engine crate (`ferrisma`) keeps `#![forbid(unsafe_code)]`. All `core::arch` 
 
 - 2026-12-20 — Accepted initial decision for Ferrisma-owned `crates/ferrisma-png` and `png-read` / `png-write` engine integration (Issue #664).
 - 2026-12-23 — Included `png-read` and `png-write` in the new `portable` and `default = ["full"]` Cargo feature bundles ([ADR-0018](0018-optional-codec-and-cms-dependencies.md)).
+- 2027-01-01 — PNG input is fuzzed (Issue #857). `parse_metadata` now masks the bits of a gray or truecolor `tRNS` value above the sample depth. Before, such a value matched no pixel, so the color it names stayed opaque.

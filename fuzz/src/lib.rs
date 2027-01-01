@@ -22,6 +22,11 @@
 //!     encoder), `AvifDecoder::Libaom`, `HdrPolicy`, `DecodeScaling::JpegHalf`,
 //!     and upright crop.
 //!
+//! The PNG lanes ([`run_png_decode_case`], [`run_png_case`]) and the metadata
+//! sanitizer lane ([`split_metadata_case`]) have their own control byte
+//! (issue #857): the format bits above are all taken, and the seeds that use
+//! them keep their meaning.
+//!
 //! Every execution asserts `error.kind() != ProcessingErrorKind::Internal` on
 //! `Err` and checks output invariants on `Ok`.
 
@@ -37,6 +42,12 @@ use ferrisma::pipeline::{
 use ferrisma::recipe::{
     Crop as RecipeCrop, Focus, Quality, Recipe, RecipeLimits, RecipeOutput, Source, Variant,
 };
+
+mod metadata;
+mod png;
+
+pub use metadata::*;
+pub use png::*;
 
 /// Leading tag byte selecting the multi-byte extended control header.
 pub const EXTENDED_FRAME_TAG: u8 = 0xFF;
@@ -836,7 +847,7 @@ fn assert_xmp_focus_invariants((x, y, w, h): (f32, f32, f32, f32)) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferrisma::pipeline::ExecutionPath;
+    use ferrisma::pipeline::{ExecutionPath, MetadataPolicy};
 
     const JPEG: &[u8] = include_bytes!("../../tests/fixtures/sample.jpg");
     const JXL: &[u8] = include_bytes!("../../tests/fixtures/sample.jxl");
@@ -1225,6 +1236,72 @@ mod tests {
             parsed_count >= 3,
             "expected valid IPTC and MWG seeds to parse focus regions"
         );
+
+        // 4. `png_decode` lane: a `valid-` seed decodes and matches the oracle.
+        for (name, data) in lane_seeds(&root, "png_decode") {
+            let result = run_png_decode_case(&data).expect("campaign seed must be admitted");
+            if name.starts_with("valid-") {
+                assert_eq!(result, Ok(PngOracle::Matched), "png_decode/{name}");
+            }
+            eprintln!("png_decode/{name}: {result:?}");
+        }
+
+        // 5. `transcode_png` lane: a `valid-` seed is encoded.
+        for (name, data) in lane_seeds(&root, "transcode_png") {
+            fuzz_transcode_png(&data);
+            let (request, result) = run_png_case(&data).expect("campaign seed must be admitted");
+            match result {
+                Ok(output) => eprintln!(
+                    "transcode_png/{name}: encoded {:?}, {:?}",
+                    output.format, output.report.preserved_metadata
+                ),
+                Err(error) => {
+                    assert!(!name.starts_with("valid-"), "transcode_png/{name}: {error}");
+                    eprintln!(
+                        "transcode_png/{name}: {:?} rejected {:?}",
+                        request.output_format,
+                        error.kind()
+                    );
+                }
+            }
+        }
+
+        // 6. `sanitize_metadata` lane: a `valid-` seed keeps something under
+        //    both policies.
+        for (name, data) in lane_seeds(&root, "sanitize_metadata") {
+            fuzz_sanitize_metadata(&data);
+            let raw = split_metadata_case(&data).expect("campaign seed must be admitted");
+            for policy in [MetadataPolicy::RightsOnly, MetadataPolicy::KeepSafe] {
+                let result = sanitize(raw, policy);
+                if name.starts_with("valid-") {
+                    let case = result.as_ref().unwrap_or_else(|error| {
+                        panic!("sanitize_metadata/{name} ({policy:?}): {error}")
+                    });
+                    assert!(case.exif.is_some() || case.xmp.is_some());
+                }
+                eprintln!(
+                    "sanitize_metadata/{name} ({policy:?}): {:?}",
+                    result
+                        .map(|case| (case.exif.map(|e| e.len()), case.xmp.map(|x| x.len())))
+                        .map_err(|error| error.kind())
+                );
+            }
+        }
+    }
+
+    /// The seeds of one lane in name order; panics when there are none.
+    fn lane_seeds(root: &std::ffi::OsStr, lane: &str) -> Vec<(String, Vec<u8>)> {
+        let mut seeds: Vec<_> = std::fs::read_dir(std::path::Path::new(root).join(lane))
+            .unwrap()
+            .map(|entry| {
+                let path = entry.unwrap().path();
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                (name, std::fs::read(path).unwrap())
+            })
+            .collect();
+        seeds.sort();
+        assert!(!seeds.is_empty(), "no seeds for {lane}");
+        seeds
     }
 
     fn classify_seed_result(
