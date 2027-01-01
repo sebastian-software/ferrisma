@@ -11,172 +11,74 @@
 
 // Translated by hand from upstream/aom/aom_dsp/arm/subtract_neon.c (ADR 0056).
 use core::arch::aarch64::*;
+use core::mem::MaybeUninit;
 
 use crate::aom_ports::mem::CONVERT_TO_SHORTPTR;
+use crate::simd::aom_dsp__arm__mem_neon::{
+    array_mut, array_ref, ld_u16x4, ld_u16x8, ld_u8x16, ld_u8x4, load_u8x8, row_arr, row_mut_arr,
+    st_s16x4_uninit, store_s16x8, Plane2D, Plane2DMut,
+};
 
+/// One block width, known at compile time: the single assertion fixes the plane
+/// dimensions, so the per-row width and height checks fold away.
 #[inline]
 #[target_feature(enable = "neon")]
-fn subtract_block_gt16(
-    rows: i32,
-    cols: i32,
-    mut load_src: impl FnMut(isize, isize) -> (uint8x16_t, uint8x16_t),
-    mut load_pred: impl FnMut(isize, isize) -> (uint8x16_t, uint8x16_t),
-    mut store_diff: impl FnMut(isize, isize, [int16x8_t; 4]),
+fn subtract_block_rows<const W: usize>(
+    mut diff: Plane2DMut<'_, MaybeUninit<i16>>,
+    src: Plane2D<'_, u8>,
+    pred: Plane2D<'_, u8>,
 ) {
-    let mut row: isize = 0;
-    let mut r = rows;
-    loop {
-        let mut c: isize = 0;
-        loop {
-            let (v_src_00, v_src_16) = load_src(row, c);
-            let (v_pred_00, v_pred_16) = load_pred(row, c);
-            let v_diff_lo_00 = vsubl_u8(vget_low_u8(v_src_00), vget_low_u8(v_pred_00));
-            let v_diff_hi_00 = vsubl_u8(vget_high_u8(v_src_00), vget_high_u8(v_pred_00));
-            let v_diff_lo_16 = vsubl_u8(vget_low_u8(v_src_16), vget_low_u8(v_pred_16));
-            let v_diff_hi_16 = vsubl_u8(vget_high_u8(v_src_16), vget_high_u8(v_pred_16));
-            store_diff(
-                row,
-                c,
-                [
-                    vreinterpretq_s16_u16(v_diff_lo_00),
-                    vreinterpretq_s16_u16(v_diff_hi_00),
-                    vreinterpretq_s16_u16(v_diff_lo_16),
-                    vreinterpretq_s16_u16(v_diff_hi_16),
-                ],
-            );
-            c += 32;
-            if c >= cols as isize {
-                break;
+    let h = diff.height();
+    assert!(diff.width() == W && src.width() == W && pred.width() == W);
+    assert!(src.height() == h && pred.height() == h);
+    for y in 0..h {
+        let d = row_mut_arr::<_, W>(&mut diff, y);
+        let (s, p) = (row_arr::<_, W>(&src, y), row_arr::<_, W>(&pred, y));
+        if W == 4 {
+            let (s, p) = (ld_u8x4(array_ref(s, 0)), ld_u8x4(array_ref(p, 0)));
+            st_s16x4_uninit(array_mut(d, 0), vget_low_s16(vreinterpretq_s16_u16(vsubl_u8(s, p))));
+        } else if W == 8 {
+            let (s, p) = (load_u8x8(array_ref(s, 0)), load_u8x8(array_ref(p, 0)));
+            store_s16x8(array_mut(d, 0), vreinterpretq_s16_u16(vsubl_u8(s, p)));
+        } else {
+            for ((d, s), p) in d
+                .as_chunks_mut::<16>()
+                .0
+                .iter_mut()
+                .zip(s.as_chunks::<16>().0)
+                .zip(p.as_chunks::<16>().0)
+            {
+                let (s, p) = (ld_u8x16(s), ld_u8x16(p));
+                let d = d.as_chunks_mut::<8>().0;
+                store_s16x8(&mut d[0], vreinterpretq_s16_u16(vsubl_u8(vget_low_u8(s), vget_low_u8(p))));
+                store_s16x8(&mut d[1], vreinterpretq_s16_u16(vsubl_u8(vget_high_u8(s), vget_high_u8(p))));
             }
         }
-        row += 1;
-        r -= 1;
-        if r == 0 {
-            break;
-        }
     }
 }
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn subtract_block_16(
-    rows: i32,
-    mut load_src: impl FnMut(isize) -> uint8x16_t,
-    mut load_pred: impl FnMut(isize) -> uint8x16_t,
-    mut store_diff: impl FnMut(isize, int16x8_t, int16x8_t),
+fn subtract_block_plane(
+    mut diff: Plane2DMut<'_, MaybeUninit<i16>>,
+    src: Plane2D<'_, u8>,
+    pred: Plane2D<'_, u8>,
 ) {
-    let mut row: isize = 0;
-    let mut r = rows;
-    loop {
-        let v_src = load_src(row);
-        let v_pred = load_pred(row);
-        let v_diff_lo = vsubl_u8(vget_low_u8(v_src), vget_low_u8(v_pred));
-        let v_diff_hi = vsubl_u8(vget_high_u8(v_src), vget_high_u8(v_pred));
-        store_diff(
-            row,
-            vreinterpretq_s16_u16(v_diff_lo),
-            vreinterpretq_s16_u16(v_diff_hi),
-        );
-        row += 1;
-        r -= 1;
-        if r == 0 {
-            break;
-        }
-    }
-}
-
-#[inline]
-#[target_feature(enable = "neon")]
-fn subtract_block_8(
-    rows: i32,
-    mut load_src: impl FnMut(isize) -> uint8x8_t,
-    mut load_pred: impl FnMut(isize) -> uint8x8_t,
-    mut store_diff: impl FnMut(isize, int16x8_t),
-) {
-    let mut row: isize = 0;
-    let mut r = rows;
-    loop {
-        let v_src = load_src(row);
-        let v_pred = load_pred(row);
-        let v_diff = vsubl_u8(v_src, v_pred);
-        store_diff(row, vreinterpretq_s16_u16(v_diff));
-        row += 1;
-        r -= 1;
-        if r == 0 {
-            break;
-        }
-    }
-}
-
-#[inline]
-#[target_feature(enable = "neon")]
-fn subtract_block_small(
-    rows: i32,
-    cols: i32,
-    mut load_pair: impl FnMut(isize, isize) -> (u8, u8),
-    mut store_diff: impl FnMut(isize, isize, i16),
-) {
-    let mut row: isize = 0;
-    let mut r = rows;
-    loop {
-        let mut c: isize = 0;
-        loop {
-            let (s, p) = load_pair(row, c);
-            store_diff(row, c, (s as i32 - p as i32) as i16);
-            c += 1;
-            if c >= cols as isize {
-                break;
+    match diff.width() {
+        4 => subtract_block_rows::<4>(diff, src, pred),
+        8 => subtract_block_rows::<8>(diff, src, pred),
+        16 => subtract_block_rows::<16>(diff, src, pred),
+        32 => subtract_block_rows::<32>(diff, src, pred),
+        64 => subtract_block_rows::<64>(diff, src, pred),
+        128 => subtract_block_rows::<128>(diff, src, pred),
+        // Not an AV1 block width.
+        _ => {
+            for y in 0..diff.height() {
+                for ((d, &s), &p) in diff.row_mut(y).iter_mut().zip(src.row(y)).zip(pred.row(y)) {
+                    d.write((s as i32 - p as i32) as i16);
+                }
             }
         }
-        row += 1;
-        r -= 1;
-        if r == 0 {
-            break;
-        }
-    }
-}
-
-#[inline]
-#[target_feature(enable = "neon")]
-#[allow(clippy::too_many_arguments)]
-fn subtract_block_dispatch(
-    rows: i32,
-    cols: i32,
-    mut load_src16: impl FnMut(isize, isize) -> uint8x16_t,
-    mut load_pred16: impl FnMut(isize, isize) -> uint8x16_t,
-    load_src8: impl FnMut(isize) -> uint8x8_t,
-    load_pred8: impl FnMut(isize) -> uint8x8_t,
-    load_pair1: impl FnMut(isize, isize) -> (u8, u8),
-    mut store_diff8: impl FnMut(isize, isize, int16x8_t),
-    store_diff1: impl FnMut(isize, isize, i16),
-) {
-    if cols > 16 {
-        subtract_block_gt16(
-            rows,
-            cols,
-            |r, c| (load_src16(r, c), load_src16(r, c + 16)),
-            |r, c| (load_pred16(r, c), load_pred16(r, c + 16)),
-            |r, c, d| {
-                store_diff8(r, c, d[0]);
-                store_diff8(r, c + 8, d[1]);
-                store_diff8(r, c + 16, d[2]);
-                store_diff8(r, c + 24, d[3]);
-            },
-        );
-    } else if cols > 8 {
-        subtract_block_16(
-            rows,
-            |r| load_src16(r, 0),
-            |r| load_pred16(r, 0),
-            |r, d0, d1| {
-                store_diff8(r, 0, d0);
-                store_diff8(r, 8, d1);
-            },
-        );
-    } else if cols > 4 {
-        subtract_block_8(rows, load_src8, load_pred8, |r, d| store_diff8(r, 0, d));
-    } else {
-        subtract_block_small(rows, cols, load_pair1, store_diff1);
     }
 }
 
@@ -194,194 +96,70 @@ pub unsafe extern "C-unwind" fn aom_subtract_block_neon(
     pred: *const u8,
     pred_stride: isize,
 ) {
-    subtract_block_dispatch(
-        rows,
-        cols,
-        |r, c| vld1q_u8(src.offset(r * src_stride + c)),
-        |r, c| vld1q_u8(pred.offset(r * pred_stride + c)),
-        |r| vld1_u8(src.offset(r * src_stride)),
-        |r| vld1_u8(pred.offset(r * pred_stride)),
-        |r, c| (*src.offset(r * src_stride + c), *pred.offset(r * pred_stride + c)),
-        |r, c, v| vst1q_s16(diff.offset(r * diff_stride + c), v),
-        |r, c, v| *diff.offset(r * diff_stride + c) = v,
-    );
+    let (r, c) = (rows as usize, cols as usize);
+    let diff_p = Plane2DMut::from_raw(diff.cast::<MaybeUninit<i16>>(), diff_stride, c, r);
+    let src_p = Plane2D::from_raw(src, src_stride, c, r);
+    let pred_p = Plane2D::from_raw(pred, pred_stride, c, r);
+    subtract_block_plane(diff_p, src_p, pred_p);
 }
 
+/// One block width, known at compile time: the single assertion fixes the plane
+/// dimensions, so the per-row width and height checks fold away.
 #[inline]
 #[target_feature(enable = "neon")]
-fn highbd_subtract_block_gt16(
-    rows: i32,
-    cols: i32,
-    mut load_src: impl FnMut(isize, isize) -> (uint16x8_t, uint16x8_t),
-    mut load_pred: impl FnMut(isize, isize) -> (uint16x8_t, uint16x8_t),
-    mut store_diff: impl FnMut(isize, isize, int16x8_t, int16x8_t),
+fn highbd_subtract_block_rows<const W: usize>(
+    mut diff: Plane2DMut<'_, MaybeUninit<i16>>,
+    src: Plane2D<'_, u16>,
+    pred: Plane2D<'_, u16>,
 ) {
-    let mut row: isize = 0;
-    let mut r = rows;
-    loop {
-        let mut c: isize = 0;
-        loop {
-            let (v_src_00, v_src_08) = load_src(row, c);
-            let (v_pred_00, v_pred_08) = load_pred(row, c);
-            let v_diff_00 = vsubq_u16(v_src_00, v_pred_00);
-            let v_diff_08 = vsubq_u16(v_src_08, v_pred_08);
-            store_diff(
-                row,
-                c,
-                vreinterpretq_s16_u16(v_diff_00),
-                vreinterpretq_s16_u16(v_diff_08),
-            );
-            c += 16;
-            if c >= cols as isize {
-                break;
+    let h = diff.height();
+    assert!(diff.width() == W && src.width() == W && pred.width() == W);
+    assert!(src.height() == h && pred.height() == h);
+    for y in 0..h {
+        let d = row_mut_arr::<_, W>(&mut diff, y);
+        let (s, p) = (row_arr::<_, W>(&src, y), row_arr::<_, W>(&pred, y));
+        if W == 4 {
+            let (s, p) = (ld_u16x4(array_ref(s, 0)), ld_u16x4(array_ref(p, 0)));
+            st_s16x4_uninit(array_mut(d, 0), vreinterpret_s16_u16(vsub_u16(s, p)));
+        } else if W == 8 {
+            let (s, p) = (ld_u16x8(array_ref(s, 0)), ld_u16x8(array_ref(p, 0)));
+            store_s16x8(array_mut(d, 0), vreinterpretq_s16_u16(vsubq_u16(s, p)));
+        } else {
+            for ((d, s), p) in d
+                .as_chunks_mut::<8>()
+                .0
+                .iter_mut()
+                .zip(s.as_chunks::<8>().0)
+                .zip(p.as_chunks::<8>().0)
+            {
+                store_s16x8(d, vreinterpretq_s16_u16(vsubq_u16(ld_u16x8(s), ld_u16x8(p))));
             }
         }
-        row += 1;
-        r -= 1;
-        if r == 0 {
-            break;
-        }
     }
 }
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn highbd_subtract_block_16(
-    rows: i32,
-    mut load_src: impl FnMut(isize) -> (uint16x8_t, uint16x8_t),
-    mut load_pred: impl FnMut(isize) -> (uint16x8_t, uint16x8_t),
-    mut store_diff: impl FnMut(isize, int16x8_t, int16x8_t),
+fn highbd_subtract_block_plane(
+    mut diff: Plane2DMut<'_, MaybeUninit<i16>>,
+    src: Plane2D<'_, u16>,
+    pred: Plane2D<'_, u16>,
 ) {
-    let mut row: isize = 0;
-    let mut r = rows;
-    loop {
-        let (v_src_00, v_src_08) = load_src(row);
-        let (v_pred_00, v_pred_08) = load_pred(row);
-        let v_diff_00 = vsubq_u16(v_src_00, v_pred_00);
-        let v_diff_08 = vsubq_u16(v_src_08, v_pred_08);
-        store_diff(
-            row,
-            vreinterpretq_s16_u16(v_diff_00),
-            vreinterpretq_s16_u16(v_diff_08),
-        );
-        row += 1;
-        r -= 1;
-        if r == 0 {
-            break;
+    match diff.width() {
+        4 => highbd_subtract_block_rows::<4>(diff, src, pred),
+        8 => highbd_subtract_block_rows::<8>(diff, src, pred),
+        16 => highbd_subtract_block_rows::<16>(diff, src, pred),
+        32 => highbd_subtract_block_rows::<32>(diff, src, pred),
+        64 => highbd_subtract_block_rows::<64>(diff, src, pred),
+        128 => highbd_subtract_block_rows::<128>(diff, src, pred),
+        // Not an AV1 block width.
+        _ => {
+            for y in 0..diff.height() {
+                for ((d, &s), &p) in diff.row_mut(y).iter_mut().zip(src.row(y)).zip(pred.row(y)) {
+                    d.write((s as i32 - p as i32) as i16);
+                }
+            }
         }
-    }
-}
-
-#[inline]
-#[target_feature(enable = "neon")]
-fn highbd_subtract_block_8(
-    rows: i32,
-    mut load_src: impl FnMut(isize) -> (uint16x8_t, uint16x8_t),
-    mut load_pred: impl FnMut(isize) -> (uint16x8_t, uint16x8_t),
-    mut store_diff: impl FnMut(isize, int16x8_t, int16x8_t),
-) {
-    let mut row: isize = 0;
-    let mut r = rows;
-    loop {
-        let (v_src_r0, v_src_r1) = load_src(row);
-        let (v_pred_r0, v_pred_r1) = load_pred(row);
-        let v_diff_r0 = vsubq_u16(v_src_r0, v_pred_r0);
-        let v_diff_r1 = vsubq_u16(v_src_r1, v_pred_r1);
-        store_diff(
-            row,
-            vreinterpretq_s16_u16(v_diff_r0),
-            vreinterpretq_s16_u16(v_diff_r1),
-        );
-        row += 2;
-        r -= 2;
-        if r == 0 {
-            break;
-        }
-    }
-}
-
-#[inline]
-#[target_feature(enable = "neon")]
-fn highbd_subtract_block_4(
-    rows: i32,
-    mut load_src: impl FnMut(isize) -> (uint16x4_t, uint16x4_t),
-    mut load_pred: impl FnMut(isize) -> (uint16x4_t, uint16x4_t),
-    mut store_diff: impl FnMut(isize, int16x4_t, int16x4_t),
-) {
-    let mut row: isize = 0;
-    let mut r = rows;
-    loop {
-        let (v_src_r0, v_src_r1) = load_src(row);
-        let (v_pred_r0, v_pred_r1) = load_pred(row);
-        let v_diff_r0 = vsub_u16(v_src_r0, v_pred_r0);
-        let v_diff_r1 = vsub_u16(v_src_r1, v_pred_r1);
-        store_diff(
-            row,
-            vreinterpret_s16_u16(v_diff_r0),
-            vreinterpret_s16_u16(v_diff_r1),
-        );
-        row += 2;
-        r -= 2;
-        if r == 0 {
-            break;
-        }
-    }
-}
-
-#[inline]
-#[target_feature(enable = "neon")]
-#[allow(clippy::too_many_arguments)]
-fn highbd_subtract_block_dispatch(
-    rows: i32,
-    cols: i32,
-    mut load_src8: impl FnMut(isize, isize) -> uint16x8_t,
-    mut load_pred8: impl FnMut(isize, isize) -> uint16x8_t,
-    mut load_src4: impl FnMut(isize) -> uint16x4_t,
-    mut load_pred4: impl FnMut(isize) -> uint16x4_t,
-    mut store_diff8: impl FnMut(isize, isize, int16x8_t),
-    mut store_diff4: impl FnMut(isize, int16x4_t),
-) {
-    if cols > 16 {
-        highbd_subtract_block_gt16(
-            rows,
-            cols,
-            |r, c| (load_src8(r, c), load_src8(r, c + 8)),
-            |r, c| (load_pred8(r, c), load_pred8(r, c + 8)),
-            |r, c, d0, d1| {
-                store_diff8(r, c, d0);
-                store_diff8(r, c + 8, d1);
-            },
-        );
-    } else if cols > 8 {
-        highbd_subtract_block_16(
-            rows,
-            |r| (load_src8(r, 0), load_src8(r, 8)),
-            |r| (load_pred8(r, 0), load_pred8(r, 8)),
-            |r, d0, d1| {
-                store_diff8(r, 0, d0);
-                store_diff8(r, 8, d1);
-            },
-        );
-    } else if cols > 4 {
-        highbd_subtract_block_8(
-            rows,
-            |r| (load_src8(r, 0), load_src8(r + 1, 0)),
-            |r| (load_pred8(r, 0), load_pred8(r + 1, 0)),
-            |r, d0, d1| {
-                store_diff8(r, 0, d0);
-                store_diff8(r + 1, 0, d1);
-            },
-        );
-    } else {
-        highbd_subtract_block_4(
-            rows,
-            |r| (load_src4(r), load_src4(r + 1)),
-            |r| (load_pred4(r), load_pred4(r + 1)),
-            |r, d0, d1| {
-                store_diff4(r, d0);
-                store_diff4(r + 1, d1);
-            },
-        );
     }
 }
 
@@ -400,16 +178,154 @@ pub unsafe extern "C-unwind" fn aom_highbd_subtract_block_neon(
     pred8: *const u8,
     pred_stride: isize,
 ) {
-    let src: *const u16 = CONVERT_TO_SHORTPTR(src8);
-    let pred: *const u16 = CONVERT_TO_SHORTPTR(pred8);
-    highbd_subtract_block_dispatch(
-        rows,
-        cols,
-        |r, c| vld1q_u16(src.offset(r * src_stride + c)),
-        |r, c| vld1q_u16(pred.offset(r * pred_stride + c)),
-        |r| vld1_u16(src.offset(r * src_stride)),
-        |r| vld1_u16(pred.offset(r * pred_stride)),
-        |r, c, v| vst1q_s16(diff.offset(r * diff_stride + c), v),
-        |r, v| vst1_s16(diff.offset(r * diff_stride), v),
-    );
+    let (r, c) = (rows as usize, cols as usize);
+    let diff_p = Plane2DMut::from_raw(diff.cast::<MaybeUninit<i16>>(), diff_stride, c, r);
+    let src_p = Plane2D::from_raw(CONVERT_TO_SHORTPTR(src8), src_stride, c, r);
+    let pred_p = Plane2D::from_raw(CONVERT_TO_SHORTPTR(pred8), pred_stride, c, r);
+    highbd_subtract_block_plane(diff_p, src_p, pred_p);
+}
+
+#[cfg(test)]
+mod concurrent_plane_tests {
+    use super::*;
+    use std::sync::{Arc, Barrier};
+
+    #[derive(Clone, Copy)]
+    struct SendMutPtr<T>(*mut T);
+    // SAFETY: test threads access strictly disjoint column ranges of the shared buffer.
+    unsafe impl<T> Send for SendMutPtr<T> {}
+
+    #[test]
+    fn miri_concurrent_plane2d_and_plane2dmut_disjoint_columns() {
+        const STRIDE: usize = 16;
+        const H: usize = 8;
+        let mut shared = vec![0u8; STRIDE * H];
+        let base = shared.as_mut_ptr();
+        let p_left = SendMutPtr(base);
+        // SAFETY: `4 < STRIDE`, within the same allocation.
+        let p_right = SendMutPtr(unsafe { base.add(4) });
+        // Negative-stride bottom-row origin for right columns `[8..12)`.
+        // SAFETY: `(H - 1) * STRIDE + 8 < STRIDE * H`.
+        let p_neg = SendMutPtr(unsafe { base.add((H - 1) * STRIDE + 8) });
+        let barrier = Arc::new(Barrier::new(3));
+
+        let b0 = barrier.clone();
+        let t0 = std::thread::spawn(move || {
+            let p = p_left;
+            b0.wait();
+            // SAFETY: thread owns columns `[0..4)` across `0..H`.
+            let mut dst = unsafe { Plane2DMut::from_raw(p.0, STRIDE as isize, 4, H) };
+            for y in 0..H {
+                dst.row_mut(y).fill(0x11 + y as u8);
+            }
+            // SAFETY: thread exclusively wrote `[0..4)`; read back via `Plane2D`.
+            let view = unsafe { Plane2D::from_raw(p.0 as *const u8, STRIDE as isize, 4, H) };
+            for y in 0..H {
+                assert_eq!(view.row(y), &[0x11 + y as u8; 4]);
+            }
+        });
+
+        let b1 = barrier.clone();
+        let t1 = std::thread::spawn(move || {
+            let p = p_right;
+            b1.wait();
+            // SAFETY: thread owns columns `[4..8)` across `0..H`.
+            let mut dst = unsafe { Plane2DMut::from_raw(p.0, STRIDE as isize, 4, H) };
+            for y in 0..H {
+                dst.row_mut(y).fill(0x22 + y as u8);
+            }
+        });
+
+        let b2 = barrier;
+        let t2 = std::thread::spawn(move || {
+            let p = p_neg;
+            b2.wait();
+            // SAFETY: thread owns columns `[8..12)` traversed with negative stride.
+            let mut dst = unsafe { Plane2DMut::from_raw(p.0, -(STRIDE as isize), 4, H) };
+            for y in 0..H {
+                dst.row_mut(y).fill(0x33 + y as u8);
+            }
+        });
+
+        t0.join().unwrap();
+        t1.join().unwrap();
+        t2.join().unwrap();
+
+        for y in 0..H {
+            assert_eq!(&shared[y * STRIDE..y * STRIDE + 4], &[0x11 + y as u8; 4]);
+            assert_eq!(&shared[y * STRIDE + 4..y * STRIDE + 8], &[0x22 + y as u8; 4]);
+            assert_eq!(
+                &shared[y * STRIDE + 8..y * STRIDE + 12],
+                &[0x33 + (H - 1 - y) as u8; 4]
+            );
+        }
+    }
+
+    #[test]
+    fn miri_concurrent_neighbor_aom_subtract_block_neon() {
+        const STRIDE: usize = 16;
+        const H: usize = 4;
+        let mut src = vec![0u8; STRIDE * H];
+        let mut pred = vec![0u8; STRIDE * H];
+        for y in 0..H {
+            for x in 0..4 {
+                src[y * STRIDE + x] = (100 + y * 10 + x) as u8;
+                pred[y * STRIDE + x] = (40 + y * 3 + x) as u8;
+            }
+        }
+        let mut diff_a = [0i16; 16];
+        let src_base = src.as_mut_ptr();
+        let pred_base = pred.as_mut_ptr();
+        let s0 = SendMutPtr(src_base);
+        let p0 = SendMutPtr(pred_base);
+        // SAFETY: `4 < STRIDE`, disjoint neighbor columns `[4..16)`.
+        let s1 = SendMutPtr(unsafe { src_base.add(4) });
+        let p1 = SendMutPtr(unsafe { pred_base.add(4) });
+        let d0 = SendMutPtr(diff_a.as_mut_ptr());
+        let barrier = Arc::new(Barrier::new(2));
+
+        let b0 = barrier.clone();
+        let t0 = std::thread::spawn(move || {
+            let (s, p, d) = (s0, p0, d0);
+            b0.wait();
+            // SAFETY: thread reads columns `[0..4)` of `src`/`pred` and writes `diff_a`.
+            unsafe {
+                aom_subtract_block_neon(
+                    H as i32,
+                    4,
+                    d.0,
+                    4,
+                    s.0 as *const u8,
+                    STRIDE as isize,
+                    p.0 as *const u8,
+                    STRIDE as isize,
+                );
+            }
+        });
+
+        let b1 = barrier;
+        let t1 = std::thread::spawn(move || {
+            let (s, p) = (s1, p1);
+            b1.wait();
+            // Concurrently mutate sibling-block inter-row columns `[4..16)` on the shared planes.
+            for y in 0..H {
+                for x in 0..12 {
+                    // SAFETY: `[4..16)` is disjoint from thread 0's `[0..4)`.
+                    unsafe {
+                        *s.0.add(y * STRIDE + x) = 0xAA;
+                        *p.0.add(y * STRIDE + x) = 0x55;
+                    }
+                }
+            }
+        });
+
+        t0.join().unwrap();
+        t1.join().unwrap();
+
+        for y in 0..H {
+            for x in 0..4 {
+                assert_eq!(diff_a[y * 4 + x], ((100 + y * 10 + x) - (40 + y * 3 + x)) as i16);
+            }
+        }
+    }
 }

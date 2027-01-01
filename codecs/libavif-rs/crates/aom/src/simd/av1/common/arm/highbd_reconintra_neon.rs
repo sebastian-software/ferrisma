@@ -18,39 +18,21 @@
 // those lanes are either masked off or written past the compared edge in both
 // versions.
 use core::arch::aarch64::*;
-
-const MAX_UPSAMPLE_SZ: usize = 16;
+use core::mem::MaybeUninit;
+use crate::simd::aom_dsp__arm__mem_neon::{ld_u16x8, st_u16x8, st_u16x8_uninit_at};
 
 #[inline]
 #[target_feature(enable = "neon")]
 pub(crate) fn load_u16x8(a: &[u16; 8]) -> uint16x8_t {
-    let lo = (a[0] as u64)
-        | ((a[1] as u64) << 16)
-        | ((a[2] as u64) << 32)
-        | ((a[3] as u64) << 48);
-    let hi = (a[4] as u64)
-        | ((a[5] as u64) << 16)
-        | ((a[6] as u64) << 32)
-        | ((a[7] as u64) << 48);
-    vreinterpretq_u16_u64(vsetq_lane_u64::<1>(hi, vdupq_n_u64(lo)))
+    ld_u16x8(a)
 }
 
 #[inline]
 #[target_feature(enable = "neon")]
 pub(crate) fn store_u16x8_to_array(v: uint16x8_t) -> [u16; 8] {
-    let u = vreinterpretq_u64_u16(v);
-    let lo = vgetq_lane_u64::<0>(u);
-    let hi = vgetq_lane_u64::<1>(u);
-    [
-        lo as u16,
-        (lo >> 16) as u16,
-        (lo >> 32) as u16,
-        (lo >> 48) as u16,
-        hi as u16,
-        (hi >> 16) as u16,
-        (hi >> 32) as u16,
-        (hi >> 48) as u16,
-    ]
+    let mut a = [0; 8];
+    st_u16x8(&mut a, v);
+    a
 }
 
 #[inline]
@@ -153,15 +135,10 @@ fn highbd_filter_intra_edge_neon_slice(p: &mut [u16], strength: i32) {
 
 // SAFETY: caller guarantees `sz` is in `0..=129` and `p` is aligned for `u16`
 // and points to `sz` initialized readable and writable `u16` pixels.
-pub unsafe extern "C-unwind" fn av1_highbd_filter_intra_edge_neon(
-    p: *mut u16,
-    sz: i32,
-    strength: i32,
-) {
-    if strength == 0 || sz <= 0 {
-        return;
+pub unsafe extern "C-unwind" fn av1_highbd_filter_intra_edge_neon(p: *mut u16, sz: i32, strength: i32) {
+    if strength != 0 && sz > 0 {
+        highbd_filter_intra_edge_neon_slice(core::slice::from_raw_parts_mut(p, sz as usize), strength);
     }
-    highbd_filter_intra_edge_neon_slice(core::slice::from_raw_parts_mut(p, sz as usize), strength);
 }
 
 #[inline]
@@ -215,7 +192,9 @@ fn highbd_upsample_intra_edge_neon_core(
     p_m1: u16,
     bd: i32,
 ) -> ([uint16x8x2_t; 2], usize) {
+    const MAX_UPSAMPLE_SZ: usize = 16;
     let sz = src.len();
+    debug_assert!(sz <= MAX_UPSAMPLE_SZ);
     let mut edge = [0u16; 24];
     edge[0] = p_m1;
     edge[1] = p_m1;
@@ -244,26 +223,28 @@ fn highbd_upsample_intra_edge_neon_core(
     (out, chunks)
 }
 
+#[inline]
+#[target_feature(enable = "neon")]
+fn highbd_upsample_write_slice(
+    dst: &mut [MaybeUninit<u16>],
+    p_m1: u16,
+    vecs: [uint16x8x2_t; 2],
+    chunks: usize,
+) {
+    dst[0].write(p_m1);
+    for (i, v) in vecs.into_iter().take(chunks).enumerate() {
+        let base = 1 + i * 16;
+        st_u16x8_uninit_at(dst, base, vzip1q_u16(v.0, v.1));
+        st_u16x8_uninit_at(dst, base + 8, vzip2q_u16(v.0, v.1));
+    }
+}
+
 // SAFETY: caller guarantees `sz` is in `0..=MAX_UPSAMPLE_SZ`, `p` is aligned
 // for `u16`, `p` has readable initialized pixels at `[-1..sz]`, and `p` is
 // writable for `[-2..(-1 + 16 * ceil(sz / 8))]`.
-pub unsafe extern "C-unwind" fn av1_highbd_upsample_intra_edge_neon(
-    p: *mut u16,
-    sz: i32,
-    bd: i32,
-) {
-    if sz == 0 {
-        return;
-    }
-    debug_assert!(sz as usize <= MAX_UPSAMPLE_SZ);
+pub unsafe extern "C-unwind" fn av1_highbd_upsample_intra_edge_neon(p: *mut u16, sz: i32, bd: i32) {
+    if sz == 0 { return; }
     let p_m1 = *p.offset(-1);
-    *p.offset(-2) = p_m1;
-    let (vecs, chunks) = highbd_upsample_intra_edge_neon_core(
-        core::slice::from_raw_parts(p, sz as usize),
-        p_m1,
-        bd,
-    );
-    for (i, v) in vecs.into_iter().take(chunks).enumerate() {
-        vst2q_u16(p.offset(-1 + (i * 16) as isize), v);
-    }
+    let (vecs, chunks) = highbd_upsample_intra_edge_neon_core(core::slice::from_raw_parts(p, sz as usize), p_m1, bd);
+    highbd_upsample_write_slice(core::slice::from_raw_parts_mut(p.offset(-2).cast(), 1 + chunks * 16), p_m1, vecs, chunks);
 }

@@ -474,11 +474,7 @@ pub unsafe extern "C-unwind" fn av1_get_horver_correlation_full_neon(
     hcorr: *mut f32,
     vcorr: *mut f32,
 ) {
-    let w = width as usize;
-    let h = height as usize;
-    let s = stride as usize;
+    let (w, h, s) = (width as usize, height as usize, stride as usize);
     let diff_slice = core::slice::from_raw_parts(diff, (h - 1) * s + w);
-    let (hc, vc) = get_horver_correlation_full_neon_impl(diff_slice, s, w, h);
-    *hcorr = hc;
-    *vcorr = vc;
+    (*hcorr, *vcorr) = get_horver_correlation_full_neon_impl(diff_slice, s, w, h);
 }
