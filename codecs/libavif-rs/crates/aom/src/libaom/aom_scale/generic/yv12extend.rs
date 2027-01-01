@@ -24,7 +24,7 @@ mod env {
 
     use super::core;
 
-    pub(super) struct YbfHandle<'a> {
+    struct YbfMeta {
         buffers: [*mut u8; 3],
         strides: [i32; 2],
         widths: [i32; 2],
@@ -35,7 +35,36 @@ mod env {
         ss_x: i32,
         ss_y: i32,
         flags: i32,
-        _marker: PhantomData<&'a mut YV12_BUFFER_CONFIG>,
+    }
+
+    pub(super) struct YbfHandle<'a>(YbfMeta, PhantomData<&'a mut YV12_BUFFER_CONFIG>);
+
+    #[inline]
+    fn meta_from_config(r: &YV12_BUFFER_CONFIG) -> YbfMeta {
+        assert!((0..=2).contains(&r.subsampling_x) && (0..=2).contains(&r.subsampling_y));
+        // SAFETY: union fields of `YV12_BUFFER_CONFIG` are same-layout arrays/structs of `i32`/`*mut u8`.
+        let (buffers, strides, widths, heights, crop_widths, crop_heights) = unsafe {
+            (
+                r.c2rust_unnamed_4.buffers,
+                r.c2rust_unnamed_3.strides,
+                r.c2rust_unnamed.widths,
+                r.c2rust_unnamed_0.heights,
+                r.c2rust_unnamed_1.crop_widths,
+                r.c2rust_unnamed_2.crop_heights,
+            )
+        };
+        YbfMeta {
+            buffers,
+            strides,
+            widths,
+            heights,
+            crop_widths,
+            crop_heights,
+            border: r.border,
+            ss_x: r.subsampling_x,
+            ss_y: r.subsampling_y,
+            flags: r.flags,
+        }
     }
 
     pub(super) enum PlaneOp<'b> {
@@ -65,44 +94,81 @@ mod env {
     }
 
     enum ValidatedOp {
-        ExtendLr {
-            buf: *mut u8,
-            off: isize,
-            w: usize,
-            l: usize,
-            r: usize,
-        },
-        CopyRow {
-            sbuf: *mut u8,
-            soff: isize,
-            dbuf: *mut u8,
-            doff: isize,
-            len: usize,
-        },
+        ExtendLr(*mut u8, isize, usize, usize, usize),
+        CopyRow(*mut u8, isize, *mut u8, isize, usize),
     }
 
-    // SAFETY: caller guarantees `vop` spans are non-null, bounds-checked,
-    // aligned for `T`, and non-overlapping as required by `extend_row_lr` / `copy_uninit_row`.
+    // SAFETY: caller guarantees `vop` came from `YbfHandle::run_plane_op`'s validated
+    // non-null, aligned, in-bounds, and (for `CopyRow`) non-overlapping plane spans,
+    // and `map` converts byte-encoded plane pointers to properly aligned `*mut T`.
     #[inline]
     unsafe fn exec_typed<T: Copy>(vop: ValidatedOp, map: fn(*mut u8) -> *mut T) {
-        use ::core::slice::{from_raw_parts, from_raw_parts_mut};
+        use ::core::slice::{from_raw_parts as sl, from_raw_parts_mut as slm};
         match vop {
-            ValidatedOp::ExtendLr { buf, off, w, l, r } => {
-                let p = map(buf).offset(off);
-                let lb = from_raw_parts_mut(p.offset(-(l as isize)).cast::<MaybeUninit<T>>(), l);
-                let rb = from_raw_parts_mut(p.add(w).cast::<MaybeUninit<T>>(), r);
-                core::extend_row_lr(lb, from_raw_parts(p.cast_const(), w), rb);
+            ValidatedOp::ExtendLr(b, o, w, l, r) => {
+                let p = map(b).wrapping_offset(o);
+                core::extend_row_lr(
+                    slm(p.offset(-(l as isize)).cast(), l),
+                    sl(p, w),
+                    slm(p.add(w).cast(), r),
+                );
             }
-            ValidatedOp::CopyRow {
-                sbuf,
-                soff,
-                dbuf,
-                doff,
-                len,
-            } => {
-                let s = from_raw_parts(map(sbuf).offset(soff).cast::<MaybeUninit<T>>(), len);
-                let d = from_raw_parts_mut(map(dbuf).offset(doff).cast::<MaybeUninit<T>>(), len);
-                core::copy_uninit_row(d, s);
+            ValidatedOp::CopyRow(sb, so, db, do_, n) => {
+                let s = map(sb).wrapping_offset(so).cast::<MaybeUninit<T>>();
+                let d = map(db).wrapping_offset(do_).cast::<MaybeUninit<T>>();
+                core::copy_uninit_row(slm(d, n), sl(s, n));
+            }
+        }
+    }
+
+    pub(super) struct ReallocTarget<'a> {
+        ybf: *mut YV12_BUFFER_CONFIG,
+        _marker: PhantomData<&'a mut YV12_BUFFER_CONFIG>,
+    }
+
+    impl<'a> ReallocTarget<'a> {
+        // SAFETY: caller guarantees `ybf` is either null or points to an initialized
+        // `YV12_BUFFER_CONFIG` owned by libaom with `np` active planes for `'a`.
+        #[inline]
+        pub(super) unsafe fn new(ybf: *mut YV12_BUFFER_CONFIG) -> Self {
+            Self {
+                ybf,
+                _marker: PhantomData,
+            }
+        }
+
+        pub(super) fn realloc_with_new_border(
+            self,
+            nb: i32,
+            align: i32,
+            pyr: bool,
+            np: i32,
+        ) -> i32 {
+            if self.ybf.is_null() {
+                return -2;
+            }
+            assert!((0..=3).contains(&np));
+            use super::{
+                aom_alloc_frame_buffer as alloc_fb, aom_free_frame_buffer as free_fb,
+                aom_yv12_copy_frame_c as copy_fb,
+            };
+            // SAFETY: `self.ybf` is non-null, initialized, and exclusively owned per `ReallocTarget::new`,
+            // and `np` was validated to `0..=3` above.
+            unsafe {
+                let h = YbfHandle::new(self.ybf.cast_const());
+                if nb == h.border() {
+                    return 0;
+                }
+                let (d, hbd) = (h.plane_dims(0), h.flags() & YV12_FLAG_HIGHBITDEPTH);
+                let (w, ht, sx, sy) = (d.crop_width, d.crop_height, h.ss_x(), h.ss_y());
+                let mut cfg: YV12_BUFFER_CONFIG = ::core::mem::zeroed();
+                let e = alloc_fb(&raw mut cfg, w, ht, sx, sy, hbd, nb, align, pyr, 0);
+                if e != 0 {
+                    return (free_fb(&raw mut cfg), e).1;
+                }
+                (copy_fb(self.ybf, &raw mut cfg, np), free_fb(self.ybf));
+                *self.ybf = cfg;
+                0
             }
         }
     }
@@ -115,49 +181,32 @@ mod env {
         #[inline]
         pub(super) unsafe fn new(ybf: *const YV12_BUFFER_CONFIG) -> Self {
             assert!(!ybf.is_null());
-            let (ss_x, ss_y) = (
-                (&raw const (*ybf).subsampling_x).read(),
-                (&raw const (*ybf).subsampling_y).read(),
-            );
-            assert!((0..=2).contains(&ss_x) && (0..=2).contains(&ss_y));
-            Self {
-                buffers: (&raw const (*ybf).c2rust_unnamed_4.buffers).read(),
-                strides: (&raw const (*ybf).c2rust_unnamed_3.strides).read(),
-                widths: (&raw const (*ybf).c2rust_unnamed.widths).read(),
-                heights: (&raw const (*ybf).c2rust_unnamed_0.heights).read(),
-                crop_widths: (&raw const (*ybf).c2rust_unnamed_1.crop_widths).read(),
-                crop_heights: (&raw const (*ybf).c2rust_unnamed_2.crop_heights).read(),
-                border: (&raw const (*ybf).border).read(),
-                ss_x,
-                ss_y,
-                flags: (&raw const (*ybf).flags).read(),
-                _marker: PhantomData,
-            }
+            Self(meta_from_config(&*ybf), PhantomData)
         }
 
         #[inline]
         pub(super) fn is_hbd(&self) -> bool {
-            self.flags & YV12_FLAG_HIGHBITDEPTH != 0
+            self.0.flags & YV12_FLAG_HIGHBITDEPTH != 0
         }
 
         #[inline]
         pub(super) fn flags(&self) -> i32 {
-            self.flags
+            self.0.flags
         }
 
         #[inline]
         pub(super) fn border(&self) -> i32 {
-            self.border
+            self.0.border
         }
 
         #[inline]
         pub(super) fn ss_x(&self) -> i32 {
-            self.ss_x
+            self.0.ss_x
         }
 
         #[inline]
         pub(super) fn ss_y(&self) -> i32 {
-            self.ss_y
+            self.0.ss_y
         }
 
         #[inline]
@@ -165,39 +214,39 @@ mod env {
             assert!(plane < 3);
             let i = usize::from(plane > 0);
             core::PlaneDims {
-                width: self.widths[i],
-                height: self.heights[i],
-                crop_width: self.crop_widths[i],
-                crop_height: self.crop_heights[i],
+                width: self.0.widths[i],
+                height: self.0.heights[i],
+                crop_width: self.0.crop_widths[i],
+                crop_height: self.0.crop_heights[i],
             }
         }
 
         #[inline]
         pub(super) fn stride(&self, plane: usize) -> i32 {
             assert!(plane < 3);
-            self.strides[usize::from(plane > 0)]
+            self.0.strides[usize::from(plane > 0)]
         }
 
         #[inline]
         pub(super) fn has_buf(&self, plane: usize) -> bool {
             assert!(plane < 3);
-            !self.buffers[plane].is_null()
+            !self.0.buffers[plane].is_null()
         }
 
         fn plane_extents(&self, plane: usize) -> (i64, i64, i64, i64) {
             let i = usize::from(plane > 0);
-            let bx = if self.border > 0 {
-                (self.border >> if i != 0 { self.ss_x } else { 0 }) as i64
+            let bx = if self.0.border > 0 {
+                (self.0.border >> if i != 0 { self.0.ss_x } else { 0 }) as i64
             } else {
                 0
             };
-            let by = if self.border > 0 {
-                (self.border >> if i != 0 { self.ss_y } else { 0 }) as i64
+            let by = if self.0.border > 0 {
+                (self.0.border >> if i != 0 { self.0.ss_y } else { 0 }) as i64
             } else {
                 0
             };
-            let w = self.widths[i].max(self.crop_widths[i]) as i64;
-            let h = self.heights[i].max(self.crop_heights[i]) as i64;
+            let w = self.0.widths[i].max(self.0.crop_widths[i]) as i64;
+            let h = self.0.heights[i].max(self.0.crop_heights[i]) as i64;
             (bx, by, w, h)
         }
 
@@ -210,9 +259,9 @@ mod env {
             let c1 = c0.checked_add(len as i64).expect("col + len overflow");
             assert!(r >= -by && r < max_h + by);
             assert!(c0 >= -bx && c1 <= max_w + bx);
-            let buf = self.buffers[plane];
+            let buf = self.0.buffers[plane];
             assert!(!buf.is_null());
-            let stride = self.strides[usize::from(plane > 0)];
+            let stride = self.0.strides[usize::from(plane > 0)];
             let off = (row as isize)
                 .checked_mul(stride as isize)
                 .and_then(|v| v.checked_add(col as isize))
@@ -237,15 +286,10 @@ mod env {
                         i32::try_from(i64::from(width) + i64::from(left) + i64::from(right))
                             .expect("linesize overflow");
                     let (buf, base_off) = self.checked_row_span(plane, row, -left, total);
-                    ValidatedOp::ExtendLr {
-                        buf,
-                        off: base_off
-                            .checked_add(left as isize)
-                            .expect("extend offset overflow"),
-                        w: width as usize,
-                        l: left as usize,
-                        r: right as usize,
-                    }
+                    let off = base_off
+                        .checked_add(left as isize)
+                        .expect("extend offset overflow");
+                    ValidatedOp::ExtendLr(buf, off, width as usize, left as usize, right as usize)
                 }
                 PlaneOp::CopyExtendedRow {
                     plane,
@@ -258,13 +302,7 @@ mod env {
                     let (buf, soff) = self.checked_row_span(plane, src_row, -left, linesize);
                     let (_, doff) = self.checked_row_span(plane, dst_row, -left, linesize);
                     assert!(soff.abs_diff(doff) >= linesize as usize);
-                    ValidatedOp::CopyRow {
-                        sbuf: buf,
-                        soff,
-                        dbuf: buf,
-                        doff,
-                        len: linesize as usize,
-                    }
+                    ValidatedOp::CopyRow(buf, soff, buf, doff, linesize as usize)
                 }
                 PlaneOp::CopyRectRow {
                     src,
@@ -298,19 +336,13 @@ mod env {
                         s_end <= d_start || d_end <= s_start,
                         "CopyRectRow src and dst spans overlap"
                     );
-                    ValidatedOp::CopyRow {
-                        sbuf,
-                        soff,
-                        dbuf,
-                        doff,
-                        len: width as usize,
-                    }
+                    ValidatedOp::CopyRow(sbuf, soff, dbuf, doff, width as usize)
                 }
             };
-            let hbd = self.is_hbd();
-            // SAFETY: all spans were bounds-, non-null-, overflow-, bitdepth-, and non-overlap-checked above.
+            // SAFETY: `vop` was built above from validated non-null, aligned, in-bounds,
+            // and (for `CopyRow`) non-overlapping spans matching `self.is_hbd()`.
             unsafe {
-                if hbd {
+                if self.is_hbd() {
                     exec_typed::<u16>(vop, |p| CONVERT_TO_SHORTPTR(p));
                 } else {
                     exec_typed::<u8>(vop, |p| p);
@@ -623,27 +655,52 @@ mod core {
             copy_plane_dims(d.width, d.height, d.crop_width, d.crop_height, use_crop);
         copy_yv12_rect(src, 0, width, 0, height, dst, 0, 0, plane);
     }
-
-    pub(super) fn realloc_border(
-        h: &YbfHandle<'_>,
-        nb: i32,
-        mut alloc_and_swap: impl FnMut(i32, i32, i32, i32, i32) -> i32,
-    ) -> i32 {
-        if nb == h.border() {
-            return 0;
-        }
-        let d = h.plane_dims(0);
-        alloc_and_swap(
-            d.crop_width,
-            d.crop_height,
-            h.ss_x(),
-            h.ss_y(),
-            h.flags() & YV12_FLAG_HIGHBITDEPTH,
-        )
-    }
 }
 
 use env::YbfHandle as H;
+
+macro_rules! define_plane_copy_shims {
+    ($(($copy_fn:ident, $part_fn:ident, $coloc_fn:ident, $plane:expr)),* $(,)?) => {
+        $(
+            // SAFETY: caller guarantees `s` and `d` point to valid `YV12_BUFFER_CONFIG`
+            // buffers whose plane `$plane` does not overlap and covers the selected dimensions.
+            pub unsafe extern "C-unwind" fn $copy_fn(
+                s: *const YV12_BUFFER_CONFIG,
+                d: *mut YV12_BUFFER_CONFIG,
+                crop: i32,
+            ) {
+                core::copy_plane(&H::new(s), &mut H::new(d), $plane, crop);
+            }
+
+            // SAFETY: caller guarantees `s` and `d` point to valid `YV12_BUFFER_CONFIG`
+            // buffers whose plane `$plane` rectangles are in-bounds and non-overlapping.
+            pub unsafe extern "C-unwind" fn $part_fn(
+                s: *const YV12_BUFFER_CONFIG,
+                h1: i32,
+                he: i32,
+                v1: i32,
+                ve: i32,
+                d: *mut YV12_BUFFER_CONFIG,
+                h2: i32,
+                v2: i32,
+            ) {
+                core::copy_yv12_rect(&H::new(s), h1, he, v1, ve, &mut H::new(d), h2, v2, $plane);
+            }
+
+            // SAFETY: caller guarantees `s` and `d` satisfy `$part_fn` for `(hs..he, vs..ve)`.
+            pub unsafe extern "C-unwind" fn $coloc_fn(
+                s: *const YV12_BUFFER_CONFIG,
+                d: *mut YV12_BUFFER_CONFIG,
+                hs: i32,
+                he: i32,
+                vs: i32,
+                ve: i32,
+            ) {
+                $part_fn(s, hs, he, vs, ve, d, hs, vs);
+            }
+        )*
+    };
+}
 
 // SAFETY: caller guarantees `ybf` points to a valid `YV12_BUFFER_CONFIG`,
 // `p` is in `0..3`, and the selected plane buffer covers `[vs..ve]` active rows
@@ -675,122 +732,26 @@ pub unsafe extern "C-unwind" fn aom_yv12_copy_frame_c(
     core::copy_frame(&H::new(s), &mut H::new(d), np);
 }
 
-// SAFETY: caller guarantees `s` and `d` point to valid `YV12_BUFFER_CONFIG`
-// buffers whose luma planes do not overlap and cover the selected dimensions.
-pub unsafe extern "C-unwind" fn aom_yv12_copy_y_c(
-    s: *const YV12_BUFFER_CONFIG,
-    d: *mut YV12_BUFFER_CONFIG,
-    crop: i32,
-) {
-    core::copy_plane(&H::new(s), &mut H::new(d), 0, crop);
-}
-
-// SAFETY: caller guarantees `s` and `d` point to valid `YV12_BUFFER_CONFIG`
-// buffers whose U planes do not overlap and cover the selected dimensions.
-pub unsafe extern "C-unwind" fn aom_yv12_copy_u_c(
-    s: *const YV12_BUFFER_CONFIG,
-    d: *mut YV12_BUFFER_CONFIG,
-    crop: i32,
-) {
-    core::copy_plane(&H::new(s), &mut H::new(d), 1, crop);
-}
-
-// SAFETY: caller guarantees `s` and `d` point to valid `YV12_BUFFER_CONFIG`
-// buffers whose V planes do not overlap and cover the selected dimensions.
-pub unsafe extern "C-unwind" fn aom_yv12_copy_v_c(
-    s: *const YV12_BUFFER_CONFIG,
-    d: *mut YV12_BUFFER_CONFIG,
-    crop: i32,
-) {
-    core::copy_plane(&H::new(s), &mut H::new(d), 2, crop);
-}
-
-// SAFETY: caller guarantees `s` and `d` point to valid `YV12_BUFFER_CONFIG`
-// buffers whose luma rectangles `(h1..he, v1..ve)` and `(h2.., v2..)` are
-// in-bounds and non-overlapping.
-pub unsafe extern "C-unwind" fn aom_yv12_partial_copy_y_c(
-    s: *const YV12_BUFFER_CONFIG,
-    h1: i32,
-    he: i32,
-    v1: i32,
-    ve: i32,
-    d: *mut YV12_BUFFER_CONFIG,
-    h2: i32,
-    v2: i32,
-) {
-    core::copy_yv12_rect(&H::new(s), h1, he, v1, ve, &mut H::new(d), h2, v2, 0);
-}
-
-// SAFETY: caller guarantees `s` and `d` satisfy the bounds and non-overlap
-// preconditions of `aom_yv12_partial_copy_y_c` for `(hs..he, vs..ve)`.
-pub unsafe extern "C-unwind" fn aom_yv12_partial_coloc_copy_y_c(
-    s: *const YV12_BUFFER_CONFIG,
-    d: *mut YV12_BUFFER_CONFIG,
-    hs: i32,
-    he: i32,
-    vs: i32,
-    ve: i32,
-) {
-    aom_yv12_partial_copy_y_c(s, hs, he, vs, ve, d, hs, vs);
-}
-
-// SAFETY: caller guarantees `s` and `d` point to valid `YV12_BUFFER_CONFIG`
-// buffers whose U rectangles `(h1..he, v1..ve)` and `(h2.., v2..)` are
-// in-bounds and non-overlapping.
-pub unsafe extern "C-unwind" fn aom_yv12_partial_copy_u_c(
-    s: *const YV12_BUFFER_CONFIG,
-    h1: i32,
-    he: i32,
-    v1: i32,
-    ve: i32,
-    d: *mut YV12_BUFFER_CONFIG,
-    h2: i32,
-    v2: i32,
-) {
-    core::copy_yv12_rect(&H::new(s), h1, he, v1, ve, &mut H::new(d), h2, v2, 1);
-}
-
-// SAFETY: caller guarantees `s` and `d` satisfy the bounds and non-overlap
-// preconditions of `aom_yv12_partial_copy_u_c` for `(hs..he, vs..ve)`.
-pub unsafe extern "C-unwind" fn aom_yv12_partial_coloc_copy_u_c(
-    s: *const YV12_BUFFER_CONFIG,
-    d: *mut YV12_BUFFER_CONFIG,
-    hs: i32,
-    he: i32,
-    vs: i32,
-    ve: i32,
-) {
-    aom_yv12_partial_copy_u_c(s, hs, he, vs, ve, d, hs, vs);
-}
-
-// SAFETY: caller guarantees `s` and `d` point to valid `YV12_BUFFER_CONFIG`
-// buffers whose V rectangles `(h1..he, v1..ve)` and `(h2.., v2..)` are
-// in-bounds and non-overlapping.
-pub unsafe extern "C-unwind" fn aom_yv12_partial_copy_v_c(
-    s: *const YV12_BUFFER_CONFIG,
-    h1: i32,
-    he: i32,
-    v1: i32,
-    ve: i32,
-    d: *mut YV12_BUFFER_CONFIG,
-    h2: i32,
-    v2: i32,
-) {
-    core::copy_yv12_rect(&H::new(s), h1, he, v1, ve, &mut H::new(d), h2, v2, 2);
-}
-
-// SAFETY: caller guarantees `s` and `d` satisfy the bounds and non-overlap
-// preconditions of `aom_yv12_partial_copy_v_c` for `(hs..he, vs..ve)`.
-pub unsafe extern "C-unwind" fn aom_yv12_partial_coloc_copy_v_c(
-    s: *const YV12_BUFFER_CONFIG,
-    d: *mut YV12_BUFFER_CONFIG,
-    hs: i32,
-    he: i32,
-    vs: i32,
-    ve: i32,
-) {
-    aom_yv12_partial_copy_v_c(s, hs, he, vs, ve, d, hs, vs);
-}
+define_plane_copy_shims!(
+    (
+        aom_yv12_copy_y_c,
+        aom_yv12_partial_copy_y_c,
+        aom_yv12_partial_coloc_copy_y_c,
+        0
+    ),
+    (
+        aom_yv12_copy_u_c,
+        aom_yv12_partial_copy_u_c,
+        aom_yv12_partial_coloc_copy_u_c,
+        1
+    ),
+    (
+        aom_yv12_copy_v_c,
+        aom_yv12_partial_copy_v_c,
+        aom_yv12_partial_coloc_copy_v_c,
+        2
+    ),
+);
 
 // SAFETY: caller guarantees `ybf` is either null or points to an initialized
 // `YV12_BUFFER_CONFIG` owned by libaom with `np` active planes.
@@ -801,21 +762,7 @@ pub unsafe extern "C-unwind" fn aom_yv12_realloc_with_new_border_c(
     pyr: bool,
     np: i32,
 ) -> i32 {
-    if ybf.is_null() {
-        return -2;
-    }
-    core::realloc_border(&H::new(ybf.cast_const()), nb, |cw, ch, sx, sy, hbd| {
-        let mut cfg: YV12_BUFFER_CONFIG = ::core::mem::zeroed();
-        let e = aom_alloc_frame_buffer(&raw mut cfg, cw, ch, sx, sy, hbd, nb, align, pyr, 0);
-        if e != 0 {
-            aom_free_frame_buffer(&raw mut cfg);
-            return e;
-        }
-        aom_yv12_copy_frame_c(ybf, &raw mut cfg, np);
-        aom_free_frame_buffer(ybf);
-        *ybf = cfg;
-        0
-    })
+    env::ReallocTarget::new(ybf).realloc_with_new_border(nb, align, pyr, np)
 }
 
 #[cfg(test)]
