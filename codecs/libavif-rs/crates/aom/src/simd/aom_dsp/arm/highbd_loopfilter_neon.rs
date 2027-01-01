@@ -361,44 +361,36 @@ fn highbd_lpf_4_core(
     ])
 }
 
-// SAFETY: caller guarantees `s` allows reading and writing 4 `u16` elements at
-// rows `[-2, +2)` separated by `pitch`, and `blimit`, `limit`, and `thresh`
-// each point to 1 readable `u8`.
-pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_4_neon(
-    s: *mut u16,
-    pitch: i32,
-    blimit: *const u8,
-    limit: *const u8,
-    thresh: *const u8,
+#[inline]
+#[target_feature(enable = "neon")]
+fn highbd_lpf_horizontal_4_plane(
+    buf: &mut Plane2DMut<'_, u16>,
+    col: usize,
+    blimit: u8,
+    limit: u8,
+    thresh: u8,
     bd: i32,
 ) {
-    let pitch = pitch as isize;
-    let mut src: [uint16x4_t; 4] = [vdup_n_u16(0); 4];
-    {
-        let [s0, s1, s2, s3] = &mut src;
-        load_u16_4x4(s.offset(-2 * pitch), pitch, s0, s1, s2, s3);
-    }
-    if let Some(out) = highbd_lpf_4_core(src, *blimit, *limit, *thresh, bd) {
-        store_u16_4x4(s.offset(-2 * pitch), pitch, out[0], out[1], out[2], out[3]);
+    let src = ld_u16_4xn_plane::<4>(buf, 0, col);
+    if let Some(out) = highbd_lpf_4_core(src, blimit, limit, thresh, bd) {
+        st_u16_4xn_plane(buf, 0, col, out);
     }
 }
 
-// SAFETY: caller guarantees `s` allows two adjacent 4-column horizontal-4
-// filter spans at columns `0..4` and `4..8`, and each threshold pointer is
-// readable.
-pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_4_dual_neon(
-    s: *mut u16,
-    pitch: i32,
-    blimit0: *const u8,
-    limit0: *const u8,
-    thresh0: *const u8,
-    blimit1: *const u8,
-    limit1: *const u8,
-    thresh1: *const u8,
+#[inline]
+#[target_feature(enable = "neon")]
+fn highbd_lpf_vertical_4_plane(
+    buf: &mut Plane2DMut<'_, u16>,
+    row0: usize,
+    blimit: u8,
+    limit: u8,
+    thresh: u8,
     bd: i32,
 ) {
-    aom_highbd_lpf_horizontal_4_neon(s, pitch, blimit0, limit0, thresh0, bd);
-    aom_highbd_lpf_horizontal_4_neon(s.offset(4), pitch, blimit1, limit1, thresh1, bd);
+    let src = ld_u16_4xn_plane::<4>(buf, row0, 0);
+    if let Some(out) = highbd_lpf_vertical_4_core(src, blimit, limit, thresh, bd) {
+        st_u16_4xn_plane(buf, row0, 0, out);
+    }
 }
 
 #[inline]
@@ -416,51 +408,7 @@ fn highbd_lpf_vertical_4_core(
     Some(output)
 }
 
-// SAFETY: caller guarantees `s` allows reading and writing 4 rows spanning
-// `[-2, +2)` `u16` elements around each row origin separated by `pitch`, and
-// `blimit`, `limit`, and `thresh` each point to 1 readable `u8`.
-pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_4_neon(
-    s: *mut u16,
-    pitch: i32,
-    blimit: *const u8,
-    limit: *const u8,
-    thresh: *const u8,
-    bd: i32,
-) {
-    let pitch = pitch as isize;
-    let mut src: [uint16x4_t; 4] = [vdup_n_u16(0); 4];
-    {
-        let [s0, s1, s2, s3] = &mut src;
-        load_u16_4x4(s.offset(-2), pitch, s0, s1, s2, s3);
-    }
-    if let Some(out) = highbd_lpf_vertical_4_core(src, *blimit, *limit, *thresh, bd) {
-        store_u16_4x4(s.offset(-2), pitch, out[0], out[1], out[2], out[3]);
-    }
-}
 
-// SAFETY: caller guarantees `s` allows two consecutive vertical-4 filter spans
-// at `0` and `4 * pitch` rows, and each threshold pointer is readable.
-pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_4_dual_neon(
-    s: *mut u16,
-    pitch: i32,
-    blimit0: *const u8,
-    limit0: *const u8,
-    thresh0: *const u8,
-    blimit1: *const u8,
-    limit1: *const u8,
-    thresh1: *const u8,
-    bd: i32,
-) {
-    aom_highbd_lpf_vertical_4_neon(s, pitch, blimit0, limit0, thresh0, bd);
-    aom_highbd_lpf_vertical_4_neon(
-        s.offset(4 * pitch as isize),
-        pitch,
-        blimit1,
-        limit1,
-        thresh1,
-        bd,
-    );
-}
 
 #[inline]
 #[target_feature(enable = "neon")]
@@ -556,44 +504,20 @@ fn highbd_lpf_6_core(
     ])
 }
 
-// SAFETY: caller guarantees `s` allows reading 4 `u16` elements at rows
-// `[-3, +3)` and writing at rows `[-2, +2)` separated by `pitch`, and `blimit`,
-// `limit`, and `thresh` each point to 1 readable `u8`.
-pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_6_neon(
-    s: *mut u16,
-    pitch: i32,
-    blimit: *const u8,
-    limit: *const u8,
-    thresh: *const u8,
+#[inline]
+#[target_feature(enable = "neon")]
+fn highbd_lpf_horizontal_6_plane(
+    buf: &mut Plane2DMut<'_, u16>,
+    col: usize,
+    blimit: u8,
+    limit: u8,
+    thresh: u8,
     bd: i32,
 ) {
-    let pitch = pitch as isize;
-    let mut src: [uint16x4_t; 6] = [vdup_n_u16(0); 6];
-    {
-        let [s0, s1, s2, s3, s4, s5] = &mut src;
-        load_u16_4x6(s.offset(-3 * pitch), pitch, s0, s1, s2, s3, s4, s5);
+    let src = ld_u16_4xn_plane::<6>(buf, 0, col);
+    if let Some(out) = highbd_lpf_6_core(src, blimit, limit, thresh, bd) {
+        st_u16_4xn_plane(buf, 1, col, out);
     }
-    if let Some(out) = highbd_lpf_6_core(src, *blimit, *limit, *thresh, bd) {
-        store_u16_4x4(s.offset(-2 * pitch), pitch, out[0], out[1], out[2], out[3]);
-    }
-}
-
-// SAFETY: caller guarantees `s` allows two adjacent 4-column horizontal-6
-// filter spans at columns `0..4` and `4..8`, and each threshold pointer is
-// readable.
-pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_6_dual_neon(
-    s: *mut u16,
-    pitch: i32,
-    blimit0: *const u8,
-    limit0: *const u8,
-    thresh0: *const u8,
-    blimit1: *const u8,
-    limit1: *const u8,
-    thresh1: *const u8,
-    bd: i32,
-) {
-    aom_highbd_lpf_horizontal_6_neon(s, pitch, blimit0, limit0, thresh0, bd);
-    aom_highbd_lpf_horizontal_6_neon(s.offset(4), pitch, blimit1, limit1, thresh1, bd);
 }
 
 #[inline]
@@ -619,50 +543,20 @@ fn highbd_lpf_vertical_6_core(
     Some(output)
 }
 
-// SAFETY: caller guarantees `s` allows reading 8 `u16` elements from `s - 3`
-// (2-element overread) and writing 4 `u16` elements at `[-2, +2)` across 4 rows
-// separated by `pitch`, and `blimit`, `limit`, and `thresh` are readable.
-pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_6_neon(
-    s: *mut u16,
-    pitch: i32,
-    blimit: *const u8,
-    limit: *const u8,
-    thresh: *const u8,
+#[inline]
+#[target_feature(enable = "neon")]
+fn highbd_lpf_vertical_6_plane(
+    buf: &mut Plane2DMut<'_, u16>,
+    row0: usize,
+    blimit: u8,
+    limit: u8,
+    thresh: u8,
     bd: i32,
 ) {
-    let pitch = pitch as isize;
-    let mut src_raw: [uint16x8_t; 4] = [vdupq_n_u16(0); 4];
-    {
-        let [r0, r1, r2, r3] = &mut src_raw;
-        load_u16_8x4(s.offset(-3), pitch, r0, r1, r2, r3);
+    let src_raw = ld_u16_8x4_plane(buf, row0, 0);
+    if let Some(out) = highbd_lpf_vertical_6_core(src_raw, blimit, limit, thresh, bd) {
+        st_u16_4xn_plane(buf, row0, 1, out);
     }
-    if let Some(out) = highbd_lpf_vertical_6_core(src_raw, *blimit, *limit, *thresh, bd) {
-        store_u16_4x4(s.offset(-2), pitch, out[0], out[1], out[2], out[3]);
-    }
-}
-
-// SAFETY: caller guarantees `s` allows two consecutive vertical-6 filter spans
-// at `0` and `4 * pitch` rows, and each threshold pointer is readable.
-pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_6_dual_neon(
-    s: *mut u16,
-    pitch: i32,
-    blimit0: *const u8,
-    limit0: *const u8,
-    thresh0: *const u8,
-    blimit1: *const u8,
-    limit1: *const u8,
-    thresh1: *const u8,
-    bd: i32,
-) {
-    aom_highbd_lpf_vertical_6_neon(s, pitch, blimit0, limit0, thresh0, bd);
-    aom_highbd_lpf_vertical_6_neon(
-        s.offset(4 * pitch as isize),
-        pitch,
-        blimit1,
-        limit1,
-        thresh1,
-        bd,
-    );
 }
 
 #[inline]
@@ -798,53 +692,20 @@ fn highbd_lpf_horizontal_8_core(
     ])
 }
 
-// SAFETY: caller guarantees `s` allows reading 4 `u16` elements at rows
-// `[-4, +4)` and writing at rows `[-3, +3)` separated by `pitch`, and `blimit`,
-// `limit`, and `thresh` each point to 1 readable `u8`.
-pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_8_neon(
-    s: *mut u16,
-    pitch: i32,
-    blimit: *const u8,
-    limit: *const u8,
-    thresh: *const u8,
+#[inline]
+#[target_feature(enable = "neon")]
+fn highbd_lpf_horizontal_8_plane(
+    buf: &mut Plane2DMut<'_, u16>,
+    col: usize,
+    blimit: u8,
+    limit: u8,
+    thresh: u8,
     bd: i32,
 ) {
-    let pitch = pitch as isize;
-    let mut src: [uint16x4_t; 8] = [vdup_n_u16(0); 8];
-    {
-        let [s0, s1, s2, s3, s4, s5, s6, s7] = &mut src;
-        load_u16_4x8(s.offset(-4 * pitch), pitch, s0, s1, s2, s3, s4, s5, s6, s7);
+    let src = ld_u16_4xn_plane::<8>(buf, 0, col);
+    if let Some(out) = highbd_lpf_horizontal_8_core(src, blimit, limit, thresh, bd) {
+        st_u16_4xn_plane(buf, 1, col, out);
     }
-    if let Some(out) = highbd_lpf_horizontal_8_core(src, *blimit, *limit, *thresh, bd) {
-        store_u16_4x6(
-            s.offset(-3 * pitch),
-            pitch,
-            out[0],
-            out[1],
-            out[2],
-            out[3],
-            out[4],
-            out[5],
-        );
-    }
-}
-
-// SAFETY: caller guarantees `s` allows two adjacent 4-column horizontal-8
-// filter spans at columns `0..4` and `4..8`, and each threshold pointer is
-// readable.
-pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_8_dual_neon(
-    s: *mut u16,
-    pitch: i32,
-    blimit0: *const u8,
-    limit0: *const u8,
-    thresh0: *const u8,
-    blimit1: *const u8,
-    limit1: *const u8,
-    thresh1: *const u8,
-    bd: i32,
-) {
-    aom_highbd_lpf_horizontal_8_neon(s, pitch, blimit0, limit0, thresh0, bd);
-    aom_highbd_lpf_horizontal_8_neon(s.offset(4), pitch, blimit1, limit1, thresh1, bd);
 }
 
 #[inline]
@@ -875,50 +736,20 @@ fn highbd_lpf_vertical_8_core(
     ])
 }
 
-// SAFETY: caller guarantees `s` allows reading and writing 4 rows spanning
-// `[-4, +4)` `u16` elements around each row origin separated by `pitch`, and
-// `blimit`, `limit`, and `thresh` each point to 1 readable `u8`.
-pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_8_neon(
-    s: *mut u16,
-    pitch: i32,
-    blimit: *const u8,
-    limit: *const u8,
-    thresh: *const u8,
+#[inline]
+#[target_feature(enable = "neon")]
+fn highbd_lpf_vertical_8_plane(
+    buf: &mut Plane2DMut<'_, u16>,
+    row0: usize,
+    blimit: u8,
+    limit: u8,
+    thresh: u8,
     bd: i32,
 ) {
-    let pitch = pitch as isize;
-    let mut src: [uint16x8_t; 4] = [vdupq_n_u16(0); 4];
-    {
-        let [s0, s1, s2, s3] = &mut src;
-        load_u16_8x4(s.offset(-4), pitch, s0, s1, s2, s3);
+    let src = ld_u16_8x4_plane(buf, row0, 0);
+    if let Some(out) = highbd_lpf_vertical_8_core(src, blimit, limit, thresh, bd) {
+        st_u16_8x4_plane(buf, row0, 0, out);
     }
-    if let Some(out) = highbd_lpf_vertical_8_core(src, *blimit, *limit, *thresh, bd) {
-        store_u16_8x4(s.offset(-4), pitch, out[0], out[1], out[2], out[3]);
-    }
-}
-
-// SAFETY: caller guarantees `s` allows two consecutive vertical-8 filter spans
-// at `0` and `4 * pitch` rows, and each threshold pointer is readable.
-pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_8_dual_neon(
-    s: *mut u16,
-    pitch: i32,
-    blimit0: *const u8,
-    limit0: *const u8,
-    thresh0: *const u8,
-    blimit1: *const u8,
-    limit1: *const u8,
-    thresh1: *const u8,
-    bd: i32,
-) {
-    aom_highbd_lpf_vertical_8_neon(s, pitch, blimit0, limit0, thresh0, bd);
-    aom_highbd_lpf_vertical_8_neon(
-        s.offset(4 * pitch as isize),
-        pitch,
-        blimit1,
-        limit1,
-        thresh1,
-        bd,
-    );
 }
 
 #[inline]
@@ -1121,76 +952,20 @@ fn highbd_lpf_horizontal_14_core(
     ])
 }
 
-// SAFETY: caller guarantees `s` allows reading 4 `u16` elements at rows
-// `[-7, +7)` and writing at rows `[-6, +6)` separated by `pitch`, and `blimit`,
-// `limit`, and `thresh` each point to 1 readable `u8`.
-pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_14_neon(
-    s: *mut u16,
-    pitch: i32,
-    blimit: *const u8,
-    limit: *const u8,
-    thresh: *const u8,
+#[inline]
+#[target_feature(enable = "neon")]
+fn highbd_lpf_horizontal_14_plane(
+    buf: &mut Plane2DMut<'_, u16>,
+    col: usize,
+    blimit: u8,
+    limit: u8,
+    thresh: u8,
     bd: i32,
 ) {
-    let pitch = pitch as isize;
-    let mut src: [uint16x4_t; 14] = [vdup_n_u16(0); 14];
-    {
-        let [s0, s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s13] = &mut src;
-        load_u16_4x14(
-            s.offset(-7 * pitch),
-            pitch,
-            s0,
-            s1,
-            s2,
-            s3,
-            s4,
-            s5,
-            s6,
-            s7,
-            s8,
-            s9,
-            s10,
-            s11,
-            s12,
-            s13,
-        );
+    let src = ld_u16_4xn_plane::<14>(buf, 0, col);
+    if let Some(out) = highbd_lpf_horizontal_14_core(src, blimit, limit, thresh, bd) {
+        st_u16_4xn_plane(buf, 1, col, out);
     }
-    if let Some(out) = highbd_lpf_horizontal_14_core(src, *blimit, *limit, *thresh, bd) {
-        store_u16_4x12(
-            s.offset(-6 * pitch),
-            pitch,
-            out[0],
-            out[1],
-            out[2],
-            out[3],
-            out[4],
-            out[5],
-            out[6],
-            out[7],
-            out[8],
-            out[9],
-            out[10],
-            out[11],
-        );
-    }
-}
-
-// SAFETY: caller guarantees `s` allows two adjacent 4-column horizontal-14
-// filter spans at columns `0..4` and `4..8`, and each threshold pointer is
-// readable.
-pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_14_dual_neon(
-    s: *mut u16,
-    pitch: i32,
-    blimit0: *const u8,
-    limit0: *const u8,
-    thresh0: *const u8,
-    blimit1: *const u8,
-    limit1: *const u8,
-    thresh1: *const u8,
-    bd: i32,
-) {
-    aom_highbd_lpf_horizontal_14_neon(s, pitch, blimit0, limit0, thresh0, bd);
-    aom_highbd_lpf_horizontal_14_neon(s.offset(4), pitch, blimit1, limit1, thresh1, bd);
 }
 
 #[inline]
@@ -1247,56 +1022,109 @@ fn highbd_lpf_vertical_14_core(
     Some((output_p, output_q))
 }
 
-// SAFETY: caller guarantees `s` allows reading and writing 4 rows spanning
-// `[-8, +8)` `u16` elements around each row origin separated by `pitch`, and
-// `blimit`, `limit`, and `thresh` each point to 1 readable `u8`.
-pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_14_neon(
-    s: *mut u16,
-    pitch: i32,
-    blimit: *const u8,
-    limit: *const u8,
-    thresh: *const u8,
+#[inline]
+#[target_feature(enable = "neon")]
+fn highbd_lpf_vertical_14_plane(
+    buf: &mut Plane2DMut<'_, u16>,
+    row0: usize,
+    blimit: u8,
+    limit: u8,
+    thresh: u8,
     bd: i32,
 ) {
-    let pitch = pitch as isize;
-    let mut src_p: [uint16x8_t; 4] = [vdupq_n_u16(0); 4];
+    let src_p = ld_u16_8x4_plane(buf, row0, 0);
+    let src_q = ld_u16_8x4_plane(buf, row0, 8);
+    if let Some((out_p, out_q)) = highbd_lpf_vertical_14_core(src_p, src_q, blimit, limit, thresh, bd)
     {
-        let [s0, s1, s2, s3] = &mut src_p;
-        load_u16_8x4(s.offset(-8), pitch, s0, s1, s2, s3);
-    }
-    let mut src_q: [uint16x8_t; 4] = [vdupq_n_u16(0); 4];
-    {
-        let [s0, s1, s2, s3] = &mut src_q;
-        load_u16_8x4(s, pitch, s0, s1, s2, s3);
-    }
-    if let Some((out_p, out_q)) =
-        highbd_lpf_vertical_14_core(src_p, src_q, *blimit, *limit, *thresh, bd)
-    {
-        store_u16_8x4(s.offset(-8), pitch, out_p[0], out_p[1], out_p[2], out_p[3]);
-        store_u16_8x4(s, pitch, out_q[0], out_q[1], out_q[2], out_q[3]);
+        st_u16_8x4_plane(buf, row0, 0, out_p);
+        st_u16_8x4_plane(buf, row0, 8, out_q);
     }
 }
 
-// SAFETY: caller guarantees `s` allows two consecutive vertical-14 filter spans
-// at `0` and `4 * pitch` rows, and each threshold pointer is readable.
-pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_14_dual_neon(
-    s: *mut u16,
-    pitch: i32,
-    blimit0: *const u8,
-    limit0: *const u8,
-    thresh0: *const u8,
-    blimit1: *const u8,
-    limit1: *const u8,
-    thresh1: *const u8,
-    bd: i32,
-) {
-    aom_highbd_lpf_vertical_14_neon(s, pitch, blimit0, limit0, thresh0, bd);
-    aom_highbd_lpf_vertical_14_neon(
-        s.offset(4 * pitch as isize),
-        pitch,
-        blimit1,
-        limit1,
-        thresh1,
-        bd,
-    );
+macro_rules! highbd_lpf_horizontal_entries {
+    ($single:ident, $dual:ident, $half:literal, $plane_fn:ident) => {
+        // SAFETY: caller guarantees `s` allows reading/writing 4 `u16` elements
+        // across rows `[-$half, +$half)` separated by `pitch`, and `blimit`,
+        // `limit`, and `thresh` each point to 1 readable `u8`.
+        pub unsafe extern "C-unwind" fn $single(
+            s: *mut u16,
+            pitch: i32,
+            blimit: *const u8,
+            limit: *const u8,
+            thresh: *const u8,
+            bd: i32,
+        ) {
+            let p = pitch as isize;
+            let mut buf = Plane2DMut::from_raw(s.offset(-$half * p), p, 4, 2 * $half);
+            $plane_fn(&mut buf, 0, *blimit, *limit, *thresh, bd);
+        }
+
+        // SAFETY: caller guarantees `s` allows two adjacent 4-column horizontal
+        // filter spans across rows `[-$half, +$half)` at `pitch`, and each
+        // threshold pointer is readable.
+        pub unsafe extern "C-unwind" fn $dual(
+            s: *mut u16,
+            pitch: i32,
+            blimit0: *const u8,
+            limit0: *const u8,
+            thresh0: *const u8,
+            blimit1: *const u8,
+            limit1: *const u8,
+            thresh1: *const u8,
+            bd: i32,
+        ) {
+            let p = pitch as isize;
+            let mut buf = Plane2DMut::from_raw(s.offset(-$half * p), p, 8, 2 * $half);
+            $plane_fn(&mut buf, 0, *blimit0, *limit0, *thresh0, bd);
+            $plane_fn(&mut buf, 4, *blimit1, *limit1, *thresh1, bd);
+        }
+    };
 }
+
+macro_rules! highbd_lpf_vertical_entries {
+    ($single:ident, $dual:ident, $neg_off:literal, $width:literal, $plane_fn:ident) => {
+        // SAFETY: caller guarantees `s` allows reading/writing 4 rows spanning
+        // `[-$neg_off, -$neg_off + $width)` `u16` elements around each row
+        // origin separated by `pitch`, and `blimit`, `limit`, and `thresh`
+        // each point to 1 readable `u8`.
+        pub unsafe extern "C-unwind" fn $single(
+            s: *mut u16,
+            pitch: i32,
+            blimit: *const u8,
+            limit: *const u8,
+            thresh: *const u8,
+            bd: i32,
+        ) {
+            let mut buf = Plane2DMut::from_raw(s.offset(-$neg_off), pitch as isize, $width, 4);
+            $plane_fn(&mut buf, 0, *blimit, *limit, *thresh, bd);
+        }
+
+        // SAFETY: caller guarantees `s` allows two consecutive 4-row vertical
+        // filter spans at `0` and `4 * pitch` rows, and each threshold pointer
+        // is readable.
+        pub unsafe extern "C-unwind" fn $dual(
+            s: *mut u16,
+            pitch: i32,
+            blimit0: *const u8,
+            limit0: *const u8,
+            thresh0: *const u8,
+            blimit1: *const u8,
+            limit1: *const u8,
+            thresh1: *const u8,
+            bd: i32,
+        ) {
+            let mut buf = Plane2DMut::from_raw(s.offset(-$neg_off), pitch as isize, $width, 8);
+            $plane_fn(&mut buf, 0, *blimit0, *limit0, *thresh0, bd);
+            $plane_fn(&mut buf, 4, *blimit1, *limit1, *thresh1, bd);
+        }
+    };
+}
+
+highbd_lpf_horizontal_entries!(aom_highbd_lpf_horizontal_4_neon, aom_highbd_lpf_horizontal_4_dual_neon, 2, highbd_lpf_horizontal_4_plane);
+highbd_lpf_vertical_entries!(aom_highbd_lpf_vertical_4_neon, aom_highbd_lpf_vertical_4_dual_neon, 2, 4, highbd_lpf_vertical_4_plane);
+highbd_lpf_horizontal_entries!(aom_highbd_lpf_horizontal_6_neon, aom_highbd_lpf_horizontal_6_dual_neon, 3, highbd_lpf_horizontal_6_plane);
+highbd_lpf_vertical_entries!(aom_highbd_lpf_vertical_6_neon, aom_highbd_lpf_vertical_6_dual_neon, 3, 8, highbd_lpf_vertical_6_plane);
+highbd_lpf_horizontal_entries!(aom_highbd_lpf_horizontal_8_neon, aom_highbd_lpf_horizontal_8_dual_neon, 4, highbd_lpf_horizontal_8_plane);
+highbd_lpf_vertical_entries!(aom_highbd_lpf_vertical_8_neon, aom_highbd_lpf_vertical_8_dual_neon, 4, 8, highbd_lpf_vertical_8_plane);
+highbd_lpf_horizontal_entries!(aom_highbd_lpf_horizontal_14_neon, aom_highbd_lpf_horizontal_14_dual_neon, 7, highbd_lpf_horizontal_14_plane);
+highbd_lpf_vertical_entries!(aom_highbd_lpf_vertical_14_neon, aom_highbd_lpf_vertical_14_dual_neon, 8, 16, highbd_lpf_vertical_14_plane);

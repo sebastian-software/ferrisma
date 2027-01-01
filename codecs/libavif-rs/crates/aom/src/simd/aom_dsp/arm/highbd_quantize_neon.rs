@@ -12,8 +12,12 @@
 // Translated by hand from upstream/aom/aom_dsp/arm/highbd_quantize_neon.c
 // (ADR 0056). Only the AOM_ARCH_AARCH64 branches are retained. The selected
 // configuration has CONFIG_REALTIME_ONLY=0 and SKIP_EOB_FACTOR_ADJUST set.
+use crate::simd::aom_dsp__arm__mem_neon::{
+    array_mut, array_ref, load_s16x4, load_s16x8, load_s32x4, store_s32x4,
+};
 use crate::types::{qm_val_t, tran_low_t};
 use core::arch::aarch64::*;
+use core::mem::MaybeUninit;
 
 // aom_dsp/quantize.h and aom_dsp/aom_dsp_common.h
 const EOB_FACTOR: i32 = 325;
@@ -121,64 +125,64 @@ fn get_min_eob(v_eobmin: int16x8_t) -> u16 {
 #[inline]
 #[target_feature(enable = "neon")]
 #[allow(clippy::too_many_arguments)]
-fn highbd_quantize_b_neon_impl(
-    n_coeffs: isize,
-    v_zbin_no_scale: int16x4_t,
-    v_round_no_scale: int16x4_t,
-    v_quant: int16x4_t,
-    v_quant_shift: int16x4_t,
-    v_dequant: int16x4_t,
+fn highbd_quantize_b_slice(
+    coeff: &[tran_low_t],
+    zbin: &[i16; 4],
+    round: &[i16; 4],
+    quant: &[i16; 4],
+    quant_shift: &[i16; 4],
+    qcoeff: &mut [MaybeUninit<tran_low_t>],
+    dqcoeff: &mut [MaybeUninit<tran_low_t>],
+    dequant: &[i16; 4],
+    iscan: &[i16],
     log_scale: i32,
-    mut load_coeff: impl FnMut(isize) -> int32x4_t,
-    mut load_iscan: impl FnMut(isize) -> int16x8_t,
-    mut store_q: impl FnMut(isize, int32x4_t),
-    mut store_dq: impl FnMut(isize, int32x4_t),
-    mut zero_tail: impl FnMut(isize, usize),
 ) -> u16 {
     let v_zero = vdup_n_s16(0);
     let v_round_select = vcgt_s16(vdup_n_s16(log_scale as i16), v_zero);
+    let v_round_no_scale = load_s16x4(round);
+    let v_zbin_no_scale = load_s16x4(zbin);
     let v_round_log_scale = vqrdmulh_n_s16(v_round_no_scale, (1i32 << (15 - log_scale)) as i16);
     let v_round = vbsl_s16(v_round_select, v_round_log_scale, v_round_no_scale);
     let v_zbin_log_scale = vqrdmulh_n_s16(v_zbin_no_scale, (1i32 << (15 - log_scale)) as i16);
     let v_zbin = vbsl_s16(v_round_select, v_zbin_log_scale, v_zbin_no_scale);
     let mut v_round_s32 = vmovl_s16(v_round);
-    let mut v_quant_s32 = vshlq_n_s32::<15>(vmovl_s16(v_quant));
-    let mut v_dequant_s32 = vmovl_s16(v_dequant);
-    let mut v_quant_shift_s32 = vshlq_n_s32::<15>(vmovl_s16(v_quant_shift));
+    let mut v_quant_s32 = vshlq_n_s32::<15>(vmovl_s16(load_s16x4(quant)));
+    let mut v_dequant_s32 = vmovl_s16(load_s16x4(dequant));
+    let mut v_quant_shift_s32 = vshlq_n_s32::<15>(vmovl_s16(load_s16x4(quant_shift)));
     let mut v_zbin_s32 = vmovl_s16(v_zbin);
     let mut v_eobmax = vdupq_n_s16(-1);
 
-    let mut non_zero_count: isize = n_coeffs;
+    let (coeff_chunks, _) = coeff.as_chunks::<8>();
+    let (qcoeff_chunks, _) = qcoeff.as_chunks_mut::<8>();
+    let (dqcoeff_chunks, _) = dqcoeff.as_chunks_mut::<8>();
+    let (iscan_chunks, _) = iscan.as_chunks::<8>();
 
-    debug_assert!(n_coeffs > 8);
+    debug_assert!(coeff.len() > 8);
     // Pre-scan pass
     let v_zbin_s32x = vdupq_lane_s32::<1>(vget_low_s32(v_zbin_s32));
-    let mut i: isize = n_coeffs;
-    loop {
-        let v_coeff_a = load_coeff(i - 4);
-        let v_coeff_b = load_coeff(i - 8);
-        let v_abs_coeff_a = vabsq_s32(v_coeff_a);
-        let v_abs_coeff_b = vabsq_s32(v_coeff_b);
-        let v_mask_a = vcgeq_s32(v_abs_coeff_a, v_zbin_s32x);
-        let v_mask_b = vcgeq_s32(v_abs_coeff_b, v_zbin_s32x);
-        // If the coefficient is in the base ZBIN range, then discard.
+    let mut nz_chunks = coeff_chunks.len();
+    for c8 in coeff_chunks.iter().rev() {
+        let v_coeff_a = load_s32x4(array_ref(c8, 4));
+        let v_coeff_b = load_s32x4(array_ref(c8, 0));
+        let v_mask_a = vcgeq_s32(vabsq_s32(v_coeff_a), v_zbin_s32x);
+        let v_mask_b = vcgeq_s32(vabsq_s32(v_coeff_b), v_zbin_s32x);
         if sum_abs_coeff(v_mask_a).wrapping_add(sum_abs_coeff(v_mask_b)) == 0 {
-            non_zero_count -= 8;
+            nz_chunks -= 1;
         } else {
-            break;
-        }
-        i -= 8;
-        if i <= 0 {
             break;
         }
     }
 
-    let remaining_zcoeffs: isize = n_coeffs - non_zero_count;
-    zero_tail(non_zero_count, remaining_zcoeffs as usize);
+    for q8 in &mut qcoeff_chunks[nz_chunks..] {
+        q8.fill(MaybeUninit::new(0));
+    }
+    for dq8 in &mut dqcoeff_chunks[nz_chunks..] {
+        dq8.fill(MaybeUninit::new(0));
+    }
 
     // DC and first 3 AC
-    let (q0, dq0, mut v_mask_lo) = quantize_4_vec(
-        load_coeff(0),
+    let (q0, dq0, v_mask_lo) = quantize_4_vec(
+        load_s32x4(array_ref(&coeff_chunks[0], 0)),
         v_quant_s32,
         v_dequant_s32,
         v_round_s32,
@@ -186,8 +190,8 @@ fn highbd_quantize_b_neon_impl(
         v_quant_shift_s32,
         log_scale,
     );
-    store_q(0, q0);
-    store_dq(0, dq0);
+    store_s32x4(array_mut(&mut qcoeff_chunks[0], 0), q0);
+    store_s32x4(array_mut(&mut dqcoeff_chunks[0], 0), dq0);
 
     // overwrite the DC constants with AC constants
     v_round_s32 = vdupq_lane_s32::<1>(vget_low_s32(v_round_s32));
@@ -197,8 +201,8 @@ fn highbd_quantize_b_neon_impl(
     v_zbin_s32 = vdupq_lane_s32::<1>(vget_low_s32(v_zbin_s32));
 
     // 4 more AC
-    let (q1, dq1, mut v_mask_hi) = quantize_4_vec(
-        load_coeff(4),
+    let (q1, dq1, v_mask_hi) = quantize_4_vec(
+        load_s32x4(array_ref(&coeff_chunks[0], 4)),
         v_quant_s32,
         v_dequant_s32,
         v_round_s32,
@@ -206,90 +210,51 @@ fn highbd_quantize_b_neon_impl(
         v_quant_shift_s32,
         log_scale,
     );
-    store_q(4, q1);
-    store_dq(4, dq1);
+    store_s32x4(array_mut(&mut qcoeff_chunks[0], 4), q1);
+    store_s32x4(array_mut(&mut dqcoeff_chunks[0], 4), dq1);
 
-    v_eobmax = get_max_lane_eob(load_iscan(0), v_eobmax, vcombine_u16(v_mask_lo, v_mask_hi));
+    v_eobmax = get_max_lane_eob(
+        load_s16x8(&iscan_chunks[0]),
+        v_eobmax,
+        vcombine_u16(v_mask_lo, v_mask_hi),
+    );
 
-    let mut base: isize = 0;
-    let mut count: isize = non_zero_count - 8;
-    while count > 0 {
-        base += 8;
-        let (ql, dql, ml) = quantize_4_vec(
-            load_coeff(base),
-            v_quant_s32,
-            v_dequant_s32,
-            v_round_s32,
-            v_zbin_s32,
-            v_quant_shift_s32,
-            log_scale,
-        );
-        store_q(base, ql);
-        store_dq(base, dql);
-        v_mask_lo = ml;
+    if nz_chunks > 1 {
+        for (((c8, q8), dq8), is8) in coeff_chunks[1..nz_chunks]
+            .iter()
+            .zip(qcoeff_chunks[1..nz_chunks].iter_mut())
+            .zip(dqcoeff_chunks[1..nz_chunks].iter_mut())
+            .zip(iscan_chunks[1..nz_chunks].iter())
+        {
+            let (ql, dql, ml) = quantize_4_vec(
+                load_s32x4(array_ref(c8, 0)),
+                v_quant_s32,
+                v_dequant_s32,
+                v_round_s32,
+                v_zbin_s32,
+                v_quant_shift_s32,
+                log_scale,
+            );
+            store_s32x4(array_mut(q8, 0), ql);
+            store_s32x4(array_mut(dq8, 0), dql);
 
-        let (qh, dqh, mh) = quantize_4_vec(
-            load_coeff(base + 4),
-            v_quant_s32,
-            v_dequant_s32,
-            v_round_s32,
-            v_zbin_s32,
-            v_quant_shift_s32,
-            log_scale,
-        );
-        store_q(base + 4, qh);
-        store_dq(base + 4, dqh);
-        v_mask_hi = mh;
+            let (qh, dqh, mh) = quantize_4_vec(
+                load_s32x4(array_ref(c8, 4)),
+                v_quant_s32,
+                v_dequant_s32,
+                v_round_s32,
+                v_zbin_s32,
+                v_quant_shift_s32,
+                log_scale,
+            );
+            store_s32x4(array_mut(q8, 4), qh);
+            store_s32x4(array_mut(dq8, 4), dqh);
 
-        // Find the max lane eob for 8 coeffs.
-        v_eobmax = get_max_lane_eob(
-            load_iscan(base),
-            v_eobmax,
-            vcombine_u16(v_mask_lo, v_mask_hi),
-        );
-        count -= 8;
+            v_eobmax = get_max_lane_eob(load_s16x8(is8), v_eobmax, vcombine_u16(ml, mh));
+        }
     }
 
     get_max_eob(v_eobmax)
-}
-
-#[inline(always)]
-#[allow(clippy::too_many_arguments)]
-unsafe fn dispatch_highbd_quantize_b(
-    coeff_ptr: *const tran_low_t,
-    n_coeffs: isize,
-    zbin_ptr: *const i16,
-    round_ptr: *const i16,
-    quant_ptr: *const i16,
-    quant_shift_ptr: *const i16,
-    qcoeff_ptr: *mut tran_low_t,
-    dqcoeff_ptr: *mut tran_low_t,
-    dequant_ptr: *const i16,
-    eob_ptr: *mut u16,
-    iscan: *const i16,
-    log_scale: i32,
-) {
-    // SAFETY: forwarded from the exported RTCD entry points below, which
-    // guarantee `n_coeffs > 8` (multiple of 8), 4-element parameter tables,
-    // `n_coeffs`-element `coeff_ptr`/`iscan`/`qcoeff_ptr`/`dqcoeff_ptr`, and
-    // writable `eob_ptr`.
-    *eob_ptr = highbd_quantize_b_neon_impl(
-        n_coeffs,
-        vld1_s16(zbin_ptr),
-        vld1_s16(round_ptr),
-        vld1_s16(quant_ptr),
-        vld1_s16(quant_shift_ptr),
-        vld1_s16(dequant_ptr),
-        log_scale,
-        |off| vld1q_s32(coeff_ptr.offset(off)),
-        |off| vld1q_s16(iscan.offset(off)),
-        |off, v| vst1q_s32(qcoeff_ptr.offset(off), v),
-        |off, v| vst1q_s32(dqcoeff_ptr.offset(off), v),
-        |start, len| {
-            core::ptr::write_bytes(qcoeff_ptr.offset(start), 0, len);
-            core::ptr::write_bytes(dqcoeff_ptr.offset(start), 0, len);
-        },
-    );
 }
 
 macro_rules! highbd_quantize_b_entry {
@@ -313,10 +278,10 @@ macro_rules! highbd_quantize_b_entry {
             _scan: *const i16,
             iscan: *const i16,
         ) {
-            dispatch_highbd_quantize_b(
-                coeff_ptr, n_coeffs, zbin_ptr, round_ptr, quant_ptr, quant_shift_ptr,
-                qcoeff_ptr, dqcoeff_ptr, dequant_ptr, eob_ptr, iscan, $log_scale,
-            );
+            let n = n_coeffs as usize;
+            let (c, isc) = (core::slice::from_raw_parts(coeff_ptr, n), core::slice::from_raw_parts(iscan, n));
+            let (q, dq) = (core::slice::from_raw_parts_mut(qcoeff_ptr.cast(), n), core::slice::from_raw_parts_mut(dqcoeff_ptr.cast(), n));
+            *eob_ptr = highbd_quantize_b_slice(c, &*zbin_ptr.cast(), &*round_ptr.cast(), &*quant_ptr.cast(), &*quant_shift_ptr.cast(), q, dq, &*dequant_ptr.cast(), isc, $log_scale);
         }
     };
 }
@@ -328,73 +293,70 @@ highbd_quantize_b_entry!(aom_highbd_quantize_b_64x64_neon, 2);
 #[inline]
 #[target_feature(enable = "neon")]
 #[allow(clippy::too_many_arguments)]
-fn highbd_quantize_b_adaptive_neon_impl(
-    n_coeffs: isize,
-    v_zbin_no_scale: int16x4_t,
-    v_round_no_scale: int16x4_t,
-    v_quant: int16x4_t,
-    v_quant_shift: int16x4_t,
-    v_dequant: int16x4_t,
-    zbin_01: [i16; 2],
-    dequant_01: [i16; 2],
+fn highbd_quantize_b_adaptive_slice(
+    coeff: &[tran_low_t],
+    zbin: &[i16; 4],
+    round: &[i16; 4],
+    quant: &[i16; 4],
+    quant_shift: &[i16; 4],
+    qcoeff: &mut [MaybeUninit<tran_low_t>],
+    dqcoeff: &mut [MaybeUninit<tran_low_t>],
+    dequant: &[i16; 4],
+    scan: &[i16],
+    iscan: &[i16],
     log_scale: i32,
-    mut load_coeff: impl FnMut(isize) -> int32x4_t,
-    mut load_iscan: impl FnMut(isize) -> int16x8_t,
-    mut store_q: impl FnMut(isize, int32x4_t),
-    mut store_dq: impl FnMut(isize, int32x4_t),
-    mut zero_tail: impl FnMut(isize, usize),
-    mut read_scan: impl FnMut(isize) -> i16,
-    mut read_coeff_scalar: impl FnMut(isize) -> tran_low_t,
-    mut read_qcoeff_scalar: impl FnMut(isize) -> tran_low_t,
-    mut zero_coeff_pair: impl FnMut(isize),
-) -> u16 {
+) -> (i32, Option<(isize, i32)>) {
+    let n_coeffs = coeff.len() as isize;
     let v_zero = vdup_n_s16(0);
     let v_round_select = vcgt_s16(vdup_n_s16(log_scale as i16), v_zero);
+    let v_round_no_scale = load_s16x4(round);
+    let v_zbin_no_scale = load_s16x4(zbin);
     let v_round_log_scale = vqrdmulh_n_s16(v_round_no_scale, (1i32 << (15 - log_scale)) as i16);
     let v_round = vbsl_s16(v_round_select, v_round_log_scale, v_round_no_scale);
     let v_zbin_log_scale = vqrdmulh_n_s16(v_zbin_no_scale, (1i32 << (15 - log_scale)) as i16);
     let v_zbin = vbsl_s16(v_round_select, v_zbin_log_scale, v_zbin_no_scale);
     let mut v_round_s32 = vmovl_s16(v_round);
-    let mut v_quant_s32 = vshlq_n_s32::<15>(vmovl_s16(v_quant));
-    let mut v_dequant_s32 = vmovl_s16(v_dequant);
-    let mut v_quant_shift_s32 = vshlq_n_s32::<15>(vmovl_s16(v_quant_shift));
+    let mut v_quant_s32 = vshlq_n_s32::<15>(vmovl_s16(load_s16x4(quant)));
+    let mut v_dequant_s32 = vmovl_s16(load_s16x4(dequant));
+    let mut v_quant_shift_s32 = vshlq_n_s32::<15>(vmovl_s16(load_s16x4(quant_shift)));
     let mut v_zbin_s32 = vmovl_s16(v_zbin);
     let mut v_eobmax = vdupq_n_s16(-1);
     let mut v_eobmin = vdupq_n_s16(n_coeffs as i16);
+
+    let (coeff_chunks, _) = coeff.as_chunks::<8>();
+    let (qcoeff_chunks, _) = qcoeff.as_chunks_mut::<8>();
+    let (dqcoeff_chunks, _) = dqcoeff.as_chunks_mut::<8>();
+    let (iscan_chunks, _) = iscan.as_chunks::<8>();
 
     debug_assert!(n_coeffs > 8);
     // Pre-scan pass
     let v_zbin_s32x = vdupq_lane_s32::<1>(vget_low_s32(v_zbin_s32));
     let prescan_add_1: i32 =
-        ROUND_POWER_OF_TWO!(dequant_01[1] as i32 * EOB_FACTOR, 7 + AOM_QM_BITS);
+        ROUND_POWER_OF_TWO!(dequant[1] as i32 * EOB_FACTOR, 7 + AOM_QM_BITS);
     let v_zbin_prescan = vaddq_s32(v_zbin_s32x, vdupq_n_s32(prescan_add_1));
-    let mut non_zero_count: isize = n_coeffs;
-    let mut i: isize = n_coeffs;
-    loop {
-        let v_coeff_a = load_coeff(i - 4);
-        let v_coeff_b = load_coeff(i - 8);
-        let v_abs_coeff_a = vabsq_s32(v_coeff_a);
-        let v_abs_coeff_b = vabsq_s32(v_coeff_b);
-        let v_mask_a = vcgeq_s32(v_abs_coeff_a, v_zbin_prescan);
-        let v_mask_b = vcgeq_s32(v_abs_coeff_b, v_zbin_prescan);
-        // If the coefficient is in the base ZBIN range, then discard.
+    let mut nz_chunks = coeff_chunks.len();
+    for c8 in coeff_chunks.iter().rev() {
+        let v_coeff_a = load_s32x4(array_ref(c8, 4));
+        let v_coeff_b = load_s32x4(array_ref(c8, 0));
+        let v_mask_a = vcgeq_s32(vabsq_s32(v_coeff_a), v_zbin_prescan);
+        let v_mask_b = vcgeq_s32(vabsq_s32(v_coeff_b), v_zbin_prescan);
         if sum_abs_coeff(v_mask_a).wrapping_add(sum_abs_coeff(v_mask_b)) == 0 {
-            non_zero_count -= 8;
+            nz_chunks -= 1;
         } else {
-            break;
-        }
-        i -= 8;
-        if i <= 0 {
             break;
         }
     }
 
-    let remaining_zcoeffs: isize = n_coeffs - non_zero_count;
-    zero_tail(non_zero_count, remaining_zcoeffs as usize);
+    for q8 in &mut qcoeff_chunks[nz_chunks..] {
+        q8.fill(MaybeUninit::new(0));
+    }
+    for dq8 in &mut dqcoeff_chunks[nz_chunks..] {
+        dq8.fill(MaybeUninit::new(0));
+    }
 
     // DC and first 3 AC
-    let (q0, dq0, mut v_mask_lo) = quantize_4_vec(
-        load_coeff(0),
+    let (q0, dq0, v_mask_lo) = quantize_4_vec(
+        load_s32x4(array_ref(&coeff_chunks[0], 0)),
         v_quant_s32,
         v_dequant_s32,
         v_round_s32,
@@ -402,8 +364,8 @@ fn highbd_quantize_b_adaptive_neon_impl(
         v_quant_shift_s32,
         log_scale,
     );
-    store_q(0, q0);
-    store_dq(0, dq0);
+    store_s32x4(array_mut(&mut qcoeff_chunks[0], 0), q0);
+    store_s32x4(array_mut(&mut dqcoeff_chunks[0], 0), dq0);
 
     // overwrite the DC constants with AC constants
     v_round_s32 = vdupq_lane_s32::<1>(vget_low_s32(v_round_s32));
@@ -413,8 +375,8 @@ fn highbd_quantize_b_adaptive_neon_impl(
     v_zbin_s32 = vdupq_lane_s32::<1>(vget_low_s32(v_zbin_s32));
 
     // 4 more AC
-    let (q1, dq1, mut v_mask_hi) = quantize_4_vec(
-        load_coeff(4),
+    let (q1, dq1, v_mask_hi) = quantize_4_vec(
+        load_s32x4(array_ref(&coeff_chunks[0], 4)),
         v_quant_s32,
         v_dequant_s32,
         v_round_s32,
@@ -422,139 +384,97 @@ fn highbd_quantize_b_adaptive_neon_impl(
         v_quant_shift_s32,
         log_scale,
     );
-    store_q(4, q1);
-    store_dq(4, dq1);
+    store_s32x4(array_mut(&mut qcoeff_chunks[0], 4), q1);
+    store_s32x4(array_mut(&mut dqcoeff_chunks[0], 4), dq1);
 
     get_min_max_lane_eob(
-        load_iscan(0),
+        load_s16x8(&iscan_chunks[0]),
         &mut v_eobmin,
         &mut v_eobmax,
         vcombine_u16(v_mask_lo, v_mask_hi),
         n_coeffs,
     );
 
-    let mut base: isize = 0;
-    let mut count: isize = non_zero_count - 8;
-    while count > 0 {
-        base += 8;
-        let (ql, dql, ml) = quantize_4_vec(
-            load_coeff(base),
-            v_quant_s32,
-            v_dequant_s32,
-            v_round_s32,
-            v_zbin_s32,
-            v_quant_shift_s32,
-            log_scale,
-        );
-        store_q(base, ql);
-        store_dq(base, dql);
-        v_mask_lo = ml;
+    let base: isize = if nz_chunks > 1 {
+        for (((c8, q8), dq8), is8) in coeff_chunks[1..nz_chunks]
+            .iter()
+            .zip(qcoeff_chunks[1..nz_chunks].iter_mut())
+            .zip(dqcoeff_chunks[1..nz_chunks].iter_mut())
+            .zip(iscan_chunks[1..nz_chunks].iter())
+        {
+            let (ql, dql, ml) = quantize_4_vec(
+                load_s32x4(array_ref(c8, 0)),
+                v_quant_s32,
+                v_dequant_s32,
+                v_round_s32,
+                v_zbin_s32,
+                v_quant_shift_s32,
+                log_scale,
+            );
+            store_s32x4(array_mut(q8, 0), ql);
+            store_s32x4(array_mut(dq8, 0), dql);
 
-        let (qh, dqh, mh) = quantize_4_vec(
-            load_coeff(base + 4),
-            v_quant_s32,
-            v_dequant_s32,
-            v_round_s32,
-            v_zbin_s32,
-            v_quant_shift_s32,
-            log_scale,
-        );
-        store_q(base + 4, qh);
-        store_dq(base + 4, dqh);
-        v_mask_hi = mh;
+            let (qh, dqh, mh) = quantize_4_vec(
+                load_s32x4(array_ref(c8, 4)),
+                v_quant_s32,
+                v_dequant_s32,
+                v_round_s32,
+                v_zbin_s32,
+                v_quant_shift_s32,
+                log_scale,
+            );
+            store_s32x4(array_mut(q8, 4), qh);
+            store_s32x4(array_mut(dq8, 4), dqh);
 
-        get_min_max_lane_eob(
-            load_iscan(base),
-            &mut v_eobmin,
-            &mut v_eobmax,
-            vcombine_u16(v_mask_lo, v_mask_hi),
-            n_coeffs,
-        );
-        count -= 8;
-    }
+            get_min_max_lane_eob(
+                load_s16x8(is8),
+                &mut v_eobmin,
+                &mut v_eobmax,
+                vcombine_u16(ml, mh),
+                n_coeffs,
+            );
+        }
+        ((nz_chunks - 1) * 8) as isize
+    } else {
+        0
+    };
 
     // `int eob = get_max_eob(v_eobmax);` converts the uint16_t result to int.
-    let mut eob: i32 = get_max_eob(v_eobmax) as i32;
-
+    let eob: i32 = get_max_eob(v_eobmax) as i32;
     let first: i32 = get_min_eob(v_eobmin) as i32;
-    if eob >= 0 && first == eob {
-        let rc: i32 = read_scan(eob as isize) as i32;
-        let idx = base + rc as isize;
-        let qv = read_qcoeff_scalar(idx);
-        if qv == 1 || qv == -1 {
-            let zbins: [i32; 2] = [
-                ROUND_POWER_OF_TWO!(zbin_01[0] as i32, log_scale),
-                ROUND_POWER_OF_TWO!(zbin_01[1] as i32, log_scale),
-            ];
-            let nzbins: [i32; 2] = [zbins[0] * -1, zbins[1] * -1];
-            let wt: qm_val_t = (1 << AOM_QM_BITS) as qm_val_t;
-            let coeff: i32 = read_coeff_scalar(idx) * wt as i32;
-            let factor: i32 = EOB_FACTOR + SKIP_EOB_FACTOR_ADJUST;
-            let is_ac = (rc != 0) as usize;
-            let prescan_add_val: i32 =
-                ROUND_POWER_OF_TWO!(dequant_01[is_ac] as i32 * factor, 7);
-            if coeff < (zbins[is_ac] * (1 << AOM_QM_BITS) + prescan_add_val)
-                && coeff > (nzbins[is_ac] * (1 << AOM_QM_BITS) - prescan_add_val)
-            {
-                zero_coeff_pair(idx);
-                eob = -1;
-            }
-        }
-    }
-    (eob + 1) as u16
+    let check = if eob >= 0 && first == eob {
+        let rc: i32 = scan[eob as usize] as i32;
+        Some((base + rc as isize, rc))
+    } else {
+        None
+    };
+    (eob, check)
 }
 
 #[inline(always)]
-#[allow(clippy::too_many_arguments)]
-unsafe fn dispatch_highbd_quantize_b_adaptive(
-    coeff_ptr: *const tran_low_t,
-    n_coeffs: isize,
-    zbin_ptr: *const i16,
-    round_ptr: *const i16,
-    quant_ptr: *const i16,
-    quant_shift_ptr: *const i16,
-    qcoeff_ptr: *mut tran_low_t,
-    dqcoeff_ptr: *mut tran_low_t,
-    dequant_ptr: *const i16,
-    eob_ptr: *mut u16,
-    scan: *const i16,
-    iscan: *const i16,
+fn should_zero_single_coeff(
+    qv: tran_low_t,
+    cv: tran_low_t,
+    rc: i32,
+    zbin: &[i16; 4],
+    dequant: &[i16; 4],
     log_scale: i32,
-) {
-    // SAFETY: forwarded from the exported adaptive RTCD entry points below,
-    // which guarantee `n_coeffs > 8` (multiple of 8), 4-element parameter
-    // tables, `n_coeffs`-element `scan` and `iscan` (with `scan` entries in
-    // `0..n_coeffs`), `coeff_ptr`, `qcoeff_ptr`, and `dqcoeff_ptr` covering
-    // `< 2 * n_coeffs - 8` elements (the upstream-matching single-coefficient
-    // path indexes `base + scan[eob]` where `base <= n_coeffs - 8`), that the
-    // `qcoeff_ptr` element read in the single-coefficient path is already
-    // initialized, and that `eob_ptr` is valid for writes.
-    *eob_ptr = highbd_quantize_b_adaptive_neon_impl(
-        n_coeffs,
-        vld1_s16(zbin_ptr),
-        vld1_s16(round_ptr),
-        vld1_s16(quant_ptr),
-        vld1_s16(quant_shift_ptr),
-        vld1_s16(dequant_ptr),
-        [*zbin_ptr, *zbin_ptr.add(1)],
-        [*dequant_ptr, *dequant_ptr.add(1)],
-        log_scale,
-        |off| vld1q_s32(coeff_ptr.offset(off)),
-        |off| vld1q_s16(iscan.offset(off)),
-        |off, v| vst1q_s32(qcoeff_ptr.offset(off), v),
-        |off, v| vst1q_s32(dqcoeff_ptr.offset(off), v),
-        |start, len| {
-            core::ptr::write_bytes(qcoeff_ptr.offset(start), 0, len);
-            core::ptr::write_bytes(dqcoeff_ptr.offset(start), 0, len);
-        },
-        |idx| *scan.offset(idx),
-        |idx| *coeff_ptr.offset(idx),
-        |idx| *qcoeff_ptr.offset(idx),
-        |idx| {
-            *qcoeff_ptr.offset(idx) = 0;
-            *dqcoeff_ptr.offset(idx) = 0;
-        },
-    );
+) -> bool {
+    if qv != 1 && qv != -1 {
+        return false;
+    }
+    let zbins: [i32; 2] = [
+        ROUND_POWER_OF_TWO!(zbin[0] as i32, log_scale),
+        ROUND_POWER_OF_TWO!(zbin[1] as i32, log_scale),
+    ];
+    let nzbins: [i32; 2] = [zbins[0] * -1, zbins[1] * -1];
+    let wt: qm_val_t = (1 << AOM_QM_BITS) as qm_val_t;
+    let coeff: i32 = cv * wt as i32;
+    let factor: i32 = EOB_FACTOR + SKIP_EOB_FACTOR_ADJUST;
+    let is_ac = (rc != 0) as usize;
+    let prescan_add_val: i32 = ROUND_POWER_OF_TWO!(dequant[is_ac] as i32 * factor, 7);
+    coeff < (zbins[is_ac] * (1 << AOM_QM_BITS) + prescan_add_val)
+        && coeff > (nzbins[is_ac] * (1 << AOM_QM_BITS) - prescan_add_val)
 }
 
 macro_rules! highbd_quantize_b_adaptive_entry {
@@ -582,10 +502,19 @@ macro_rules! highbd_quantize_b_adaptive_entry {
             scan: *const i16,
             iscan: *const i16,
         ) {
-            dispatch_highbd_quantize_b_adaptive(
-                coeff_ptr, n_coeffs, zbin_ptr, round_ptr, quant_ptr, quant_shift_ptr,
-                qcoeff_ptr, dqcoeff_ptr, dequant_ptr, eob_ptr, scan, iscan, $log_scale,
+            let n = n_coeffs as usize;
+            let (zbin, dequant) = (&*zbin_ptr.cast::<[i16; 4]>(), &*dequant_ptr.cast::<[i16; 4]>());
+            let (mut eob, check) = highbd_quantize_b_adaptive_slice(
+                core::slice::from_raw_parts(coeff_ptr, n), zbin, &*round_ptr.cast(), &*quant_ptr.cast(), &*quant_shift_ptr.cast(),
+                core::slice::from_raw_parts_mut(qcoeff_ptr.cast(), n), core::slice::from_raw_parts_mut(dqcoeff_ptr.cast(), n),
+                dequant, core::slice::from_raw_parts(scan, n), core::slice::from_raw_parts(iscan, n), $log_scale,
             );
+            if let Some((idx, rc)) = check {
+                if should_zero_single_coeff(*qcoeff_ptr.offset(idx), *coeff_ptr.offset(idx), rc, zbin, dequant, $log_scale) {
+                    (*qcoeff_ptr.offset(idx), *dqcoeff_ptr.offset(idx), eob) = (0, 0, -1);
+                }
+            }
+            *eob_ptr = (eob + 1) as u16;
         }
     };
 }

@@ -12,8 +12,12 @@
 // Translated by hand from upstream/aom/av1/encoder/arm/hybrid_fwd_txfm_neon.c
 // (ADR 0056). Intrinsic sequence, helper structure, and names follow the
 // original. C locals that the original leaves uninitialized start zeroed here.
+use crate::simd::aom_dsp__arm__mem_neon::{
+    expect_dims, load_s16x4, row_arr, store_s32x4, Plane2D,
+};
 use crate::types::tran_low_t;
 use core::arch::aarch64::*;
+use core::mem::MaybeUninit;
 
 // aom_dsp/txfm_common.h
 const UNIT_QUANT_SHIFT: i32 = 2;
@@ -67,6 +71,16 @@ fn fwht4x4_core(rows: [int16x4_t; 4]) -> [int32x4_t; 4] {
     ]
 }
 
+#[inline]
+#[target_feature(enable = "neon")]
+fn fwht4x4_plane(input: Plane2D<'_, i16>, output: &mut [MaybeUninit<tran_low_t>; 16]) {
+    expect_dims(&input, 4, 4);
+    let out = fwht4x4_core(core::array::from_fn(|r| load_s16x4(row_arr(&input, r))));
+    for (d, &v) in output.as_chunks_mut::<4>().0.iter_mut().zip(out.iter()) {
+        store_s32x4(d, v);
+    }
+}
+
 // SAFETY: caller guarantees `input` points to 4 readable rows of 4 `i16`
 // values separated by `stride`, and `output` points to 16 writable (possibly
 // uninitialized) `tran_low_t` values not overlapping `input`.
@@ -75,15 +89,6 @@ pub unsafe extern "C-unwind" fn av1_fwht4x4_neon(
     output: *mut tran_low_t,
     stride: i32,
 ) {
-    let rows = [
-        vld1_s16(input),
-        vld1_s16(input.offset(stride as isize)),
-        vld1_s16(input.offset((2 * stride) as isize)),
-        vld1_s16(input.offset((3 * stride) as isize)),
-    ];
-    let out = fwht4x4_core(rows);
-    vst1q_s32(output, out[0]);
-    vst1q_s32(output.add(4), out[1]);
-    vst1q_s32(output.add(8), out[2]);
-    vst1q_s32(output.add(12), out[3]);
+    let src = Plane2D::from_raw(input, stride as isize, 4, 4);
+    fwht4x4_plane(src, &mut *output.cast::<[MaybeUninit<tran_low_t>; 16]>());
 }
