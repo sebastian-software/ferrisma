@@ -2181,6 +2181,19 @@ fn eu_brw<'a, 'b>(e: &'a mut env::UtilsEnv<'_>, req: EuB<'b>) -> EuBO<'a> {
                 (*y).c2rust_unnamed_3.strides[0],
             )
         };
+        // Bytes from the luma origin to the end of the allocation. The previous picture is
+        // compared over the size of the current one: after the frame has grown, the rows
+        // continue in the chroma planes, as they do in C. Zero for an external buffer,
+        // whose size is not recorded.
+        let yv_rest = |y: *const YV12_BUFFER_CONFIG| {
+            let b = (*y).c2rust_unnamed_4.buffers[0];
+            let b = if eu_is_hbd(&*y) { c2s(b).cast() } else { b };
+            let start = (*y).buffer_alloc.addr();
+            if b.addr() < start {
+                return 0;
+            }
+            (start + (*y).buffer_alloc_sz).saturating_sub(b.addr())
+        };
         match req {
             B::Cpi => O::Cpi(&mut *c),
             B::PpiA => O::PpiA((!p.is_null()).then(|| (&(*p).seq_params, &(*p).p_rc))),
@@ -2268,16 +2281,16 @@ fn eu_brw<'a, 'b>(e: &'a mut env::UtilsEnv<'_>, req: EuB<'b>) -> EuBO<'a> {
                 eu_nnc((*y0).c2rust_unnamed_4.buffers[0]),
                 eu_len(n, yv_cap(y0, false)),
             )),
-            B::U81(n) => O::U8(sl(
-                eu_nnc((*y1).c2rust_unnamed_4.buffers[0]),
-                eu_len(n, yv_cap(y1, false)),
-            )),
+            B::U81(n) => {
+                let n = n.min(yv_cap(y1, false).max(yv_rest(y1)));
+                O::U8(sl(eu_nnc((*y1).c2rust_unnamed_4.buffers[0]), n))
+            }
             B::U160(n) => {
                 let n = eu_len(n, yv_cap(y0, true));
                 O::U16(sl(c2s(eu_nn((*y0).c2rust_unnamed_4.buffers[0])), n))
             }
             B::U161(n) => {
-                let n = eu_len(n, yv_cap(y1, true));
+                let n = n.min(yv_cap(y1, true).max(yv_rest(y1) / 2));
                 O::U16(sl(c2s(eu_nn((*y1).c2rust_unnamed_4.buffers[0])), n))
             }
         }
@@ -2632,7 +2645,8 @@ mod env {
         // dimensions; the compressor-wide requests (`EncFrm`, `GopAlloc`, `PickQ`, ...) also need
         // `ppi`, `common.seq_params`, `common.fc` and `common.error` to be set, with
         // `common.error.jmp` armed while `setjmp` is nonzero. `width`, `height` and `stride` of a
-        // frame buffer must describe its allocation.
+        // frame buffer must describe its allocation, and so must `buffer_alloc` and
+        // `buffer_alloc_sz` unless the size is zero.
         #[inline(always)]
         pub(super) unsafe fn new(p: EuPtrs) -> Self {
             Self {
@@ -5698,5 +5712,84 @@ mod bad_arguments {
         tpl_q_gf_index, "TplIdx OOB", |a| {
             eu_ffi(&mut cpi_env(a), EuF::TplGetQ(1000, 0, AOM_BITS_8));
         };
+    }
+}
+
+#[cfg(test)]
+mod growing_frame {
+    use super::*;
+    use crate::aom_scale::generic::yv12config::aom_free_frame_buffer;
+
+    /// The previous picture is compared over the size of the current one. After a frame has
+    /// grown, the rows past the previous picture continue in its border and chroma planes.
+    fn compare(hbd: bool) {
+        // SAFETY: both pictures are allocated below and freed at the end; every raw read stays
+        // inside the allocation of the previous picture, whose end the last assertion checks.
+        unsafe {
+            let (mut last, mut cur): (YV12_BUFFER_CONFIG, YV12_BUFFER_CONFIG) =
+                (::core::mem::zeroed(), ::core::mem::zeroed());
+            let new = |y: *mut YV12_BUFFER_CONFIG, h| {
+                let r = aom_realloc_frame_buffer(
+                    y,
+                    64,
+                    h,
+                    1,
+                    1,
+                    i32::from(hbd),
+                    32,
+                    0,
+                    ptr::null_mut(),
+                    None,
+                    ptr::null_mut(),
+                    false,
+                    0,
+                );
+                assert_eq!(r, 0);
+            };
+            new(&raw mut last, 64);
+            new(&raw mut cur, 112);
+            let unit = if hbd { 2 } else { 1 };
+            let origin = |y: &YV12_BUFFER_CONFIG| {
+                let b = y.c2rust_unnamed_4.buffers[0];
+                if hbd {
+                    CONVERT_TO_SHORTPTR(b).cast::<u8>()
+                } else {
+                    b
+                }
+            };
+            let (lo, co) = (origin(&last), origin(&cur));
+            let (ls, cs) = (
+                last.c2rust_unnamed_3.strides[0] as usize * unit,
+                cur.c2rust_unnamed_3.strides[0] as usize * unit,
+            );
+            for i in 0..last.buffer_alloc_sz {
+                last.buffer_alloc.add(i).write((i * 7 + i / 251) as u8);
+            }
+            for y in 0..112 {
+                ptr::copy_nonoverlapping(lo.add(y * ls), co.add(y * cs), 64 * unit);
+            }
+            let end = last.buffer_alloc.add(last.buffer_alloc_sz);
+            assert!(lo.add(111 * ls + 64 * unit) <= end);
+            // The last rows lie below the bottom border, in the chroma planes.
+            assert!(111 > last.c2rust_unnamed_0.heights[0] + last.border);
+
+            let mut info: ForceIntegerMVInfo = ::core::mem::zeroed();
+            assert_eq!(av1_is_integer_mv(&cur, &last, &raw mut info), 1);
+            // One changed block in the last row is seen.
+            *co.add(106 * cs) ^= 1;
+            let mut one: ForceIntegerMVInfo = ::core::mem::zeroed();
+            av1_is_integer_mv(&cur, &last, &raw mut one);
+            assert_ne!(info.cs_rate_array, one.cs_rate_array);
+            (
+                aom_free_frame_buffer(&raw mut last),
+                aom_free_frame_buffer(&raw mut cur),
+            );
+        }
+    }
+
+    #[test]
+    fn integer_mv_search_reads_past_a_smaller_previous_picture() {
+        compare(false);
+        compare(true);
     }
 }
