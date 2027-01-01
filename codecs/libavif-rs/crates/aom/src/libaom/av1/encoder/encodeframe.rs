@@ -19,8 +19,8 @@ use crate::aom::aom_codec::aom_internal_error;
 use crate::aom_mem::aom_mem::{aom_calloc, aom_free, aom_malloc, aom_memalign};
 use crate::aom_ports::mem::CONVERT_TO_SHORTPTR;
 use crate::av1::common::av1_common_int::{
-    av1_init_above_context, av1_num_planes, av1_zero_above_context, get_ref_frame_buf,
-    is_coded_lossless, num_planes_from_seq, set_mi_offsets,
+    av1_init_above_context, av1_num_planes, av1_zero_above_context, frame_is_intra_only,
+    get_ref_frame_buf, is_coded_lossless, num_planes_from_seq, set_mi_offsets,
 };
 use crate::av1::common::blockd::{
     get_plane_block_size, is_cur_buf_hbd, reset_loop_filter_delta_fields, setup_block_planes_arr,
@@ -1149,26 +1149,34 @@ mod core {
         }
     }
 
-    fn fill_sb_delta_lf(env: &mut RowEnv<'_>, mi_row: i32, mi_col: i32, dq: i32, dlf_res: i32) {
-        let dlf = compute_sb_delta_lf(dq, dlf_res);
-        let (rows, cols, np) = env.with_row(|_, r| {
-            let m = r.sp.mib_size;
-            (
-                m.min(r.mp.mi_rows - mi_row),
-                m.min(r.mp.mi_cols - mi_col),
-                r.num_planes,
-            )
-        });
-        let lfc = if np > 1 {
-            FRAME_LF_COUNT as usize
-        } else {
-            (FRAME_LF_COUNT - 2) as usize
+    pub(super) const ZERO_RD_STATS: RD_STATS = RD_STATS {
+        rate: 0,
+        zero_rate: 0,
+        dist: 0,
+        rdcost: 0,
+        sse: 0,
+        skip_txfm: 0,
+    };
+
+    /// Whether another row worker failed and this one has to stop.
+    pub(super) fn must_exit(env: &mut RowEnv<'_>) -> bool {
+        let RowOut::Bool(exit) = env.op(RowOp::MtExit) else {
+            unreachable!()
         };
-        for j in 0..rows {
-            for k in 0..cols {
-                env.op(RowOp::SetCellDeltaLf(mi_row + j, mi_col + k, dlf, lfc));
-            }
-        }
+        exit
+    }
+
+    /// Level and count of the loop-filter deltas that a superblock takes from its quantizer.
+    pub(super) type LfFill = Option<(i8, usize)>;
+
+    fn sb_delta_lf(env: &mut RowEnv<'_>, dq: i32, dlf_res: i32) -> (i8, usize) {
+        let np = env.with_row(|_, r| r.num_planes);
+        let lfc = if np > 1 {
+            FRAME_LF_COUNT
+        } else {
+            FRAME_LF_COUNT - 2
+        };
+        (compute_sb_delta_lf(dq, dlf_res), lfc as usize)
     }
 
     fn setup_delta_q_nonrd(env: &mut RowEnv<'_>, mi_row: i32, mi_col: i32) {
@@ -1213,7 +1221,7 @@ mod core {
         env.op(RowOp::SetOffsetsAndQuant(mi_row, mi_col, adj));
     }
 
-    fn setup_delta_q(env: &mut RowEnv<'_>, mi_row: i32, mi_col: i32) {
+    fn setup_delta_q(env: &mut RowEnv<'_>, mi_row: i32, mi_col: i32) -> LfFill {
         let (
             sb_size,
             base_q,
@@ -1300,36 +1308,40 @@ mod core {
             mi_col,
             if dqp { adj } else { base_q },
         ));
-        if en_dlf && dqp {
-            fill_sb_delta_lf(env, mi_row, mi_col, dq, dlf_res);
-        }
+        (en_dlf && dqp).then(|| sb_delta_lf(env, dq, dlf_res))
     }
 
-    fn init_encode_rd_sb(
+    /// Whether the superblock starts with the simple motion search of its neighborhood.
+    pub(super) fn wants_simple_motion_search(env: &mut RowEnv<'_>) -> bool {
+        env.with_row(|_, r| {
+            let p = &r.sf.part_sf;
+            should_use_simple_motion_search(
+                p.simple_motion_search_split,
+                p.simple_motion_search_prune_rect,
+                p.simple_motion_search_early_term_none,
+                p.ml_early_term_after_part_split_level,
+                r.intra_only,
+            )
+        })
+    }
+
+    pub(super) fn init_encode_rd_sb(
         env: &mut RowEnv<'_>,
         rd_cost: &mut RD_STATS,
         mi_row: i32,
         mi_col: i32,
         gather_tpl_data: bool,
-    ) {
-        let (sms_s, sms_p, sms_e, ml_e, is_rt_lag0, is_no_aq, intra, no_stats, cb_delta, is_ov) =
-            env.with_row(|_, r| {
-                (
-                    r.sf.part_sf.simple_motion_search_split,
-                    r.sf.part_sf.simple_motion_search_prune_rect,
-                    r.sf.part_sf.simple_motion_search_early_term_none,
-                    r.sf.part_sf.ml_early_term_after_part_split_level,
-                    r.oxcf.mode as i32 == REALTIME as i32 && r.oxcf.gf_cfg.lag_in_frames == 0,
-                    r.oxcf.q_cfg.aq_mode as i32 == NO_AQ as i32,
-                    r.intra_only,
-                    r.no_stats,
-                    r.cb_delta_rdmult,
-                    r.gf_update_type as i32 == OVERLAY_UPDATE as i32,
-                )
-            });
-        if should_use_simple_motion_search(sms_s, sms_p, sms_e, ml_e, intra) {
-            env.op(RowOp::InitSms(mi_row, mi_col));
-        }
+    ) -> LfFill {
+        let (is_rt_lag0, is_no_aq, no_stats, cb_delta, is_ov) = env.with_row(|_, r| {
+            (
+                r.oxcf.mode as i32 == REALTIME as i32 && r.oxcf.gf_cfg.lag_in_frames == 0,
+                r.oxcf.q_cfg.aq_mode as i32 == NO_AQ as i32,
+                r.no_stats,
+                r.cb_delta_rdmult,
+                r.gf_update_type as i32 == OVERLAY_UPDATE as i32,
+            )
+        });
+        let mut lf = None;
         if !(no_stats && is_rt_lag0) {
             env.with_row(|td, _| {
                 td.mb.tpl_keep_ref_frame = [0; 8];
@@ -1340,7 +1352,7 @@ mod core {
                 env.op(RowOp::InitRefFrameSpace(mi_row, mi_col, is_ov));
             }
             if gather_tpl_data && cb_delta {
-                setup_delta_q(env, mi_row, mi_col);
+                lf = setup_delta_q(env, mi_row, mi_col);
                 env.op(RowOp::TplRdmultSetupSb(mi_row, mi_col));
             }
         }
@@ -1350,32 +1362,27 @@ mod core {
             td.mb.picked_ref_frames_mask.fill(0);
         });
         env.op(RowOp::ResetRdRecAndStats(rd_cost));
+        lf
     }
 
-    fn sb_qp_sweep_init_quantizers(
+    pub(super) fn sb_qp_sweep_init_quantizers(
         env: &mut RowEnv<'_>,
         rd_cost: &mut RD_STATS,
         mi_row: i32,
         mi_col: i32,
         delta_qp_ofs: i32,
-    ) {
-        let (dqp, dq_res, dlf_res, base_q, en_dlf, sms_s, sms_p, sms_e, ml_e, intra, cbq, rcq) =
-            env.with_row(|td, r| {
-                (
-                    r.dq.delta_q_present_flag != 0,
-                    r.dq.delta_q_res,
-                    r.dq.delta_lf_res,
-                    r.qp.base_qindex,
-                    r.oxcf.tool_cfg.enable_deltalf_mode,
-                    r.sf.part_sf.simple_motion_search_split,
-                    r.sf.part_sf.simple_motion_search_prune_rect,
-                    r.sf.part_sf.simple_motion_search_early_term_none,
-                    r.sf.part_sf.ml_early_term_after_part_split_level,
-                    r.intra_only,
-                    td.mb.e_mbd.current_base_qindex,
-                    td.mb.rdmult_cur_qindex,
-                )
-            });
+    ) -> LfFill {
+        let (dqp, dq_res, dlf_res, base_q, en_dlf, cbq, rcq) = env.with_row(|td, r| {
+            (
+                r.dq.delta_q_present_flag != 0,
+                r.dq.delta_q_res,
+                r.dq.delta_lf_res,
+                r.qp.base_qindex,
+                r.oxcf.tool_cfg.enable_deltalf_mode,
+                td.mb.e_mbd.current_base_qindex,
+                td.mb.rdmult_cur_qindex,
+            )
+        });
         c_assert!(
             dqp,
             c"delta_q_info->delta_q_present_flag",
@@ -1383,9 +1390,6 @@ mod core {
             741,
             c"sb_qp_sweep_init_quantizers"
         );
-        if should_use_simple_motion_search(sms_s, sms_p, sms_e, ml_e, intra) {
-            env.op(RowOp::InitSms(mi_row, mi_col));
-        }
         let RowOut::I32(cur_q) = env.op(RowOp::AdjustQ(dq_res, cbq, rcq + delta_qp_ofs)) else {
             unreachable!()
         };
@@ -1395,64 +1399,24 @@ mod core {
             td.mb.delta_qindex
         });
         env.op(RowOp::SetOffsetsAndQuant(mi_row, mi_col, cur_q));
-        if en_dlf {
-            fill_sb_delta_lf(env, mi_row, mi_col, dq, dlf_res);
-        }
+        let lf = en_dlf.then(|| sb_delta_lf(env, dq, dlf_res));
         env.with_row(|td, _| {
             td.mb.reuse_inter_pred = false;
             td.mb.txfm_search_params.mode_eval_type = DEFAULT_EVAL as i32;
             td.mb.picked_ref_frames_mask.fill(0);
         });
         env.op(RowOp::ResetRdRecAndStats(rd_cost));
+        lf
     }
 
-    fn sb_qp_sweep(
+    /// Sets up a superblock for the non-RD path. Returns the fixed partition size, or `None` for
+    /// the variance-based partitioning.
+    pub(super) fn prepare_nonrd_sb(
         env: &mut RowEnv<'_>,
         mi_row: i32,
         mi_col: i32,
-        frame_type: FRAME_TYPE,
-        delta_q_res: i32,
-        rdmult_delta_qindex: i32,
-    ) -> i32 {
-        let mut rdc_winner = RD_STATS {
-            rate: 0,
-            zero_rate: 0,
-            dist: 0,
-            rdcost: 0,
-            sse: 0,
-            skip_txfm: 0,
-        };
-        let mut cur_rdc = rdc_winner;
-        env.op(RowOp::InvalidRdStats(&mut rdc_winner));
-        let mut best_qindex = rdmult_delta_qindex;
-        let (start, end) = sb_qp_sweep_range(frame_type);
-        let mut sweep_qp_delta = start;
-        while sweep_qp_delta <= end {
-            sb_qp_sweep_init_quantizers(env, &mut cur_rdc, mi_row, mi_col, sweep_qp_delta);
-            env.op(RowOp::RestoreSbKeepQ(SbBufKind::Cache, mi_row, mi_col));
-            env.op(RowOp::AllocPcRoot);
-            env.op(RowOp::RdPickPart(
-                mi_row,
-                mi_col,
-                &mut cur_rdc,
-                SB_DRY_PASS as SB_MULTI_PASS_MODE,
-            ));
-            if should_update_qp_sweep_winner(
-                rdc_winner.rdcost,
-                cur_rdc.rdcost,
-                sweep_qp_delta,
-                best_qindex,
-                rdmult_delta_qindex,
-            ) {
-                rdc_winner = cur_rdc;
-                best_qindex = rdmult_delta_qindex + sweep_qp_delta;
-            }
-            sweep_qp_delta += delta_q_res;
-        }
-        best_qindex
-    }
-
-    fn encode_nonrd_sb(env: &mut RowEnv<'_>, mi_row: i32, mi_col: i32, seg_skip: i32) {
+        seg_skip: i32,
+    ) -> Option<BLOCK_SIZE> {
         let (
             dqp,
             pt,
@@ -1462,7 +1426,6 @@ mod core {
             force_fp,
             sad_nr,
             skip_slide,
-            skip_cdef,
             intra,
             svc_key,
             high_sad,
@@ -1477,7 +1440,6 @@ mod core {
                 td.mb.sb_force_fixed_part,
                 td.mb.content_state_sb.source_sad_nonrd,
                 r.sf.rt_sf.skip_encoding_non_reference_slide_change != 0,
-                r.sf.rt_sf.skip_cdef_sb != 0,
                 r.intra_only,
                 r.svc_key,
                 r.rc.high_source_sad != 0,
@@ -1509,9 +1471,8 @@ mod core {
                     td.mb.force_color_check_block_level = 1;
                 }
             });
-            env.op(RowOp::SetFixedPart(mi_row, mi_col, choice.bsize));
-        } else if pt as i32 == VAR_BASED_PARTITION as i32 {
-            env.op(RowOp::VarBasedPart(mi_row, mi_col));
+            env.op(RowOp::SetOffsets(mi_row, mi_col));
+            return Some(choice.bsize);
         }
         c_assert!(
             pt as i32 == FIXED_PARTITION as i32
@@ -1522,6 +1483,12 @@ mod core {
             646,
             c"encode_nonrd_sb"
         );
+        env.op(RowOp::SetOffsets(mi_row, mi_col));
+        None
+    }
+
+    pub(super) fn finish_nonrd_sb_setup(env: &mut RowEnv<'_>, mi_row: i32, mi_col: i32) {
+        let (skip_cdef, sb_sz) = env.with_row(|_, r| (r.sf.rt_sf.skip_cdef_sb != 0, r.sp.sb_size));
         if skip_cdef {
             let b64 = if sb_sz as i32 == BLOCK_128X128 as i32 {
                 2
@@ -1534,10 +1501,11 @@ mod core {
                 }
             }
         }
-        env.op(RowOp::NonRdUsePart(mi_row, mi_col));
+        env.op(RowOp::ResetCbOffsets);
     }
 
-    fn alloc_backup_sb_checked(env: &mut RowEnv<'_>, k: SbBufKind, r: i32, c: i32) {
+    /// Allocates the uninitialized state buffer of kind `k`.
+    pub(super) fn alloc_sb_buf(env: &mut RowEnv<'_>, k: SbBufKind) {
         let sp = match k {
             SbBufKind::Cache => &SPEC_SB_CACHE,
             SbBufKind::FpStats => &SPEC_SB_FP,
@@ -1554,19 +1522,30 @@ mod core {
             SbBufKind::Cache => td.mb.sb_stats_cache = p.cast(),
             SbBufKind::FpStats => td.mb.sb_fp_stats = p.cast(),
         });
-        env.op(RowOp::BackupSb(k, r, c));
     }
 
-    fn encode_rd_sb(env: &mut RowEnv<'_>, mi_row: i32, mi_col: i32, seg_skip: i32) {
-        let mut dummy_rdc = RD_STATS {
-            rate: 0,
-            zero_rate: 0,
-            dist: 0,
-            rdcost: 0,
-            sse: 0,
-            skip_txfm: 0,
-        };
-        init_encode_rd_sb(env, &mut dummy_rdc, mi_row, mi_col, true);
+    /// How the RD path partitions a superblock.
+    pub(super) enum RdPart {
+        VarBased,
+        Fixed(BLOCK_SIZE),
+        Search(RdSearch),
+    }
+
+    pub(super) struct RdSearch {
+        /// Partition size limits `(max, min)` when a model predicts the maximum.
+        pub predict_max: Option<(BLOCK_SIZE, BLOCK_SIZE)>,
+        /// Frame type, quantizer step and starting delta of the quantizer sweep.
+        pub sweep: Option<(FRAME_TYPE, i32, i32)>,
+        pub multipass: bool,
+    }
+
+    /// Plans the partitioning, and whether to fit the inter mode model afterwards.
+    pub(super) fn plan_rd_sb(
+        env: &mut RowEnv<'_>,
+        mi_row: i32,
+        mi_col: i32,
+        seg_skip: i32,
+    ) -> (RdPart, bool) {
         let (
             pt,
             sb_sz,
@@ -1625,14 +1604,13 @@ mod core {
             )
         });
         if pt == VAR_BASED_PARTITION as i32 || pt == FIXED_PARTITION as i32 || seg_skip != 0 {
-            if pt == VAR_BASED_PARTITION as i32 {
-                env.op(RowOp::VarBasedPart(mi_row, mi_col));
+            let part = if pt == VAR_BASED_PARTITION as i32 {
+                RdPart::VarBased
             } else {
-                let bs = if seg_skip != 0 { sb_sz } else { fixed_sz };
-                env.op(RowOp::SetFixedPart(mi_row, mi_col, bs));
-            }
-            env.op(RowOp::AllocPcRoot);
-            env.op(RowOp::RdUsePart(mi_row, mi_col));
+                RdPart::Fixed(if seg_skip != 0 { sb_sz } else { fixed_sz })
+            };
+            env.op(RowOp::SetOffsets(mi_row, mi_col));
+            (part, fit_en && one_tile)
         } else {
             let (max_p, min_p) =
                 initial_max_min_partition_size(def_max, def_min, cfg_max, cfg_min, sb_sz);
@@ -1647,18 +1625,10 @@ mod core {
                 td.mb.sb_enc.max_partition_size = max_p;
                 td.mb.sb_enc.min_partition_size = min_p;
             });
-            env.op(RowOp::GetTplAndResetSms(mi_row, mi_col));
-            if use_auto_max_partition(
+            let predict = use_auto_max_partition(
                 intra, sc, auto_max_m, sb_sz, mi_rows, mi_cols, mi_row, mi_col, ut,
-            ) {
-                let RowOut::BlockSize(pred) = env.op(RowOp::PredictMaxPart(mi_row, mi_col)) else {
-                    unreachable!()
-                };
-                let clamped = clamp_predicted_max_partition(pred, max_p, min_p);
-                env.with_row(|td, _| td.mb.sb_enc.max_partition_size = clamped);
-            }
-            if sb_qp_sw && !(no_stats && is_rt_lag0) && dqp {
-                alloc_backup_sb_checked(env, SbBufKind::Cache, mi_row, mi_col);
+            );
+            let sweep = (sb_qp_sw && !(no_stats && is_rt_lag0) && dqp).then(|| {
                 c_assert!(
                     rd_dq == dq,
                     c"x->rdmult_delta_qindex == x->delta_qindex",
@@ -1666,47 +1636,30 @@ mod core {
                     951,
                     c"encode_rd_sb"
                 );
-                let diff = sb_qp_sweep(env, mi_row, mi_col, ftype, dq_res, rd_dq) - rd_dq;
-                sb_qp_sweep_init_quantizers(env, &mut dummy_rdc, mi_row, mi_col, diff);
-                env.op(RowOp::RestoreSbKeepQ(SbBufKind::Cache, mi_row, mi_col));
-                env.op(RowOp::FreeSbBuf(SbBufKind::Cache));
-            }
-            if !mp_ut {
-                env.op(RowOp::AllocPcRoot);
-                env.op(RowOp::RdPickPart(
-                    mi_row,
-                    mi_col,
-                    &mut dummy_rdc,
-                    SB_SINGLE_PASS as SB_MULTI_PASS_MODE,
-                ));
-            } else {
-                alloc_backup_sb_checked(env, SbBufKind::FpStats, mi_row, mi_col);
-                env.op(RowOp::AllocPcRoot);
-                env.op(RowOp::RdPickPart(
-                    mi_row,
-                    mi_col,
-                    &mut dummy_rdc,
-                    SB_DRY_PASS as SB_MULTI_PASS_MODE,
-                ));
-                init_encode_rd_sb(env, &mut dummy_rdc, mi_row, mi_col, false);
-                env.op(RowOp::RestoreSbMultipass(mi_row, mi_col));
-                env.op(RowOp::AllocPcRoot);
-                env.op(RowOp::RdPickPart(
-                    mi_row,
-                    mi_col,
-                    &mut dummy_rdc,
-                    SB_WET_PASS as SB_MULTI_PASS_MODE,
-                ));
-                env.op(RowOp::FreeSbBuf(SbBufKind::FpStats));
-            }
-            env.with_row(|td, _| td.mb.sb_enc.tpl_data_count = 0);
-        }
-        if fit_en && one_tile {
-            env.op(RowOp::InterModeDataFit);
+                (ftype, dq_res, rd_dq)
+            });
+            let search = RdSearch {
+                predict_max: predict.then_some((max_p, min_p)),
+                sweep,
+                multipass: mp_ut,
+            };
+            (RdPart::Search(search), fit_en && one_tile)
         }
     }
 
-    fn grade_source_content_sb(env: &mut RowEnv<'_>, mi_row: i32, mi_col: i32) {
+    /// Clamps the predicted maximum partition size to the limits and stores it.
+    pub(super) fn set_predicted_max_partition(
+        env: &mut RowEnv<'_>,
+        pred: BLOCK_SIZE,
+        (max_p, min_p): (BLOCK_SIZE, BLOCK_SIZE),
+    ) {
+        let clamped = clamp_predicted_max_partition(pred, max_p, min_p);
+        env.with_row(|td, _| td.mb.sb_enc.max_partition_size = clamped);
+    }
+
+    /// Grades the source change of a superblock. Returns whether its samples must be compared
+    /// with the previous source.
+    pub(super) fn grade_source_content_sb(env: &mut RowEnv<'_>, mi_row: i32, mi_col: i32) -> bool {
         let (
             sad_nr,
             sad_rd,
@@ -1763,7 +1716,7 @@ mod core {
                 1185,
                 c"grade_source_content_sb"
             );
-            return;
+            return false;
         }
         let mut calc = false;
         let mut set_nr = None;
@@ -1822,12 +1775,37 @@ mod core {
                 }
             });
         }
-        if calc {
-            env.op(RowOp::SourceContentSb(mi_row, mi_col));
-        }
+        calc
     }
 
-    pub(super) fn encode_sb_row_entry(env: &mut RowEnv<'_>, mi_row: i32) {
+    /// What the superblock loop of one row needs to know up front.
+    #[derive(Copy, Clone)]
+    pub(super) struct RowPlan {
+        pub mi_row: i32,
+        pub sb_row: i32,
+        pub mi_col_start: i32,
+        pub mi_col_end: i32,
+        pub mib_size: i32,
+        pub sb_cols: i32,
+        /// Superblocks the row above must be ahead.
+        pub delay_wait: i32,
+        /// Load the contexts that the row above saved.
+        pub load_ctx: bool,
+        /// Save contexts for the row below.
+        pub save_ctx: bool,
+        pub use_nonrd: bool,
+        sb_sz: BLOCK_SIZE,
+        mib_l2: i32,
+        nonrd_prune: i32,
+        is_allintra: bool,
+        hog_y: bool,
+        hog_uv: bool,
+        force_int_mv: i32,
+        has_tok: bool,
+        np: i32,
+    }
+
+    pub(super) fn begin_sb_row(env: &mut RowEnv<'_>, mi_row: i32) -> RowPlan {
         let (
             mi_row_start,
             mi_row_end,
@@ -1913,88 +1891,96 @@ mod core {
                 env.op(RowOp::ResetLfDelta);
             }
         }
-        let mut mi_col = mi_col_start;
-        let mut sb_col = 0_i32;
-        while mi_col < mi_col_end {
-            let RowOut::Bool(exit) = env.op(RowOp::SyncRead(sb_row, sb_col - delay_wait)) else {
-                unreachable!()
-            };
-            if exit {
-                break;
-            }
-            if update_cdf && mi_row_start != mi_row {
-                if mi_col_start == mi_col {
-                    env.op(RowOp::CopyRowCtx0);
-                } else {
-                    let tr = if mi_col_end > mi_col + mib_size {
-                        sb_col
-                    } else {
-                        sb_col - 1
-                    };
-                    env.op(RowOp::AvgRowCtx(tr));
-                }
-            }
-            env.with_row(|td, _| {
-                let x = &mut td.mb;
-                x.color_sensitivity_sb = [0; 2];
-                x.color_sensitivity_sb_g = [0; 2];
-                x.color_sensitivity_sb_alt = [0; 2];
-                x.color_sensitivity = [0; 2];
-                x.content_state_sb.source_sad_nonrd = kMedSad;
-                x.content_state_sb.source_sad_rd = kMedSad;
-                x.content_state_sb.lighting_change = 0;
-                x.content_state_sb.low_sumdiff = 0;
-                x.force_zeromv_skip_for_sb = 0;
-                x.sb_me_block = 0;
-                x.sb_me_partition = 0;
-                x.sb_me_mv.as_int = 0;
-                x.sb_force_fixed_part = 1;
-                x.color_palette_thresh = 64;
-                x.force_color_check_block_level = 0;
-                x.nonrd_prune_ref_frame_search = nonrd_prune;
-                if is_allintra {
-                    x.intra_sb_rdmult_modifier = 128;
-                }
-                x.e_mbd.cur_frame_force_integer_mv = force_int_mv;
-                x.source_variance = u32::MAX;
-                x.is_sb_gradient_cached = [false; 2];
-            });
-            let RowOut::SbPrepOut(seg_skip, hog_en, var4_en) =
-                env.op(RowOp::SbPrep(mi_row, mi_col))
-            else {
-                unreachable!()
-            };
-            if hog_en {
-                env.op(RowOp::SetupSrcPlanes(sb_sz, mi_row, mi_col));
-                for (en, pl) in [(hog_y, PLANE_TYPE_Y), (hog_uv && np > 1, PLANE_TYPE_UV)] {
-                    if en {
-                        env.op(RowOp::ComputeGrad(pl as PLANE_TYPE));
-                        env.with_row(|td, _| td.mb.is_sb_gradient_cached[pl as usize] = true);
-                    }
-                }
-            }
-            if var4_en {
-                env.op(RowOp::InitSrcVar4x4);
-            }
-            if seg_skip == 0 {
-                grade_source_content_sb(env, mi_row, mi_col);
-            }
-            if use_nonrd {
-                encode_nonrd_sb(env, mi_row, mi_col, seg_skip);
-            } else {
-                encode_rd_sb(env, mi_row, mi_col, seg_skip);
-            }
-            if update_cdf && mi_row_end > mi_row + mib_size {
-                if sb_cols == 1 {
-                    env.op(RowOp::SaveRowCtx(0));
-                } else if sb_col >= 1 {
-                    env.op(RowOp::SaveRowCtx(sb_col - 1));
-                }
-            }
-            env.op(RowOp::SyncWrite(sb_row, sb_col, sb_cols));
-            mi_col += mib_size;
-            sb_col += 1;
+        RowPlan {
+            mi_row,
+            sb_row,
+            mi_col_start,
+            mi_col_end,
+            mib_size,
+            sb_cols,
+            delay_wait,
+            load_ctx: update_cdf && mi_row_start != mi_row,
+            save_ctx: update_cdf && mi_row_end > mi_row + mib_size,
+            use_nonrd,
+            sb_sz,
+            mib_l2,
+            nonrd_prune,
+            is_allintra,
+            hog_y,
+            hog_uv,
+            force_int_mv,
+            has_tok,
+            np,
         }
+    }
+
+    /// Resets the per-superblock state. Returns whether the segment skips its residual.
+    pub(super) fn prepare_sb(env: &mut RowEnv<'_>, p: &RowPlan, mi_col: i32) -> i32 {
+        let RowPlan {
+            mi_row,
+            sb_sz,
+            nonrd_prune,
+            is_allintra,
+            hog_y,
+            hog_uv,
+            force_int_mv,
+            np,
+            ..
+        } = *p;
+        env.with_row(|td, _| {
+            let x = &mut td.mb;
+            x.color_sensitivity_sb = [0; 2];
+            x.color_sensitivity_sb_g = [0; 2];
+            x.color_sensitivity_sb_alt = [0; 2];
+            x.color_sensitivity = [0; 2];
+            x.content_state_sb.source_sad_nonrd = kMedSad;
+            x.content_state_sb.source_sad_rd = kMedSad;
+            x.content_state_sb.lighting_change = 0;
+            x.content_state_sb.low_sumdiff = 0;
+            x.force_zeromv_skip_for_sb = 0;
+            x.sb_me_block = 0;
+            x.sb_me_partition = 0;
+            x.sb_me_mv.as_int = 0;
+            x.sb_force_fixed_part = 1;
+            x.color_palette_thresh = 64;
+            x.force_color_check_block_level = 0;
+            x.nonrd_prune_ref_frame_search = nonrd_prune;
+            if is_allintra {
+                x.intra_sb_rdmult_modifier = 128;
+            }
+            x.e_mbd.cur_frame_force_integer_mv = force_int_mv;
+            x.source_variance = u32::MAX;
+            x.is_sb_gradient_cached = [false; 2];
+        });
+        let RowOut::SbPrepOut(seg_skip, hog_en, var4_en) = env.op(RowOp::SbPrep(mi_row, mi_col))
+        else {
+            unreachable!()
+        };
+        if hog_en {
+            env.op(RowOp::SetupSrcPlanes(sb_sz, mi_row, mi_col));
+            for (en, pl) in [(hog_y, PLANE_TYPE_Y), (hog_uv && np > 1, PLANE_TYPE_UV)] {
+                if en {
+                    env.op(RowOp::ComputeGrad(pl as PLANE_TYPE));
+                    env.with_row(|td, _| td.mb.is_sb_gradient_cached[pl as usize] = true);
+                }
+            }
+        }
+        if var4_en {
+            env.op(RowOp::InitSrcVar4x4);
+        }
+        seg_skip
+    }
+
+    pub(super) fn finish_sb_row(env: &mut RowEnv<'_>, p: &RowPlan) {
+        let RowPlan {
+            sb_row,
+            mi_col_start,
+            mi_col_end,
+            mib_l2,
+            has_tok,
+            np,
+            ..
+        } = *p;
         if has_tok {
             let RowOut::U32(cnt) = env.op(RowOp::SetTokEnd(sb_row)) else {
                 unreachable!()
@@ -2011,42 +1997,6 @@ mod core {
         }
     }
 
-    pub(super) fn encode_tile(env: &mut RowEnv<'_>) {
-        let (use_nonrd, en_cfl, has_rd_rec, start, end, mib_size, col_s, col_e) =
-            env.with_row(|td, r| {
-                (
-                    r.sf.rt_sf.use_nonrd_pick_mode != 0,
-                    r.oxcf.intra_mode_cfg.enable_cfl_intra,
-                    !td.mb.txfm_search_info.mb_rd_record.is_null(),
-                    r.ti.mi_row_start,
-                    r.ti.mi_row_end,
-                    r.sp.mib_size,
-                    r.ti.mi_col_start,
-                    r.ti.mi_col_end,
-                )
-            });
-        env.op(RowOp::TileInit(
-            !use_nonrd, en_cfl, has_rd_rec, col_s, col_e,
-        ));
-        let mut mi_row = start;
-        while mi_row < end {
-            encode_sb_row_entry(env, mi_row);
-            mi_row += mib_size;
-        }
-        env.op(RowOp::TileFinish);
-    }
-
-    fn frame_checked_alloc(
-        env: &mut FrameEnv<'_>,
-        p: *mut ::core::ffi::c_void,
-        sp: &'static AllocSpec,
-    ) -> *mut ::core::ffi::c_void {
-        if p.is_null() {
-            env.op(FrameOp::CmMemError(sp));
-        }
-        p
-    }
-
     fn assert_cm_setjmp(env: &mut FrameEnv<'_>, sp: &'static AllocSpec) {
         let FrameOut::Bool(sj) = env.op(FrameOp::CmErrorSetjmp) else {
             unreachable!()
@@ -2054,22 +2004,20 @@ mod core {
         c_assert!(sj, sp.expr, sp.file, sp.line, sp.func);
     }
 
+    fn checked_alloc(env: &mut FrameEnv<'_>, op: FrameOp, sp: &'static AllocSpec) {
+        assert_cm_setjmp(env, sp);
+        let FrameOut::Bool(ok) = env.op(op) else {
+            unreachable!()
+        };
+        if !ok {
+            env.op(FrameOp::CmMemError(sp));
+        }
+    }
+
     pub(super) fn alloc_tile_data(env: &mut FrameEnv<'_>) {
         let total = env.with_cpi(|cpi| cpi.common.tiles.cols * cpi.common.tiles.rows);
         env.op(FrameOp::FreeTileData);
-        assert_cm_setjmp(env, &SPEC_TILE_DATA);
-        let p = super::aom_memalign(
-            32,
-            (total as usize).wrapping_mul(::core::mem::size_of::<TileDataEnc>()),
-        );
-        let p = frame_checked_alloc(env, p, &SPEC_TILE_DATA);
-        env.with_cpi(|cpi| {
-            cpi.tile_data = p.cast();
-            cpi.allocated_tiles = total;
-        });
-        for i in 0..total as isize {
-            env.op(FrameOp::ZeroTileEntry(i));
-        }
+        checked_alloc(env, FrameOp::NewTiles(total), &SPEC_TILE_DATA);
     }
 
     pub(super) fn init_tile_data(env: &mut FrameEnv<'_>) {
@@ -2114,20 +2062,9 @@ mod core {
         if !stat_gen && allow_sc {
             let req = get_token_alloc(mb_rows, mb_cols, MAX_SB_SIZE_LOG2, num_planes);
             if req > tok_alloc {
-                let sb_rows = (mi_rows + (1 << mib_l2) - 1) >> mib_l2;
                 env.op(FrameOp::FreeTokenInfo);
-                env.with_cpi(|cpi| cpi.token_info.tokens_allocated = req);
-                assert_cm_setjmp(env, &SPEC_TILE_TOK);
-                let pt = super::aom_calloc(req as usize, ::core::mem::size_of::<TokenExtra>());
-                env.with_cpi(|cpi| cpi.token_info.tile_tok[0][0] = pt.cast());
-                frame_checked_alloc(env, pt, &SPEC_TILE_TOK);
-                assert_cm_setjmp(env, &SPEC_TPLIST);
-                let pl = super::aom_calloc(
-                    (sb_rows * 64 * 64) as usize,
-                    ::core::mem::size_of::<TokenList>(),
-                );
-                env.with_cpi(|cpi| cpi.token_info.tplist[0][0] = pl.cast());
-                frame_checked_alloc(env, pl, &SPEC_TPLIST);
+                checked_alloc(env, FrameOp::NewTokens(req), &SPEC_TILE_TOK);
+                checked_alloc(env, FrameOp::NewTokenLists, &SPEC_TPLIST);
             }
         }
         let allow_cdf = !large_scale && !dis_cdf && delay_wait == 0;
@@ -2154,7 +2091,8 @@ mod core {
         }
     }
 
-    fn encode_tiles(env: &mut FrameEnv<'_>) {
+    /// Allocates and initializes the tile data. Returns the tile rows and columns.
+    pub(super) fn prepare_tiles(env: &mut FrameEnv<'_>) -> (i32, i32) {
         let (tc, tr, alloc, td_null) = env.with_cpi(|cpi| {
             (
                 cpi.common.tiles.cols,
@@ -2174,25 +2112,25 @@ mod core {
             alloc_tile_data(env);
         }
         init_tile_data(env);
-        env.op(FrameOp::AllocMbData);
-        for tile_row in 0..tr {
-            for tile_col in 0..tc {
-                env.with_cpi(|cpi| {
-                    cpi.td.intrabc_used = 0;
-                    cpi.td.deltaq_used = 0;
-                    cpi.td.abs_sum_level = 0;
-                    cpi.td.rd_counts.seg_tmp_pred_cost = [0; 2];
-                    cpi.td.mb.palette_pixels = 0;
-                });
-                env.op(FrameOp::EncodeSingleTile(tile_row, tile_col));
-                env.with_cpi(|cpi| {
-                    cpi.palette_pixel_num += cpi.td.mb.palette_pixels;
-                    cpi.intrabc_used |= cpi.td.intrabc_used;
-                    cpi.deltaq_used |= cpi.td.deltaq_used;
-                });
-            }
-        }
-        env.op(FrameOp::DeallocMbData);
+        (tr, tc)
+    }
+
+    pub(super) fn begin_tile(env: &mut FrameEnv<'_>) {
+        env.with_cpi(|cpi| {
+            cpi.td.intrabc_used = 0;
+            cpi.td.deltaq_used = 0;
+            cpi.td.abs_sum_level = 0;
+            cpi.td.rd_counts.seg_tmp_pred_cost = [0; 2];
+            cpi.td.mb.palette_pixels = 0;
+        });
+    }
+
+    pub(super) fn finish_tile(env: &mut FrameEnv<'_>) {
+        env.with_cpi(|cpi| {
+            cpi.palette_pixel_num += cpi.td.mb.palette_pixels;
+            cpi.intrabc_used |= cpi.td.intrabc_used;
+            cpi.deltaq_used |= cpi.td.deltaq_used;
+        });
     }
 
     fn check_skip_mode_enabled(env: &mut FrameEnv<'_>) -> i32 {
@@ -2378,8 +2316,11 @@ mod core {
         env.op(FrameOp::HashFree(err));
     }
 
-    fn encode_frame_internal(env: &mut FrameEnv<'_>) {
-        env.op(FrameOp::FrameInternalSetup);
+    /// Sets up the frame tools, the segment quantizers, the hash table and the delta quantizer.
+    /// Returns whether the loop-filter deltas take their defaults and whether the hash table of
+    /// the intra block copy exists.
+    pub(super) fn setup_frame_tools(env: &mut FrameEnv<'_>) -> (bool, bool) {
+        env.op(FrameOp::ZeroCounts);
         let (
             superres,
             num_planes,
@@ -2572,7 +2513,12 @@ mod core {
             }
             def
         });
-        env.op(FrameOp::InitQuantPlanesAndLf(default_lf));
+        (default_lf, do_hash)
+    }
+
+    /// Derives the reference masks. Returns whether the motion field is projected.
+    pub(super) fn setup_reference_masks(env: &mut FrameEnv<'_>, default_lf: bool) -> bool {
+        env.op(FrameOp::InitPlanesAndLf(default_lf));
         let (intra, rff) = env.with_frame(|cpi, f| (f.intra_only, cpi.ref_frame_flags));
         let (mut hints, mut rq) = ([None; 7], [0_i32; 7]);
         if !intra {
@@ -2605,10 +2551,25 @@ mod core {
             cpi.td.mb.txfm_search_info.txb_split_count = 0;
             cpi.common.features.allow_ref_frame_mvs &= cpi.sf.hl_sf.ref_frame_mvs_lvl != 2;
         });
-        env.op(FrameOp::SetupPruneGmAndMfmv);
+        let FrameOut::Bool(allow_mfmv) = env.op(FrameOp::SetupPrune) else {
+            unreachable!()
+        };
+        allow_mfmv
+    }
+
+    /// How the tiles of a frame are encoded.
+    #[derive(Copy, Clone, PartialEq, Eq)]
+    pub(super) enum TileMode {
+        /// On this thread; the flag selects the non-RD path.
+        Single(bool),
+        RowMt,
+        TileMt,
+    }
+
+    pub(super) fn select_tile_mode(env: &mut FrameEnv<'_>) -> TileMode {
         check_to_disable_ref_frame_mvs(env);
         let skip_flag = check_skip_mode_enabled(env);
-        let (mt_mode, use_nonrd) = env.with_cpi(|cpi| {
+        let mode = env.with_cpi(|cpi| {
             cpi.common.current_frame.skip_mode_info.skip_mode_flag = skip_flag;
             if cpi.sf.rt_sf.part_early_exit_zeromv != 0 {
                 populate_thresh_to_force_zeromv_skip(&mut cpi.zeromv_skip_thresh_exit_part);
@@ -2617,22 +2578,20 @@ mod core {
             cpi.mt_info.row_mt_enabled = false;
             cpi.mt_info.pack_bs_mt_enabled =
                 cpi.mt_info.num_mod_workers[MOD_PACK_BS as usize].min(tot) > 1;
-            let mode = if cpi.oxcf.row_mt && cpi.mt_info.num_workers > 1 {
+            if cpi.oxcf.row_mt && cpi.mt_info.num_workers > 1 {
                 cpi.mt_info.row_mt_enabled = true;
-                1
+                TileMode::RowMt
             } else if cpi.mt_info.num_workers.min(tot) > 1 {
-                2
+                TileMode::TileMt
             } else {
-                0
-            };
-            (mode, cpi.sf.rt_sf.use_nonrd_pick_mode != 0)
+                TileMode::Single(cpi.sf.rt_sf.use_nonrd_pick_mode != 0)
+            }
         });
-        env.op(FrameOp::PrepRdConstsAndRunTiles(mt_mode, use_nonrd));
-        if mt_mode == 0 {
-            encode_tiles(env);
-            env.op(FrameOp::FreeFramePcRoot);
-        }
+        env.op(FrameOp::SetSyncFns(mode == TileMode::RowMt));
+        mode
+    }
 
+    pub(super) fn finish_frame(env: &mut FrameEnv<'_>, do_hash: bool) {
         let (en_tx64, tx_search, obmc_en, warp_en, interp_en, tx_en, seg_en2, rc, par, ut) = env
             .with_frame(|cpi, f| {
                 let cm = &mut cpi.common;
@@ -2729,7 +2688,8 @@ mod core {
         }
     }
 
-    pub(super) fn encode_frame(env: &mut FrameEnv<'_>) {
+    /// Sets up the references. Returns whether the header fields are updated after encoding.
+    pub(super) fn begin_frame(env: &mut FrameEnv<'_>) -> bool {
         let (do_seg_clamp, last_seg, alloc_pyr) = env.with_cpi(|cpi| {
             cpi.common.features.reduced_tx_set_used = cpi.oxcf.txfm_cfg.reduced_tx_type_set;
             let clamp = cpi.common.seg.enabled != 0
@@ -2804,7 +2764,11 @@ mod core {
             }
             upd
         });
-        encode_frame_internal(env);
+        update_params
+    }
+
+    /// Settles the frame header fields that depend on what the blocks used.
+    pub(super) fn update_frame_params(env: &mut FrameEnv<'_>, update_params: bool) {
         if update_params {
             env.with_frame(|cpi, f| {
                 let cf = &mut cpi.common.current_frame;
@@ -2830,1058 +2794,6 @@ mod core {
                 }
             });
         }
-    }
-}
-
-#[inline(always)]
-fn ef_chk(ok: bool, msg: &str) {
-    if !ok {
-        env::fail_ef(msg);
-    }
-}
-
-#[inline(always)]
-fn ef_mul(a: i32, b: i32) -> usize {
-    usize::try_from(a)
-        .ok()
-        .and_then(|x| usize::try_from(b).ok().and_then(|y| x.checked_mul(y)))
-        .unwrap_or(0)
-}
-
-#[inline(always)]
-fn ef_nn<T>(p: *mut T) -> *mut T {
-    if p.is_null() {
-        env::fail_ef("null");
-    }
-    p
-}
-
-#[inline(always)]
-fn ef_nnc<T>(p: *const T) -> *const T {
-    if p.is_null() {
-        env::fail_ef("null");
-    }
-    p
-}
-
-#[inline(always)]
-fn ef_idx(i: usize, cap: i32) -> usize {
-    if i >= usize::try_from(cap).unwrap_or(0) {
-        env::fail_ef("idx");
-    }
-    i
-}
-
-#[inline(always)]
-fn ef_idx_u(i: usize, cap: usize) -> usize {
-    if i >= cap {
-        env::fail_ef("idx");
-    }
-    i
-}
-
-#[inline(always)]
-fn ef_len(n: usize, cap: usize) -> usize {
-    if n > cap {
-        env::fail_ef("len");
-    }
-    n
-}
-
-#[inline(always)]
-fn ef_len_i(n: usize, cap: i32) -> usize {
-    if n > usize::try_from(cap).unwrap_or(0) {
-        env::fail_ef("len");
-    }
-    n
-}
-
-#[inline(always)]
-fn ef_sbr_ok(sbr: i32, sbr_n: i32) -> isize {
-    ef_chk((0..sbr_n).contains(&sbr), "sbr");
-    sbr as isize
-}
-
-#[inline(always)]
-fn ef_tok_chk(sc: bool, off: isize, add: isize, cap: isize) {
-    if sc {
-        ef_chk(
-            off >= 0 && add >= 0 && off.checked_add(add).is_some_and(|n| n <= cap),
-            "tok OOB",
-        );
-    }
-}
-
-#[inline(always)]
-fn ef_tp_chk(tpo: isize, tpc: i32, mr: i32, mib_l2: i32) -> isize {
-    ef_chk(tpc >= 0 && (0..=30).contains(&mib_l2), "tp");
-    let tp_cap = isize::try_from(
-        ((i64::from(mr) + (1_i64 << mib_l2) - 1) >> mib_l2)
-            .checked_mul(4096)
-            .unwrap_or(-1),
-    )
-    .unwrap_or(-1);
-    let tpc_i = isize::try_from(tpc).unwrap_or(-1);
-    ef_chk(
-        tpo >= 0
-            && tpc_i >= 0
-            && tp_cap >= 0
-            && tpo.checked_add(tpc_i).is_some_and(|n| n <= tp_cap),
-        "tp OOB",
-    );
-    tpc_i
-}
-
-#[inline(always)]
-fn ef_tok_diff(sc: bool, diff: isize, cap: isize) -> i32 {
-    ef_chk(diff >= 0 && (!sc || diff <= cap), "TokEnd diff");
-    diff as i32
-}
-
-#[inline(always)]
-fn ef_grid_ok(r: i32, k: i32, mr: i32, mc: i32, g: i32, gs: i32) -> isize {
-    ef_chk(
-        r >= 0 && k >= 0 && r < mr && k < mc && g >= 0 && g < gs,
-        "g_at",
-    );
-    g as isize
-}
-
-#[inline(always)]
-fn ef_grad_dims(sb: BLOCK_SIZE, ssx: i32, ssy: i32) -> (i32, i32) {
-    use crate::av1::common::common_data::{block_size_high, block_size_wide};
-    let i = sb as usize;
-    if i >= BLOCK_SIZES_ALL as usize || !(0..=1).contains(&ssx) || !(0..=1).contains(&ssy) {
-        env::fail_ef("grad sb/ss");
-    }
-    (
-        i32::from(block_size_wide[i]) >> ssx,
-        i32::from(block_size_high[i]) >> ssy,
-    )
-}
-
-#[inline(always)]
-fn ef_grad_cap(sb: BLOCK_SIZE, ssx: i32, ssy: i32, st: i32) -> (usize, usize) {
-    let (sw, sh) = ef_grad_dims(sb, ssx, ssy);
-    let glen = ef_mul(sw, sh);
-    let slen = if sh > 0 && st >= sw {
-        usize::try_from(sh - 1)
-            .ok()
-            .and_then(|r| usize::try_from(st).ok().and_then(|s| r.checked_mul(s)))
-            .and_then(|v| v.checked_add(sw as usize))
-            .unwrap_or(0)
-    } else {
-        0
-    };
-    (slen, glen)
-}
-
-#[inline(always)]
-fn ef_px_off(sb: BLOCK_SIZE, ssx: i32, ssy: i32, st: i32, r: i32, c: i32) -> isize {
-    let (sw, sh) = ef_grad_dims(sb, ssx, ssy);
-    ef_chk(
-        (0..sh).contains(&r) && (0..sw).contains(&c) && st >= sw,
-        "px oob",
-    );
-    i64::from(r)
-        .checked_mul(i64::from(st))
-        .and_then(|v| v.checked_add(i64::from(c)))
-        .and_then(|v| isize::try_from(v).ok())
-        .unwrap_or_else(|| env::fail_ef("px off"))
-}
-
-/// Entries the above-context rows hold: whole 128x128 superblocks.
-#[inline(always)]
-fn ef_above_ok(cs: i32, ce: i32, mib_l2: i32, cols: i32) {
-    let mib = 1_i64 << mib_l2.clamp(0, 5);
-    let cap = (i64::from(cols) + 31) & !31;
-    let n = (i64::from(ce) - i64::from(cs) + mib - 1) & !(mib - 1);
-    ef_chk(
-        cs >= 0 && ce >= cs && i64::from(cs) + n <= cap,
-        "above cols OOB",
-    );
-}
-
-#[inline(always)]
-fn ef_ducky_cap(mr: i32, mc: i32, ms: i32, l2: i32) -> usize {
-    if !(0..=30).contains(&l2) {
-        return 0;
-    }
-    let sbr = (i64::from(mr) + i64::from(ms) - 1) >> l2;
-    let sbc = (i64::from(mc) + i64::from(ms) - 1) >> l2;
-    usize::try_from(sbr)
-        .ok()
-        .and_then(|a| usize::try_from(sbc).ok().and_then(|b| a.checked_mul(b)))
-        .unwrap_or(0)
-}
-
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn row_brw<'a>(e: &'a mut env::RowEnv<'_>, req: env::RB) -> env::RBO<'a> {
-    use ::core::slice::{from_raw_parts as sl, from_raw_parts_mut as slm};
-    use env::{RB as R, RBO as O};
-    use CONVERT_TO_SHORTPTR as c2s;
-    const K: usize = 16384;
-    let (c, td, t, tr_i, tc_i) = (e.p.cpi, e.p.td, e.p.tile, e.p.tr, e.p.tc);
-    match &req {
-        R::Pr0(g) => ef_chk(*g < MAX_STATIC_GF_GROUP_LENGTH as usize, "Pr0 OOB"),
-        R::SvcK(tl) => ef_chk(
-            *tl >= 0 && *tl < MAX_NUM_OPERATING_POINTS as isize,
-            "SvcK OOB",
-        ),
-        R::TokStart(_, off) => ef_chk(
-            (0..MAX_TILE_ROWS as i32).contains(&tr_i)
-                && (0..MAX_TILE_COLS as i32).contains(&tc_i)
-                && *off >= 0,
-            "TokStart",
-        ),
-        R::TokEnd(_) => ef_chk(
-            (0..MAX_TILE_ROWS as i32).contains(&tr_i) && (0..MAX_TILE_COLS as i32).contains(&tc_i),
-            "TokEnd",
-        ),
-        R::GradU8(i, _, g) | R::GradU16(i, _, g) => ef_chk(*i < 2 && *g <= K, "Grad OOB"),
-        R::PxU8(i, r, c) | R::PxU16(i, r, c) => ef_chk(*i < 2 && *r >= 0 && *c >= 0, "Px OOB"),
-        R::GSet(i, k, _) => ef_chk(*i < 2 && *k < K, "GSet OOB"),
-        R::TplF(f) | R::TplSl(f, _) => ef_chk(*f < MAX_TPL_FRAME_IDX as usize, "Tpl OOB"),
-        _ => {}
-    }
-    // SAFETY: `RowEnv::new` guarantees valid `cpi`, thread-local `td`, and tile `t` for `'a`;
-    // shared parents (`cpi`, `common`, `tile`, `ppi`, `gf_group`) are never whole-struct borrowed;
-    // every index, slice length, offset, and nullable sub-pointer is validated via `ef_nn`/`ef_idx`/`ef_len`.
-    unsafe {
-        let (cm, x) = (&raw mut (*c).common, &raw mut (*td).mb);
-        let (ti, mi) = (&raw const (*t).tile_info, &raw const (*cm).mi_params);
-        let (xd, sp, p) = (&raw mut (*x).e_mbd, ef_nn((*cm).seq_params), (*c).ppi);
-        // Monochrome gradient buffers have no chroma part, and samples are read
-        // at the width the current buffer stores them in.
-        let gpl = |i: usize, hbd: bool| {
-            ef_chk(i == 0 || (*sp).monochrome == 0, "grad plane");
-            ef_nn((*xd).cur_buf.cast_mut());
-            ef_chk((is_cur_buf_hbd(xd) != 0) == hbd, "sample size");
-        };
-        let (pl, g0) = (&(*x).plane, (*x).pixel_gradient_info);
-        let dq = (*c).ducky_encode_info.frame_info.superblock_encode_qindex;
-        let gcap = |i: usize| {
-            ef_grad_cap(
-                (*sp).sb_size,
-                (*xd).plane[i].subsampling_x,
-                (*xd).plane[i].subsampling_y,
-                pl[i].src.stride,
-            )
-        };
-        let pxo = |i: usize, r, k| {
-            ef_px_off(
-                (*sp).sb_size,
-                (*xd).plane[i].subsampling_x,
-                (*xd).plane[i].subsampling_y,
-                pl[i].src.stride,
-                r,
-                k,
-            )
-        };
-        match req {
-            R::Td => O::Td(&mut *td),
-            R::RA0 => O::RA0(
-                (&mut *td, &(*c).oxcf, &(*c).sf, &*sp, &*ti),
-                (&(*cm).quant_params, &(*cm).delta_q_info, &(*cm).mi_params),
-                (&(*cm).current_frame, &(*cm).features, &(*cm).tiles),
-                (&(*c).rc, &(*c).svc),
-            ),
-            R::RA1 => O::RA1(&(*cm).mi_params),
-            R::RB0 => O::RB0(&(*c).token_info),
-            R::Dfi => O::Dfi(&(*c).ducky_encode_info.frame_info),
-            R::RB1 => O::B2((*c).mt_info.row_mt_enabled, (*t).allow_update_cdf != 0),
-            R::RB1b => O::B(!p.is_null()),
-            R::RB2 => O::B((*c).cb_delta_rdmult_enabled != 0),
-            R::RB2b => O::B((*c).use_ducky_encode != 0),
-            R::RB3 => O::B(!(*c).src_sad_blk_64x64.is_null()),
-            R::RB3b => O::B(!(*c).svc.layer_context.is_null()),
-            R::RB4 => O::I2((*c).use_screen_content_tools, (*c).gf_frame_index as i32),
-            R::RB5 => O::I3((*cm).width, (*cm).height, (*c).svc.temporal_layer_id),
-            R::Pr0(g) => O::Pr0((*ef_nn(p)).gf_group.size, (*p).gf_group.update_type[g]),
-            R::Pr1 => O::Pr1((*ef_nn(p)).rtc_ref.non_reference_frame, (*p).use_svc != 0),
-            R::SvcK(tl) => O::B(
-                (*ef_nn((*c).svc.layer_context)
-                    .add(ef_idx(tl as usize, (*c).svc.num_allocated_layers)))
-                .is_key_frame
-                    != 0,
-            ),
-            R::TileAbs(v) => O::S((*t).abs_sum_level = v),
-            R::TokStart(sbr, off) => {
-                let (tk, sc, sbr_n) = (
-                    &(*c).token_info,
-                    (*cm).features.allow_screen_content_tools,
-                    sb_rows_in_tile((*sp).mib_size_log2, &*ti),
-                );
-                let (rt, bs, tp) = (
-                    ef_nn(tk.tile_tok[0][0]),
-                    ef_nn(tk.tile_tok[tr_i as usize][tc_i as usize]),
-                    tk.tplist[tr_i as usize][tc_i as usize],
-                );
-                ef_tok_chk(
-                    sc,
-                    if sc { bs.offset_from(rt) } else { 0 },
-                    off,
-                    tk.tokens_allocated as isize,
-                );
-                (e.tok, e.tok_row) = (if sc { bs.offset(off) } else { rt }, Some(sbr));
-                if !tp.is_null() {
-                    (*tp.offset(ef_sbr_ok(sbr, sbr_n))).start = e.tok;
-                }
-                O::B(!tp.is_null())
-            }
-            R::TokEnd(sbr) => {
-                // Any other row may hold a start from an older token buffer.
-                ef_chk(e.tok_row == Some(sbr), "TokEnd without TokStart");
-                let (tk, sc, sbr_n) = (
-                    &(*c).token_info,
-                    (*cm).features.allow_screen_content_tools,
-                    sb_rows_in_tile((*sp).mib_size_log2, &*ti),
-                );
-                let slot = &mut *ef_nn(tk.tplist[tr_i as usize][tc_i as usize])
-                    .offset(ef_sbr_ok(sbr, sbr_n));
-                let (cur, st) = (ef_nn(e.tok), ef_nn(slot.start));
-                let d = if !sc && cur == st {
-                    0
-                } else {
-                    ef_tok_diff(sc, cur.offset_from(st), tk.tokens_allocated as isize)
-                };
-                (slot.count = d as u32, O::I32(d)).1
-            }
-            R::RowCtx(n) => O::RCtx(
-                &mut *ef_nn((*xd).tile_ctx),
-                slm(
-                    ef_nn((*x).row_ctx),
-                    ef_len_i(n, sb_cols_in_tile((*sp).mib_size_log2, &*ti)),
-                ),
-            ),
-            R::Seg => O::Seg(
-                &(*cm).seg,
-                !(*c).enc_seg.map.is_null(),
-                !(*cm).last_frame_seg_map.is_null(),
-            ),
-            R::GradU8(i, n, g) => {
-                gpl(i, false);
-                let (sc, gc) = gcap(i);
-                O::GU8((
-                    sl(ef_nnc(pl[i].src.buf), ef_len(n, sc)),
-                    slm(ef_nn(g0).add(i * K).cast(), ef_len(g, gc)),
-                ))
-            }
-            R::GradU16(i, n, g) => {
-                gpl(i, true);
-                let (sc, gc) = gcap(i);
-                O::GU16((
-                    sl(c2s(ef_nn(pl[i].src.buf)), ef_len(n, sc)),
-                    slm(ef_nn(g0).add(i * K).cast(), ef_len(g, gc)),
-                ))
-            }
-            R::PxU8(i, r, k) => {
-                gpl(i, false);
-                O::U8(*ef_nnc(pl[i].src.buf).offset(pxo(i, r, k)))
-            }
-            R::PxU16(i, r, k) => {
-                gpl(i, true);
-                O::U16(*c2s(ef_nn(pl[i].src.buf)).offset(pxo(i, r, k)))
-            }
-            R::GSet(i, k, v) => {
-                ef_chk(i == 0 || (*sp).monochrome == 0, "grad plane");
-                O::S(ef_nn(g0).add(i * K + k).write(v))
-            }
-            R::SrcVar(n) => {
-                let (w, h) = ef_grad_dims((*sp).sb_size, 0, 0);
-                let cells = ef_mul(w, h) / 16;
-                O::SV(slm(
-                    ef_nn((*x).src_var_info_of_4x4_sub_blocks).cast(),
-                    ef_len(n, cells),
-                ))
-            }
-            R::MiAlloc(i) => {
-                O::MiA(&mut *ef_nn((*mi).mi_alloc).add(ef_idx(i, (*mi).mi_alloc_size)))
-            }
-            R::Dq(i) => O::I32(*ef_nnc(dq).add(ef_idx_u(
-                i,
-                ef_ducky_cap(
-                    (*mi).mi_rows,
-                    (*mi).mi_cols,
-                    (*sp).mib_size,
-                    (*sp).mib_size_log2,
-                ),
-            ))),
-            R::TplD => O::TplD(&(*ef_nn(p)).tpl_data, (*c).gf_frame_index as i32),
-            R::SrW => O::I32((*cm).superres_upscaled_width),
-            R::SrD => O::U8((*cm).superres_scale_denominator),
-            R::TplF(f) => O::TplF(&*ef_nn((*ef_nn(p)).tpl_data.tpl_frame).add(f)),
-            R::TplSl(f, n) => {
-                let tf = &*ef_nn((*ef_nn(p)).tpl_data.tpl_frame).add(f);
-                O::TplS(sl(
-                    ef_nnc(tf.tpl_stats_ptr),
-                    ef_len(n, ef_mul(tf.width, tf.height)),
-                ))
-            }
-            R::Cdef(i) => {
-                O::Cdef((*ef_nn((*mi).mi_grid_base).add(ef_idx(i, (*mi).mi_grid_size))).as_mut())
-            }
-            R::XdSj => O::B((*ef_nn((*xd).error_info as *mut aom_internal_error_info)).setjmp != 0),
-            R::Sad64(n) => O::Sad(sl(
-                ef_nnc((*c).src_sad_blk_64x64),
-                ef_len_i(n, (*c).src_sad_blk_alloc_size),
-            )),
-            R::SadLen => O::I32((*c).src_sad_blk_alloc_size),
-            R::CurMi => O::MiA(&mut *ef_nn(*ef_nn((*xd).mi))),
-            R::Hbd => {
-                ef_nn((*xd).cur_buf.cast_mut());
-                O::B(is_cur_buf_hbd(xd) != 0)
-            }
-        }
-    }
-}
-
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn row_ffi(e: &mut env::RowEnv<'_>, call: env::RF<'_>) -> env::RFO {
-    use crate::platform::{sync_op as sop, SyncOp};
-    use aom_internal_error as ierr;
-    use av1_adjust_q_from_delta_q_res as adjq;
-    use av1_alloc_pc_tree_node as apc;
-    use av1_avg_cdf_symbols as acdf;
-    use av1_backup_sb_state as bsb;
-    use av1_block_wavelet_energy_level as bwel;
-    use av1_choose_var_based_partitioning as vbp;
-    use av1_compute_q_from_energy_level_deltaq_mode as cqel;
-    use av1_crc32c_calculator_init as crc;
-    use av1_free_pc_tree_recursive as fpc;
-    use av1_get_cb_coeff_buffer as gcb;
-    use av1_get_max_min_partition_features as gpf;
-    use av1_get_q_for_deltaq_objective as qobj;
-    use av1_get_q_for_hdr as qhdr;
-    use av1_get_sbq_perceptual_ai as qai;
-    use av1_get_sbq_user_rating_based as qusr;
-    use av1_get_sbq_variance_boost as qvb;
-    use av1_get_tpl_stats_sb as gtpl;
-    use av1_init_above_context as iac;
-    use av1_init_plane_quantizers as ipq;
-    use av1_init_simple_motion_search_mvs_for_sb as isms;
-    use av1_inter_mode_data_fit as imf;
-    use av1_inter_mode_data_init as imi;
-    use av1_invalid_rd_stats as irds;
-    use av1_log_block_var as lbv;
-    use av1_nonrd_use_partition as nrup;
-    use av1_predict_max_partition as pmp;
-    use av1_rd_pick_partition as rpp;
-    use av1_rd_use_partition as rup;
-    use av1_reset_mbmi as rmi;
-    use av1_reset_simple_motion_tree_partition as rsms;
-    use av1_restore_sb_state as rsb;
-    use av1_set_cost_upd_freq as scuf;
-    use av1_set_fixed_partitioning as sfp;
-    use av1_set_offsets as so;
-    use av1_setup_src_planes as ssp;
-    use av1_source_content_sb as scs;
-    use av1_tpl_rdmult_setup_sb as trsb;
-    use av1_tpl_stats_ready as tsr;
-    use av1_zero_above_context as zac;
-    use env::{RF as F, RFO};
-    use is_frame_tpl_eligible as tple;
-    use is_gradient_caching_for_hog_enabled as ghog;
-    use is_src_var_for_4x4_sub_blocks_caching_enabled as sv4;
-    use ptr::null_mut as nm;
-    use reset_mb_rd_record as rmrr;
-    const ME: aom_codec_err_t = AOM_CODEC_MEM_ERROR;
-    const WL: i32 = AVG_CDF_WEIGHT_LEFT;
-    const WR: i32 = AVG_CDF_WEIGHT_TOP_RIGHT;
-    let (c, td, t, tr, z) = (e.p.cpi, e.p.td, e.p.tile, e.p.tr, ptr::null_mut::<i64>());
-    let (mut dr, mut dd, mut f) = (0i32, 0i64, [0.0f32; 13]);
-    let (pdr, pdd, pf, tok) = (&raw mut dr, &raw mut dd, f.as_mut_ptr(), &raw mut e.tok);
-    let (mut b, mut i, mut bs, mut u) = (false, 0i32, BLOCK_4X4, 0u8);
-    // SAFETY: `RowEnv::new` guarantees valid pointers for this tile row; all indices and nullable sub-pointers are validated via `ef_chk`.
-    unsafe {
-        let (cm, x) = (&raw mut (*c).common, &raw mut (*td).mb);
-        let (ti, sr) = (&raw const (*t).tile_info, &raw mut (*t).row_mt_sync);
-        let (xd, sp, p) = (&raw mut (*x).e_mbd, ef_nn((*cm).seq_params), (*c).ppi);
-        let (sb, mp, rmt) = (
-            (*sp).sb_size,
-            &raw mut (*cm).mi_params,
-            &raw const (*c).mt_info.enc_row_mt,
-        );
-        let (pc, sms, mg) = ((*td).pc_root, (*td).sms_root, (*mp).mi_grid_base);
-        let (mrd, pst) = (
-            (*x).txfm_search_info.mb_rd_record,
-            (*c).sf.part_sf.partition_search_type,
-        );
-        let g_at = |r: i32, k: i32| {
-            ef_nn(mg).offset(ef_grid_ok(
-                r,
-                k,
-                (*mp).mi_rows,
-                (*mp).mi_cols,
-                mi_grid_idx(&*mp, r, k),
-                (*mp).mi_grid_size,
-            ))
-        };
-        // Superblock requests take the origin of a superblock inside this tile:
-        // every callee indexes frame-sized maps from it without further checks.
-        match &call {
-            F::Scuf(r, k)
-            | F::Gcb(r, k)
-            | F::Ssp(_, r, k)
-            | F::Qobj(r, k)
-            | F::Qai(r, k)
-            | F::Qusr(r, k)
-            | F::Qhdr(r, k)
-            | F::So(r, k)
-            | F::Isms(r, k)
-            | F::Trsb(r, k)
-            | F::Sfp(r, k, _)
-            | F::Vbp(r, k)
-            | F::Nrup(r, k)
-            | F::Rup(r, k)
-            | F::Gtpl(r, k)
-            | F::Gpf(r, k)
-            | F::Bsb(_, r, k)
-            | F::Rmi(r, k)
-            | F::Rsb(_, r, k)
-            | F::Rpp(r, k, ..)
-            | F::Scs(r, k) => {
-                let mask = (*sp).mib_size - 1;
-                ef_chk(
-                    *r >= 0
-                        && *k >= 0
-                        && ((*ti).mi_row_start..(*ti).mi_row_end.min((*mp).mi_rows)).contains(r)
-                        && ((*ti).mi_col_start..(*ti).mi_col_end.min((*mp).mi_cols)).contains(k)
-                        && (*r | *k) & mask == 0,
-                    "SB OOB",
-                );
-            }
-            _ => {}
-        }
-        if let F::Ssp(b2, ..) | F::Sfp(_, _, b2) = &call {
-            ef_chk(usize::from(*b2) < BLOCK_SIZES_ALL as usize, "bsize OOB");
-        }
-        // One superblock can emit `min(planes, 2)` tokens per luma sample.
-        let tok_ok = || {
-            ef_nn(pc);
-            if (*cm).features.allow_screen_content_tools {
-                let tk = &raw const (*c).token_info;
-                let need = ef_mul((*sp).mib_size * 4, (*sp).mib_size * 4)
-                    * av1_num_planes(cm).clamp(1, 2) as usize;
-                ef_tok_chk(
-                    true,
-                    ef_nn(*tok).offset_from(ef_nn((*tk).tile_tok[0][0])),
-                    need as isize,
-                    (*tk).tokens_allocated as isize,
-                );
-            }
-        };
-        let sb_buf = |k: env::SbBufKind| match k {
-            env::SbBufKind::Cache => &raw mut (*x).sb_stats_cache,
-            env::SbBufKind::FpStats => &raw mut (*x).sb_fp_stats,
-        };
-        match call {
-            F::NoStats => b = has_no_stats_stage(c) != 0,
-            F::Imi => imi(t),
-            F::Zac(cs, ce) => {
-                ef_idx(tr as usize, (*cm).above_contexts.num_tile_rows);
-                ef_above_ok(
-                    cs,
-                    ce,
-                    (*sp).mib_size_log2,
-                    (*cm).above_contexts.num_mi_cols,
-                );
-                zac(cm, xd, cs, ce, tr)
-            }
-            F::Iac(np) => {
-                ef_idx(tr as usize, (*cm).above_contexts.num_tile_rows);
-                ef_chk((0..=MAX_MB_PLANE).contains(&np), "Iac OOB");
-                iac(&raw mut (*cm).above_contexts, np, tr, xd)
-            }
-            F::Cfl => cfl_init(&raw mut (*xd).cfl, sp),
-            F::Crc => crc(&raw mut (*ef_nn(mrd)).crc_calculator),
-            F::SyncRd(r, cw) => (*rmt).sync_read_ptr.expect("nn")(sr, r, cw),
-            F::MtExit => {
-                let mtx = ef_nn((*rmt).mutex_);
-                sop(SyncOp::MutexLock(mtx));
-                b = (*rmt).row_mt_exit;
-                sop(SyncOp::MutexUnlock(mtx));
-            }
-            F::Acdf(col) => acdf(
-                ef_nn((*xd).tile_ctx),
-                ef_nn((*x).row_ctx).add(ef_idx(col, sb_cols_in_tile((*sp).mib_size_log2, &*ti))),
-                WL,
-                WR,
-            ),
-            F::SyncWr(r, col, cols) => (*rmt).sync_write_ptr.expect("nn")(sr, r, col, cols),
-            F::Scuf(r, col) => scuf(c, td, ti, r, col),
-            F::Gcb(r, col) => (*x).cb_coef_buff = gcb(c, r, col),
-            F::Gseg(enc, r, col) => {
-                ef_chk(
-                    r >= 0 && col >= 0 && r < (*mp).mi_rows && col < (*mp).mi_cols,
-                    "gseg",
-                );
-                u = get_segment_id(
-                    mp,
-                    ef_nnc(if enc {
-                        (*c).enc_seg.map
-                    } else {
-                        (*cm).last_frame_seg_map
-                    }),
-                    sb,
-                    r,
-                    col,
-                );
-            }
-            F::Ghog => b = ghog(c),
-            F::Sv4 => b = sv4(c),
-            F::Ssp(bs2, r, col) => ssp(x, (*c).source, r, col, av1_num_planes(cm), bs2),
-            F::Bwel => i = (ef_nn((*x).plane[0].src.buf), bwel(c, x, sb)).1,
-            F::Lbv => i = (ef_nn((*x).plane[0].src.buf), lbv(c, x, sb)).1,
-            F::Cqel(en) => i = cqel(c, en),
-            F::Qobj(r, col) => i = qobj(c, td, z, sb, r, col),
-            F::Qai(r, col) => i = qai(c, sb, r, col),
-            F::Qusr(r, col) => i = qusr(c, r, col),
-            F::Qhdr(r, col) => i = qhdr(c, x, sb, r, col),
-            F::Qvb => i = (ef_nn((*x).plane[0].src.buf), qvb(c, x)).1,
-            F::Adjq(res, cbq, q) => i = adjq(res, cbq, q),
-            F::So(r, col) => so(c, ti, x, r, col, sb),
-            F::Ipq(sid) => {
-                ef_chk((0..MAX_SEGMENTS as i32).contains(&sid), "Ipq OOB");
-                ipq(c, x, sid, 0)
-            }
-            F::Isms(r, col) => isms(c, ti, x, sms, r, col),
-            F::Tsr(fi) => {
-                b = tsr(
-                    &raw mut (*ef_nn(p)).tpl_data,
-                    ef_idx(fi as usize, MAX_TPL_FRAME_IDX) as i32,
-                ) != 0
-            }
-            F::Tple(fi) => {
-                b = tple(
-                    &raw const (*ef_nn(p)).gf_group,
-                    ef_idx(fi as usize, MAX_STATIC_GF_GROUP_LENGTH) as u8,
-                ) != 0
-            }
-            F::Trsb(r, col) => trsb(c, x, sb, r, col),
-            F::Rmrr => {
-                if !mrd.is_null() {
-                    rmrr(mrd);
-                }
-            }
-            F::Irds(rc) => irds(rc),
-            F::Sfp(r, k, b2) => sfp(c, ti, g_at(r, k), r, k, b2),
-            F::Vbp(r, col) => _ = vbp(c, ti, td, x, r, col),
-            F::CbOff => set_cb_offsets((&raw mut (*x).cb_offset).cast(), 0, 0),
-            F::Nrup(r, k) => (tok_ok(), nrup(c, td, t, g_at(r, k), tok, r, k, sb, pc)).1,
-            F::Apc => (*td).pc_root = apc(sb),
-            F::XdErr(m) => ierr(
-                ef_nn((*xd).error_info as *mut _),
-                ME,
-                c"%.*s".as_ptr(),
-                m.len() as i32,
-                m.as_ptr(),
-            ),
-            F::Rup(r, k) => {
-                tok_ok();
-                rup(c, td, t, g_at(r, k), tok, r, k, sb, pdr, pdd, 1, pc)
-            }
-            F::Fpc => {
-                let root = ::core::mem::replace(&mut (*td).pc_root, nm());
-                if !root.is_null() {
-                    fpc(root, av1_num_planes(cm), 0, 0, pst);
-                }
-            }
-            F::Gtpl(r, col) => gtpl(c, sb, r, col, &raw mut (*x).sb_enc),
-            F::Rsms => rsms(sms, sb),
-            F::Gpf(r, col) => _ = (gpf(c, x, r, col, pf), bs = pmp(c, x, pf)),
-            F::Bsb(kind, r, k) => {
-                let buf = ef_nn(*sb_buf(kind));
-                bsb(buf, c, td, t, r, k);
-                e.saved[kind as usize] = (buf, r, k);
-            }
-            F::Rmi(r, col) => rmi(mp, sb, r, col),
-            F::Rsb(kind, r, k) => {
-                // A buffer without a backup of this superblock is uninitialized or
-                // holds context pointers of another one.
-                let buf = ef_nn(*sb_buf(kind));
-                ef_chk(
-                    e.saved[kind as usize] == (buf, r, k),
-                    "restore without backup",
-                );
-                rsb(buf, c, td, t, r, k)
-            }
-            F::FreeSb(kind) => {
-                e.saved[kind as usize].0 = nm();
-                aom_free(sb_buf(kind).replace(nm()).cast());
-            }
-            F::Rpp(r, k, d, m) => {
-                tok_ok();
-                _ = rpp(c, td, t, tok, r, k, sb, d, *d, pc, sms, nm(), m, nm())
-            }
-            F::Imf => imf(t, (*x).rdmult),
-            F::Scs(r, col) => scs(c, x, t, r, col),
-        }
-    }
-    RFO { b, i, bs, u }
-}
-
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn frm_brw<'a>(e: &'a mut env::FrameEnv<'_>, req: env::FB) -> env::FBO<'a> {
-    use ::core::slice::from_raw_parts_mut as slm;
-    use env::{FB as B, FBO as O};
-    use ptr::write_bytes as wb;
-    let c = e.cpi;
-    match &req {
-        B::PpiU(i) | B::PpiG(i) | B::PpiP(i) => {
-            ef_chk(*i < MAX_STATIC_GF_GROUP_LENGTH as usize, "gf OOB")
-        }
-        B::WpVal(u) | B::PTx(u) | B::POb(u) | B::PWp(u) | B::PIn(u) => ef_chk(*u < 7, "prob OOB"),
-        B::TplF(f) | B::TplS(f, _) => ef_chk(*f < MAX_TPL_FRAME_IDX as usize, "tpl OOB"),
-        _ => {}
-    }
-    // SAFETY: `FrameEnv::new` guarantees exclusive valid `cpi` for `'a` outside tile-MT workers;
-    // shared `ppi` is never whole-struct borrowed (disjoint leaf access only); every index and nullable ptr is checked via `ef_nn`/`ef_idx`/`ef_len`.
-    unsafe {
-        let (cm, p, td) = (&raw mut (*c).common, (*c).ppi, &raw mut (*c).td);
-        let mp = &raw const (*cm).mi_params;
-        match req {
-            B::Cpi => O::Cpi(&mut *c),
-            B::Seq => O::Seq(&*ef_nnc((*cm).seq_params)),
-            B::Tile(i) => O::Tile(&mut *ef_nn((*c).tile_data).add(ef_idx(i, (*c).allocated_tiles))),
-            B::TileFc(i) => O::TileFc(
-                &mut *ef_nn((*c).tile_data).add(ef_idx(i, (*c).allocated_tiles)),
-                &*ef_nnc((*cm).fc),
-            ),
-            B::CurPrev => O::CurPrev(&mut *ef_nn((*cm).cur_frame), (*cm).prev_frame.as_ref()),
-            B::Cyc => O::Cyc(&mut *ef_nn((*c).cyclic_refresh)),
-            B::Cnt => O::Cnt(&mut *ef_nn((*td).counts)),
-            B::CmSj => O::B((*ef_nn((*cm).error)).setjmp != 0),
-            B::PpiU(i) => {
-                O::I(get_frame_update_type(&raw const (*ef_nn(p)).gf_group, i as i32) as i32)
-            }
-            B::PpiG(i) => O::U8((*ef_nn(p)).gf_group.update_type[i]),
-            B::PpiP(i) => O::B((*ef_nn(p)).gf_group.frame_parallel_level[i] > 0),
-            B::WpVal(ut) => O::I((*ef_nn(p)).frame_probs.warped_probs[ut]),
-            B::TplD => O::TplD(&(*ef_nn(p)).tpl_data),
-            B::TplF(f) => O::TplF(&*ef_nn((*ef_nn(p)).tpl_data.tpl_frame).add(f)),
-            B::TplS(f, i) => {
-                let tf = &*ef_nn((*ef_nn(p)).tpl_data.tpl_frame).add(f);
-                O::TplS(&*ef_nnc(tf.tpl_stats_ptr).add(ef_idx_u(i, ef_mul(tf.width, tf.height))))
-            }
-            B::Mv(v) => O::Mv(v.as_mv),
-            B::RmI(i) => O::U32(
-                (*ef_nnc((*cm).tpl_mvs).add(ef_idx(i, (*cm).tpl_mvs_mem_size)))
-                    .mfmv0
-                    .as_int,
-            ),
-            B::RmM(i) => O::Mv(
-                (*ef_nnc((*cm).tpl_mvs).add(ef_idx(i, (*cm).tpl_mvs_mem_size)))
-                    .mfmv0
-                    .as_mv,
-            ),
-            B::RmO(i) => O::I(i32::from(
-                (*ef_nnc((*cm).tpl_mvs).add(ef_idx(i, (*cm).tpl_mvs_mem_size))).ref_frame_offset,
-            )),
-            B::PTx(u) => O::PTx(&mut (*ef_nn(p)).frame_probs.tx_type_probs[u]),
-            B::POb(u) => O::POb(&mut (*ef_nn(p)).frame_probs.obmc_probs[u]),
-            B::PWp(u) => O::PWp(&mut (*ef_nn(p)).frame_probs.warped_probs[u]),
-            B::PIn(u) => O::PIn(&mut (*ef_nn(p)).frame_probs.switchable_interp_probs[u]),
-            B::SegMap(n) => O::Seg(slm(
-                ef_nn((*c).enc_seg.map),
-                ef_len(n, ef_mul((*mp).mi_rows, (*mp).mi_cols)),
-            )),
-            B::AdvTileTok(r, cl, ttok, tpc) => {
-                let (tk, sc) = (
-                    &mut (*c).token_info,
-                    (*cm).features.allow_screen_content_tools,
-                );
-                let (tr, tpr) = (tk.tile_tok[0][0], tk.tplist[0][0]);
-                ef_chk(
-                    (0..MAX_TILE_ROWS as i32).contains(&r)
-                        && (0..MAX_TILE_COLS as i32).contains(&cl),
-                    "tile",
-                );
-                if tr.is_null() || tpr.is_null() {
-                    return O::B(false);
-                }
-                let (pt, pl_) = (ef_nn(e.st.pre_tok), ef_nn(e.st.tplist));
-                let ttok_i = isize::try_from(ttok).unwrap_or(-1);
-                ef_tok_chk(
-                    sc,
-                    if sc { pt.offset_from(tr) } else { 0 },
-                    ttok_i,
-                    tk.tokens_allocated as isize,
-                );
-                let tpc_i = ef_tp_chk(
-                    pl_.offset_from(tpr),
-                    tpc,
-                    (*mp).mi_rows,
-                    (*(*cm).seq_params).mib_size_log2,
-                );
-                (e.st.pre_tok, e.st.tplist) =
-                    (if sc { pt.offset(ttok_i) } else { tr }, pl_.offset(tpc_i));
-                (
-                    tk.tile_tok[r as usize][cl as usize],
-                    tk.tplist[r as usize][cl as usize],
-                ) = (e.st.pre_tok, e.st.tplist);
-                O::B(true)
-            }
-            B::ZeroSync(i) => O::S(wb(
-                &raw mut (*ef_nn((*c).tile_data).add(ef_idx(i, (*c).allocated_tiles))).row_mt_sync,
-                0,
-                1,
-            )),
-            B::ZeroCnt => O::S(wb(ef_nn((*td).counts), 0, 1)),
-            #[cfg(debug_assertions)]
-            B::SrcPyr => O::B(!(*ef_nnc((*c).source)).y_pyramid.is_null()),
-        }
-    }
-}
-
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn frm_ffi(e: &mut env::FrameEnv<'_>, call: env::FF<'_>) -> env::FFO {
-    use aom_internal_error as ierr;
-    use av1_add_to_hash_map_by_row_with_precal_data as addh;
-    use av1_alloc_mb_data as amb;
-    use av1_alloc_pc_tree_node as apc;
-    use av1_calculate_ref_frame_side as crfs;
-    use av1_compute_global_motion_facade as cgmf;
-    use av1_dealloc_mb_data as dmb;
-    use av1_encode_tiles_mt as etmt;
-    use av1_encode_tiles_row_mt as etrmt;
-    use av1_frame_init_quantizer as fiq;
-    use av1_free_pc_tree_recursive as fpc;
-    use av1_generate_block_2x2_hash_value as gh2;
-    use av1_generate_block_hash_value as ghv;
-    use av1_get_mv_projection as mvp;
-    use av1_get_q_for_deltaq_objective as qobj;
-    use av1_hash_table_create as htc;
-    use av1_hash_table_destroy as htd;
-    use av1_hash_table_init as hti;
-    use av1_initialize_rd_consts as irc;
-    use av1_row_mt_mem_dealloc as rmd;
-    use av1_set_ref_frame as srf;
-    use av1_set_sad_per_bit as spb;
-    use av1_setup_frame_buf_refs as sfbr;
-    use av1_setup_frame_sign_bias as sfsb;
-    use av1_setup_motion_field as smf;
-    use av1_setup_skip_mode_allowed as ssma;
-    use av1_setup_src_planes as ssp;
-    use av1_tile_init as ti;
-    use av1_tpl_stats_ready as tsr;
-    use enforce_max_ref_frames as emrf;
-    use env::{FF as F, FFO};
-    use get_ref_frame_buf as grfb;
-    use get_relative_dist as grd;
-    use gm_get_motion_vector as gmmv;
-    use is_coded_lossless as icl;
-    use is_stat_consumption_stage_twopass as sc2p;
-    use is_stat_generation_stage as sgs;
-    use lower_mv_precision as lmp;
-    const ME: aom_codec_err_t = AOM_CODEC_MEM_ERROR;
-    let c = e.cpi;
-    match &call {
-        F::Gm(s, a) => ef_chk(
-            *s < 8 && usize::from(a.1) < BLOCK_SIZES_ALL as usize,
-            "Gm OOB",
-        ),
-        F::Tsr(fi) => ef_chk((0..MAX_TPL_FRAME_IDX).contains(fi), "Tsr OOB"),
-        // Each step reads the plane the previous one wrote, so order matters.
-        F::HashStep(sz, _, si) => ef_chk(
-            !e.st.hash_bufs[0].is_null()
-                && !e.st.hash_bufs[1].is_null()
-                && *sz <= 128
-                && (*sz, *si) == e.st.hash_next,
-            "HashStep",
-        ),
-        _ => {}
-    }
-    let (mut b, mut i, mut d, mut mv, mut rf, mut u, mut u2) = (
-        false,
-        0i32,
-        0i64,
-        MV { row: 0, col: 0 },
-        [0 as MV_REFERENCE_FRAME; 2],
-        0u32,
-        0u32,
-    );
-    // SAFETY: `FrameEnv::new` guarantees valid exclusive `cpi`; all indices and nullable ptrs are validated via `ef_nn`/`ef_idx`.
-    unsafe {
-        let (cm, p, td) = (&raw mut (*c).common, (*c).ppi, &raw mut (*c).td);
-        let (x, xd) = (&raw mut (*td).mb, &raw mut (*td).mb.e_mbd);
-        let (sb, pst) = (
-            (*ef_nn((*cm).seq_params)).sb_size,
-            (*c).sf.part_sf.partition_search_type,
-        );
-        // Index of tile `(r, k)` in `tile_data`.
-        let tile_at = |r: i32, k: i32| {
-            let ts = &raw const (*cm).tiles;
-            ef_chk(
-                (0..(*ts).rows).contains(&r) && (0..(*ts).cols).contains(&k),
-                "tile OOB",
-            );
-            let i = r as usize * (*ts).cols as usize + k as usize;
-            ef_nn((*c).tile_data).add(ef_idx(i, (*c).allocated_tiles))
-        };
-        let (hi, gm) = (
-            &raw mut (*x).intrabc_hash_info,
-            &raw const (*cm).global_motion,
-        );
-        let ht = &raw mut (*hi).intrabc_hash_table;
-        match call {
-            F::Sgs => b = sgs(c) != 0,
-            F::Sc2p => b = sc2p(c) != 0,
-            F::CmErr(m) => ierr(
-                ef_nn((*cm).error),
-                ME,
-                c"%.*s".as_ptr(),
-                m.len() as i32,
-                m.as_ptr(),
-            ),
-            F::XdErr(m) => ierr(
-                ef_nn((*xd).error_info as *mut _),
-                ME,
-                c"%.*s".as_ptr(),
-                m.len() as i32,
-                m.as_ptr(),
-            ),
-            F::FreeTileData => {
-                let old = (rmd(c), (*c).tile_data).1;
-                (
-                    ((*c).tile_data, (*c).allocated_tiles) = (ptr::null_mut(), 0),
-                    aom_free(old.cast()),
-                );
-            }
-            F::FreeTok => {
-                (e.st.pre_tok, e.st.tplist) = (ptr::null_mut(), ptr::null_mut());
-                free_token_info(&raw mut (*c).token_info)
-            }
-            F::Ti(r, k) => ti(&raw mut (*tile_at(r, k)).tile_info, cm, r, k),
-            F::Amb => amb(c, x.cast()),
-            F::InitRtc => av1_init_rtc_counters(x),
-            F::BindTile(r, k) => {
-                // Raw place projection, so the stored pointer outlives this hook.
-                let tctx = &raw mut (*tile_at(r, k)).tctx;
-                ((*xd).tile_ctx, (*x).tile_pb_ctx) = (tctx, tctx);
-            }
-            F::EncTile(r, k) => (tile_at(r, k), av1_encode_tile(c, td, r, k)).1,
-            F::AccRtc => av1_accumulate_rtc_counters(c, x),
-            F::Dmb => dmb(x.cast(), av1_num_planes(cm)),
-            F::Ssma => ssma(cm),
-            F::RefInfo(r) => {
-                if let Some(rb) = grfb(cm, r as _).as_ref() {
-                    (b, u, u2, i) = (true, rb.order_hint, rb.display_order_hint, rb.base_qindex);
-                }
-            }
-            #[cfg(debug_assertions)]
-            F::RefPyr(r) => {
-                b = grfb(cm, r as _)
-                    .as_ref()
-                    .is_none_or(|x| !x.buf.y_pyramid.is_null())
-            }
-            F::Grd(a, b2) => i = grd(&raw const (*(*cm).seq_params).order_hint_info, a, b2),
-            F::Tsr(fi) => b = tsr(&raw mut (*ef_nn(p)).tpl_data, fi) != 0,
-            F::Lmp(m, hp, int) => _ = (mv = m, lmp(&raw mut mv, hp, int)),
-            F::Gm(s, a) => mv = gmmv(&raw const (*gm)[s], a.0, a.1, a.2, a.3, a.4).as_mv,
-            F::Mvp(src, dist, off) => mvp(&raw mut mv, src, dist, off),
-            F::SetupMi => (*cm).mi_params.setup_mi.expect("nn")(&raw mut (*cm).mi_params),
-            F::SetMiOff => {
-                let mp = &raw const (*cm).mi_params;
-                ef_chk(
-                    (*mp).mi_grid_size > 0 && (*mp).mi_alloc_size > 0,
-                    "SetMiOff",
-                );
-                (ef_nn((*mp).mi_grid_base), ef_nn((*mp).mi_alloc));
-                (ef_nn((*mp).tx_type_map), set_mi_offsets(mp, xd, 0, 0)).1
-            }
-            F::HashAlloc => {
-                let src = ef_nnc((*c).source);
-                let (pw, ph) = (
-                    (*src).c2rust_unnamed_1.crop_widths[0],
-                    (*src).c2rust_unnamed_2.crop_heights[0],
-                );
-                let cells = ef_mul(pw, ph);
-                ef_chk(cells != 0, "HashAlloc dims");
-                ef_nnc((*src).c2rust_unnamed_4.buffers[0]);
-                let sz = cells
-                    .checked_mul(::core::mem::size_of::<u32>())
-                    .unwrap_or_else(|| env::fail_ef("HashAlloc: overflow"));
-                let b0 = aom_malloc(sz).cast::<u32>();
-                let b1 = if b0.is_null() {
-                    ptr::null_mut()
-                } else {
-                    aom_malloc(sz).cast::<u32>()
-                };
-                (
-                    (e.st.hash_bufs, e.st.hash_dims) = ([b0, b1], (pw, ph)),
-                    e.st.hash_next = (4, 0),
-                    hti(hi),
-                );
-                b = !b0.is_null() && !b1.is_null() && htc(ht);
-                if b {
-                    gh2(src, b0);
-                }
-            }
-            F::HashStep(sz, add, si) => {
-                let (b0, b1) = (e.st.hash_bufs[si], e.st.hash_bufs[1 - si]);
-                let ((pw, ph), src) = (e.st.hash_dims, ef_nnc((*c).source));
-                ef_chk(
-                    (*src).c2rust_unnamed_1.crop_widths[0] == pw
-                        && (*src).c2rust_unnamed_2.crop_heights[0] == ph
-                        && !(*ht).p_lookup_table.is_null(),
-                    "HashStep state",
-                );
-                (
-                    e.st.hash_next = (sz * 2, 1 - si),
-                    ghv(hi, src, sz, b0, b1),
-                    b = !add || addh(ht, b1, pw, ph, sz),
-                );
-            }
-            F::HashFree => {
-                let bs = e.st.hash_bufs;
-                (
-                    (e.st.hash_bufs, e.st.hash_dims) = ([ptr::null_mut(); 2], (0, 0)),
-                    aom_free(bs[0].cast()),
-                    aom_free(bs[1].cast()),
-                );
-            }
-            F::Htd => htd(ht),
-            F::Icl => b = icl(cm, xd) != 0,
-            F::Qobj(r, k) => {
-                let mp = &raw const (*cm).mi_params;
-                ef_chk(
-                    (0..(*mp).mi_rows).contains(&r) && (0..(*mp).mi_cols).contains(&k),
-                    "SB OOB",
-                );
-                _ = qobj(c, td, &raw mut d, sb, r, k)
-            }
-            F::Fiq => fiq(c),
-            F::Ssp => ssp(x, ef_nnc((*c).source), 0, 0, av1_num_planes(cm), sb),
-            F::Srf(ri) => srf(rf.as_mut_ptr(), ri as _),
-            F::Cgmf => cgmf(c),
-            F::Crfs => crfs(cm),
-            F::Smf => smf(cm),
-            F::Irc => irc(c),
-            F::Spb(q0) => spb(c, &raw mut (*x).sadperbit, q0),
-            F::Etrmt => etrmt(c),
-            F::Etmt => etmt(c),
-            F::Apc => (*td).pc_root = apc(sb),
-            F::Fpc => {
-                let root = (&raw mut (*td).pc_root).replace(ptr::null_mut());
-                if !root.is_null() {
-                    fpc(root, av1_num_planes(cm), 0, 0, pst);
-                }
-            }
-            F::SelTx(ts) => (*cm).features.tx_mode = select_tx_mode(cm, ts),
-            F::Sfbr => sfbr(cm),
-            F::Emrf(h, doh) => emrf(c, &raw mut (*c).ref_frame_flags, h.as_ptr(), doh),
-            F::Sfsb => sfsb(cm),
-        }
-    }
-    FFO {
-        b,
-        i,
-        d,
-        mv,
-        rf,
-        u,
-        u2,
     }
 }
 
@@ -3982,48 +2894,31 @@ mod env {
     }
 
     pub(super) enum RowOp<'b> {
-        TileInit(bool, bool, bool, i32, i32),
-        TileFinish,
         SetTokStart(i32, isize),
         SetTokEnd(i32),
         ZeroLeftCtx,
         ResetLfDelta,
-        SyncRead(i32, i32),
-        CopyRowCtx0,
-        AvgRowCtx(i32),
-        SaveRowCtx(i32),
-        SyncWrite(i32, i32, i32),
+        MtExit,
         SbPrep(i32, i32),
         ComputeGrad(PLANE_TYPE),
         InitSrcVar4x4,
-        SetCellDeltaLf(i32, i32, i8, usize),
         SetupSrcPlanes(BLOCK_SIZE, i32, i32),
         QueryDeltaQ(DeltaQKind, i32, i32),
         AdjustQ(i32, i32, i32),
         SetOffsetsAndQuant(i32, i32, i32),
-        InitSms(i32, i32),
+        SetOffsets(i32, i32),
         InitRefFrameSpace(i32, i32, bool),
         TplRdmultSetupSb(i32, i32),
         ResetRdRecAndStats(&'b mut RD_STATS),
         InvalidRdStats(&'b mut RD_STATS),
-        SetFixedPart(i32, i32, BLOCK_SIZE),
-        VarBasedPart(i32, i32),
         SetCdefStrength(i32, i32, i32, i32),
-        NonRdUsePart(i32, i32),
+        ResetCbOffsets,
         AllocPcRoot,
-        RdUsePart(i32, i32),
-        GetTplAndResetSms(i32, i32),
-        PredictMaxPart(i32, i32),
+        FreePcRoot,
         XdErrorSetjmp,
         XdMemError(&'static AllocSpec),
-        BackupSb(SbBufKind, i32, i32),
-        RestoreSbKeepQ(SbBufKind, i32, i32),
-        RestoreSbMultipass(i32, i32),
         FreeSbBuf(SbBufKind),
-        RdPickPart(i32, i32, &'b mut RD_STATS, SB_MULTI_PASS_MODE),
-        InterModeDataFit,
         ReadSad64(isize, isize, bool),
-        SourceContentSb(i32, i32),
     }
 
     pub(super) enum RowOut {
@@ -4032,7 +2927,6 @@ mod env {
         I32(i32),
         U32(u32),
         U64(u64),
-        BlockSize(BLOCK_SIZE),
         SbPrepOut(i32, bool, bool),
     }
 
@@ -4040,13 +2934,12 @@ mod env {
         CmErrorSetjmp,
         CmMemError(&'static AllocSpec),
         FreeTileData,
-        ZeroTileEntry(isize),
+        NewTiles(i32),
         FreeTokenInfo,
+        NewTokens(u32),
+        NewTokenLists,
         ResetTileTokCursors,
         InitOneTile(i32, i32, u32, i32, bool),
-        AllocMbData,
-        EncodeSingleTile(i32, i32),
-        DeallocMbData,
         SetupSkipModeAllowed,
         ReadSkipDists(i32, i32),
         ReadTplMeta,
@@ -4055,7 +2948,7 @@ mod env {
         ReadGmMv(usize, i32, BLOCK_SIZE, i32, i32, i32),
         ReadRefDist(usize),
         ReadTemporalMv(i32, i32, i32, i32, i32),
-        FrameInternalSetup,
+        ZeroCounts,
         HashAllocAndInit,
         HashStep(i32, bool, usize),
         HashFree(bool),
@@ -4063,10 +2956,11 @@ mod env {
         CheckCodedLossless,
         DeltaQObjSb(i32, i32),
         ZeroCyclicRefresh,
-        InitQuantPlanesAndLf(bool),
+        InitPlanesAndLf(bool),
         ReadRefBufInfo(usize, bool),
-        SetupPruneGmAndMfmv,
-        PrepRdConstsAndRunTiles(u8, bool),
+        SetupPrune,
+        SetSyncFns(bool),
+        InitPcRoot(bool),
         FreeFramePcRoot,
         SelectTxMode(TX_SIZE_SEARCH_METHOD),
         ApplyPpiOrInterpProbs(bool, usize, usize, bool, bool, bool, bool),
@@ -4097,7 +2991,9 @@ mod env {
         panic!("encodeframe: {msg}")
     }
 
-    pub(super) enum RB {
+    /// Class A and B requests: sound whenever `RowEnv::new` was.
+    pub(super) enum RB<'b> {
+        F(RF<'b>),
         Td,
         RA0,
         RA1,
@@ -4114,10 +3010,8 @@ mod env {
         Pr0(usize),
         Pr1,
         SvcK(isize),
-        TileAbs(u64),
         TokStart(i32, isize),
         TokEnd(i32),
-        RowCtx(usize),
         Seg,
         GradU8(usize, usize, usize),
         GradU16(usize, usize, usize),
@@ -4125,14 +3019,13 @@ mod env {
         PxU16(usize, i32, i32),
         GSet(usize, usize, PixelLevelGradientInfo),
         SrcVar(usize),
-        MiAlloc(usize),
         Dq(usize),
         TplD,
         SrW,
         SrD,
         TplF(usize),
         TplSl(usize, usize),
-        Cdef(usize),
+        Cdef(i32, i32, i32, i32),
         XdSj,
         Sad64(usize),
         SadLen,
@@ -4141,6 +3034,7 @@ mod env {
     }
 
     pub(super) enum RBO<'a> {
+        F(RFO),
         S(()),
         B(bool),
         B2(bool, bool),
@@ -4171,7 +3065,6 @@ mod env {
         Dfi(&'a DuckyEncodeFrameInfo),
         Pr0(i32, FRAME_UPDATE_TYPE),
         Pr1(i32, bool),
-        RCtx(&'a mut FRAME_CONTEXT, &'a mut [FRAME_CONTEXT]),
         Seg(&'a segmentation, bool, bool),
         GU8(
             (
@@ -4196,15 +3089,7 @@ mod env {
 
     pub(super) enum RF<'b> {
         NoStats,
-        Imi,
-        Zac(i32, i32),
-        Iac(i32),
-        Cfl,
-        Crc,
-        SyncRd(i32, i32),
         MtExit,
-        Acdf(usize),
-        SyncWr(i32, i32, i32),
         Scuf(i32, i32),
         Gcb(i32, i32),
         Gseg(bool, i32, i32),
@@ -4222,43 +3107,54 @@ mod env {
         Adjq(i32, i32, i32),
         So(i32, i32),
         Ipq(i32),
-        Isms(i32, i32),
         Tsr(i32),
         Tple(i32),
         Trsb(i32, i32),
         Rmrr,
         Irds(&'b mut RD_STATS),
-        Sfp(i32, i32, BLOCK_SIZE),
-        Vbp(i32, i32),
         CbOff,
-        Nrup(i32, i32),
         Apc,
         XdErr(&'b [u8]),
-        Rup(i32, i32),
         Fpc,
+        FreeSb(SbBufKind),
+    }
+
+    /// Requests that rely on an earlier step or on other workers, only reachable through the
+    /// `unsafe` interpreter `row_c`.
+    pub(super) enum RC<'b> {
+        SyncRd(i32, i32),
+        SyncWr(i32, i32, i32),
+        CtxLoad(i32),
+        CtxAvg(i32),
+        CtxSave(i32),
+        FillLf(i32, i32, i8, usize),
+        Isms(i32, i32),
+        Scs(i32, i32),
+        Sfp(i32, i32, BLOCK_SIZE),
+        Vbp(i32, i32),
+        Nrup(i32, i32),
+        Rup(i32, i32),
+        Rpp(i32, i32, &'b mut RD_STATS, SB_MULTI_PASS_MODE),
         Gtpl(i32, i32),
         Rsms,
         Gpf(i32, i32),
         Bsb(SbBufKind, i32, i32),
-        Rmi(i32, i32),
-        Rsb(SbBufKind, i32, i32),
-        FreeSb(SbBufKind),
-        Rpp(i32, i32, &'b mut RD_STATS, SB_MULTI_PASS_MODE),
+        Restore(SbBufKind, i32, i32),
+        RestoreKeepQ(SbBufKind, i32, i32),
         Imf,
-        Scs(i32, i32),
     }
 
     pub(super) struct RFO {
         pub(super) b: bool,
         pub(super) i: i32,
-        pub(super) bs: BLOCK_SIZE,
         pub(super) u: u8,
     }
 
-    pub(super) enum FB {
+    /// Class A and B requests: sound whenever `FrameEnv::new` was.
+    pub(super) enum FB<'b> {
+        F(FF<'b>),
         Cpi,
         Seq,
-        Tile(usize),
         TileFc(usize),
         CurPrev,
         Cyc,
@@ -4281,13 +3177,16 @@ mod env {
         PIn(usize),
         SegMap(usize),
         AdvTileTok(i32, i32, u32, i32),
-        ZeroSync(usize),
+        NewTiles(i32),
+        NewToks(u32),
+        NewTplist,
         ZeroCnt,
         #[cfg(debug_assertions)]
         SrcPyr,
     }
 
     pub(super) enum FBO<'a> {
+        F(FFO),
         S(()),
         B(bool),
         I(i32),
@@ -4296,7 +3195,6 @@ mod env {
         Mv(MV),
         Cpi(&'a mut AV1_COMP),
         Seq(&'a SequenceHeader),
-        Tile(&'a mut TileDataEnc),
         TileFc(&'a mut TileDataEnc, &'a FRAME_CONTEXT),
         CurPrev(&'a mut RefCntBuffer, Option<&'a RefCntBuffer>),
         Cyc(&'a mut CYCLIC_REFRESH),
@@ -4319,12 +3217,6 @@ mod env {
         FreeTileData,
         FreeTok,
         Ti(i32, i32),
-        Amb,
-        InitRtc,
-        BindTile(i32, i32),
-        EncTile(i32, i32),
-        AccRtc,
-        Dmb,
         Ssma,
         RefInfo(usize),
         #[cfg(debug_assertions)]
@@ -4334,30 +3226,38 @@ mod env {
         Lmp(MV, i32, i32),
         Gm(usize, (i32, BLOCK_SIZE, i32, i32, i32)),
         Mvp(MV, i32, i32),
-        SetupMi,
-        SetMiOff,
         HashAlloc,
         HashStep(i32, bool, usize),
         HashFree,
         Htd,
         Icl,
         Qobj(i32, i32),
-        Fiq,
-        Ssp,
         Srf(i32),
-        Cgmf,
-        Crfs,
-        Smf,
-        Irc,
-        Spb(i32),
-        Etrmt,
-        Etmt,
         Apc,
         Fpc,
         SelTx(TX_SIZE_SEARCH_METHOD),
         Sfbr,
         Emrf(&'b [u32; 7], u32),
         Sfsb,
+    }
+
+    /// Requests that rely on the order of the frame, only reachable through the `unsafe`
+    /// interpreter `frm_c`.
+    pub(super) enum FC {
+        SetupMi,
+        SetMiOff,
+        Fiq,
+        Ssp,
+        Cgmf,
+        Crfs,
+        Smf,
+        Irc,
+        Spb,
+        Etrmt,
+        Etmt,
+        Amb,
+        Dmb,
+        EncTile(i32, i32),
     }
 
     pub(super) struct FFO {
@@ -4370,34 +3270,1242 @@ mod env {
         pub(super) u2: u32,
     }
 
+    #[inline(always)]
+    fn ef_chk(ok: bool, msg: &str) {
+        if !ok {
+            fail_ef(msg);
+        }
+    }
+
+    #[inline(always)]
+    fn ef_mul(a: i32, b: i32) -> usize {
+        usize::try_from(a)
+            .ok()
+            .and_then(|x| usize::try_from(b).ok().and_then(|y| x.checked_mul(y)))
+            .unwrap_or(0)
+    }
+
+    #[inline(always)]
+    fn ef_nn<T>(p: *mut T) -> *mut T {
+        if p.is_null() {
+            fail_ef("null");
+        }
+        p
+    }
+
+    #[inline(always)]
+    fn ef_nnc<T>(p: *const T) -> *const T {
+        if p.is_null() {
+            fail_ef("null");
+        }
+        p
+    }
+
+    #[inline(always)]
+    fn ef_idx(i: usize, cap: i32) -> usize {
+        if i >= usize::try_from(cap).unwrap_or(0) {
+            fail_ef("idx");
+        }
+        i
+    }
+
+    #[inline(always)]
+    fn ef_idx_u(i: usize, cap: usize) -> usize {
+        if i >= cap {
+            fail_ef("idx");
+        }
+        i
+    }
+
+    #[inline(always)]
+    fn ef_len(n: usize, cap: usize) -> usize {
+        if n > cap {
+            fail_ef("len");
+        }
+        n
+    }
+
+    #[inline(always)]
+    fn ef_len_i(n: usize, cap: i32) -> usize {
+        if n > usize::try_from(cap).unwrap_or(0) {
+            fail_ef("len");
+        }
+        n
+    }
+
+    #[inline(always)]
+    fn ef_sbr_ok(sbr: i32, sbr_n: i32) -> isize {
+        ef_chk((0..sbr_n).contains(&sbr), "sbr");
+        sbr as isize
+    }
+
+    #[inline(always)]
+    fn ef_tok_chk(sc: bool, off: isize, add: isize, cap: isize) {
+        if sc {
+            ef_chk(
+                off >= 0 && add >= 0 && off.checked_add(add).is_some_and(|n| n <= cap),
+                "tok OOB",
+            );
+        }
+    }
+
+    #[inline(always)]
+    fn ef_tp_chk(tpo: isize, tpc: i32, mr: i32, mib_l2: i32) -> isize {
+        ef_chk(tpc >= 0 && (0..=30).contains(&mib_l2), "tp");
+        let tp_cap = isize::try_from(
+            ((i64::from(mr) + (1_i64 << mib_l2) - 1) >> mib_l2)
+                .checked_mul(4096)
+                .unwrap_or(-1),
+        )
+        .unwrap_or(-1);
+        let tpc_i = isize::try_from(tpc).unwrap_or(-1);
+        ef_chk(
+            tpo >= 0
+                && tpc_i >= 0
+                && tp_cap >= 0
+                && tpo.checked_add(tpc_i).is_some_and(|n| n <= tp_cap),
+            "tp OOB",
+        );
+        tpc_i
+    }
+
+    #[inline(always)]
+    fn ef_tok_diff(sc: bool, diff: isize, cap: isize) -> i32 {
+        ef_chk(diff >= 0 && (!sc || diff <= cap), "TokEnd diff");
+        diff as i32
+    }
+
+    #[inline(always)]
+    fn ef_grid_ok(r: i32, k: i32, mr: i32, mc: i32, g: i32, gs: i32) -> isize {
+        ef_chk(
+            r >= 0 && k >= 0 && r < mr && k < mc && g >= 0 && g < gs,
+            "g_at",
+        );
+        g as isize
+    }
+
+    #[inline(always)]
+    fn ef_grad_dims(sb: BLOCK_SIZE, ssx: i32, ssy: i32) -> (i32, i32) {
+        use crate::av1::common::common_data::{block_size_high, block_size_wide};
+        let i = sb as usize;
+        if i >= BLOCK_SIZES_ALL as usize || !(0..=1).contains(&ssx) || !(0..=1).contains(&ssy) {
+            fail_ef("grad sb/ss");
+        }
+        (
+            i32::from(block_size_wide[i]) >> ssx,
+            i32::from(block_size_high[i]) >> ssy,
+        )
+    }
+
+    #[inline(always)]
+    fn ef_grad_cap(sb: BLOCK_SIZE, ssx: i32, ssy: i32, st: i32) -> (usize, usize) {
+        let (sw, sh) = ef_grad_dims(sb, ssx, ssy);
+        let glen = ef_mul(sw, sh);
+        let slen = if sh > 0 && st >= sw {
+            usize::try_from(sh - 1)
+                .ok()
+                .and_then(|r| usize::try_from(st).ok().and_then(|s| r.checked_mul(s)))
+                .and_then(|v| v.checked_add(sw as usize))
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        (slen, glen)
+    }
+
+    #[inline(always)]
+    fn ef_px_off(sb: BLOCK_SIZE, ssx: i32, ssy: i32, st: i32, r: i32, c: i32) -> isize {
+        let (sw, sh) = ef_grad_dims(sb, ssx, ssy);
+        ef_chk(
+            (0..sh).contains(&r) && (0..sw).contains(&c) && st >= sw,
+            "px oob",
+        );
+        i64::from(r)
+            .checked_mul(i64::from(st))
+            .and_then(|v| v.checked_add(i64::from(c)))
+            .and_then(|v| isize::try_from(v).ok())
+            .unwrap_or_else(|| fail_ef("px off"))
+    }
+
+    #[inline(always)]
+    fn ef_ducky_cap(mr: i32, mc: i32, ms: i32, l2: i32) -> usize {
+        if !(0..=30).contains(&l2) {
+            return 0;
+        }
+        let sbr = (i64::from(mr) + i64::from(ms) - 1) >> l2;
+        let sbc = (i64::from(mc) + i64::from(ms) - 1) >> l2;
+        usize::try_from(sbr)
+            .ok()
+            .and_then(|a| usize::try_from(sbc).ok().and_then(|b| a.checked_mul(b)))
+            .unwrap_or(0)
+    }
+
+    /// `(r, k)` is the origin of a superblock in row `row` of the tile and in the frame.
+    #[inline(always)]
+    fn ef_sb_ok(mib: i32, row: i32, ti: &TileInfo, mp: &CommonModeInfoParams, r: i32, k: i32) {
+        ef_chk(
+            r == row
+                && (ti.mi_row_start.max(0)..ti.mi_row_end.min(mp.mi_rows)).contains(&r)
+                && (ti.mi_col_start.max(0)..ti.mi_col_end.min(mp.mi_cols)).contains(&k)
+                && (r | k) & (mib - 1) == 0,
+            "SB OOB",
+        );
+    }
+
+    /// Checked index of cell `(r, k)` in the mode-info grid.
+    #[inline(always)]
+    fn ef_cell(mp: &CommonModeInfoParams, r: i32, k: i32) -> isize {
+        let g = mi_grid_idx(mp, r, k);
+        ef_grid_ok(r, k, mp.mi_rows, mp.mi_cols, g, mp.mi_grid_size)
+    }
+
+    /// Checked index of tile `(r, k)` in `tile_data`.
+    #[inline(always)]
+    fn ef_tile_idx(ts: &CommonTileParams, allocated: i32, r: i32, k: i32) -> usize {
+        ef_chk(
+            (0..ts.rows).contains(&r) && (0..ts.cols).contains(&k),
+            "tile OOB",
+        );
+        ef_idx(r as usize * ts.cols as usize + k as usize, allocated)
+    }
+
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn row_brw<'a>(e: &'a mut RowEnv<'_>, req: RB<'_>) -> RBO<'a> {
+        use crate::platform::{sync_op as sop, SyncOp};
+        use ::core::slice::{from_raw_parts as sl, from_raw_parts_mut as slm};
+        use aom_internal_error as ierr;
+        use av1_adjust_q_from_delta_q_res as adjq;
+        use av1_alloc_pc_tree_node as apc;
+        use av1_block_wavelet_energy_level as bwel;
+        use av1_compute_q_from_energy_level_deltaq_mode as cqel;
+        use av1_free_pc_tree_recursive as fpc;
+        use av1_get_cb_coeff_buffer as gcb;
+        use av1_get_q_for_deltaq_objective as qobj;
+        use av1_get_q_for_hdr as qhdr;
+        use av1_get_sbq_perceptual_ai as qai;
+        use av1_get_sbq_user_rating_based as qusr;
+        use av1_get_sbq_variance_boost as qvb;
+        use av1_init_plane_quantizers as ipq;
+        use av1_invalid_rd_stats as irds;
+        use av1_log_block_var as lbv;
+        use av1_set_cost_upd_freq as scuf;
+        use av1_set_offsets as so;
+        use av1_setup_src_planes as ssp;
+        use av1_tpl_rdmult_setup_sb as trsb;
+        use av1_tpl_stats_ready as tsr;
+        use is_frame_tpl_eligible as tple;
+        use is_gradient_caching_for_hog_enabled as ghog;
+        use is_src_var_for_4x4_sub_blocks_caching_enabled as sv4;
+        use ptr::null_mut as nm;
+        use reset_mb_rd_record as rmrr;
+        use CONVERT_TO_SHORTPTR as c2s;
+        use RB as R;
+        use RBO as O;
+        use RF as F;
+        const K: usize = 16384;
+        const ME: aom_codec_err_t = AOM_CODEC_MEM_ERROR;
+        let (c, td, t, tr_i, tc_i) = (e.p.cpi, e.p.td, e.p.tile, e.p.tr, e.p.tc);
+        let e_row = e.p.mi_row;
+        match &req {
+            R::Pr0(g) => ef_chk(*g < MAX_STATIC_GF_GROUP_LENGTH as usize, "Pr0 OOB"),
+            R::SvcK(tl) => ef_chk(
+                *tl >= 0 && *tl < MAX_NUM_OPERATING_POINTS as isize,
+                "SvcK OOB",
+            ),
+            R::TokStart(_, off) => ef_chk(
+                (0..MAX_TILE_ROWS as i32).contains(&tr_i)
+                    && (0..MAX_TILE_COLS as i32).contains(&tc_i)
+                    && *off >= 0,
+                "TokStart",
+            ),
+            R::TokEnd(_) => ef_chk(
+                (0..MAX_TILE_ROWS as i32).contains(&tr_i)
+                    && (0..MAX_TILE_COLS as i32).contains(&tc_i),
+                "TokEnd",
+            ),
+            R::GradU8(i, _, g) | R::GradU16(i, _, g) => ef_chk(*i < 2 && *g <= K, "Grad OOB"),
+            R::PxU8(i, r, c) | R::PxU16(i, r, c) => ef_chk(*i < 2 && *r >= 0 && *c >= 0, "Px OOB"),
+            R::GSet(i, k, _) => ef_chk(*i < 2 && *k < K, "GSet OOB"),
+            R::TplF(f) | R::TplSl(f, _) => ef_chk(*f < MAX_TPL_FRAME_IDX as usize, "Tpl OOB"),
+            _ => {}
+        }
+        // SAFETY: `RowEnv::new` guarantees valid `cpi`, thread-local `td`, and tile `t` for `'a`;
+        // shared parents (`cpi`, `common`, `tile`, `ppi`, `gf_group`) are never whole-struct borrowed;
+        // every index, slice length, offset, and nullable sub-pointer is validated via `ef_nn`/`ef_idx`/`ef_len`.
+        unsafe {
+            let (cm, x) = (&raw mut (*c).common, &raw mut (*td).mb);
+            let (ti, mi) = (&raw const (*t).tile_info, &raw const (*cm).mi_params);
+            let (xd, sp, p) = (&raw mut (*x).e_mbd, ef_nn((*cm).seq_params), (*c).ppi);
+            // Monochrome gradient buffers have no chroma part, and samples are read
+            // at the width the current buffer stores them in.
+            // The source planes point at this superblock only between the request that
+            // set them up and the next class C request.
+            let src_set = e.src_set;
+            let src_ok = || {
+                ef_chk(src_set, "source planes not set up");
+                ef_nn((*x).plane[0].src.buf);
+            };
+            let sb_ok = |r: i32, k: i32| ef_sb_ok((*sp).mib_size, e_row, &*ti, &*mi, r, k);
+            let g_at = |r: i32, k: i32| ef_cell(&*mi, r, k);
+            let gpl = |i: usize, hbd: bool| {
+                src_ok();
+                ef_chk(i == 0 || (*sp).monochrome == 0, "grad plane");
+                ef_chk((is_cur_buf_hbd(xd) != 0) == hbd, "sample size");
+            };
+            let (pl, g0) = (&(*x).plane, (*x).pixel_gradient_info);
+            let dq = (*c).ducky_encode_info.frame_info.superblock_encode_qindex;
+            let gcap = |i: usize| {
+                ef_grad_cap(
+                    (*sp).sb_size,
+                    (*xd).plane[i].subsampling_x,
+                    (*xd).plane[i].subsampling_y,
+                    pl[i].src.stride,
+                )
+            };
+            let pxo = |i: usize, r, k| {
+                ef_px_off(
+                    (*sp).sb_size,
+                    (*xd).plane[i].subsampling_x,
+                    (*xd).plane[i].subsampling_y,
+                    pl[i].src.stride,
+                    r,
+                    k,
+                )
+            };
+            let sb_buf = |k: SbBufKind| match k {
+                SbBufKind::Cache => &raw mut (*x).sb_stats_cache,
+                SbBufKind::FpStats => &raw mut (*x).sb_fp_stats,
+            };
+            match req {
+                R::Td => O::Td(&mut *td),
+                R::RA0 => O::RA0(
+                    (&mut *td, &(*c).oxcf, &(*c).sf, &*sp, &*ti),
+                    (&(*cm).quant_params, &(*cm).delta_q_info, &(*cm).mi_params),
+                    (&(*cm).current_frame, &(*cm).features, &(*cm).tiles),
+                    (&(*c).rc, &(*c).svc),
+                ),
+                R::RA1 => O::RA1(&(*cm).mi_params),
+                R::RB0 => O::RB0(&(*c).token_info),
+                R::Dfi => O::Dfi(&(*c).ducky_encode_info.frame_info),
+                R::RB1 => O::B2((*c).mt_info.row_mt_enabled, (*t).allow_update_cdf != 0),
+                R::RB1b => O::B(!p.is_null()),
+                R::RB2 => O::B((*c).cb_delta_rdmult_enabled != 0),
+                R::RB2b => O::B((*c).use_ducky_encode != 0),
+                R::RB3 => O::B(!(*c).src_sad_blk_64x64.is_null()),
+                R::RB3b => O::B(!(*c).svc.layer_context.is_null()),
+                R::RB4 => O::I2((*c).use_screen_content_tools, (*c).gf_frame_index as i32),
+                R::RB5 => O::I3((*cm).width, (*cm).height, (*c).svc.temporal_layer_id),
+                R::Pr0(g) => O::Pr0((*ef_nn(p)).gf_group.size, (*p).gf_group.update_type[g]),
+                R::Pr1 => O::Pr1((*ef_nn(p)).rtc_ref.non_reference_frame, (*p).use_svc != 0),
+                R::SvcK(tl) => O::B(
+                    (*ef_nn((*c).svc.layer_context)
+                        .add(ef_idx(tl as usize, (*c).svc.num_allocated_layers)))
+                    .is_key_frame
+                        != 0,
+                ),
+                R::TokStart(sbr, off) => {
+                    let (tk, sc, sbr_n) = (
+                        &(*c).token_info,
+                        (*cm).features.allow_screen_content_tools,
+                        sb_rows_in_tile((*sp).mib_size_log2, &*ti),
+                    );
+                    let (rt, bs, tp) = (
+                        ef_nn(tk.tile_tok[0][0]),
+                        ef_nn(tk.tile_tok[tr_i as usize][tc_i as usize]),
+                        tk.tplist[tr_i as usize][tc_i as usize],
+                    );
+                    ef_chk(
+                        i64::from(sbr) << (*sp).mib_size_log2
+                            == i64::from(e_row - (*ti).mi_row_start),
+                        "token row",
+                    );
+                    ef_tok_chk(
+                        sc,
+                        if sc { bs.offset_from(rt) } else { 0 },
+                        off,
+                        tk.tokens_allocated as isize,
+                    );
+                    (e.tok, e.tok_row) = (if sc { bs.offset(off) } else { rt }, Some(sbr));
+                    if !tp.is_null() {
+                        (*tp.offset(ef_sbr_ok(sbr, sbr_n))).start = e.tok;
+                    }
+                    O::B(!tp.is_null())
+                }
+                R::TokEnd(sbr) => {
+                    // Any other row may hold a start from an older token buffer.
+                    ef_chk(e.tok_row == Some(sbr), "TokEnd without TokStart");
+                    let (tk, sc, sbr_n) = (
+                        &(*c).token_info,
+                        (*cm).features.allow_screen_content_tools,
+                        sb_rows_in_tile((*sp).mib_size_log2, &*ti),
+                    );
+                    let slot = &mut *ef_nn(tk.tplist[tr_i as usize][tc_i as usize])
+                        .offset(ef_sbr_ok(sbr, sbr_n));
+                    let (cur, st) = (ef_nn(e.tok), ef_nn(slot.start));
+                    let d = if !sc && cur == st {
+                        0
+                    } else {
+                        ef_tok_diff(sc, cur.offset_from(st), tk.tokens_allocated as isize)
+                    };
+                    (slot.count = d as u32, O::I32(d)).1
+                }
+                R::Seg => O::Seg(
+                    &(*cm).seg,
+                    !(*c).enc_seg.map.is_null(),
+                    !(*cm).last_frame_seg_map.is_null(),
+                ),
+                R::GradU8(i, n, g) => {
+                    gpl(i, false);
+                    let (sc, gc) = gcap(i);
+                    O::GU8((
+                        sl(ef_nnc(pl[i].src.buf), ef_len(n, sc)),
+                        slm(ef_nn(g0).add(i * K).cast(), ef_len(g, gc)),
+                    ))
+                }
+                R::GradU16(i, n, g) => {
+                    gpl(i, true);
+                    let (sc, gc) = gcap(i);
+                    O::GU16((
+                        sl(c2s(ef_nn(pl[i].src.buf)), ef_len(n, sc)),
+                        slm(ef_nn(g0).add(i * K).cast(), ef_len(g, gc)),
+                    ))
+                }
+                R::PxU8(i, r, k) => {
+                    gpl(i, false);
+                    O::U8(*ef_nnc(pl[i].src.buf).offset(pxo(i, r, k)))
+                }
+                R::PxU16(i, r, k) => {
+                    gpl(i, true);
+                    O::U16(*c2s(ef_nn(pl[i].src.buf)).offset(pxo(i, r, k)))
+                }
+                R::GSet(i, k, v) => {
+                    ef_chk(i == 0 || (*sp).monochrome == 0, "grad plane");
+                    O::S(ef_nn(g0).add(i * K + k).write(v))
+                }
+                R::SrcVar(n) => {
+                    let (w, h) = ef_grad_dims((*sp).sb_size, 0, 0);
+                    let cells = ef_mul(w, h) / 16;
+                    O::SV(slm(
+                        ef_nn((*x).src_var_info_of_4x4_sub_blocks).cast(),
+                        ef_len(n, cells),
+                    ))
+                }
+                R::Dq(i) => O::I32(*ef_nnc(dq).add(ef_idx_u(
+                    i,
+                    ef_ducky_cap(
+                        (*mi).mi_rows,
+                        (*mi).mi_cols,
+                        (*sp).mib_size,
+                        (*sp).mib_size_log2,
+                    ),
+                ))),
+                R::TplD => O::TplD(&(*ef_nn(p)).tpl_data, (*c).gf_frame_index as i32),
+                R::SrW => O::I32((*cm).superres_upscaled_width),
+                R::SrD => O::U8((*cm).superres_scale_denominator),
+                R::TplF(f) => O::TplF(&*ef_nn((*ef_nn(p)).tpl_data.tpl_frame).add(f)),
+                R::TplSl(f, n) => {
+                    let tf = &*ef_nn((*ef_nn(p)).tpl_data.tpl_frame).add(f);
+                    O::TplS(sl(
+                        ef_nnc(tf.tpl_stats_ptr),
+                        ef_len(n, ef_mul(tf.width, tf.height)),
+                    ))
+                }
+                R::Cdef(mr, mc, r, k) => {
+                    sb_ok(mr, mc);
+                    let n = ((*sp).mib_size / MI_SIZE_64X64).max(1);
+                    ef_chk((0..n).contains(&r) && (0..n).contains(&k), "cdef cell");
+                    let g = i64::from(mi_grid_idx(&*mi, mr, mc))
+                        + i64::from(r * MI_SIZE_64X64) * i64::from((*mi).mi_stride)
+                        + i64::from(k * MI_SIZE_64X64);
+                    let i = usize::try_from(g).unwrap_or(usize::MAX);
+                    O::Cdef(
+                        (*ef_nn((*mi).mi_grid_base).add(ef_idx(i, (*mi).mi_grid_size))).as_mut(),
+                    )
+                }
+                R::XdSj => {
+                    O::B((*ef_nn((*xd).error_info as *mut aom_internal_error_info)).setjmp != 0)
+                }
+                R::Sad64(n) => O::Sad(sl(
+                    ef_nnc((*c).src_sad_blk_64x64),
+                    ef_len_i(n, (*c).src_sad_blk_alloc_size),
+                )),
+                R::SadLen => O::I32((*c).src_sad_blk_alloc_size),
+                R::CurMi => {
+                    ef_chk(e.mi_set, "mode info not set up");
+                    O::MiA(&mut *ef_nn(*ef_nn((*xd).mi)))
+                }
+                R::Hbd => {
+                    src_ok();
+                    O::B(is_cur_buf_hbd(xd) != 0)
+                }
+                R::F(call) => {
+                    let (mut b, mut i, mut u) = (false, 0i32, 0u8);
+                    let (sb, mp, rmt) = (
+                        (*sp).sb_size,
+                        &raw mut (*cm).mi_params,
+                        &raw const (*c).mt_info.enc_row_mt,
+                    );
+                    let (mrd, pst) = (
+                        (*x).txfm_search_info.mb_rd_record,
+                        (*c).sf.part_sf.partition_search_type,
+                    );
+                    // Superblock requests take the origin of a superblock inside this row of
+                    // the tile: every callee indexes frame-sized maps from it.
+                    match &call {
+                        F::Scuf(r, k)
+                        | F::Gcb(r, k)
+                        | F::Gseg(_, r, k)
+                        | F::Ssp(_, r, k)
+                        | F::Qobj(r, k)
+                        | F::Qai(r, k)
+                        | F::Qusr(r, k)
+                        | F::Qhdr(r, k)
+                        | F::So(r, k)
+                        | F::Trsb(r, k) => sb_ok(*r, *k),
+                        _ => {}
+                    }
+                    if let F::Ssp(b2, ..) = &call {
+                        ef_chk(usize::from(*b2) < BLOCK_SIZES_ALL as usize, "bsize OOB");
+                    }
+                    match call {
+                        F::NoStats => b = has_no_stats_stage(c) != 0,
+                        F::MtExit => {
+                            let mtx = ef_nn((*rmt).mutex_);
+                            sop(SyncOp::MutexLock(mtx));
+                            b = (*rmt).row_mt_exit;
+                            sop(SyncOp::MutexUnlock(mtx));
+                        }
+                        F::Scuf(r, col) => scuf(c, td, ti, r, col),
+                        F::Gcb(r, col) => {
+                            ef_nn((*c).coeff_buffer_base);
+                            (*x).cb_coef_buff = gcb(c, r, col);
+                        }
+                        F::Gseg(enc, r, col) => {
+                            ef_chk(
+                                r >= 0 && col >= 0 && r < (*mp).mi_rows && col < (*mp).mi_cols,
+                                "gseg",
+                            );
+                            u = get_segment_id(
+                                mp,
+                                ef_nnc(if enc {
+                                    (*c).enc_seg.map
+                                } else {
+                                    (*cm).last_frame_seg_map
+                                }),
+                                sb,
+                                r,
+                                col,
+                            );
+                        }
+                        F::Ghog => b = ghog(c),
+                        F::Sv4 => b = sv4(c),
+                        F::Ssp(bs2, r, col) => {
+                            ssp(x, ef_nnc((*c).source), r, col, av1_num_planes(cm), bs2);
+                            e.src_set = true;
+                        }
+                        F::Bwel => i = (src_ok(), bwel(c, x, sb)).1,
+                        F::Lbv => i = (src_ok(), lbv(c, x, sb)).1,
+                        F::Cqel(en) => i = cqel(c, en),
+                        F::Qobj(r, col) => i = qobj(c, td, ptr::null_mut(), sb, r, col),
+                        F::Qai(r, col) => i = qai(c, sb, r, col),
+                        F::Qusr(r, col) => i = qusr(c, r, col),
+                        F::Qhdr(r, col) => i = qhdr(c, x, sb, r, col),
+                        F::Qvb => i = (src_ok(), qvb(c, x)).1,
+                        F::Adjq(res, cbq, q) => i = adjq(res, cbq, q),
+                        F::So(r, col) => {
+                            (ef_nnc((*c).source), ef_nn((*cm).cur_frame));
+                            (ef_nn((*mp).mi_alloc), ef_nn((*mp).tx_type_map));
+                            ef_nn((*c).mbmi_ext_info.frame_base);
+                            g_at(r, col);
+                            so(c, ti, x, r, col, sb);
+                            (e.src_set, e.mi_set) = (true, true);
+                        }
+                        F::Ipq(sid) => {
+                            ef_chk((0..MAX_SEGMENTS as i32).contains(&sid), "Ipq OOB");
+                            ipq(c, x, sid, 0)
+                        }
+                        F::Tsr(fi) => {
+                            let fi = ef_idx(fi as usize, MAX_TPL_FRAME_IDX) as i32;
+                            let tpl = &raw const (*ef_nn(p)).tpl_data;
+                            ef_chk(
+                                (*tpl).ready == 0 || !(*tpl).tpl_frame.is_null(),
+                                "null tpl_frame",
+                            );
+                            b = tsr(tpl, fi) != 0
+                        }
+                        F::Tple(fi) => {
+                            b = tple(
+                                &raw const (*ef_nn(p)).gf_group,
+                                ef_idx(fi as usize, MAX_STATIC_GF_GROUP_LENGTH) as u8,
+                            ) != 0
+                        }
+                        F::Trsb(r, col) => {
+                            let gi = i32::from((*c).gf_frame_index);
+                            if gi < MAX_TPL_FRAME_IDX {
+                                let tf = ef_nn((*ef_nn(p)).tpl_data.tpl_frame);
+                                if (*tf.add(gi as usize)).is_valid != 0 {
+                                    ef_nn((*c).tpl_rdmult_scaling_factors);
+                                    ef_nn((*p).tpl_sb_rdmult_scaling_factors);
+                                }
+                            }
+                            trsb(c, x, sb, r, col);
+                        }
+                        F::Rmrr => {
+                            if !mrd.is_null() {
+                                rmrr(mrd);
+                            }
+                        }
+                        F::Irds(rc) => irds(rc),
+                        F::CbOff => set_cb_offsets((&raw mut (*x).cb_offset).cast(), 0, 0),
+                        F::Apc => (*td).pc_root = apc(sb),
+                        F::XdErr(m) => ierr(
+                            ef_nn((*xd).error_info as *mut _),
+                            ME,
+                            c"%.*s".as_ptr(),
+                            m.len() as i32,
+                            m.as_ptr(),
+                        ),
+                        F::Fpc => {
+                            let root = ::core::mem::replace(&mut (*td).pc_root, nm());
+                            if !root.is_null() {
+                                fpc(root, av1_num_planes(cm), 0, 0, pst);
+                            }
+                        }
+                        F::FreeSb(kind) => aom_free(sb_buf(kind).replace(nm()).cast()),
+                    }
+                    O::F(RFO { b, i, u })
+                }
+            }
+        }
+    }
+
+    /// Requests that are only sound at the right point of the superblock loop.
+    ///
+    /// # Safety
+    ///
+    /// On top of the contract of `RowEnv::new`, `(r, k)` is the origin of the superblock being
+    /// encoded, and the superblocks above, above right and left of it in the tile are finished:
+    /// this worker encoded them or waited for them with `SyncRd`. Per request:
+    ///
+    /// - `SyncRd(row, col)`, `SyncWr(row, col, cols)`: `row` is this superblock row of the tile.
+    ///   `SyncWr` comes after the last access to superblock `col`, which other workers read then.
+    /// - `CtxLoad`, `CtxAvg`, `CtxSave`: the row above saved this entry and its worker is past it,
+    ///   or for `CtxSave` no other worker reads the entry before the next `SyncWr`.
+    /// - `FillLf`: no other worker uses the cells. Like the original it indexes `mi_alloc` with
+    ///   grid positions.
+    /// - `Sfp`, `Vbp`: `RowOp::SetOffsets` ran for this superblock.
+    /// - `Nrup`, `Rup`: the partitioning of this superblock is set, `td.pc_root` is a tree for its
+    ///   size, and the quantizers are set up for its segment.
+    /// - `Rpp`: `td.pc_root` is an unused tree for its size, `td.sms_root` is reset, and the
+    ///   quantizers and the partition size limits in `td.mb.sb_enc` are set.
+    /// - `Gtpl`, `Gpf`, `Isms`, `Scs`: nothing beyond the superblock.
+    /// - `Rsms`: no reference into the motion-search tree is live.
+    /// - `Bsb`: the buffer of that kind is allocated.
+    /// - `Restore`, `RestoreKeepQ`: `Bsb` filled the buffer of that kind for this superblock.
+    /// - `Imf`: no other worker uses the tile.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) unsafe fn row_c(e: &mut RowEnv<'_>, call: RC<'_>) -> BLOCK_SIZE {
+        use av1_avg_cdf_symbols as acdf;
+        use av1_backup_sb_state as bsb;
+        use av1_choose_var_based_partitioning as vbp;
+        use av1_get_max_min_partition_features as gpf;
+        use av1_get_tpl_stats_sb as gtpl;
+        use av1_init_simple_motion_search_mvs_for_sb as isms;
+        use av1_inter_mode_data_fit as imf;
+        use av1_nonrd_use_partition as nrup;
+        use av1_predict_max_partition as pmp;
+        use av1_rd_pick_partition as rpp;
+        use av1_rd_use_partition as rup;
+        use av1_reset_mbmi as rmi;
+        use av1_reset_simple_motion_tree_partition as rsms;
+        use av1_restore_sb_state as rsb;
+        use av1_set_fixed_partitioning as sfp;
+        use av1_source_content_sb as scs;
+        use RC as C;
+        // These move the plane and mode-info pointers of the thread data to other blocks.
+        (e.src_set, e.mi_set) = (false, false);
+        // SAFETY: `RowEnv::new` and the caller guarantee the state named above; indices and
+        // pointers that can be checked here still are.
+        unsafe {
+            let (c, td, t, tok) = (e.p.cpi, e.p.td, e.p.tile, &raw mut e.tok);
+            let (cm, x) = (&raw mut (*c).common, &raw mut (*td).mb);
+            let (ti, sr) = (&raw const (*t).tile_info, &raw mut (*t).row_mt_sync);
+            let (xd, sp, mp) = (
+                &raw mut (*x).e_mbd,
+                ef_nn((*cm).seq_params),
+                &raw mut (*cm).mi_params,
+            );
+            let (sb, pc, sms, rmt) = (
+                (*sp).sb_size,
+                (*td).pc_root,
+                (*td).sms_root,
+                &raw const (*c).mt_info.enc_row_mt,
+            );
+            let g_at = |r: i32, k: i32| ef_nn((*mp).mi_grid_base).offset(ef_cell(&*mp, r, k));
+            let ctx = |i: i32, msg: &str| {
+                ef_chk(
+                    (0..sb_cols_in_tile((*sp).mib_size_log2, &*ti)).contains(&i),
+                    msg,
+                );
+                (ef_nn((*xd).tile_ctx), ef_nn((*x).row_ctx).add(i as usize))
+            };
+            // One superblock can emit `min(planes, 2)` tokens per luma sample.
+            let tok_ok = || {
+                ef_nn(pc);
+                if (*cm).features.allow_screen_content_tools {
+                    let tk = &raw const (*c).token_info;
+                    let need = ef_mul((*sp).mib_size * 4, (*sp).mib_size * 4)
+                        * av1_num_planes(cm).clamp(1, 2) as usize;
+                    ef_tok_chk(
+                        true,
+                        ef_nn(*tok).offset_from(ef_nn((*tk).tile_tok[0][0])),
+                        need as isize,
+                        (*tk).tokens_allocated as isize,
+                    );
+                }
+            };
+            let sb_buf = |k: SbBufKind| match k {
+                SbBufKind::Cache => &raw mut (*x).sb_stats_cache,
+                SbBufKind::FpStats => &raw mut (*x).sb_fp_stats,
+            };
+            let restore = |kind: SbBufKind, r: i32, k: i32| {
+                rmi(mp, sb, r, k);
+                rsb(ef_nn(*sb_buf(kind)), c, td, t, r, k);
+            };
+            match call {
+                C::SyncRd(r, cw) => (*rmt).sync_read_ptr.expect("nn")(sr, r, cw),
+                C::SyncWr(r, col, cols) => (*rmt).sync_write_ptr.expect("nn")(sr, r, col, cols),
+                C::CtxLoad(i) => {
+                    let (tc, rc) = ctx(i, "CopyRowCtx0: invalid");
+                    tc.copy_from(rc, 1)
+                }
+                C::CtxSave(i) => {
+                    let (tc, rc) = ctx(i, "SaveRowCtx: OOB");
+                    rc.copy_from(tc, 1)
+                }
+                C::CtxAvg(i) => {
+                    let (tc, rc) = ctx(i, "AvgRowCtx: OOB");
+                    acdf(tc, rc, AVG_CDF_WEIGHT_LEFT, AVG_CDF_WEIGHT_TOP_RIGHT)
+                }
+                C::FillLf(r, k, dlf, n) => {
+                    let m = (*sp).mib_size;
+                    for y in r..(r + m).min((*mp).mi_rows) {
+                        for z in k..(k + m).min((*mp).mi_cols) {
+                            let g = ef_idx(mi_grid_idx(&*mp, y, z) as usize, (*mp).mi_alloc_size);
+                            let cell = &mut *ef_nn((*mp).mi_alloc).add(g);
+                            cell.delta_lf_from_base = dlf;
+                            cell.delta_lf[..n].fill(dlf);
+                        }
+                    }
+                }
+                C::Isms(r, k) => isms(c, ti, x, sms, r, k),
+                C::Scs(r, k) => scs(c, x, t, r, k),
+                C::Sfp(r, k, bs) => sfp(c, ti, g_at(r, k), r, k, bs),
+                C::Vbp(r, k) => _ = vbp(c, ti, td, x, r, k),
+                C::Nrup(r, k) => (tok_ok(), nrup(c, td, t, g_at(r, k), tok, r, k, sb, pc)).1,
+                C::Rup(r, k) => {
+                    let (mut dr, mut dd) = (0i32, 0i64);
+                    tok_ok();
+                    rup(c, td, t, g_at(r, k), tok, r, k, sb, &mut dr, &mut dd, 1, pc)
+                }
+                C::Gtpl(r, k) => gtpl(c, sb, r, k, &raw mut (*x).sb_enc),
+                C::Rsms => rsms(sms, sb),
+                C::Gpf(r, k) => {
+                    let mut f = [0.0f32; 13];
+                    gpf(c, x, r, k, f.as_mut_ptr());
+                    return pmp(c, x, f.as_ptr());
+                }
+                C::Bsb(kind, r, k) => bsb(ef_nn(*sb_buf(kind)), c, td, t, r, k),
+                C::Restore(kind, r, k) => restore(kind, r, k),
+                C::RestoreKeepQ(kind, r, k) => {
+                    let i = ef_idx(alloc_mi_idx(&*mp, r, k) as usize, (*mp).mi_alloc_size);
+                    let mi = ef_nn((*mp).mi_alloc).add(i);
+                    let q = (*mi).current_qindex;
+                    restore(kind, r, k);
+                    (*mi).current_qindex = q;
+                }
+                C::Rpp(r, k, d, m) => {
+                    tok_ok();
+                    let (z, n) = (ptr::null_mut(), ptr::null_mut());
+                    _ = rpp(c, td, t, tok, r, k, sb, d, *d, pc, sms, z, m, n)
+                }
+                C::Imf => imf(t, (*x).rdmult),
+            }
+        }
+        BLOCK_INVALID
+    }
+
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn row_ffi(e: &mut RowEnv<'_>, call: RF<'_>) -> RFO {
+        let RBO::F(o) = row_brw(e, RB::F(call)) else {
+            unreachable!()
+        };
+        o
+    }
+
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn frm_brw<'a>(e: &'a mut FrameEnv<'_>, req: FB<'_>) -> FBO<'a> {
+        use ::core::slice::from_raw_parts_mut as slm;
+        use aom_internal_error as ierr;
+        use av1_add_to_hash_map_by_row_with_precal_data as addh;
+        use av1_alloc_pc_tree_node as apc;
+        use av1_free_pc_tree_recursive as fpc;
+        use av1_generate_block_2x2_hash_value as gh2;
+        use av1_generate_block_hash_value as ghv;
+        use av1_get_mv_projection as mvp;
+        use av1_get_q_for_deltaq_objective as qobj;
+        use av1_hash_table_create as htc;
+        use av1_hash_table_destroy as htd;
+        use av1_hash_table_init as hti;
+        use av1_row_mt_mem_dealloc as rmd;
+        use av1_set_ref_frame as srf;
+        use av1_setup_frame_buf_refs as sfbr;
+        use av1_setup_frame_sign_bias as sfsb;
+        use av1_setup_skip_mode_allowed as ssma;
+        use av1_tile_init as ti;
+        use av1_tpl_stats_ready as tsr;
+        use enforce_max_ref_frames as emrf;
+        use get_ref_frame_buf as grfb;
+        use get_relative_dist as grd;
+        use gm_get_motion_vector as gmmv;
+        use is_coded_lossless as icl;
+        use is_stat_consumption_stage_twopass as sc2p;
+        use is_stat_generation_stage as sgs;
+        use lower_mv_precision as lmp;
+        use ptr::write_bytes as wb;
+        use FB as B;
+        use FBO as O;
+        use FF as F;
+        const ME: aom_codec_err_t = AOM_CODEC_MEM_ERROR;
+        let c = e.cpi;
+        match &req {
+            B::PpiU(i) | B::PpiG(i) | B::PpiP(i) => {
+                ef_chk(*i < MAX_STATIC_GF_GROUP_LENGTH as usize, "gf OOB")
+            }
+            B::WpVal(u) | B::PTx(u) | B::POb(u) | B::PWp(u) | B::PIn(u) => {
+                ef_chk(*u < 7, "prob OOB")
+            }
+            B::TplF(f) | B::TplS(f, _) => ef_chk(*f < MAX_TPL_FRAME_IDX as usize, "tpl OOB"),
+            _ => {}
+        }
+        // SAFETY: `FrameEnv::new` guarantees exclusive valid `cpi` for `'a` outside tile-MT workers;
+        // shared `ppi` is never whole-struct borrowed (disjoint leaf access only); every index and nullable ptr is checked via `ef_nn`/`ef_idx`/`ef_len`.
+        unsafe {
+            let (cm, p, td) = (&raw mut (*c).common, (*c).ppi, &raw mut (*c).td);
+            let mp = &raw const (*cm).mi_params;
+            match req {
+                B::Cpi => O::Cpi(&mut *c),
+                B::Seq => O::Seq(&*ef_nnc((*cm).seq_params)),
+                B::TileFc(i) => O::TileFc(
+                    &mut *ef_nn((*c).tile_data).add(ef_idx(i, (*c).allocated_tiles)),
+                    &*ef_nnc((*cm).fc),
+                ),
+                B::CurPrev => {
+                    let (cf, pf) = (ef_nn((*cm).cur_frame), (*cm).prev_frame);
+                    ef_chk(cf != pf, "current frame is its own predecessor");
+                    O::CurPrev(&mut *cf, pf.as_ref())
+                }
+                B::Cyc => O::Cyc(&mut *ef_nn((*c).cyclic_refresh)),
+                B::Cnt => O::Cnt(&mut *ef_nn((*td).counts)),
+                B::CmSj => O::B((*ef_nn((*cm).error)).setjmp != 0),
+                B::PpiU(i) => {
+                    O::I(get_frame_update_type(&raw const (*ef_nn(p)).gf_group, i as i32) as i32)
+                }
+                B::PpiG(i) => O::U8((*ef_nn(p)).gf_group.update_type[i]),
+                B::PpiP(i) => O::B((*ef_nn(p)).gf_group.frame_parallel_level[i] > 0),
+                B::WpVal(ut) => O::I((*ef_nn(p)).frame_probs.warped_probs[ut]),
+                B::TplD => O::TplD(&(*ef_nn(p)).tpl_data),
+                B::TplF(f) => O::TplF(&*ef_nn((*ef_nn(p)).tpl_data.tpl_frame).add(f)),
+                B::TplS(f, i) => {
+                    let tf = &*ef_nn((*ef_nn(p)).tpl_data.tpl_frame).add(f);
+                    O::TplS(
+                        &*ef_nnc(tf.tpl_stats_ptr).add(ef_idx_u(i, ef_mul(tf.width, tf.height))),
+                    )
+                }
+                B::Mv(v) => O::Mv(v.as_mv),
+                B::RmI(i) => O::U32(
+                    (*ef_nnc((*cm).tpl_mvs).add(ef_idx(i, (*cm).tpl_mvs_mem_size)))
+                        .mfmv0
+                        .as_int,
+                ),
+                B::RmM(i) => O::Mv(
+                    (*ef_nnc((*cm).tpl_mvs).add(ef_idx(i, (*cm).tpl_mvs_mem_size)))
+                        .mfmv0
+                        .as_mv,
+                ),
+                B::RmO(i) => O::I(i32::from(
+                    (*ef_nnc((*cm).tpl_mvs).add(ef_idx(i, (*cm).tpl_mvs_mem_size)))
+                        .ref_frame_offset,
+                )),
+                B::PTx(u) => O::PTx(&mut (*ef_nn(p)).frame_probs.tx_type_probs[u]),
+                B::POb(u) => O::POb(&mut (*ef_nn(p)).frame_probs.obmc_probs[u]),
+                B::PWp(u) => O::PWp(&mut (*ef_nn(p)).frame_probs.warped_probs[u]),
+                B::PIn(u) => O::PIn(&mut (*ef_nn(p)).frame_probs.switchable_interp_probs[u]),
+                B::SegMap(n) => O::Seg(slm(
+                    ef_nn((*c).enc_seg.map),
+                    ef_len(n, ef_mul((*mp).mi_rows, (*mp).mi_cols)),
+                )),
+                B::AdvTileTok(r, cl, ttok, tpc) => {
+                    let (tk, sc) = (
+                        &mut (*c).token_info,
+                        (*cm).features.allow_screen_content_tools,
+                    );
+                    let (tr, tpr) = (tk.tile_tok[0][0], tk.tplist[0][0]);
+                    ef_chk(
+                        (0..MAX_TILE_ROWS as i32).contains(&r)
+                            && (0..MAX_TILE_COLS as i32).contains(&cl),
+                        "tile",
+                    );
+                    if tr.is_null() || tpr.is_null() {
+                        return O::B(false);
+                    }
+                    let (pt, pl_) = (ef_nn(e.st.pre_tok), ef_nn(e.st.tplist));
+                    let ttok_i = isize::try_from(ttok).unwrap_or(-1);
+                    // The token list may have been allocated for a smaller frame, so its size is not
+                    // known here: compute the positions without claiming that they are in bounds.
+                    // `RowEnv::new` asks for that.
+                    let n = |a: usize, b: usize, size| (a.wrapping_sub(b) / size) as isize;
+                    ef_tok_chk(
+                        sc,
+                        if sc {
+                            n(pt.addr(), tr.addr(), size_of::<TokenExtra>())
+                        } else {
+                            0
+                        },
+                        ttok_i,
+                        tk.tokens_allocated as isize,
+                    );
+                    let tpc_i = ef_tp_chk(
+                        n(pl_.addr(), tpr.addr(), size_of::<TokenList>()),
+                        tpc,
+                        (*mp).mi_rows,
+                        (*(*cm).seq_params).mib_size_log2,
+                    );
+                    (e.st.pre_tok, e.st.tplist) = (
+                        if sc { pt.wrapping_offset(ttok_i) } else { tr },
+                        pl_.wrapping_offset(tpc_i),
+                    );
+                    // The first tile owns both allocations.
+                    ef_chk(
+                        (r, cl) != (0, 0) || (e.st.pre_tok, e.st.tplist) == (tr, tpr),
+                        "first tile",
+                    );
+                    (
+                        tk.tile_tok[r as usize][cl as usize],
+                        tk.tplist[r as usize][cl as usize],
+                    ) = (e.st.pre_tok, e.st.tplist);
+                    O::B(true)
+                }
+                B::NewTiles(n) => {
+                    // `FreeTileData` walks the entries and `TileFc` lends them, so they are valid
+                    // before this returns.
+                    ef_chk((*c).tile_data.is_null() && n >= 0, "NewTiles");
+                    let sz = (n as usize).wrapping_mul(::core::mem::size_of::<TileDataEnc>());
+                    let t = aom_memalign(32, sz).cast::<TileDataEnc>();
+                    if t.is_null() {
+                        return O::B(false);
+                    }
+                    wb(t, 0, n as usize);
+                    ((*c).tile_data, (*c).allocated_tiles) = (t, n);
+                    O::B(true)
+                }
+                B::NewToks(n) => {
+                    let tk = &mut (*c).token_info;
+                    ef_chk(tk.tile_tok[0][0].is_null(), "NewToks");
+                    tk.tokens_allocated = n;
+                    let sz = ::core::mem::size_of::<TokenExtra>();
+                    tk.tile_tok[0][0] = aom_calloc(n as usize, sz).cast();
+                    O::B(!tk.tile_tok[0][0].is_null())
+                }
+                B::NewTplist => {
+                    let tk = &mut (*c).token_info;
+                    ef_chk(tk.tplist[0][0].is_null(), "NewTplist");
+                    let l2 = (*ef_nn((*cm).seq_params)).mib_size_log2;
+                    let rows = ((*mp).mi_rows + (1 << l2) - 1) >> l2;
+                    let sz = ::core::mem::size_of::<TokenList>();
+                    tk.tplist[0][0] = aom_calloc((rows * 64 * 64) as usize, sz).cast();
+                    O::B(!tk.tplist[0][0].is_null())
+                }
+                B::ZeroCnt => O::S(wb(ef_nn((*td).counts), 0, 1)),
+                #[cfg(debug_assertions)]
+                B::SrcPyr => O::B(!(*ef_nnc((*c).source)).y_pyramid.is_null()),
+                B::F(call) => {
+                    match &call {
+                        F::Gm(s, a) => ef_chk(
+                            *s < 8 && usize::from(a.1) < BLOCK_SIZES_ALL as usize,
+                            "Gm OOB",
+                        ),
+                        F::Tsr(fi) => ef_chk((0..MAX_TPL_FRAME_IDX).contains(fi), "Tsr OOB"),
+                        // Each step reads the plane the previous one wrote, so order matters.
+                        F::HashStep(sz, _, si) => ef_chk(
+                            !e.st.hash_bufs[0].is_null()
+                                && !e.st.hash_bufs[1].is_null()
+                                && *sz <= 128
+                                && (*sz, *si) == e.st.hash_next,
+                            "HashStep",
+                        ),
+                        _ => {}
+                    }
+                    let (mut b, mut i, mut d, mut mv, mut rf, mut u, mut u2) = (
+                        false,
+                        0i32,
+                        0i64,
+                        MV { row: 0, col: 0 },
+                        [0 as MV_REFERENCE_FRAME; 2],
+                        0u32,
+                        0u32,
+                    );
+                    let (x, xd) = (&raw mut (*td).mb, &raw mut (*td).mb.e_mbd);
+                    let (sb, pst) = (
+                        (*ef_nn((*cm).seq_params)).sb_size,
+                        (*c).sf.part_sf.partition_search_type,
+                    );
+                    // Entry of tile `(r, k)` in `tile_data`.
+                    let tile_at = |r: i32, k: i32| {
+                        ef_nn((*c).tile_data).add(ef_tile_idx(
+                            &(*cm).tiles,
+                            (*c).allocated_tiles,
+                            r,
+                            k,
+                        ))
+                    };
+                    let (hi, gm) = (
+                        &raw mut (*x).intrabc_hash_info,
+                        &raw const (*cm).global_motion,
+                    );
+                    let ht = &raw mut (*hi).intrabc_hash_table;
+                    match call {
+                        F::Sgs => b = sgs(c) != 0,
+                        F::Sc2p => b = sc2p(c) != 0,
+                        F::CmErr(m) => ierr(
+                            ef_nn((*cm).error),
+                            ME,
+                            c"%.*s".as_ptr(),
+                            m.len() as i32,
+                            m.as_ptr(),
+                        ),
+                        F::XdErr(m) => ierr(
+                            ef_nn((*xd).error_info as *mut _),
+                            ME,
+                            c"%.*s".as_ptr(),
+                            m.len() as i32,
+                            m.as_ptr(),
+                        ),
+                        F::FreeTileData => {
+                            let old = (rmd(c), (*c).tile_data).1;
+                            (
+                                ((*c).tile_data, (*c).allocated_tiles) = (ptr::null_mut(), 0),
+                                aom_free(old.cast()),
+                            );
+                        }
+                        F::FreeTok => {
+                            (e.st.pre_tok, e.st.tplist) = (ptr::null_mut(), ptr::null_mut());
+                            free_token_info(&raw mut (*c).token_info)
+                        }
+                        F::Ti(r, k) => ti(&raw mut (*tile_at(r, k)).tile_info, cm, r, k),
+                        F::Ssma => ssma(cm),
+                        F::RefInfo(r) => {
+                            if let Some(rb) = grfb(cm, r as _).as_ref() {
+                                (b, u, u2, i) =
+                                    (true, rb.order_hint, rb.display_order_hint, rb.base_qindex);
+                            }
+                        }
+                        #[cfg(debug_assertions)]
+                        F::RefPyr(r) => {
+                            b = grfb(cm, r as _)
+                                .as_ref()
+                                .is_none_or(|x| !x.buf.y_pyramid.is_null())
+                        }
+                        F::Grd(a, b2) => {
+                            i = grd(&raw const (*(*cm).seq_params).order_hint_info, a, b2)
+                        }
+                        F::Tsr(fi) => {
+                            let tpl = &raw const (*ef_nn(p)).tpl_data;
+                            ef_chk(
+                                (*tpl).ready == 0 || !(*tpl).tpl_frame.is_null(),
+                                "null tpl_frame",
+                            );
+                            b = tsr(tpl, fi) != 0
+                        }
+                        F::Lmp(m, hp, int) => _ = (mv = m, lmp(&raw mut mv, hp, int)),
+                        F::Gm(s, a) => {
+                            mv = gmmv(&raw const (*gm)[s], a.0, a.1, a.2, a.3, a.4).as_mv
+                        }
+                        F::Mvp(src, dist, off) => mvp(&raw mut mv, src, dist, off),
+                        F::HashAlloc => {
+                            let src = ef_nnc((*c).source);
+                            let (pw, ph) = (
+                                (*src).c2rust_unnamed_1.crop_widths[0],
+                                (*src).c2rust_unnamed_2.crop_heights[0],
+                            );
+                            let cells = ef_mul(pw, ph);
+                            ef_chk(cells != 0, "HashAlloc dims");
+                            ef_nnc((*src).c2rust_unnamed_4.buffers[0]);
+                            let sz = cells
+                                .checked_mul(::core::mem::size_of::<u32>())
+                                .unwrap_or_else(|| fail_ef("HashAlloc: overflow"));
+                            let b0 = aom_malloc(sz).cast::<u32>();
+                            let b1 = if b0.is_null() {
+                                ptr::null_mut()
+                            } else {
+                                aom_malloc(sz).cast::<u32>()
+                            };
+                            (
+                                (e.st.hash_bufs, e.st.hash_dims) = ([b0, b1], (pw, ph)),
+                                e.st.hash_next = (4, 0),
+                                hti(hi),
+                            );
+                            b = !b0.is_null() && !b1.is_null() && htc(ht);
+                            if b {
+                                gh2(src, b0);
+                            }
+                        }
+                        F::HashStep(sz, add, si) => {
+                            let (b0, b1) = (e.st.hash_bufs[si], e.st.hash_bufs[1 - si]);
+                            let ((pw, ph), src) = (e.st.hash_dims, ef_nnc((*c).source));
+                            ef_chk(
+                                (*src).c2rust_unnamed_1.crop_widths[0] == pw
+                                    && (*src).c2rust_unnamed_2.crop_heights[0] == ph
+                                    && !(*ht).p_lookup_table.is_null(),
+                                "HashStep state",
+                            );
+                            (
+                                e.st.hash_next = (sz * 2, 1 - si),
+                                ghv(hi, src, sz, b0, b1),
+                                b = !add || addh(ht, b1, pw, ph, sz),
+                            );
+                        }
+                        F::HashFree => {
+                            let bs = e.st.hash_bufs;
+                            (
+                                (e.st.hash_bufs, e.st.hash_dims) = ([ptr::null_mut(); 2], (0, 0)),
+                                aom_free(bs[0].cast()),
+                                aom_free(bs[1].cast()),
+                            );
+                        }
+                        F::Htd => htd(ht),
+                        F::Icl => b = icl(cm, xd) != 0,
+                        F::Qobj(r, k) => {
+                            let mp = &raw const (*cm).mi_params;
+                            ef_chk(
+                                (0..(*mp).mi_rows).contains(&r) && (0..(*mp).mi_cols).contains(&k),
+                                "SB OOB",
+                            );
+                            _ = qobj(c, td, &raw mut d, sb, r, k)
+                        }
+                        F::Srf(ri) => srf(rf.as_mut_ptr(), ri as _),
+                        F::Apc => (*td).pc_root = apc(sb),
+                        F::Fpc => {
+                            let root = (&raw mut (*td).pc_root).replace(ptr::null_mut());
+                            if !root.is_null() {
+                                fpc(root, av1_num_planes(cm), 0, 0, pst);
+                            }
+                        }
+                        F::SelTx(ts) => (*cm).features.tx_mode = select_tx_mode(cm, ts),
+                        F::Sfbr => (ef_nn((*cm).cur_frame), sfbr(cm)).1,
+                        F::Emrf(h, doh) => emrf(c, &raw mut (*c).ref_frame_flags, h.as_ptr(), doh),
+                        F::Sfsb => sfsb(cm),
+                    }
+                    O::F(FFO {
+                        b,
+                        i,
+                        d,
+                        mv,
+                        rf,
+                        u,
+                        u2,
+                    })
+                }
+            }
+        }
+    }
+
+    /// Requests that are only sound at the right point of the frame.
+    ///
+    /// # Safety
+    ///
+    /// On top of the contract of `FrameEnv::new`, the caller follows the order of `av1_encode_frame`:
+    ///
+    /// - `SetupMi`, `SetMiOff`: no tile worker runs and no reference into the mode info is live.
+    /// - `Fiq`, `Ssp`, `Irc`, `Spb`: the source picture, the quantizer parameters, the frame contexts
+    ///   and the speed features of this frame are set.
+    /// - `Cgmf`, `Crfs`, `Smf`: additionally `av1_setup_frame_buf_refs` ran for this frame, and every
+    ///   reference in `ref_frame_flags` has a picture with the borders that motion search reads.
+    /// - `Etrmt`, `Etmt`: everything `EncTile` needs except the tile and block data, which they
+    ///   allocate; the workers and their thread data exist.
+    /// - `Amb`: the block data is not allocated. `Dmb`: `Amb` ran and no tile is being encoded.
+    /// - `EncTile`: `av1_init_tile_data` and all requests above except the workers ran for this
+    ///   frame, and `Amb` ran after the last `Dmb`.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) unsafe fn frm_c(e: &mut FrameEnv<'_>, call: FC) {
+        use av1_alloc_mb_data as amb;
+        use av1_calculate_ref_frame_side as crfs;
+        use av1_compute_global_motion_facade as cgmf;
+        use av1_dealloc_mb_data as dmb;
+        use av1_encode_tiles_mt as etmt;
+        use av1_encode_tiles_row_mt as etrmt;
+        use av1_frame_init_quantizer as fiq;
+        use av1_initialize_rd_consts as irc;
+        use av1_set_sad_per_bit as spb;
+        use av1_setup_motion_field as smf;
+        use av1_setup_src_planes as ssp;
+        use FC as C;
+        let c = e.cpi;
+        // SAFETY: `FrameEnv::new` and the caller guarantee the state named above.
+        unsafe {
+            let (cm, td) = (&raw mut (*c).common, &raw mut (*c).td);
+            let (x, xd) = (&raw mut (*td).mb, &raw mut (*td).mb.e_mbd);
+            match call {
+                C::SetupMi => (*cm).mi_params.setup_mi.expect("nn")(&raw mut (*cm).mi_params),
+                C::SetMiOff => {
+                    let mp = &raw const (*cm).mi_params;
+                    ef_chk(
+                        (*mp).mi_grid_size > 0 && (*mp).mi_alloc_size > 0,
+                        "SetMiOff",
+                    );
+                    (ef_nn((*mp).mi_grid_base), ef_nn((*mp).mi_alloc));
+                    (ef_nn((*mp).tx_type_map), set_mi_offsets(mp, xd, 0, 0)).1
+                }
+                C::Fiq => fiq(c),
+                C::Ssp => {
+                    let sb = (*ef_nn((*cm).seq_params)).sb_size;
+                    ssp(x, ef_nnc((*c).source), 0, 0, av1_num_planes(cm), sb)
+                }
+                C::Cgmf => cgmf(c),
+                C::Crfs => crfs(cm),
+                C::Smf => smf(cm),
+                C::Irc => irc(c),
+                C::Spb => spb(c, &raw mut (*x).sadperbit, (*cm).quant_params.base_qindex),
+                C::Etrmt => etrmt(c),
+                C::Etmt => etmt(c),
+                C::Amb => amb(c, x.cast()),
+                C::Dmb => dmb(x.cast(), av1_num_planes(cm)),
+                C::EncTile(r, k) => {
+                    let i = ef_tile_idx(&(*cm).tiles, (*c).allocated_tiles, r, k);
+                    let tctx = &raw mut (*ef_nn((*c).tile_data).add(i)).tctx;
+                    ((*xd).tile_ctx, (*x).tile_pb_ctx) = (tctx, tctx);
+                    let intra = frame_is_intra_only(cm) != 0;
+                    av1_init_rtc_counters(x);
+                    av1_encode_tile(c, td, r, k);
+                    if !intra {
+                        av1_accumulate_rtc_counters(c, x);
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn frm_ffi(e: &mut FrameEnv<'_>, call: FF<'_>) -> FFO {
+        let FBO::F(o) = frm_brw(e, FB::F(call)) else {
+            unreachable!()
+        };
+        o
+    }
+
     fn dispatch_row(e: &mut RowEnv<'_>, op: RowOp<'_>) -> RowOut {
         const PC_ERR: &::core::ffi::CStr = c"Failed to allocate PC_TREE";
         match op {
-            RowOp::TileInit(rd, cfl, rec, cs, ce) => {
-                let np = e.with_row(|_, ro| ro.num_planes);
-                if rd {
-                    row_ffi(e, RF::Imi);
-                }
-                row_ffi(e, RF::Zac(cs, ce));
-                row_ffi(e, RF::Iac(np));
-                if cfl {
-                    row_ffi(e, RF::Cfl);
-                }
-                if rec {
-                    row_ffi(e, RF::Crc);
-                }
-                RowOut::Unit
-            }
-            RowOp::TileFinish => {
-                let v = {
-                    let RBO::Td(td) = row_brw(e, RB::Td) else {
-                        unreachable!()
-                    };
-                    td.abs_sum_level
-                };
-                row_brw(e, RB::TileAbs(v));
-                RowOut::Unit
-            }
             RowOp::SetTokStart(sbr, off) => {
                 let RBO::B(tp_ok) = row_brw(e, RB::TokStart(sbr, off)) else {
                     unreachable!()
@@ -4441,75 +4549,12 @@ mod env {
                 reset_loop_filter_delta_fields(&mut xd.delta_lf_from_base, &mut xd.delta_lf, np);
                 RowOut::Unit
             }
-            RowOp::SyncRead(r, cw) => {
-                row_ffi(e, RF::SyncRd(r, cw));
+            RowOp::MtExit => {
                 let RBO::B2(rmt, _) = row_brw(e, RB::RB1) else {
                     unreachable!()
                 };
                 let ex = if rmt { row_ffi(e, RF::MtExit).b } else { false };
                 RowOut::Bool(ex)
-            }
-            RowOp::CopyRowCtx0 => {
-                let (sc, tc_ok, rc_ok) = {
-                    let RBO::RA0((td, _, _, sp, ti), ..) = row_brw(e, RB::RA0) else {
-                        unreachable!()
-                    };
-                    (
-                        sb_cols_in_tile(sp.mib_size_log2, ti),
-                        !td.mb.e_mbd.tile_ctx.is_null(),
-                        !td.mb.row_ctx.is_null(),
-                    )
-                };
-                if !tc_ok || !rc_ok || sc <= 0 {
-                    fail_ef("CopyRowCtx0: invalid");
-                }
-                let RBO::RCtx(tc, rc) = row_brw(e, RB::RowCtx(sc as usize)) else {
-                    unreachable!()
-                };
-                ::core::slice::from_mut(tc).copy_from_slice(::core::slice::from_ref(&rc[0]));
-                RowOut::Unit
-            }
-            RowOp::AvgRowCtx(tr) => {
-                let (sc, tc_ok, rc_ok) = {
-                    let RBO::RA0((td, _, _, sp, ti), ..) = row_brw(e, RB::RA0) else {
-                        unreachable!()
-                    };
-                    (
-                        sb_cols_in_tile(sp.mib_size_log2, ti),
-                        !td.mb.e_mbd.tile_ctx.is_null(),
-                        !td.mb.row_ctx.is_null(),
-                    )
-                };
-                if !tc_ok || !rc_ok || tr < 0 || tr >= sc {
-                    fail_ef("AvgRowCtx: OOB");
-                }
-                row_ffi(e, RF::Acdf(tr as usize));
-                RowOut::Unit
-            }
-            RowOp::SaveRowCtx(c) => {
-                let (sc, tc_ok, rc_ok) = {
-                    let RBO::RA0((td, _, _, sp, ti), ..) = row_brw(e, RB::RA0) else {
-                        unreachable!()
-                    };
-                    (
-                        sb_cols_in_tile(sp.mib_size_log2, ti),
-                        !td.mb.e_mbd.tile_ctx.is_null(),
-                        !td.mb.row_ctx.is_null(),
-                    )
-                };
-                if !tc_ok || !rc_ok || c < 0 || c >= sc {
-                    fail_ef("SaveRowCtx: OOB");
-                }
-                let RBO::RCtx(tc, rc) = row_brw(e, RB::RowCtx(sc as usize)) else {
-                    unreachable!()
-                };
-                ::core::slice::from_mut(&mut rc[c as usize])
-                    .copy_from_slice(::core::slice::from_ref(tc));
-                RowOut::Unit
-            }
-            RowOp::SyncWrite(r, c, cols) => {
-                row_ffi(e, RF::SyncWr(r, c, cols));
-                RowOut::Unit
             }
             RowOp::SbPrep(r, c) => {
                 let (mr, mc) = {
@@ -4588,30 +4633,34 @@ mod env {
                         .and_then(|v| v.checked_add(sw as usize))
                         .unwrap_or_else(|| fail_ef("ComputeGrad: len overflow"));
                     let glen = area as usize;
-                    if hbd {
-                        let RBO::GU16((s, gd)) = row_brw(e, RB::GradU16(pi, slen, glen)) else {
-                            unreachable!()
-                        };
-                        #[cfg(target_arch = "x86_64")]
-                        if crate::fast_paths::avx2_enabled() {
-                            use crate::fast_paths::compute_gradient_info_sb_u16_avx2 as g16;
-                            // SAFETY: `avx2_enabled()` verified AVX2 support; `s`/`gd` bounds validated above.
-                            unsafe { g16(s, st as usize, sw as usize, sh as usize, gd) };
-                            return RowOut::Unit;
-                        }
-                        core::run_grad_u16(s, st, sw, sh, gd);
+                    #[cfg(target_arch = "x86_64")]
+                    let avx2 = crate::fast_paths::avx2_enabled();
+                    let req = if hbd {
+                        RB::GradU16(pi, slen, glen)
                     } else {
-                        let RBO::GU8((s, gd)) = row_brw(e, RB::GradU8(pi, slen, glen)) else {
-                            unreachable!()
-                        };
+                        RB::GradU8(pi, slen, glen)
+                    };
+                    match row_brw(e, req) {
                         #[cfg(target_arch = "x86_64")]
-                        if crate::fast_paths::avx2_enabled() {
-                            use crate::fast_paths::compute_gradient_info_sb_u8_avx2 as g8;
-                            // SAFETY: `avx2_enabled()` verified AVX2 support; `s`/`gd` bounds validated above.
-                            unsafe { g8(s, st as usize, sw as usize, sh as usize, gd) };
-                            return RowOut::Unit;
+                        g @ (RBO::GU8(_) | RBO::GU16(_)) if avx2 => {
+                            use crate::fast_paths::{
+                                compute_gradient_info_sb_u16_avx2 as g16,
+                                compute_gradient_info_sb_u8_avx2 as g8,
+                            };
+                            let (st, w, h) = (st as usize, sw as usize, sh as usize);
+                            // SAFETY: `avx2_enabled()` verified AVX2 support, and the source and
+                            // gradient slices cover `h` rows of `w` samples at stride `st`.
+                            unsafe {
+                                match g {
+                                    RBO::GU16((s, gd)) => g16(s, st, w, h, gd),
+                                    RBO::GU8((s, gd)) => g8(s, st, w, h, gd),
+                                    _ => unreachable!(),
+                                }
+                            }
                         }
-                        core::run_grad_u8(s, st, sw, sh, gd);
+                        RBO::GU16((s, gd)) => core::run_grad_u16(s, st, sw, sh, gd),
+                        RBO::GU8((s, gd)) => core::run_grad_u8(s, st, sw, sh, gd),
+                        _ => unreachable!(),
                     }
                 } else {
                     let set = |e: &mut RowEnv<'_>, idx: usize, z, a, b| {
@@ -4670,33 +4719,6 @@ mod env {
                     unreachable!()
                 };
                 core::init_src_var_info_4x4(buf, sb);
-                RowOut::Unit
-            }
-            RowOp::SetCellDeltaLf(r, c, dlf, lfc) => {
-                let idx = {
-                    let RBO::RA1(mp) = row_brw(e, RB::RA1) else {
-                        unreachable!()
-                    };
-                    if mp.mi_alloc.is_null()
-                        || r < 0
-                        || c < 0
-                        || r >= mp.mi_rows
-                        || c >= mp.mi_cols
-                        || lfc > FRAME_LF_COUNT as usize
-                    {
-                        fail_ef("SetCellDeltaLf: OOB");
-                    }
-                    let idx = mi_grid_idx(mp, r, c);
-                    if idx < 0 || idx >= mp.mi_alloc_size {
-                        fail_ef("SetCellDeltaLf: idx OOB");
-                    }
-                    idx as usize
-                };
-                let RBO::MiA(cell) = row_brw(e, RB::MiAlloc(idx)) else {
-                    unreachable!()
-                };
-                cell.delta_lf_from_base = dlf;
-                cell.delta_lf[..lfc].fill(dlf);
                 RowOut::Unit
             }
             RowOp::SetupSrcPlanes(bs, r, c) => {
@@ -4774,8 +4796,8 @@ mod env {
                 row_ffi(e, RF::Ipq(sid));
                 RowOut::Unit
             }
-            RowOp::InitSms(r, c) => {
-                row_ffi(e, RF::Isms(r, c));
+            RowOp::SetOffsets(r, c) => {
+                row_ffi(e, RF::So(r, c));
                 RowOut::Unit
             }
             RowOp::InitRefFrameSpace(r, c, ov) => {
@@ -4867,52 +4889,14 @@ mod env {
                 row_ffi(e, RF::Irds(rc));
                 RowOut::Unit
             }
-            RowOp::SetFixedPart(r, c, bs) => {
-                row_ffi(e, RF::So(r, c));
-                row_ffi(e, RF::Sfp(r, c, bs));
-                RowOut::Unit
-            }
-            RowOp::VarBasedPart(r, c) => {
-                row_ffi(e, RF::So(r, c));
-                row_ffi(e, RF::Vbp(r, c));
-                RowOut::Unit
-            }
             RowOp::SetCdefStrength(mr, mc, r, c) => {
-                let gidx = {
-                    let RBO::RA1(mp) = row_brw(e, RB::RA1) else {
-                        unreachable!()
-                    };
-                    if mp.mi_grid_base.is_null() || mr < 0 || mc < 0 || r < 0 || c < 0 {
-                        fail_ef("SetCdefStrength: invalid");
-                    }
-                    let g = i64::from(mi_grid_idx(mp, mr, mc))
-                        .checked_add(
-                            i64::from(r)
-                                .checked_mul(i64::from(MI_SIZE_64X64))
-                                .and_then(|v| v.checked_mul(i64::from(mp.mi_stride)))
-                                .unwrap_or(-1),
-                        )
-                        .and_then(|v| {
-                            v.checked_add(
-                                i64::from(c)
-                                    .checked_mul(i64::from(MI_SIZE_64X64))
-                                    .unwrap_or(-1),
-                            )
-                        })
-                        .unwrap_or(-1);
-                    if g < 0 || g >= i64::from(mp.mi_grid_size) {
-                        fail_ef("SetCdefStrength: gidx OOB");
-                    }
-                    g as usize
-                };
-                if let RBO::Cdef(Some(m)) = row_brw(e, RB::Cdef(gidx)) {
+                if let RBO::Cdef(Some(m)) = row_brw(e, RB::Cdef(mr, mc, r, c)) {
                     m.set_cdef_strength(1);
                 }
                 RowOut::Unit
             }
-            RowOp::NonRdUsePart(r, c) => {
+            RowOp::ResetCbOffsets => {
                 row_ffi(e, RF::CbOff);
-                row_ffi(e, RF::Nrup(r, c));
                 RowOut::Unit
             }
             RowOp::AllocPcRoot => {
@@ -4928,17 +4912,10 @@ mod env {
                 }
                 RowOut::Unit
             }
-            RowOp::RdUsePart(r, c) => {
-                row_ffi(e, RF::Rup(r, c));
+            RowOp::FreePcRoot => {
                 row_ffi(e, RF::Fpc);
                 RowOut::Unit
             }
-            RowOp::GetTplAndResetSms(r, c) => {
-                row_ffi(e, RF::Gtpl(r, c));
-                row_ffi(e, RF::Rsms);
-                RowOut::Unit
-            }
-            RowOp::PredictMaxPart(r, c) => RowOut::BlockSize(row_ffi(e, RF::Gpf(r, c)).bs),
             RowOp::XdErrorSetjmp => {
                 let RBO::B(v) = row_brw(e, RB::XdSj) else {
                     unreachable!()
@@ -4949,51 +4926,8 @@ mod env {
                 row_ffi(e, RF::XdErr(&sp.message()));
                 RowOut::Unit
             }
-            RowOp::BackupSb(k, r, c) => {
-                row_ffi(e, RF::Bsb(k, r, c));
-                RowOut::Unit
-            }
-            RowOp::RestoreSbKeepQ(k, r, c) => {
-                let idx = {
-                    let RBO::RA1(mp) = row_brw(e, RB::RA1) else {
-                        unreachable!()
-                    };
-                    let idx = alloc_mi_idx(mp, r, c);
-                    if mp.mi_alloc.is_null() || idx < 0 || idx >= mp.mi_alloc_size {
-                        fail_ef("RestoreSbKeepQ: idx OOB");
-                    }
-                    idx as usize
-                };
-                let bq = {
-                    let RBO::MiA(cell) = row_brw(e, RB::MiAlloc(idx)) else {
-                        unreachable!()
-                    };
-                    cell.current_qindex
-                };
-                row_ffi(e, RF::Rmi(r, c));
-                row_ffi(e, RF::Rsb(k, r, c));
-                let RBO::MiA(cell) = row_brw(e, RB::MiAlloc(idx)) else {
-                    unreachable!()
-                };
-                cell.current_qindex = bq;
-                RowOut::Unit
-            }
-            RowOp::RestoreSbMultipass(r, c) => {
-                row_ffi(e, RF::Rmi(r, c));
-                row_ffi(e, RF::Rsms);
-                row_ffi(e, RF::Rsb(SbBufKind::FpStats, r, c));
-                RowOut::Unit
-            }
             RowOp::FreeSbBuf(k) => {
                 row_ffi(e, RF::FreeSb(k));
-                RowOut::Unit
-            }
-            RowOp::RdPickPart(r, c, rdc, m) => {
-                row_ffi(e, RF::Rpp(r, c, rdc, m));
-                RowOut::Unit
-            }
-            RowOp::InterModeDataFit => {
-                row_ffi(e, RF::Imf);
                 RowOut::Unit
             }
             RowOp::ReadSad64(idx, nc, is_128) => {
@@ -5032,11 +4966,12 @@ mod env {
                 };
                 RowOut::U64(v)
             }
-            RowOp::SourceContentSb(r, c) => {
-                row_ffi(e, RF::Scs(r, c));
-                RowOut::Unit
-            }
         }
+    }
+
+    fn new_out(o: FBO<'_>) -> FrameOut {
+        let FBO::B(ok) = o else { unreachable!() };
+        FrameOut::Bool(ok)
     }
 
     fn dispatch_frame(e: &mut FrameEnv<'_>, op: FrameOp) -> FrameOut {
@@ -5058,21 +4993,9 @@ mod env {
                 frm_ffi(e, FF::FreeTileData);
                 FrameOut::Unit
             }
-            FrameOp::ZeroTileEntry(i) => {
-                let ok = e.with_cpi(|c| {
-                    let cap = usize::try_from(c.allocated_tiles).unwrap_or(0);
-                    usize::try_from(i).is_ok_and(|u| u < cap) && !c.tile_data.is_null()
-                });
-                if !ok {
-                    fail_ef("ZeroTileEntry: OOB");
-                }
-                frm_brw(e, FB::ZeroSync(i as usize));
-                let FBO::Tile(t) = frm_brw(e, FB::Tile(i as usize)) else {
-                    unreachable!()
-                };
-                t.row_ctx = ptr::null_mut();
-                FrameOut::Unit
-            }
+            FrameOp::NewTiles(n) => new_out(frm_brw(e, FB::NewTiles(n))),
+            FrameOp::NewTokens(n) => new_out(frm_brw(e, FB::NewToks(n))),
+            FrameOp::NewTokenLists => new_out(frm_brw(e, FB::NewTplist)),
             FrameOp::FreeTokenInfo => {
                 frm_ffi(e, FF::FreeTok);
                 FrameOut::Unit
@@ -5135,29 +5058,6 @@ mod env {
                     info.mi_col_end,
                     sbr,
                 )
-            }
-            FrameOp::AllocMbData => {
-                frm_ffi(e, FF::Amb);
-                FrameOut::Unit
-            }
-            FrameOp::EncodeSingleTile(r, c) => {
-                frm_ffi(e, FF::BindTile(r, c));
-                let intra = e.with_cpi(|st| {
-                    matches!(
-                        u32::from(st.common.current_frame.frame_type),
-                        KEY_FRAME | INTRA_ONLY_FRAME
-                    )
-                });
-                frm_ffi(e, FF::InitRtc);
-                frm_ffi(e, FF::EncTile(r, c));
-                if !intra {
-                    frm_ffi(e, FF::AccRtc);
-                }
-                FrameOut::Unit
-            }
-            FrameOp::DeallocMbData => {
-                frm_ffi(e, FF::Dmb);
-                FrameOut::Unit
             }
             FrameOp::SetupSkipModeAllowed => {
                 frm_ffi(e, FF::Ssma);
@@ -5352,11 +5252,7 @@ mod env {
                     frm_ffi(e, FF::Lmp(pm, hp, int)).mv
                 }))
             }
-            FrameOp::FrameInternalSetup => {
-                if e.with_cpi(|c| c.sf.rt_sf.use_nonrd_pick_mode == 0) {
-                    frm_ffi(e, FF::SetupMi);
-                }
-                frm_ffi(e, FF::SetMiOff);
+            FrameOp::ZeroCounts => {
                 frm_brw(e, FB::ZeroCnt);
                 FrameOut::Unit
             }
@@ -5393,9 +5289,7 @@ mod env {
                 }
                 FrameOut::Unit
             }
-            FrameOp::InitQuantPlanesAndLf(def_lf) => {
-                frm_ffi(e, FF::Fiq);
-                frm_ffi(e, FF::Ssp);
+            FrameOp::InitPlanesAndLf(def_lf) => {
                 let (ssx, ssy, np) = {
                     let FBO::Seq(sp) = frm_brw(e, FB::Seq) else {
                         unreachable!()
@@ -5438,7 +5332,7 @@ mod env {
                 }
                 FrameOut::RefBufInfo(r.b.then_some(r.u2), if want_q { r.i } else { 0 })
             }
-            FrameOp::SetupPruneGmAndMfmv => {
+            FrameOp::SetupPrune => {
                 let hints = {
                     let FBO::CurPrev(cf, _) = frm_brw(e, FB::CurPrev) else {
                         unreachable!()
@@ -5471,35 +5365,26 @@ mod env {
                     c.prune_ref_frame_mask = mask;
                     c.common.features.allow_ref_frame_mvs
                 });
-                frm_ffi(e, FF::Cgmf);
-                frm_ffi(e, FF::Crfs);
-                if allow_mfmv {
-                    frm_ffi(e, FF::Smf);
-                }
-                FrameOut::Unit
+                FrameOut::Bool(allow_mfmv)
             }
-            FrameOp::PrepRdConstsAndRunTiles(mode, use_nonrd) => {
-                let q0 = e.with_cpi(|c| {
+            FrameOp::SetSyncFns(row_mt) => {
+                e.with_cpi(|c| {
                     let emt = &mut c.mt_info.enc_row_mt;
-                    emt.sync_read_ptr = Some(if mode == 1 {
+                    emt.sync_read_ptr = Some(if row_mt {
                         av1_row_mt_sync_read
                     } else {
                         av1_row_mt_sync_read_dummy
                     });
-                    emt.sync_write_ptr = Some(if mode == 1 {
+                    emt.sync_write_ptr = Some(if row_mt {
                         av1_row_mt_sync_write
                     } else {
                         av1_row_mt_sync_write_dummy
                     });
-                    c.common.quant_params.base_qindex
                 });
-                frm_ffi(e, FF::Irc);
-                frm_ffi(e, FF::Spb(q0));
-                if mode == 1 {
-                    frm_ffi(e, FF::Etrmt);
-                } else if mode == 2 {
-                    frm_ffi(e, FF::Etmt);
-                } else if use_nonrd {
+                FrameOut::Unit
+            }
+            FrameOp::InitPcRoot(use_nonrd) => {
+                if use_nonrd {
                     frm_ffi(e, FF::Apc);
                     if e.with_cpi(|c| c.td.pc_root.is_null()) {
                         frm_ffi(e, FF::XdErr(PC_ERR.to_bytes()));
@@ -5637,64 +5522,68 @@ mod env {
     }
 
     #[derive(Copy, Clone)]
-    pub(super) struct RowPtrs {
-        pub(super) cpi: *mut AV1_COMP,
-        pub(super) td: *mut ThreadData,
-        pub(super) tile: *mut TileDataEnc,
-        pub(super) tr: i32,
-        pub(super) tc: i32,
+    struct RowPtrs {
+        cpi: *mut AV1_COMP,
+        td: *mut ThreadData,
+        tile: *mut TileDataEnc,
+        tr: i32,
+        tc: i32,
+        /// First mode-info row of the superblock row this environment encodes.
+        mi_row: i32,
     }
 
-    impl RowPtrs {
-        #[inline(always)]
-        fn new(
-            cpi: *mut AV1_COMP,
-            td: *mut ThreadData,
-            tile: *mut TileDataEnc,
-            tr: i32,
-            tc: i32,
-        ) -> Self {
-            Self {
-                cpi,
-                td,
-                tile,
-                tr,
-                tc,
-            }
-        }
-    }
-
+    /// Access to one superblock row of one tile. All fields are private, so only the
+    /// interpreters change the state their checks rely on.
     pub(super) struct RowEnv<'a> {
-        pub(super) p: RowPtrs,
-        pub(super) tok: *mut TokenExtra,
+        p: RowPtrs,
+        tok: *mut TokenExtra,
         /// Superblock row whose token list `tok` belongs to.
-        pub(super) tok_row: Option<i32>,
-        /// Buffer and superblock of the last backup, per `SbBufKind`.
-        pub(super) saved: [(*mut SB_FIRST_PASS_STATS, i32, i32); 2],
+        tok_row: Option<i32>,
+        /// The source planes in `td` belong to a superblock of this row.
+        src_set: bool,
+        /// The mode-info pointers in `td` belong to a superblock of this row.
+        mi_set: bool,
         _m: PhantomData<&'a ()>,
     }
 
     impl<'a> RowEnv<'a> {
-        // SAFETY: `cpi`, `td`, and `(*cpi).tile_data` entry `(tile_row, tile_col)` must be
-        // valid for `'a` and in the state the encoder keeps while it encodes this tile: every
-        // buffer they name is null or as large as its size fields say, source planes cover the
-        // superblock they were set up for, `td.sms_root` heads a full motion-search tree, and
-        // `error_info` is armed when `setjmp` is set. `td` is thread-local; all `RowRo` leaf
-        // fields are read-only during tile/row encoding; shared parents (`cpi`, `common`,
-        // `tile`, `ppi`) are never whole-struct borrowed. Workers that share a tile encode
-        // different superblock rows and synchronize through `SyncRead`/`SyncWrite`.
+        // SAFETY: `cpi`, `td`, and `(*cpi).tile_data` entry `(r, col)` must be valid for `'a` and
+        // in the state the encoder keeps while it encodes this tile: every buffer they name is
+        // null or as large as its size fields say, every mode-info grid entry is null or points
+        // into `mi_alloc`, the source picture has the size of the frame plus its borders,
+        // `gf_frame_index` is inside the group, `td.sms_root` heads a full motion-search tree,
+        // `td.pc_root` is null or a tree, and `error_info` is armed when `setjmp` is set.
+        // `td` belongs to this thread and is bound to the tile: `tile_ctx` is the tile's context,
+        // the above contexts of the tile are set up and the plane buffers of `td` are allocated.
+        // The tile's token buffer and token list are null or hold the tokens of the tile and one
+        // entry per superblock row.
+        // `mi_row` starts a superblock row of the tile, and no other thread encodes that row.
+        // All `RowRo` leaf fields are read-only during tile encoding; shared parents (`cpi`,
+        // `common`, `tile`, `ppi`) are never whole-struct borrowed.
         #[inline]
-        pub(super) unsafe fn new(c: *mut AV1_COMP, td: *mut ThreadData, r: i32, col: i32) -> Self {
-            let t = (*c)
+        pub(super) unsafe fn new(
+            cpi: *mut AV1_COMP,
+            td: *mut ThreadData,
+            (tr, tc): (i32, i32),
+            mi_row: i32,
+        ) -> Self {
+            let tile = (*cpi)
                 .tile_data
-                .offset((r * (*c).common.tiles.cols + col) as isize);
-            let (p, tok, _m) = (RowPtrs::new(c, td, t, r, col), ptr::null_mut(), PhantomData);
+                .offset((tr * (*cpi).common.tiles.cols + tc) as isize);
             Self {
-                p,
-                tok,
+                p: RowPtrs {
+                    cpi,
+                    td,
+                    tile,
+                    tr,
+                    tc,
+                    mi_row,
+                },
+                tok: ptr::null_mut(),
                 tok_row: None,
-                saved: [(ptr::null_mut(), 0, 0); 2],
-                _m,
+                src_set: false,
+                mi_set: false,
+                _m: PhantomData,
             }
         }
 
@@ -5808,13 +5697,13 @@ mod env {
         }
     }
 
-    pub(super) struct FrameScratch {
-        pub(super) pre_tok: *mut TokenExtra,
-        pub(super) tplist: *mut TokenList,
-        pub(super) hash_bufs: [*mut u32; 2],
-        pub(super) hash_dims: (i32, i32),
+    struct FrameScratch {
+        pre_tok: *mut TokenExtra,
+        tplist: *mut TokenList,
+        hash_bufs: [*mut u32; 2],
+        hash_dims: (i32, i32),
         /// Block size and source buffer the next `HashStep` must use.
-        pub(super) hash_next: (i32, usize),
+        hash_next: (i32, usize),
     }
 
     impl FrameScratch {
@@ -5830,9 +5719,11 @@ mod env {
         }
     }
 
+    /// Access to the compressor between tiles. All fields are private, so only the
+    /// interpreters change the state their checks rely on.
     pub(super) struct FrameEnv<'a> {
-        pub(super) cpi: *mut AV1_COMP,
-        pub(super) st: FrameScratch,
+        cpi: *mut AV1_COMP,
+        st: FrameScratch,
         _m: PhantomData<&'a ()>,
     }
 
@@ -6070,7 +5961,135 @@ pub unsafe extern "C-unwind" fn av1_init_tile_data(cpi: *mut AV1_COMP) {
     core::init_tile_data(&mut env::FrameEnv::new(cpi));
 }
 
-// SAFETY: `cpi`, `td`, and tile `(tile_row, tile_col)` must be valid for `mi_row`.
+// SAFETY: as for `RowEnv::new`, and `(r, c)` is the next superblock of that row: the superblocks it
+// predicts from are finished. `td.pc_root` is a tree for the superblock size.
+unsafe fn encode_nonrd_sb(env: &mut env::RowEnv<'_>, r: i32, c: i32, seg_skip: i32) {
+    use env::{row_c, RC as C};
+    let fixed = core::prepare_nonrd_sb(env, r, c, seg_skip);
+    // SAFETY: the offsets of this superblock were set last, and the caller guarantees that its
+    // neighbors are finished.
+    unsafe { row_c(env, fixed.map_or(C::Vbp(r, c), |bsize| C::Sfp(r, c, bsize))) };
+    core::finish_nonrd_sb_setup(env, r, c);
+    // SAFETY: the partitioning and the quantizers were just set, the caller owns the tree.
+    unsafe { row_c(env, C::Nrup(r, c)) };
+}
+
+// SAFETY: as for `encode_nonrd_sb`, but `td.pc_root` is null or an unused tree.
+unsafe fn encode_rd_sb(env: &mut env::RowEnv<'_>, r: i32, c: i32, seg_skip: i32) {
+    use core::{LfFill, RdPart};
+    use env::{row_c, RowOp, SbBufKind, RC as C};
+    const DRY: SB_MULTI_PASS_MODE = SB_DRY_PASS as SB_MULTI_PASS_MODE;
+    // SAFETY: the superblock is the current one and its neighbors are finished.
+    let sms = |env: &mut env::RowEnv<'_>| unsafe {
+        if core::wants_simple_motion_search(env) {
+            row_c(env, C::Isms(r, c));
+        }
+    };
+    // SAFETY: the cells belong to this superblock, or with 8x8 mode info, like in the original,
+    // to the superblocks the caller encodes.
+    let fill_lf = |env: &mut env::RowEnv<'_>, lf: LfFill| unsafe {
+        if let Some((level, n)) = lf {
+            row_c(env, C::FillLf(r, c, level, n));
+        }
+    };
+    // SAFETY: the callers set up the quantizers and limits; the tree is new.
+    let pick = |env: &mut env::RowEnv<'_>, rdc: &mut RD_STATS, pass| unsafe {
+        env.op(RowOp::AllocPcRoot);
+        row_c(env, C::Rpp(r, c, rdc, pass));
+    };
+    let mut rdc = core::ZERO_RD_STATS;
+    sms(env);
+    let lf = core::init_encode_rd_sb(env, &mut rdc, r, c, true);
+    fill_lf(env, lf);
+    let (part, fit) = core::plan_rd_sb(env, r, c, seg_skip);
+    let search = match part {
+        RdPart::Search(s) => s,
+        part => {
+            let set = match part {
+                RdPart::Fixed(bsize) => C::Sfp(r, c, bsize),
+                _ => C::Vbp(r, c),
+            };
+            // SAFETY: the offsets of this superblock were set last.
+            unsafe { row_c(env, set) };
+            env.op(RowOp::AllocPcRoot);
+            // SAFETY: the partitioning was just set and the tree is new.
+            unsafe { row_c(env, C::Rup(r, c)) };
+            env.op(RowOp::FreePcRoot);
+            if fit {
+                // SAFETY: as for `Imf` below.
+                unsafe { row_c(env, C::Imf) };
+            }
+            return;
+        }
+    };
+    // SAFETY: no reference into the motion-search tree is live.
+    unsafe {
+        row_c(env, C::Gtpl(r, c));
+        row_c(env, C::Rsms);
+    }
+    if let Some(limits) = search.predict_max {
+        // SAFETY: the motion-search tree was reset for this superblock.
+        let pred = unsafe { row_c(env, C::Gpf(r, c)) };
+        core::set_predicted_max_partition(env, pred, limits);
+    }
+    if let Some((frame_type, res, start)) = search.sweep {
+        let kind = SbBufKind::Cache;
+        core::alloc_sb_buf(env, kind);
+        // SAFETY: the buffer was just allocated.
+        unsafe { row_c(env, C::Bsb(kind, r, c)) };
+        let requantize = |env: &mut env::RowEnv<'_>, rdc: &mut RD_STATS, delta| {
+            sms(env);
+            let lf = core::sb_qp_sweep_init_quantizers(env, rdc, r, c, delta);
+            fill_lf(env, lf);
+            // SAFETY: the backup above holds the state of this superblock.
+            unsafe { row_c(env, C::RestoreKeepQ(kind, r, c)) };
+        };
+        let (mut winner, mut cur) = (core::ZERO_RD_STATS, core::ZERO_RD_STATS);
+        env.op(RowOp::InvalidRdStats(&mut winner));
+        let mut best = start;
+        let (mut delta, end) = core::sb_qp_sweep_range(frame_type);
+        while delta <= end {
+            requantize(env, &mut cur, delta);
+            pick(env, &mut cur, DRY);
+            if core::should_update_qp_sweep_winner(winner.rdcost, cur.rdcost, delta, best, start) {
+                winner = cur;
+                best = start + delta;
+            }
+            delta += res;
+        }
+        requantize(env, &mut rdc, best - start);
+        env.op(RowOp::FreeSbBuf(kind));
+    }
+    if search.multipass {
+        let kind = SbBufKind::FpStats;
+        core::alloc_sb_buf(env, kind);
+        // SAFETY: the buffer was just allocated.
+        unsafe { row_c(env, C::Bsb(kind, r, c)) };
+        pick(env, &mut rdc, DRY);
+        sms(env);
+        let lf = core::init_encode_rd_sb(env, &mut rdc, r, c, false);
+        fill_lf(env, lf);
+        // SAFETY: the backup above holds the state of this superblock, and no reference into the
+        // motion-search tree is live.
+        unsafe {
+            row_c(env, C::Rsms);
+            row_c(env, C::Restore(kind, r, c));
+        }
+        pick(env, &mut rdc, SB_WET_PASS as SB_MULTI_PASS_MODE);
+        env.op(RowOp::FreeSbBuf(kind));
+    } else {
+        pick(env, &mut rdc, SB_SINGLE_PASS as SB_MULTI_PASS_MODE);
+    }
+    env.with_row(|td, _| td.mb.sb_enc.tpl_data_count = 0);
+    if fit {
+        // SAFETY: the plan asks for the fit only in a frame with one tile, and the speed features
+        // turn this model off with row multithreading, so no other worker uses the tile.
+        unsafe { row_c(env, C::Imf) };
+    }
+}
+
+// SAFETY: `cpi`, `td`, and tile `(tr, tc)` must be as `RowEnv::new` requires for the superblock row
+// at `mr`. With row multithreading, every other row of the tile is encoded through this function too.
 pub unsafe extern "C-unwind" fn av1_encode_sb_row(
     cpi: *mut AV1_COMP,
     td: *mut ThreadData,
@@ -6078,22 +6097,137 @@ pub unsafe extern "C-unwind" fn av1_encode_sb_row(
     tc: i32,
     mr: i32,
 ) {
-    core::encode_sb_row_entry(&mut env::RowEnv::new(cpi, td, tr, tc), mr);
+    use env::{row_c, RC as C};
+    let env = &mut env::RowEnv::new(cpi, td, (tr, tc), mr);
+    let p = core::begin_sb_row(env, mr);
+    let (mut c, mut sb_col) = (p.mi_col_start, 0);
+    while c < p.mi_col_end {
+        // SAFETY: `sb_row` is this row; the wait covers the superblocks this one predicts from.
+        unsafe { row_c(env, C::SyncRd(p.sb_row, sb_col - p.delay_wait)) };
+        if core::must_exit(env) {
+            break;
+        }
+        if p.load_ctx {
+            let last = p.mi_col_end <= c + p.mib_size;
+            let load = if sb_col == 0 {
+                C::CtxLoad(0)
+            } else {
+                C::CtxAvg(sb_col - i32::from(last))
+            };
+            // SAFETY: `SyncRd` waited until the row above saved this entry.
+            unsafe { row_c(env, load) };
+        }
+        let seg_skip = core::prepare_sb(env, &p, c);
+        if seg_skip == 0 && core::grade_source_content_sb(env, mr, c) {
+            // SAFETY: the superblock is the current one.
+            unsafe { row_c(env, C::Scs(mr, c)) };
+        }
+        // SAFETY: the rows above are far enough ahead, and this loop encoded the superblocks to
+        // the left. The non-RD path runs on the tree its caller allocated for the frame.
+        unsafe {
+            if p.use_nonrd {
+                encode_nonrd_sb(env, mr, c, seg_skip);
+            } else {
+                encode_rd_sb(env, mr, c, seg_skip);
+            }
+        }
+        if p.save_ctx && (p.sb_cols == 1 || sb_col >= 1) {
+            // SAFETY: the row below waits for the `SyncWr` that follows before it loads this entry.
+            unsafe { row_c(env, C::CtxSave((sb_col - 1).max(0))) };
+        }
+        // SAFETY: superblock `sb_col` is finished.
+        unsafe { row_c(env, C::SyncWr(p.sb_row, sb_col, p.sb_cols)) };
+        c += p.mib_size;
+        sb_col += 1;
+    }
+    core::finish_sb_row(env, &p);
 }
 
-// SAFETY: `cpi`, `td`, and tile `(tile_row, tile_col)` must be valid.
+// SAFETY: `cpi`, `td`, and tile `(tr, tc)` must be as `RowEnv::new` requires, except that this
+// function sets up the above contexts of the tile. No other thread encodes the tile.
 pub unsafe extern "C-unwind" fn av1_encode_tile(
     cpi: *mut AV1_COMP,
     td: *mut ThreadData,
     tr: i32,
     tc: i32,
 ) {
-    core::encode_tile(&mut env::RowEnv::new(cpi, td, tr, tc));
+    let (cm, x) = (&raw mut (*cpi).common, &raw mut (*td).mb);
+    let (xd, sp) = (&raw mut (*x).e_mbd, (*cm).seq_params);
+    let t = (*cpi)
+        .tile_data
+        .offset((tr * (*cm).tiles.cols + tc) as isize);
+    let ti = (*t).tile_info;
+    if (*cpi).sf.rt_sf.use_nonrd_pick_mode == 0 {
+        av1_inter_mode_data_init(t);
+    }
+    av1_zero_above_context(cm, xd, ti.mi_col_start, ti.mi_col_end, tr);
+    av1_init_above_context(&raw mut (*cm).above_contexts, av1_num_planes(cm), tr, xd);
+    if (*cpi).oxcf.intra_mode_cfg.enable_cfl_intra {
+        cfl_init(&raw mut (*xd).cfl, sp);
+    }
+    if let Some(rec) = (*x).txfm_search_info.mb_rd_record.as_mut() {
+        av1_crc32c_calculator_init(&raw mut rec.crc_calculator);
+    }
+    let mut mi_row = ti.mi_row_start;
+    while mi_row < ti.mi_row_end {
+        av1_encode_sb_row(cpi, td, tr, tc, mi_row);
+        mi_row += (*sp).mib_size;
+    }
+    (*t).abs_sum_level = (*td).abs_sum_level;
+}
+
+// SAFETY: as for `FrameEnv::new`, and `core::begin_frame` ran for this frame.
+unsafe fn encode_frame_internal(env: &mut env::FrameEnv<'_>) {
+    use core::TileMode;
+    use env::{frm_c, FrameOp, FC as C};
+    // SAFETY: no tile worker runs before the tile stage, and no reference into the mode info or
+    // the block data is live between the requests. Each group below follows the setup that the
+    // contract of `frm_c` names.
+    unsafe {
+        if env.with_cpi(|c| c.sf.rt_sf.use_nonrd_pick_mode == 0) {
+            frm_c(env, C::SetupMi);
+        }
+        frm_c(env, C::SetMiOff);
+        let (default_lf, do_hash) = core::setup_frame_tools(env);
+        frm_c(env, C::Fiq);
+        frm_c(env, C::Ssp);
+        let allow_mfmv = core::setup_reference_masks(env, default_lf);
+        frm_c(env, C::Cgmf);
+        frm_c(env, C::Crfs);
+        if allow_mfmv {
+            frm_c(env, C::Smf);
+        }
+        let mode = core::select_tile_mode(env);
+        frm_c(env, C::Irc);
+        frm_c(env, C::Spb);
+        match mode {
+            TileMode::RowMt => frm_c(env, C::Etrmt),
+            TileMode::TileMt => frm_c(env, C::Etmt),
+            TileMode::Single(nonrd) => {
+                env.op(FrameOp::InitPcRoot(nonrd));
+                let (rows, cols) = core::prepare_tiles(env);
+                frm_c(env, C::Amb);
+                for r in 0..rows {
+                    for c in 0..cols {
+                        core::begin_tile(env);
+                        frm_c(env, C::EncTile(r, c));
+                        core::finish_tile(env);
+                    }
+                }
+                frm_c(env, C::Dmb);
+                env.op(FrameOp::FreeFramePcRoot);
+            }
+        }
+        core::finish_frame(env, do_hash);
+    }
 }
 
 // SAFETY: `cpi` and all initialized frame/reference/tile buffers must be valid.
 pub unsafe extern "C-unwind" fn av1_encode_frame(cpi: *mut AV1_COMP) {
-    core::encode_frame(&mut env::FrameEnv::new(cpi));
+    let env = &mut env::FrameEnv::new(cpi);
+    let update_params = core::begin_frame(env);
+    encode_frame_internal(env);
+    core::update_frame_params(env, update_params);
 }
 
 #[cfg(test)]
@@ -6263,8 +6397,8 @@ mod tests {
             td.mb.row_ctx = row_ctx.as_mut_ptr();
             td.mb.e_mbd.tile_ctx = &raw mut tile_ctx;
 
-            let mut env = super::env::RowEnv::new(&raw mut *cpi, &raw mut *td, 0, 0);
-            env.op(super::env::RowOp::SaveRowCtx(3));
+            let mut env = super::env::RowEnv::new(&raw mut *cpi, &raw mut *td, (0, 0), 0);
+            super::env::row_c(&mut env, super::env::RC::CtxSave(3));
         }
     }
 
@@ -6317,7 +6451,7 @@ mod tests {
             cpi.allocated_tiles = 1;
             let mut td = box_zeroed::<ThreadData>();
 
-            let mut env = super::env::RowEnv::new(&raw mut *cpi, &raw mut *td, 0, 0);
+            let mut env = super::env::RowEnv::new(&raw mut *cpi, &raw mut *td, (0, 0), 0);
             env.op(super::env::RowOp::InitRefFrameSpace(0, 0, false));
         }
     }
@@ -6330,28 +6464,6 @@ mod tests {
             assert!(!p.is_null());
             Box::from_raw(p)
         }
-    }
-
-    #[test]
-    #[should_panic(expected = "encodeframe: SetCdefStrength: gidx OOB")]
-    fn set_cdef_strength_rejects_overflow_coords() {
-        let mut seq: SequenceHeader = unsafe { ::core::mem::zeroed() };
-        seq.sb_size = BLOCK_64X64;
-        let mut tile: TileDataEnc = unsafe { ::core::mem::zeroed() };
-        let mut grid_slot = ::core::ptr::null_mut();
-        let mut cpi = box_zeroed::<AV1_COMP>();
-        cpi.common.seq_params = &raw mut seq;
-        cpi.common.mi_params.mi_grid_base = &raw mut grid_slot;
-        cpi.common.mi_params.mi_grid_size = 1;
-        cpi.common.mi_params.mi_stride = i32::MAX;
-        cpi.common.tiles.cols = 1;
-        cpi.common.tiles.rows = 1;
-        cpi.tile_data = &raw mut tile;
-        cpi.allocated_tiles = 1;
-        let mut td = box_zeroed::<ThreadData>();
-        // SAFETY: pointers are valid for the call.
-        let mut env = unsafe { super::env::RowEnv::new(&raw mut *cpi, &raw mut *td, 0, 0) };
-        env.op(super::env::RowOp::SetCdefStrength(0, 0, i32::MAX, 0));
     }
 
     #[test]
@@ -6400,7 +6512,7 @@ mod tests {
         cpi.ducky_encode_info.frame_info.superblock_encode_qindex = &raw mut q;
         let mut td = box_zeroed::<ThreadData>();
         // SAFETY: pointers are valid for the call.
-        let mut env = unsafe { super::env::RowEnv::new(&raw mut *cpi, &raw mut *td, 0, 0) };
+        let mut env = unsafe { super::env::RowEnv::new(&raw mut *cpi, &raw mut *td, (0, 0), 0) };
         env.op(super::env::RowOp::QueryDeltaQ(
             super::env::DeltaQKind::Ducky(1),
             0,
@@ -6601,63 +6713,14 @@ mod tests {
         );
         assert!(table_null_on, "hash table is cleaned up after frame encode");
     }
-
-    #[test]
-    #[should_panic(expected = "encodeframe: idx")]
-    fn row_brw_mi_alloc_oob_panics() {
-        // Blocker #5 Rule A direct interpreter probe: `RB::MiAlloc(5)` on a
-        // 1-entry `mi_alloc` must panic cleanly under `overflow-checks = false`.
-        // SAFETY: Zeroed POD structs live until unwind.
-        unsafe {
-            let mut seq: SequenceHeader = ::core::mem::zeroed();
-            seq.sb_size = BLOCK_64X64;
-            let mut tile: TileDataEnc = ::core::mem::zeroed();
-            let mut mi_slot: MB_MODE_INFO = ::core::mem::zeroed();
-            let mut cpi = box_zeroed::<AV1_COMP>();
-            cpi.common.seq_params = &raw mut seq;
-            cpi.common.mi_params.mi_alloc = &raw mut mi_slot;
-            cpi.common.mi_params.mi_alloc_size = 1;
-            cpi.common.tiles.cols = 1;
-            cpi.common.tiles.rows = 1;
-            cpi.tile_data = &raw mut tile;
-            cpi.allocated_tiles = 1;
-            let mut td = box_zeroed::<ThreadData>();
-            let mut env = super::env::RowEnv::new(&raw mut *cpi, &raw mut *td, 0, 0);
-            let _ = super::row_brw(&mut env, super::env::RB::MiAlloc(5));
-        }
-    }
-
-    #[test]
-    #[should_panic(expected = "encodeframe: px oob")]
-    fn row_brw_px_u8_oob_panics() {
-        // Blocker #5 Rule A direct interpreter probe: OOB `(r, c)` on `RB::PxU8`
-        // must panic cleanly under `overflow-checks = false`.
-        // SAFETY: Zeroed POD structs live until unwind.
-        unsafe {
-            let mut seq: SequenceHeader = ::core::mem::zeroed();
-            seq.sb_size = BLOCK_64X64;
-            let mut tile: TileDataEnc = ::core::mem::zeroed();
-            let mut cpi = box_zeroed::<AV1_COMP>();
-            cpi.common.seq_params = &raw mut seq;
-            cpi.common.tiles.cols = 1;
-            cpi.common.tiles.rows = 1;
-            cpi.tile_data = &raw mut tile;
-            cpi.allocated_tiles = 1;
-            let mut td = box_zeroed::<ThreadData>();
-            let mut px = [0u8; 64];
-            td.mb.plane[0].src.buf = px.as_mut_ptr();
-            td.mb.plane[0].src.stride = 64;
-            let cur: YV12_BUFFER_CONFIG = ::core::mem::zeroed();
-            td.mb.e_mbd.cur_buf = &raw const cur;
-            let mut env = super::env::RowEnv::new(&raw mut *cpi, &raw mut *td, 0, 0);
-            let _ = super::row_brw(&mut env, super::env::RB::PxU8(0, i32::MAX, 0));
-        }
-    }
 }
 
 #[cfg(test)]
 mod bad_arguments {
-    use super::env::{FrameEnv, RowEnv, RowOp, SbBufKind, FF, RF};
+    use super::env::{
+        frm_brw, frm_c, frm_ffi, row_brw, row_c, row_ffi, FrameEnv, FrameOp, RowEnv, RowOp, FB, FC,
+        FF, RB, RC, RF,
+    };
     use super::*;
     use crate::av1::encoder::encodeframe_utils::Arena;
 
@@ -6680,9 +6743,8 @@ mod bad_arguments {
                 *r = a.zeroed(64);
                 r
             };
-            for p in 0..3 {
-                (*cm).above_contexts.entropy[p] = row().cast();
-            }
+            // Monochrome frames have no chroma rows, like in the encoder.
+            (*cm).above_contexts.entropy[0] = row().cast();
             (*cm).above_contexts.partition = row().cast();
             (*cm).above_contexts.txfm = row().cast();
             (
@@ -6714,7 +6776,7 @@ mod bad_arguments {
     fn row_env(a: &Arena) -> RowEnv<'_> {
         let (c, td) = fx(a);
         // SAFETY: `fx` builds a valid compressor and thread data in the arena.
-        unsafe { RowEnv::new(c, td, 0, 0) }
+        unsafe { RowEnv::new(c, td, (0, 0), 0) }
     }
 
     fn frame_env(a: &Arena) -> FrameEnv<'_> {
@@ -6737,11 +6799,71 @@ mod bad_arguments {
     }
 
     rejects! {
-        tile_init_columns_outside_frame, "above cols OOB", |a| {
-            row_env(a).op(RowOp::TileInit(false, false, false, 0, 100_000));
+        pixel_outside_superblock, "px oob", |a| {
+            let mut e = row_env(a);
+            e.op(RowOp::SetupSrcPlanes(BLOCK_64X64, 0, 0));
+            row_brw(&mut e, RB::PxU8(0, i32::MAX, 0));
         };
         set_offsets_outside_tile, "SB OOB", |a| {
             row_env(a).op(RowOp::SetOffsetsAndQuant(1000, 0, 0));
+        };
+        set_offsets_in_another_row, "SB OOB", |a| {
+            row_env(a).op(RowOp::SetOffsetsAndQuant(16, 0, 0));
+        };
+        offsets_without_mode_info_extension, "null", |a| {
+            row_env(a).op(RowOp::SetOffsets(0, 0));
+        };
+        source_planes_without_source, "null", |a| {
+            let (c, td) = fx(a);
+            (*c).source = ptr::null_mut();
+            RowEnv::new(c, td, (0, 0), 0).op(RowOp::SetupSrcPlanes(BLOCK_64X64, 0, 0));
+        };
+        gradient_without_source_planes, "source planes not set up", |a| {
+            row_brw(&mut row_env(a), RB::GradU8(0, 1, 1));
+        };
+        gradient_after_a_block_search, "source planes not set up", |a| {
+            let mut e = row_env(a);
+            e.op(RowOp::SetupSrcPlanes(BLOCK_64X64, 0, 0));
+            row_c(&mut e, RC::Rsms);
+            row_brw(&mut e, RB::GradU8(0, 1, 1));
+        };
+        variance_without_source_planes, "source planes not set up", |a| {
+            row_ffi(&mut row_env(a), RF::Qvb);
+        };
+        mode_info_without_offsets, "mode info not set up", |a| {
+            row_brw(&mut row_env(a), RB::CurMi);
+        };
+        cdef_cell_outside_superblock, "cdef cell", |a| {
+            row_brw(&mut row_env(a), RB::Cdef(0, 0, 1, 0));
+        };
+        coefficient_buffer_missing, "null", |a| {
+            row_ffi(&mut row_env(a), RF::Gcb(0, 0));
+        };
+        token_start_of_another_row, "token row", |a| {
+            let (c, td) = fx(a);
+            let tk = &raw mut (*c).token_info;
+            (*tk).tile_tok[0][0] = a.zeroed(1);
+            (*tk).tplist[0][0] = a.zeroed(4);
+            RowEnv::new(c, td, (0, 0), 0).op(RowOp::SetTokStart(1, 0));
+        };
+        first_tile_off_its_token_buffer, "first tile", |a| {
+            let (c, _) = fx(a);
+            (*c).common.features.allow_screen_content_tools = true;
+            let tk = &raw mut (*c).token_info;
+            (*tk).tile_tok[0][0] = a.zeroed(64);
+            (*tk).tokens_allocated = 64;
+            (*tk).tplist[0][0] = a.zeroed(4096);
+            let mut e = FrameEnv::new(c);
+            e.op(FrameOp::ResetTileTokCursors);
+            frm_brw(&mut e, FB::AdvTileTok(0, 0, 1, 0));
+        };
+        second_tile_array, "NewTiles", |a| {
+            frm_brw(&mut frame_env(a), FB::NewTiles(1));
+        };
+        ready_tpl_model_without_frames, "null tpl_frame", |a| {
+            let (c, _) = fx(a);
+            (*(*c).ppi).tpl_data.ready = 1;
+            frm_ffi(&mut FrameEnv::new(c), FF::Tsr(0));
         };
         source_planes_block_size, "bsize OOB", |a| {
             row_env(a).op(RowOp::SetupSrcPlanes(250, 0, 0));
@@ -6749,23 +6871,14 @@ mod bad_arguments {
         token_end_without_start, "TokEnd", |a| {
             row_env(a).op(RowOp::SetTokEnd(0));
         };
-        restore_without_backup, "restore without backup", |a| {
-            let (c, td) = fx(a);
-            (*td).mb.sb_fp_stats = a.zeroed(1);
-            let mut e = RowEnv::new(c, td, 0, 0);
-            row_ffi(&mut e, RF::Rsb(SbBufKind::FpStats, 0, 0));
-        };
         row_context_past_end, "SaveRowCtx: OOB", |a| {
-            row_env(a).op(RowOp::SaveRowCtx(1000));
+            row_c(&mut row_env(a), RC::CtxSave(1000));
         };
         quant_plane_segment, "Ipq OOB", |a| {
             row_ffi(&mut row_env(a), RF::Ipq(99));
         };
         encode_missing_tile, "tile OOB", |a| {
-            frm_ffi(&mut frame_env(a), FF::EncTile(50, 50));
-        };
-        bind_missing_tile, "tile OOB", |a| {
-            frm_ffi(&mut frame_env(a), FF::BindTile(0, -1));
+            frm_c(&mut frame_env(a), FC::EncTile(50, 50));
         };
         init_missing_tile, "tile OOB", |a| {
             frm_ffi(&mut frame_env(a), FF::Ti(50, 0));
