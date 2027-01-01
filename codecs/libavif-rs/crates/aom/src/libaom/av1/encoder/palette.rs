@@ -14,6 +14,7 @@
 use core::mem::MaybeUninit;
 
 use crate::aom_ports::mem::CONVERT_TO_SHORTPTR;
+use crate::aom_scale::generic::yv12config::plane_extent;
 use crate::av1::common::blockd::{av1_get_block_dimensions, block_signals_txsize};
 use crate::av1::common::pred_common::av1_get_palette_cache;
 use crate::av1::encoder::intra_mode_search::{av1_count_colors, av1_count_colors_highbd};
@@ -1959,11 +1960,9 @@ mod raw_palette {
                 let s = &raw const (*a.x).plane[p].src;
                 let st = (*s).stride.max(0) as usize;
                 let (w, h) = if !cur_buf.is_null() {
-                    let uv = usize::from(p > 0);
-                    (
-                        (*cur_buf).c2rust_unnamed.widths[uv].max(0) as usize,
-                        (*cur_buf).c2rust_unnamed_0.heights[uv].max(0) as usize,
-                    )
+                    // A block at the edge of a frame can be larger than the frame itself.
+                    let [w, h] = plane_extent!(cur_buf, p);
+                    (w.max(0) as usize, h.max(0) as usize)
                 } else {
                     ((*s).width.max(0) as usize, (*s).height.max(0) as usize)
                 };

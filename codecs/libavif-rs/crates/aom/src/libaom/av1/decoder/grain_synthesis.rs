@@ -1545,39 +1545,6 @@ mod core {
                 }
             }
         }
-
-        pub(super) fn run_planes(
-            &mut self,
-            params: &aom_film_grain_t,
-            mut read_row: impl FnMut(usize, usize, usize, &mut dyn FnMut(&[u8])),
-            mut write_row: impl FnMut(
-                usize,
-                usize,
-                usize,
-                &mut dyn FnMut(&mut [::core::mem::MaybeUninit<u8>]),
-            ),
-        ) -> i32 {
-            for p in 0..self.plane_count() {
-                let (rows, rb) = self.src_plane_dims(p);
-                if rb > 0 {
-                    for r in 0..rows {
-                        read_row(p, r, rb, &mut |row| self.copy_row_in(p, r, row));
-                    }
-                }
-            }
-            let ret = self.run(params);
-            if ret == 0 {
-                for p in 0..self.plane_count() {
-                    let (rows, rb) = self.dst_plane_dims(p);
-                    if rb > 0 {
-                        for r in 0..rows {
-                            write_row(p, r, rb, &mut |row| self.copy_row_out(p, r, row));
-                        }
-                    }
-                }
-            }
-            ret
-        }
     }
 }
 
@@ -1591,28 +1558,39 @@ pub unsafe extern "C-unwind" fn av1_add_film_grain(
     src: *const aom_image_t,
     dst: *mut aom_image_t,
 ) -> i32 {
-    let (pr, sr, dr) = (&*params, &*src, &mut *dst);
-    let mut job = match core::GrainJob::prepare(pr, sr, dr) {
+    let (params_ref, src_ref, dst_ref) = (&*params, &*src, &mut *dst);
+    let mut job = match core::GrainJob::prepare(params_ref, src_ref, dst_ref) {
         Ok(job) => job,
         Err(code) => return code,
     };
-    job.run_planes(
-        pr,
-        |p, r, rb, cb| {
-            cb(::core::slice::from_raw_parts(
-                sr.planes[p].offset(r as isize * sr.stride[p] as isize),
-                rb,
-            ))
-        },
-        |p, r, rb, cb| {
-            cb(::core::slice::from_raw_parts_mut(
-                dr.planes[p]
-                    .offset(r as isize * dr.stride[p] as isize)
-                    .cast(),
-                rb,
-            ))
-        },
-    )
+    for p in 0..job.plane_count() {
+        let (rows, row_bytes) = job.src_plane_dims(p);
+        if row_bytes > 0 {
+            let (ptr, stride) = (src_ref.planes[p], src_ref.stride[p] as isize);
+            for r in 0..rows {
+                let row = ::core::slice::from_raw_parts(ptr.offset(r as isize * stride), row_bytes);
+                job.copy_row_in(p, r, row);
+            }
+        }
+    }
+    let ret = job.run(params_ref);
+    if ret == 0 {
+        for p in 0..job.plane_count() {
+            let (rows, row_bytes) = job.dst_plane_dims(p);
+            if row_bytes > 0 {
+                let (ptr, stride) = (dst_ref.planes[p], dst_ref.stride[p] as isize);
+                for r in 0..rows {
+                    let row = ::core::slice::from_raw_parts_mut(
+                        ptr.offset(r as isize * stride)
+                            .cast::<::core::mem::MaybeUninit<u8>>(),
+                        row_bytes,
+                    );
+                    job.copy_row_out(p, r, row);
+                }
+            }
+        }
+    }
+    ret
 }
 
 #[cfg(test)]

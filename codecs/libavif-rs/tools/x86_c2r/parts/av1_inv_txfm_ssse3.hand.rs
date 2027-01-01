@@ -42,17 +42,6 @@ pub(crate) fn get_eobx_eoby_scan_default_val(tx_size: TX_SIZE, eob: i32) -> (i32
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-pub unsafe fn get_eobx_eoby_scan_default(eobx: *mut i32, eoby: *mut i32, tx_size: TX_SIZE,
-                                         eob: i32) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and `eobx` and `eoby`
-    // are valid, writable `i32` pointers.
-    let (x, y) = get_eobx_eoby_scan_default_val(tx_size, eob);
-    *eobx = x;
-    *eoby = y;
-}
-
-#[inline]
-#[target_feature(enable = "ssse3")]
 pub(crate) fn get_eobx_eoby_scan_h_identity_val(tx_size: TX_SIZE, mut eob: i32) -> (i32, i32) {
     eob -= 1;
     let txfm_size_col: i32 = tx_size_wide[tx_size as usize];
@@ -65,17 +54,6 @@ pub(crate) fn get_eobx_eoby_scan_h_identity_val(tx_size: TX_SIZE, mut eob: i32) 
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-pub unsafe fn get_eobx_eoby_scan_h_identity(eobx: *mut i32, eoby: *mut i32, tx_size: TX_SIZE,
-                                            eob: i32) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and `eobx` and `eoby`
-    // are valid, writable `i32` pointers.
-    let (x, y) = get_eobx_eoby_scan_h_identity_val(tx_size, eob);
-    *eobx = x;
-    *eoby = y;
-}
-
-#[inline]
-#[target_feature(enable = "ssse3")]
 pub(crate) fn get_eobx_eoby_scan_v_identity_val(tx_size: TX_SIZE, mut eob: i32) -> (i32, i32) {
     eob -= 1;
     let txfm_size_row: i32 = tx_size_high[tx_size as usize];
@@ -83,15 +61,4 @@ pub(crate) fn get_eobx_eoby_scan_v_identity_val(tx_size: TX_SIZE, mut eob: i32) 
     let x = eob_fill[(eob / (eoby_max + 1)) as usize];
     let y = if eob >= eoby_max { eoby_max } else { eob_fill[eob as usize] };
     (x, y)
-}
-
-#[inline]
-#[target_feature(enable = "ssse3")]
-pub unsafe fn get_eobx_eoby_scan_v_identity(eobx: *mut i32, eoby: *mut i32, tx_size: TX_SIZE,
-                                            eob: i32) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and `eobx` and `eoby`
-    // are valid, writable `i32` pointers.
-    let (x, y) = get_eobx_eoby_scan_v_identity_val(tx_size, eob);
-    *eobx = x;
-    *eoby = y;
 }

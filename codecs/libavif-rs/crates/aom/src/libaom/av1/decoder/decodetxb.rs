@@ -15,9 +15,10 @@
 
 use crate::aom::aom_codec::aom_internal_error;
 use crate::aom_dsp::bitreader::reader_parts;
-use crate::av1::common::blockd::{av1_get_tx_type, av1_set_entropy_contexts, mbmi_is_inter};
-use crate::av1::common::common_data::{tx_size_high_unit, tx_size_wide_unit};
+use crate::av1::common::blockd::{av1_get_tx_type, av1_set_entropy_contexts, is_inter_block};
 use crate::av1::common::quant_common::av1_get_iqmatrix;
+use crate::av1::common::scan::get_scan;
+use crate::av1::common::txb_common::get_txb_ctx;
 use crate::av1::decoder::decodemv::av1_read_tx_type;
 use crate::av1::decoder::types::*;
 use crate::types::*;
@@ -36,11 +37,10 @@ mod core {
     };
     use crate::av1::common::entropy::get_txsize_entropy_ctx;
     use crate::av1::common::idct::av1_get_tx_scale;
-    use crate::av1::common::scan::get_scan_slices;
     use crate::av1::common::txb_common::{
-        av1_eob_group_start, av1_eob_offset_bits, av1_nz_map_ctx_offset, clip_max3,
-        compute_txb_ctx, get_br_ctx_eob, get_lower_levels_ctx_eob, get_padded_idx, get_txb_bhl,
-        get_txb_high, get_txb_wide, nz_map_ctx_offset_1d, tx_type_to_class,
+        av1_eob_group_start, av1_eob_offset_bits, av1_nz_map_ctx_offset, clip_max3, get_br_ctx_eob,
+        get_lower_levels_ctx_eob, get_padded_idx, get_txb_bhl, get_txb_high, get_txb_wide,
+        nz_map_ctx_offset_1d, tx_type_to_class,
     };
     use crate::av1::encoder::txb_rdopt_utils::core_impl::get_dqv_at;
     use crate::platform::c_assert;
@@ -851,14 +851,6 @@ mod core {
         Ok(res.cul_level)
     }
 
-    #[inline]
-    pub(super) const fn zero_txb_ctx() -> txb_ctx {
-        txb_ctx {
-            txb_skip_ctx: 0,
-            dc_sign_ctx: 0,
-        }
-    }
-
     pub(super) fn propagate_inter_tx_type_row(
         row_from_col: &mut [::core::mem::MaybeUninit<u8>],
         txw: i32,
@@ -871,56 +863,13 @@ mod core {
             idx += tx_unit;
         }
     }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn prepare_and_read_skip(
-        mbmi: &MB_MODE_INFO,
-        pd: &macroblockd_plane,
-        pl: i32,
-        ts: TX_SIZE,
-        setjmp: i32,
-        eob: &mut eob_info,
-        ac: &[ENTROPY_CONTEXT],
-        lc: &[ENTROPY_CONTEXT],
-        (ec, buf, upd): (&mut OdEcDecCore, &[u8], bool),
-        ec_ctx: &mut FRAME_CONTEXT,
-    ) -> (TxbPrep, i32, bool) {
-        let pr = prepare_txb(mbmi, pd, pl, ts, setjmp, eob);
-        let cx = compute_txb_ctx(pr.plane_bsize, ts, pl, ac, lc);
-        let skip = read_txb_skip(ec, buf, upd, ec_ctx, pr.txs_ctx, cx.txb_skip_ctx);
-        (pr, cx.dc_sign_ctx, skip)
-    }
-
-    pub(super) fn decode_txb_with_scan(
-        rd: (&mut OdEcDecCore, &[u8], bool),
-        ec_ctx: &mut FRAME_CONTEXT,
-        meta: (TX_SIZE, &TxbPrep, TX_TYPE, i32, i32),
-        dq: &[i16; 2],
-        iq: Option<&[qm_val_t]>,
-        eob: &mut eob_info,
-        tc: &mut [::core::mem::MaybeUninit<tran_low_t>],
-    ) -> Result<u8, &'static [u8]> {
-        let sc = &get_scan_slices(meta.0, meta.2).scan[..meta.1.txb_len];
-        decode_txb_into_uninit(rd, ec_ctx, meta, (dq, iq, sc), eob, tc)
-    }
-
-    pub(super) fn inter_tx_prop_dims(
-        is_inter: bool,
-        pl: i32,
-        ts: TX_SIZE,
-    ) -> Option<(i32, i32, i32)> {
-        if is_inter && pl == 0 {
-            large_inter_tx_type_propagation(ts)
-        } else {
-            None
-        }
-    }
 }
 
 use ::core::slice::{from_raw_parts as mk_sl, from_raw_parts_mut as mk_slm};
 use {
     aom_internal_error as f_err, av1_get_iqmatrix as f_iqm, av1_get_tx_type as f_tt,
-    av1_read_tx_type as f_rtt, av1_set_entropy_contexts as f_sec,
+    av1_read_tx_type as f_rtt, av1_set_entropy_contexts as f_sec, get_scan as f_sc,
+    get_txb_ctx as f_ctx, is_inter_block as f_ib,
 };
 
 // SAFETY: caller guarantees `cm`, `dcb`, and `r` point to valid initialized
@@ -940,27 +889,28 @@ pub unsafe extern "C-unwind" fn av1_read_coeffs_txb(
     let (xd, p) = (&raw mut (*dcb).xd, pl as usize);
     let (m, pd) = (*(*xd).mi, &raw mut (*xd).plane[p]);
     let eob = &mut *(*dcb).eob_data[p].offset((*dcb).txb_offset[p] as isize);
-    let ac = mk_sl(
+    let pr = core::prepare_txb(&*m, &*pd, pl, ts, (*(*xd).error_info).setjmp, eob);
+    let mut cx = txb_ctx {
+        txb_skip_ctx: 0,
+        dc_sign_ctx: 0,
+    };
+    let (ac, lc) = (
         (*pd).above_entropy_context.offset(col as isize),
-        tx_size_wide_unit[ts as usize] as usize,
-    );
-    let lc = mk_sl(
         (*pd).left_entropy_context.offset(row as isize),
-        tx_size_high_unit[ts as usize] as usize,
     );
-    let (upd, (ec, buf)) = ((*r).allow_update_cdf != 0, reader_parts(r));
-    let (pr, dc_ctx, skip) = core::prepare_and_read_skip(
-        &*m,
-        &*pd,
-        pl,
-        ts,
-        (*(*xd).error_info).setjmp,
-        eob,
-        ac,
-        lc,
-        (ec, buf, upd),
-        &mut *(*xd).tile_ctx,
-    );
+    f_ctx(pr.plane_bsize, ts, pl, ac, lc, &raw mut cx);
+    let upd = (*r).allow_update_cdf != 0;
+    let skip = {
+        let (ec, buf) = reader_parts(r);
+        core::read_txb_skip(
+            ec,
+            buf,
+            upd,
+            &mut *(*xd).tile_ctx,
+            pr.txs_ctx,
+            cx.txb_skip_ctx,
+        )
+    };
     let (red, st) = (
         *(&raw const (*cm).features.reduced_tx_set_used) as i32,
         (*xd).tx_type_map_stride,
@@ -970,14 +920,17 @@ pub unsafe extern "C-unwind" fn av1_read_coeffs_txb(
         if pl == 0 {
             ttm.write(DCT_DCT as u8);
         }
-        0
+        0u8
     } else {
         if pl == AOM_PLANE_Y {
             f_rtt(cm, xd, row, col, ts, r);
         }
         let tt = f_tt(xd, pr.plane_type, row, col, ts, red);
         let qp = f_iqm(&raw const (*cm).quant_params, xd, pl, ts, tt);
-        let iq = (!qp.is_null()).then(|| mk_sl(qp, pr.txb_len));
+        let (sc, iq) = (
+            mk_sl((*f_sc(ts, tt)).scan, pr.txb_len),
+            (!qp.is_null()).then(|| mk_sl(qp, pr.txb_len)),
+        );
         let tc = mk_slm(
             (*dcb).dqcoeff_block[p]
                 .offset((*dcb).cb_offset[p] as isize)
@@ -988,36 +941,31 @@ pub unsafe extern "C-unwind" fn av1_read_coeffs_txb(
             reader_parts(r),
             &(*pd).seg_dequant_QTX[(*m).segment_id() as usize],
         );
-        match core::decode_txb_with_scan(
+        let res = core::decode_txb_into_uninit(
             (ec, buf, upd),
             &mut *(*xd).tile_ctx,
-            (ts, &pr, tt, (*xd).bd, dc_ctx),
-            dq,
-            iq,
+            (ts, &pr, tt, (*xd).bd, cx.dc_sign_ctx),
+            (dq, iq, sc),
             eob,
             tc,
-        ) {
-            Ok(v) => v,
-            Err(msg) => {
-                f_err(
-                    (*xd).error_info as _,
-                    AOM_CODEC_CORRUPT_FRAME,
-                    msg.as_ptr().cast(),
-                );
-                0
-            }
-        }
+        );
+        res.unwrap_or_else(|msg| {
+            f_err(
+                (*xd).error_info as _,
+                AOM_CODEC_CORRUPT_FRAME,
+                msg.as_ptr().cast(),
+            );
+            0
+        })
     };
     f_sec(xd, pd, pl, pr.plane_bsize, ts, cul as i32, col, row);
-    if let Some((w, h, u)) = core::inter_tx_prop_dims(mbmi_is_inter(&*m), pl, ts) {
+    if f_ib(m) != 0 && pl == 0 {
         let tt = f_tt(xd, pr.plane_type, row, col, ts, red);
-        for idy in (0..h).step_by(u as usize) {
-            core::propagate_inter_tx_type_row(
-                mk_slm(ttm.offset((idy * st) as isize).cast(), w as usize),
-                w,
-                u,
-                tt,
-            );
+        if let Some((w, h, u)) = core::large_inter_tx_type_propagation(ts) {
+            for idy in (0..h).step_by(u as usize) {
+                let row_sl = mk_slm(ttm.offset((idy * st) as isize).cast(), w as usize);
+                core::propagate_inter_tx_type_row(row_sl, w, u, tt);
+            }
         }
     }
 }
@@ -1029,7 +977,6 @@ mod tests {
     use crate::aom_dsp::bitwriter::{
         aom_start_encode, aom_stop_encode, aom_write_bit, aom_write_symbol,
     };
-    use crate::av1::common::scan::get_scan;
     use crate::av1::common::txb_common::av1_nz_map_ctx_offset;
 
     fn uniform_cdf<const N: usize>(nsymbs: usize) -> [aom_cdf_prob; N] {

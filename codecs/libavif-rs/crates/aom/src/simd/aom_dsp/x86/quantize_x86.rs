@@ -58,6 +58,29 @@ pub fn calculate_non_zero_count(mask: __m128i) -> i32 {
 
 #[inline]
 #[target_feature(enable = "sse2")]
+pub(crate) fn load_b_values_body(
+    _op0: impl Fn(isize) -> __m128i,
+    _op1: impl Fn(isize, __m128i),
+    _op2: impl Fn(isize) -> __m128i,
+    _op3: impl Fn(isize, __m128i),
+    _op4: impl Fn(isize) -> __m128i,
+    _op5: impl Fn(isize, __m128i),
+    _op6: impl Fn(isize) -> __m128i,
+    _op7: impl Fn(isize) -> __m128i,
+    _op8: impl Fn(isize, __m128i),
+    _op9: impl Fn(isize) -> __m128i,
+    _op10: impl Fn(isize, __m128i),
+) {
+    _op1(0_isize, _op0(0_isize));
+    _op3(0_isize, _op2(0_isize));
+    _op5(0_isize, _op4(0_isize));
+    _op1(0_isize, _mm_sub_epi16(_op6(0_isize), _mm_set1_epi16(1)));
+    _op8(0_isize, _op7(0_isize));
+    _op10(0_isize, _op9(0_isize));
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
 pub unsafe fn load_b_values(
     zbin_ptr: *const i16,
     zbin: *mut __m128i,
@@ -105,20 +128,6 @@ pub(crate) fn calculate_qcoeff_core(
 
 #[inline]
 #[target_feature(enable = "sse2")]
-pub unsafe fn calculate_qcoeff(
-    coeff: *mut __m128i,
-    round: __m128i,
-    quant: __m128i,
-    shift: __m128i,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments point to valid, aligned buffers: `coeff` (valid `__m128i`).
-    let mut coeff_v = *coeff;
-    calculate_qcoeff_core(&mut coeff_v, round, quant, shift);
-    *coeff = coeff_v;
-}
-
-#[inline]
-#[target_feature(enable = "sse2")]
 pub(crate) fn calculate_qcoeff_log_scale_core(
     coeff: &mut __m128i,
     round: __m128i,
@@ -141,29 +150,13 @@ pub(crate) fn calculate_qcoeff_log_scale_core(
 
 #[inline]
 #[target_feature(enable = "sse2")]
-pub unsafe fn calculate_qcoeff_log_scale(
-    coeff: *mut __m128i,
-    round: __m128i,
-    quant: __m128i,
-    shift: *const __m128i,
-    log_scale: *const i32,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments point to valid, aligned buffers: `coeff` (valid `__m128i`), `shift` (valid `__m128i`), `log_scale` (valid `i32`).
-    let (shift_v, log_scale_v) = (*shift, *log_scale);
-    let mut coeff_v = *coeff;
-    calculate_qcoeff_log_scale_core(&mut coeff_v, round, quant, shift_v, log_scale_v);
-    *coeff = coeff_v;
-}
-
-#[inline]
-#[target_feature(enable = "sse2")]
 pub fn calculate_dqcoeff(qcoeff: __m128i, dequant: __m128i) -> __m128i {
     return _mm_mullo_epi16(qcoeff, dequant);
 }
 
 #[inline]
 #[target_feature(enable = "sse2")]
-fn calculate_dqcoeff_and_store_log_scale_body(
+pub(crate) fn calculate_dqcoeff_and_store_log_scale_body(
     (qcoeff, dequant, zero): (__m128i, __m128i, __m128i),
     _op0: impl Fn(isize) -> i32,
     _op1: impl Fn(isize, __m128i),
@@ -185,37 +178,25 @@ fn calculate_dqcoeff_and_store_log_scale_body(
     _op1(4_isize * 4_isize, dqcoeff32_1);
 }
 
-#[inline]
-#[target_feature(enable = "sse2")]
-pub unsafe fn calculate_dqcoeff_and_store_log_scale(
-    qcoeff: __m128i,
-    dequant: __m128i,
-    zero: __m128i,
-    dqcoeff: *mut i32,
-    log_scale: *const i32,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dqcoeff`, `log_scale`) are valid for the region and alignment accessed by `calculate_dqcoeff_and_store_log_scale`.
-    calculate_dqcoeff_and_store_log_scale_body(
-        (qcoeff, dequant, zero),
-        _rd(log_scale),
-        _wra_b(dqcoeff),
-    );
-}
-
 // Scan 16 values for eob reference in scan_ptr. Use masks (-1) from comparing
 // to zbin to add 1 to the index in 'scan'.
 #[inline]
 #[target_feature(enable = "sse2")]
-fn scan_for_eob_body(
-    (zbin_mask0, zbin_mask1, index, zero): (__m128i, __m128i, i32, __m128i),
+pub(crate) fn scan_for_eob_body(
+    (coeff0, coeff1, zbin_mask0, zbin_mask1, index, zero): (
+        &__m128i,
+        &__m128i,
+        __m128i,
+        __m128i,
+        i32,
+        __m128i,
+    ),
     _op0: impl Fn(isize) -> __m128i,
-    _op1: impl Fn(isize) -> __m128i,
-    _op2: impl Fn(isize) -> __m128i,
 ) -> __m128i {
-    let zero_coeff0: __m128i = _mm_cmpeq_epi16(_op0(0_isize), zero);
-    let zero_coeff1: __m128i = _mm_cmpeq_epi16(_op1(0_isize), zero);
-    let mut scan0: __m128i = _op2((index as isize) * 2_isize);
-    let mut scan1: __m128i = _op2(((index as isize) + 8_isize) * 2_isize);
+    let zero_coeff0: __m128i = _mm_cmpeq_epi16(*coeff0, zero);
+    let zero_coeff1: __m128i = _mm_cmpeq_epi16(*coeff1, zero);
+    let mut scan0: __m128i = _op0((index as isize) * 2_isize);
+    let mut scan1: __m128i = _op0(((index as isize) + 8_isize) * 2_isize);
     let mut eob0: __m128i;
     let mut eob1: __m128i;
     // Add one to convert from indices to counts
@@ -224,26 +205,6 @@ fn scan_for_eob_body(
     eob0 = _mm_andnot_si128(zero_coeff0, scan0);
     eob1 = _mm_andnot_si128(zero_coeff1, scan1);
     return _mm_max_epi16(eob0, eob1);
-}
-
-#[inline]
-#[target_feature(enable = "sse2")]
-pub unsafe fn scan_for_eob(
-    coeff0: *mut __m128i,
-    coeff1: *mut __m128i,
-    zbin_mask0: __m128i,
-    zbin_mask1: __m128i,
-    scan_ptr: *const i16,
-    index: i32,
-    zero: __m128i,
-) -> __m128i {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`coeff0`, `coeff1`, `scan_ptr`) are valid for the region and alignment accessed by `scan_for_eob`.
-    return scan_for_eob_body(
-        (zbin_mask0, zbin_mask1, index, zero),
-        _rd(coeff0.cast_const()),
-        _rd(coeff1.cast_const()),
-        _rda_b(scan_ptr),
-    );
 }
 
 #[inline]
@@ -261,7 +222,7 @@ pub fn accumulate_eob(mut eob: __m128i) -> i16 {
 
 #[inline]
 #[target_feature(enable = "sse2")]
-fn load_coefficients_body(_op0: impl Fn(isize) -> __m128i) -> __m128i {
+pub(crate) fn load_coefficients_body(_op0: impl Fn(isize) -> __m128i) -> __m128i {
     const _: () = assert!(core::mem::size_of::<i32>() == 4);
     let coeff1: __m128i = _op0(0_isize);
     let coeff2: __m128i = _op0(4_isize * 4_isize);
@@ -270,14 +231,7 @@ fn load_coefficients_body(_op0: impl Fn(isize) -> __m128i) -> __m128i {
 
 #[inline]
 #[target_feature(enable = "sse2")]
-pub unsafe fn load_coefficients(coeff_ptr: *const i32) -> __m128i {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`coeff_ptr`) are valid for the region and alignment accessed by `load_coefficients`.
-    return load_coefficients_body(_rda_b(coeff_ptr));
-}
-
-#[inline]
-#[target_feature(enable = "sse2")]
-fn store_coefficients_body(coeff_vals: __m128i, _op0: impl Fn(isize, __m128i)) {
+pub(crate) fn store_coefficients_body(coeff_vals: __m128i, _op0: impl Fn(isize, __m128i)) {
     const _: () = assert!(core::mem::size_of::<i32>() == 4);
     let mut one: __m128i = _mm_set1_epi16(1);
     let mut coeff_vals_hi: __m128i = _mm_mulhi_epi16(coeff_vals, one);
@@ -290,65 +244,36 @@ fn store_coefficients_body(coeff_vals: __m128i, _op0: impl Fn(isize, __m128i)) {
 
 #[inline]
 #[target_feature(enable = "sse2")]
-pub unsafe fn store_coefficients(coeff_vals: __m128i, coeff_ptr: *mut i32) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`coeff_ptr`) are valid for the region and alignment accessed by `store_coefficients`.
-    store_coefficients_body(coeff_vals, _wra_b(coeff_ptr));
-}
-
-#[inline]
-#[target_feature(enable = "sse2")]
-fn update_mask1_body(
+pub(crate) fn update_mask1_body(
+    (cmp_mask0, cmp_mask1): (&__m128i, &__m128i),
     _op0: impl Fn(isize) -> __m128i,
-    _op1: impl Fn(isize) -> __m128i,
+    _op1: impl Fn(isize, i32),
     _op2: impl Fn(isize) -> __m128i,
-    _op3: impl Fn(isize, i32),
-    _op4: impl Fn(isize) -> __m128i,
-    _op5: impl Fn(isize, __m128i),
+    _op3: impl Fn(isize, __m128i),
 ) {
     let mut all_zero: __m128i;
     let mut temp_mask: __m128i = _mm_setzero_si128();
-    all_zero = _mm_or_si128(_op0(0_isize), _op1(0_isize));
+    all_zero = _mm_or_si128(*cmp_mask0, *cmp_mask1);
     if _mm_movemask_epi8(all_zero) != 0 {
-        let mut iscan0: __m128i = _op2(0_isize);
-        let mut mask0: __m128i = _mm_and_si128(_op0(0_isize), iscan0);
-        let mut iscan1: __m128i = _op2(8_isize * 2_isize);
-        let mut mask1: __m128i = _mm_and_si128(_op1(0_isize), iscan1);
+        let mut iscan0: __m128i = _op0(0_isize);
+        let mut mask0: __m128i = _mm_and_si128(*cmp_mask0, iscan0);
+        let mut iscan1: __m128i = _op0(8_isize * 2_isize);
+        let mut mask1: __m128i = _mm_and_si128(*cmp_mask1, iscan1);
         temp_mask = _mm_max_epi16(mask0, mask1);
-        _op3(0_isize, 1);
+        _op1(0_isize, 1);
     }
-    _op5(0_isize, _mm_max_epi16(temp_mask, _op4(0_isize)));
+    _op3(0_isize, _mm_max_epi16(temp_mask, _op2(0_isize)));
 }
 
 #[inline]
 #[target_feature(enable = "sse2")]
-pub unsafe fn update_mask1(
-    cmp_mask0: *mut __m128i,
-    cmp_mask1: *mut __m128i,
-    iscan_ptr: *const i16,
-    is_found: *mut i32,
-    mask: *mut __m128i,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`cmp_mask0`, `cmp_mask1`, `iscan_ptr`, `is_found`, `mask`) are valid for the region and alignment accessed by `update_mask1`.
-    update_mask1_body(
-        _rd(cmp_mask0.cast_const()),
-        _rd(cmp_mask1.cast_const()),
-        _rda_b(iscan_ptr),
-        _wr(is_found),
-        _rd(mask.cast_const()),
-        _wr(mask),
-    );
-}
-
-#[inline]
-#[target_feature(enable = "sse2")]
-fn update_mask0_body(
+pub(crate) fn update_mask0_body(
+    (qcoeff0, qcoeff1): (&__m128i, &__m128i),
     _op0: impl Fn(isize) -> __m128i,
     _op1: impl Fn(isize) -> __m128i,
-    _op2: impl Fn(isize) -> __m128i,
+    _op2: impl Fn(isize, i32),
     _op3: impl Fn(isize) -> __m128i,
-    _op4: impl Fn(isize, i32),
-    _op5: impl Fn(isize) -> __m128i,
-    _op6: impl Fn(isize, __m128i),
+    _op4: impl Fn(isize, __m128i),
 ) {
     let mut zero: __m128i = _mm_setzero_si128();
     let mut coeff: [__m128i; 4] = [_mm_setzero_si128(); 4];
@@ -356,54 +281,19 @@ fn update_mask0_body(
     let mut cmp_mask1: __m128i = _mm_setzero_si128();
     let mut cmp_mask2: __m128i;
     let mut cmp_mask3: __m128i;
-    coeff[0] = _mm_unpacklo_epi16(_op0(0_isize), zero);
-    coeff[1] = _mm_unpackhi_epi16(_op0(0_isize), zero);
-    coeff[2] = _mm_unpacklo_epi16(_op1(0_isize), zero);
-    coeff[3] = _mm_unpackhi_epi16(_op1(0_isize), zero);
+    coeff[0] = _mm_unpacklo_epi16(*qcoeff0, zero);
+    coeff[1] = _mm_unpackhi_epi16(*qcoeff0, zero);
+    coeff[2] = _mm_unpacklo_epi16(*qcoeff1, zero);
+    coeff[3] = _mm_unpackhi_epi16(*qcoeff1, zero);
     coeff[0] = _mm_slli_epi32::<{ AOM_QM_BITS }>(coeff[0]);
-    cmp_mask0 = _mm_cmpgt_epi32(coeff[0], _op2(0_isize));
+    cmp_mask0 = _mm_cmpgt_epi32(coeff[0], _op0(0_isize));
     coeff[1] = _mm_slli_epi32::<{ AOM_QM_BITS }>(coeff[1]);
-    cmp_mask1 = _mm_cmpgt_epi32(coeff[1], _op2(1_isize));
+    cmp_mask1 = _mm_cmpgt_epi32(coeff[1], _op0(1_isize));
     coeff[2] = _mm_slli_epi32::<{ AOM_QM_BITS }>(coeff[2]);
-    cmp_mask2 = _mm_cmpgt_epi32(coeff[2], _op2(1_isize));
+    cmp_mask2 = _mm_cmpgt_epi32(coeff[2], _op0(1_isize));
     coeff[3] = _mm_slli_epi32::<{ AOM_QM_BITS }>(coeff[3]);
-    cmp_mask3 = _mm_cmpgt_epi32(coeff[3], _op2(1_isize));
+    cmp_mask3 = _mm_cmpgt_epi32(coeff[3], _op0(1_isize));
     cmp_mask0 = _mm_packs_epi32(cmp_mask0, cmp_mask1);
     cmp_mask1 = _mm_packs_epi32(cmp_mask2, cmp_mask3);
-    update_mask1_body(
-        |o: isize| {
-            debug_assert_eq!(o, 0);
-            cmp_mask0
-        },
-        |o: isize| {
-            debug_assert_eq!(o, 0);
-            cmp_mask1
-        },
-        &_op3,
-        &_op4,
-        &_op5,
-        &_op6,
-    );
-}
-
-#[inline]
-#[target_feature(enable = "sse2")]
-pub unsafe fn update_mask0(
-    qcoeff0: *mut __m128i,
-    qcoeff1: *mut __m128i,
-    threshold: *mut __m128i,
-    iscan_ptr: *const i16,
-    is_found: *mut i32,
-    mask: *mut __m128i,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`qcoeff0`, `qcoeff1`, `threshold`, `iscan_ptr`, `is_found`, `mask`) are valid for the region and alignment accessed by `update_mask0`.
-    update_mask0_body(
-        _rd(qcoeff0.cast_const()),
-        _rd(qcoeff1.cast_const()),
-        _rd(threshold.cast_const()),
-        _rda_b(iscan_ptr),
-        _wr(is_found),
-        _rd(mask.cast_const()),
-        _wr(mask),
-    );
+    update_mask1_body((&cmp_mask0, &cmp_mask1), &_op1, &_op2, &_op3, &_op4);
 }

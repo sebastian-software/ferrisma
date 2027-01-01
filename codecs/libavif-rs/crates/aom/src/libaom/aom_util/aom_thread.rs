@@ -35,9 +35,15 @@ const THREAD_NAME_BUF_LEN: usize = 16;
 #[cfg(not(target_os = "linux"))]
 const THREAD_NAME_BUF_LEN: usize = 64;
 
-/// Minimum worker stack size matching upstream `aom_thread.c` (`256 KiB`),
-/// preventing musl's 128 KiB default pthread stack from overflowing.
-const MIN_WORKER_STACK_SIZE: usize = 256 * 1024;
+/// Minimum worker stack size. Musl and macOS have small defaults (128 and 512 KiB).
+///
+/// Upstream `aom_thread.c` asks for 256 KiB. Optimized code fits into that, but not into 128 KiB.
+/// Without optimization, the frames of the encoder need more than 512 KiB.
+const MIN_WORKER_STACK_SIZE: usize = if cfg!(debug_assertions) {
+    8 * 1024 * 1024
+} else {
+    1024 * 1024
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WorkerPhase {
@@ -546,9 +552,11 @@ unsafe extern "C-unwind" fn end(w: *mut AVxWorker) {
             sync_op(CondSignal(c));
         }
         sync_op(MutexUnlock(m));
-        for o in plan_worker_teardown_ops((*imp).thread, c, m) {
-            sync_op(o);
-        }
+        plan_worker_teardown_ops((*imp).thread, c, m)
+            .into_iter()
+            .for_each(|o| {
+                let _ = sync_op(o);
+            });
         aom_free(imp.cast());
     }
     assert_worker_ended(&*w);

@@ -17,9 +17,10 @@
 use crate::aom::aom_codec::aom_internal_error;
 use crate::aom_dsp::bitreader::reader_parts;
 use crate::av1::common::av1_common_int::{
-    get_mi_grid_idx, get_ref_scale_factors_const, get_y_mode_cdf, num_planes_from_seq,
+    av1_num_planes, frame_is_intra_only, get_mi_grid_idx, get_ref_scale_factors_const,
+    get_y_mode_cdf,
 };
-use crate::av1::common::blockd::{mbmi_is_inter, motion_mode_allowed};
+use crate::av1::common::blockd::{is_inter_block, motion_mode_allowed};
 use crate::av1::common::cfl::{is_cfl_allowed, store_cfl_required};
 use crate::av1::common::mvref_common::{
     av1_collect_neighbors_ref_counts, av1_copy_frame_mvs, av1_findSamples, av1_find_best_ref_mvs,
@@ -2611,25 +2612,18 @@ mod env {
         GmMotionVector(usize, i32, BLOCK_SIZE, i32, &'a mut MV),
         IsDvValid(MV, BLOCK_SIZE, i32, &'a mut bool),
         MergeCorrupted(bool),
-        SetRefScaleFactor(usize, MV_REFERENCE_FRAME),
+        SetRefScaleFactor(usize),
         FindSamples(&'a mut [i32; 16], &'a mut [i32; 16], &'a mut u8),
         CountOverlappableNeighbors,
         SetDefaultInterpFilters(InterpFilter),
-        SelectSamples(
-            &'a mut [i32; 16],
-            &'a mut [i32; 16],
-            BLOCK_SIZE,
-            i32,
-            &'a mut u8,
-        ),
+        SelectSamples(&'a mut [i32; 16], &'a mut [i32; 16], BLOCK_SIZE, &'a mut u8),
         FindProjection(
             &'a mut [i32; 16],
             &'a mut [i32; 16],
             BLOCK_SIZE,
-            i32,
             &'a mut bool,
         ),
-        CopyFrameMvs(i32, i32, i32, i32),
+        CopyFrameMvs(i32, i32),
         RefMvCount(usize, &'a mut u8),
         CorruptError(&'a [u8]),
         InvalidModeError(i32, i32, i32),
@@ -2679,6 +2673,7 @@ mod env {
                 av1_selectSamples as f_ss, get_ref_scale_factors_const as f_rsf,
                 set_default_interp_filters as f_sdf,
             };
+            use crate::av1::common::mv::core::gm_get_motion_vector as f_gm;
             use MvFfi as F;
             let (cm, dcb, xd) = (self.cm, self.dcb, self.xd);
             let (mi_row, mi_col, err_p, ms) = self.with_xd(|x| {
@@ -2702,12 +2697,18 @@ mod env {
                 .wrapping_byte_add(::core::mem::offset_of!(MACROBLOCKD, tile))
                 .cast();
             let inv_fmt = c"Prediction mode %d invalid with ref frame %d %d".as_ptr();
-            let (null, ec) = (::core::ptr::null_mut(), AOM_CODEC_CORRUPT_FRAME);
+            let (mut nr, mut ne, null, ec) = (
+                int_mv { as_int: 0 },
+                int_mv { as_int: 0 },
+                ::core::ptr::null_mut(),
+                AOM_CODEC_CORRUPT_FRAME,
+            );
             let need_m = matches!(
                 op,
                 F::SpatialSegPred(..)
                     | F::FindMvRefs(..)
                     | F::ModeContextAnalyzer(..)
+                    | F::SetRefScaleFactor(..)
                     | F::FindSamples(..)
                     | F::CountOverlappableNeighbors
                     | F::SetDefaultInterpFilters(..)
@@ -2721,23 +2722,18 @@ mod env {
             let mut op = op;
             let (p0, p1) = match &mut op {
                 F::FindSamples(a, b, _)
-                | F::SelectSamples(a, b, _, _, _)
-                | F::FindProjection(a, b, _, _, _) => (a.as_mut_ptr(), b.as_mut_ptr()),
-                _ => (null, null),
+                | F::SelectSamples(a, b, _, _)
+                | F::FindProjection(a, b, _, _) => (a.as_mut_ptr(), b.as_mut_ptr()),
+                _ => (::core::ptr::null_mut(), ::core::ptr::null_mut()),
             };
             let (mvp, cxp) = match &mut op {
                 F::FindMvRefs(_, mv, cx) => (mv.as_mut_ptr(), cx.as_mut_ptr()),
                 F::ModeContextAnalyzer(cx, _) => (::core::ptr::null_mut(), cx.as_mut_ptr()),
                 _ => (::core::ptr::null_mut(), ::core::ptr::null_mut()),
             };
-            let (mut nr, mut ne) = (int_mv { as_int: 0 }, int_mv { as_int: 0 });
             // SAFETY: passes raw pointers directly to libaom helpers with exclusive worker ownership of `dcb`/`xd` and null-checked `mi`/`error_info`.
             unsafe {
-                let m = if ms.is_null() {
-                    ::core::ptr::null_mut()
-                } else {
-                    *ms
-                };
+                let m = if ms.is_null() { null } else { *ms };
                 assert!(!need_m || !m.is_null());
                 match op {
                     F::SpatialSegPred(c, p) => *p = f_ssp(cm, xd, c, 0) as u8,
@@ -2764,24 +2760,33 @@ mod env {
                     }
                     F::GmMotionVector(rf, hp, bs, fi, o) => {
                         let gm = &*(&raw const (*cm).global_motion[rf]);
-                        *o = crate::av1::common::mv::core::gm_get_motion_vector(
-                            gm, hp, bs, mi_col, mi_row, fi,
-                        )
-                        .as_mv;
+                        *o = f_gm(gm, hp, bs, mi_col, mi_row, fi).as_mv;
                     }
                     F::IsDvValid(mv, bs, ml, ok) => {
                         *ok = f_dvv(mv, cm, xd, mi_row, mi_col, bs, ml) != 0
                     }
                     F::MergeCorrupted(c) => (*dcb).corrupted |= i32::from(c),
-                    F::SetRefScaleFactor(i, rf) => (*xd).block_ref_scale_factors[i] = f_rsf(cm, rf),
+                    F::SetRefScaleFactor(i) => {
+                        (*xd).block_ref_scale_factors[i] = f_rsf(cm, (*m).ref_frame[i])
+                    }
                     F::FindSamples(_, _, n) => *n = f_fs(cm, xd, p0, p1),
                     F::CountOverlappableNeighbors => f_con(cm, xd),
                     F::SetDefaultInterpFilters(f) => f_sdf(m, f),
-                    F::SelectSamples(_, _, bs, n, o) => {
-                        *o = f_ss(&raw mut (*m).mv[0].as_mv, p0, p1, n, bs)
+                    F::SelectSamples(_, _, bs, o) => {
+                        *o = f_ss(
+                            &raw mut (*m).mv[0].as_mv,
+                            p0,
+                            p1,
+                            (*m).num_proj_ref as i32,
+                            bs,
+                        );
                     }
-                    F::FindProjection(_, _, bs, n, b) => {
-                        let v = (*m).mv[0].as_mv;
+                    F::FindProjection(_, _, bs, b) => {
+                        let (v, n, wp) = (
+                            (*m).mv[0].as_mv,
+                            (*m).num_proj_ref as i32,
+                            &raw mut (*m).wm_params,
+                        );
                         *b = f_fp(
                             n,
                             p0,
@@ -2789,20 +2794,20 @@ mod env {
                             bs,
                             v.row as i32,
                             v.col as i32,
-                            &raw mut (*m).wm_params,
+                            wp,
                             mi_row,
                             mi_col,
                         ) != 0;
                     }
-                    F::CopyFrameMvs(xm, ym, mr_lim, mc_lim) => {
+                    F::CopyFrameMvs(xm, ym) => {
                         let cf = *(&raw const (*cm).cur_frame);
                         check_copy_frame_mvs_bounds(
                             mi_row,
                             mi_col,
                             xm,
                             ym,
-                            mr_lim,
-                            mc_lim,
+                            *(&raw const (*cm).mi_params.mi_rows),
+                            *(&raw const (*cm).mi_params.mi_cols),
                             !cf.is_null() && !(*(&raw const (*cf).mvs)).is_null(),
                         );
                         f_cfm(cm, m, mi_row, mi_col, xm, ym);
@@ -2874,11 +2879,12 @@ mod env {
             let cm = self.cm;
             // SAFETY: borrows only immutable frame-header sub-structs and leaf fields via raw
             // pointers (`seq_params` is a separate immutable allocation) without forming `&AV1_COMMON`.
-            let (ft, sp, mc, mr, sc, dqi, cb, f, aib, sm, rm) = unsafe {
+            unsafe {
                 let sp = *(&raw const (*cm).seq_params);
                 assert!(!sp.is_null());
-                (
-                    *(&raw const (*cm).current_frame.frame_type),
+                build_mv_frame_info(
+                    frame_is_intra_only(cm) != 0,
+                    av1_num_planes(cm),
                     &*sp,
                     *(&raw const (*cm).mi_params.mi_cols),
                     *(&raw const (*cm).mi_params.mi_rows),
@@ -2890,22 +2896,7 @@ mod env {
                     &*(&raw const (*cm).current_frame.skip_mode_info),
                     *(&raw const (*cm).current_frame.reference_mode),
                 )
-            };
-            let intra = matches!(ft as u32, KEY_FRAME | INTRA_ONLY_FRAME);
-            build_mv_frame_info(
-                intra,
-                num_planes_from_seq(sp),
-                sp,
-                mc,
-                mr,
-                sc,
-                dqi,
-                cb,
-                f,
-                aib,
-                sm,
-                rm,
-            )
+            }
         }
 
         #[inline]
@@ -3143,7 +3134,7 @@ mod env {
                 .cm
                 .wrapping_byte_add(::core::mem::offset_of!(AV1_COMMON, mi_params))
                 .cast::<CommonModeInfoParams>();
-            // SAFETY: reads immutable `mi_params` leaf fields and bounds-checks `grid_idx` before writing.
+            // SAFETY: `grid_row`/`grid_col` and `grid_idx` are bounds-checked with overflow-safe math, and `mi_grid_base`/cell are null-checked.
             unsafe {
                 let (st, sz, base) = (
                     *(&raw const (*mp).mi_stride),
@@ -3170,7 +3161,7 @@ mod env {
                 .wrapping_byte_add(::core::mem::offset_of!(AV1_COMMON, above_contexts))
                 .cast::<CommonContexts>();
             // SAFETY: `above_contexts.txfm[tile_row]` and `mi_col` are null- and bounds-checked; `left_txfm_context_buffer` is worker-owned.
-            let above_p = unsafe {
+            unsafe {
                 let (rows, n_tr, n_mc) = (
                     *(&raw const (*ac).txfm),
                     *(&raw const (*ac).num_tile_rows),
@@ -3179,13 +3170,13 @@ mod env {
                 assert!(!rows.is_null() && tr >= 0 && tr < n_tr && mc >= 0 && mc < n_mc);
                 let rp = *rows.offset(tr as isize);
                 assert!(!rp.is_null());
-                rp.offset(mc as isize)
-            };
-            self.with_xd_mut(|xd| {
-                xd.above_txfm_context = above_p;
-                xd.left_txfm_context =
-                    (&mut xd.left_txfm_context_buffer[(mr & MAX_MIB_MASK) as usize]) as *mut _;
-            });
+                let xd = self.xd;
+                (*xd).above_txfm_context = rp.offset(mc as isize);
+                (*xd).left_txfm_context = (*xd)
+                    .left_txfm_context_buffer
+                    .as_mut_ptr()
+                    .offset((mr & MAX_MIB_MASK) as isize);
+            }
         }
 
         #[cfg_attr(not(debug_assertions), inline(always))]
@@ -3289,32 +3280,26 @@ mod env {
                 C::MergeCorrupted(c) => self.ffi(F::MergeCorrupted(c)),
                 C::SetRefScaleFactors(n) => {
                     assert!(n <= 2);
-                    let rfs = self.with_mbmi(|m| m.ref_frame);
                     for i in 0..n {
-                        self.ffi(F::SetRefScaleFactor(i, rfs[i]));
+                        self.ffi(F::SetRefScaleFactor(i));
                     }
                 }
                 C::FindSamples(p, pr, n) => self.ffi(F::FindSamples(p, pr, n)),
                 C::CountOverlappableNeighbors => self.ffi(F::CountOverlappableNeighbors),
                 C::SetDefaultInterpFilters(f) => self.ffi(F::SetDefaultInterpFilters(f)),
                 C::SelectAndProjectWarp(p, pr, bs) => {
-                    let mut num = self.with_mbmi(|m| m.num_proj_ref);
-                    if num > 1 {
+                    if self.with_mbmi(|m| m.num_proj_ref > 1) {
                         let mut n = 0;
-                        self.ffi(F::SelectSamples(p, pr, bs, num as i32, &mut n));
+                        self.ffi(F::SelectSamples(p, pr, bs, &mut n));
                         self.with_mbmi(|m| m.num_proj_ref = n);
-                        num = n;
                     }
                     let mut bad = false;
-                    self.ffi(F::FindProjection(p, pr, bs, num as i32, &mut bad));
+                    self.ffi(F::FindProjection(p, pr, bs, &mut bad));
                     if bad {
                         self.with_mbmi(|m| m.wm_params.invalid = 1);
                     }
                 }
-                C::CopyFrameMvs(xm, ym) => {
-                    let info = self.frame_info();
-                    self.ffi(F::CopyFrameMvs(xm, ym, info.mi_rows, info.mi_cols));
-                }
+                C::CopyFrameMvs(xm, ym) => self.ffi(F::CopyFrameMvs(xm, ym)),
                 C::RefMvCount(i, o) => {
                     assert!(i < 29);
                     self.ffi(F::RefMvCount(i, o));
@@ -3346,9 +3331,6 @@ pub unsafe extern "C-unwind" fn av1_read_tx_type(
         .tx_type_map
         .offset((blk_row * (*xd).tx_type_map_stride + blk_col) as isize)
         .cast::<::core::mem::MaybeUninit<u8>>();
-    let red = *(&raw const (*cm).features.reduced_tx_set_used) as i32;
-    let q = (*xd).qindex[(*m).segment_id() as usize];
-    let inter = i32::from(mbmi_is_inter(&*m));
     core::read_tx_type_into(
         cell,
         &mut *(*xd).tile_ctx,
@@ -3357,9 +3339,9 @@ pub unsafe extern "C-unwind" fn av1_read_tx_type(
         (*r).allow_update_cdf != 0,
         &*(&raw const (*cm).seg),
         &*m,
-        q,
-        inter,
-        red,
+        (*xd).qindex[(*m).segment_id() as usize],
+        is_inter_block(m),
+        *(&raw const (*cm).features.reduced_tx_set_used) as i32,
         tx_size,
     );
 }

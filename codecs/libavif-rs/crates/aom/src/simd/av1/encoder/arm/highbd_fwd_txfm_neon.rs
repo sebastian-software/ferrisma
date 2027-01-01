@@ -614,21 +614,28 @@ fn fwd_txfm2d_4x4_neon_impl(
     }
 }
 
-// SAFETY: caller guarantees `input_stride >= 4`, `input` points to 4 readable
-// rows of 4 `i16` residuals at `input_stride`, and `coeff` points to 16
-// writable (possibly uninitialized) `i32` coefficients not overlapping `input`.
-pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_4x4_neon(
-    input: *const i16,
-    coeff: *mut i32,
-    input_stride: i32,
-    tx_type: TX_TYPE,
-    _bd: i32,
-) {
-    let s = input_stride as usize;
-    let src = core::slice::from_raw_parts(input, 3 * s + 4);
-    let out = core::slice::from_raw_parts_mut(coeff.cast::<MaybeUninit<i32>>(), 16);
-    fwd_txfm2d_4x4_neon_impl(src, out, s, tx_type);
+macro_rules! highbd_fwd_txfm2d_entry {
+    ($name:ident, $impl_fn:ident, $w:expr, $h:expr, $out_len:expr) => {
+        // SAFETY: caller guarantees `stride >= $w`, `input` points to `$h`
+        // readable rows of `$w` `i16` residuals at `stride`, and `coeff` points
+        // to `$out_len` writable (possibly uninitialized) `i32` coefficients
+        // not overlapping `input`.
+        pub unsafe extern "C-unwind" fn $name(
+            input: *const i16,
+            coeff: *mut i32,
+            stride: i32,
+            tx_type: TX_TYPE,
+            _bd: i32,
+        ) {
+            let s = stride as usize;
+            let src = core::slice::from_raw_parts(input, ($h - 1) * s + $w);
+            let out = core::slice::from_raw_parts_mut(coeff.cast::<MaybeUninit<i32>>(), $out_len);
+            $impl_fn(src, out, s, tx_type);
+        }
+    };
 }
+
+highbd_fwd_txfm2d_entry!(av1_fwd_txfm2d_4x4_neon, fwd_txfm2d_4x4_neon_impl, 4, 4, 16);
 
 #[inline]
 #[target_feature(enable = "neon")]
@@ -965,21 +972,7 @@ fn fwd_txfm2d_8x8_neon_impl(
     }
 }
 
-// SAFETY: caller guarantees `stride >= 8`, `input` points to 8 readable rows
-// of 8 `i16` residuals at `stride`, and `coeff` points to 64 writable
-// (possibly uninitialized) `i32` coefficients not overlapping `input`.
-pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_8x8_neon(
-    input: *const i16,
-    coeff: *mut i32,
-    stride: i32,
-    tx_type: TX_TYPE,
-    _bd: i32,
-) {
-    let s = stride as usize;
-    let src = core::slice::from_raw_parts(input, 7 * s + 8);
-    let out = core::slice::from_raw_parts_mut(coeff.cast::<MaybeUninit<i32>>(), 64);
-    fwd_txfm2d_8x8_neon_impl(src, out, s, tx_type);
-}
+highbd_fwd_txfm2d_entry!(av1_fwd_txfm2d_8x8_neon, fwd_txfm2d_8x8_neon_impl, 8, 8, 64);
 
 #[target_feature(enable = "neon")]
 fn highbd_fdct16_x4_neon(buf: &mut [int32x4_t; 16], bit: i32) {
@@ -1398,21 +1391,7 @@ fn fwd_txfm2d_16x16_neon_impl(
     }
 }
 
-// SAFETY: caller guarantees `stride >= 16`, `input` points to 16 readable rows
-// of 16 `i16` residuals at `stride`, and `coeff` points to 256 writable
-// (possibly uninitialized) `i32` coefficients not overlapping `input`.
-pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_16x16_neon(
-    input: *const i16,
-    coeff: *mut i32,
-    stride: i32,
-    tx_type: TX_TYPE,
-    _bd: i32,
-) {
-    let s = stride as usize;
-    let src = core::slice::from_raw_parts(input, 15 * s + 16);
-    let out = core::slice::from_raw_parts_mut(coeff.cast::<MaybeUninit<i32>>(), 256);
-    fwd_txfm2d_16x16_neon_impl(src, out, s, tx_type);
-}
+highbd_fwd_txfm2d_entry!(av1_fwd_txfm2d_16x16_neon, fwd_txfm2d_16x16_neon_impl, 16, 16, 256);
 
 macro_rules! TRANSFORM_COL_ONE {
     ($fn_name:ident, $txfm:ident, $load:ident, $n:literal) => {
@@ -2326,21 +2305,7 @@ fn fwd_txfm2d_16x8_neon_impl(
     call_row_rect_highbd_txfm16_xn::<8>(row_txfm, &mut buf1, coeff, bit, 2, 16);
 }
 
-// SAFETY: caller guarantees `stride >= 16`, `input` points to 8 readable rows
-// of 16 `i16` residuals at `stride`, and `coeff` points to 128 writable
-// (possibly uninitialized) `i32` coefficients not overlapping `input`.
-pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_16x8_neon(
-    input: *const i16,
-    coeff: *mut i32,
-    stride: i32,
-    tx_type: TX_TYPE,
-    _bd: i32,
-) {
-    let s = stride as usize;
-    let src = core::slice::from_raw_parts(input, 7 * s + 16);
-    let out = core::slice::from_raw_parts_mut(coeff.cast::<MaybeUninit<i32>>(), 128);
-    fwd_txfm2d_16x8_neon_impl(src, out, s, tx_type);
-}
+highbd_fwd_txfm2d_entry!(av1_fwd_txfm2d_16x8_neon, fwd_txfm2d_16x8_neon_impl, 16, 8, 128);
 
 #[target_feature(enable = "neon")]
 fn fwd_txfm2d_8x16_neon_impl(
@@ -2364,21 +2329,7 @@ fn fwd_txfm2d_8x16_neon_impl(
     call_row_rect_highbd_txfm8_xn::<16>(row_txfm, &mut buf1, coeff, bit, 4, 8);
 }
 
-// SAFETY: caller guarantees `stride >= 8`, `input` points to 16 readable rows
-// of 8 `i16` residuals at `stride`, and `coeff` points to 128 writable
-// (possibly uninitialized) `i32` coefficients not overlapping `input`.
-pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_8x16_neon(
-    input: *const i16,
-    coeff: *mut i32,
-    stride: i32,
-    tx_type: TX_TYPE,
-    _bd: i32,
-) {
-    let s = stride as usize;
-    let src = core::slice::from_raw_parts(input, 15 * s + 8);
-    let out = core::slice::from_raw_parts_mut(coeff.cast::<MaybeUninit<i32>>(), 128);
-    fwd_txfm2d_8x16_neon_impl(src, out, s, tx_type);
-}
+highbd_fwd_txfm2d_entry!(av1_fwd_txfm2d_8x16_neon, fwd_txfm2d_8x16_neon_impl, 8, 16, 128);
 
 #[target_feature(enable = "neon")]
 fn fwd_txfm2d_4x16_neon_impl(
@@ -2403,21 +2354,7 @@ fn fwd_txfm2d_4x16_neon_impl(
     call_row_highbd_txfm4_xn::<16>(row_txfm, &mut buf1, coeff, bitrow, 4, 4);
 }
 
-// SAFETY: caller guarantees `stride >= 4`, `input` points to 16 readable rows
-// of 4 `i16` residuals at `stride`, and `coeff` points to 64 writable
-// (possibly uninitialized) `i32` coefficients not overlapping `input`.
-pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_4x16_neon(
-    input: *const i16,
-    coeff: *mut i32,
-    stride: i32,
-    tx_type: TX_TYPE,
-    _bd: i32,
-) {
-    let s = stride as usize;
-    let src = core::slice::from_raw_parts(input, 15 * s + 4);
-    let out = core::slice::from_raw_parts_mut(coeff.cast::<MaybeUninit<i32>>(), 64);
-    fwd_txfm2d_4x16_neon_impl(src, out, s, tx_type);
-}
+highbd_fwd_txfm2d_entry!(av1_fwd_txfm2d_4x16_neon, fwd_txfm2d_4x16_neon_impl, 4, 16, 64);
 
 #[target_feature(enable = "neon")]
 fn fwd_txfm2d_16x4_neon_impl(
@@ -2442,21 +2379,7 @@ fn fwd_txfm2d_16x4_neon_impl(
     call_row_highbd_txfm16_xn::<4>(row_txfm, &mut buf0, coeff, bitrow);
 }
 
-// SAFETY: caller guarantees `stride >= 16`, `input` points to 4 readable rows
-// of 16 `i16` residuals at `stride`, and `coeff` points to 64 writable
-// (possibly uninitialized) `i32` coefficients not overlapping `input`.
-pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_16x4_neon(
-    input: *const i16,
-    coeff: *mut i32,
-    stride: i32,
-    tx_type: TX_TYPE,
-    _bd: i32,
-) {
-    let s = stride as usize;
-    let src = core::slice::from_raw_parts(input, 3 * s + 16);
-    let out = core::slice::from_raw_parts_mut(coeff.cast::<MaybeUninit<i32>>(), 64);
-    fwd_txfm2d_16x4_neon_impl(src, out, s, tx_type);
-}
+highbd_fwd_txfm2d_entry!(av1_fwd_txfm2d_16x4_neon, fwd_txfm2d_16x4_neon_impl, 16, 4, 64);
 
 #[target_feature(enable = "neon")]
 fn fwd_txfm2d_16x32_neon_impl(
@@ -2480,27 +2403,14 @@ fn fwd_txfm2d_16x32_neon_impl(
     call_row_rect_highbd_txfm16_xn::<32>(row_txfm, &mut buf1, coeff, bitrow, 8, 16);
 }
 
-// SAFETY: caller guarantees `stride >= 16`, `input` points to 32 readable rows
-// of 16 `i16` residuals at `stride`, and `coeff` points to 512 writable
-// (possibly uninitialized) `i32` coefficients not overlapping `input`.
-pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_16x32_neon(
-    input: *const i16,
-    coeff: *mut i32,
-    stride: i32,
-    tx_type: TX_TYPE,
-    _bd: i32,
-) {
-    let s = stride as usize;
-    let src = core::slice::from_raw_parts(input, 31 * s + 16);
-    let out = core::slice::from_raw_parts_mut(coeff.cast::<MaybeUninit<i32>>(), 512);
-    fwd_txfm2d_16x32_neon_impl(src, out, s, tx_type);
-}
+highbd_fwd_txfm2d_entry!(av1_fwd_txfm2d_16x32_neon, fwd_txfm2d_16x32_neon_impl, 16, 32, 512);
 
 #[target_feature(enable = "neon")]
 fn fwd_txfm2d_32x64_neon_impl(
     input: &[i16],
     coeff: &mut [MaybeUninit<i32>],
     stride: usize,
+    _tx_type: TX_TYPE,
 ) {
     let bitcol = av1_fwd_cos_bit_col[3][4] as i32;
     let bitrow = av1_fwd_cos_bit_row[3][4] as i32;
@@ -2522,27 +2432,14 @@ fn fwd_txfm2d_32x64_neon_impl(
     store_buffer_32x32::<32>(array_ref(&buf1, 0), coeff, 0);
 }
 
-// SAFETY: caller guarantees `stride >= 32`, `input` points to 64 readable rows
-// of 32 `i16` residuals at `stride`, and `coeff` points to 1024 writable
-// (possibly uninitialized) `i32` coefficients not overlapping `input`.
-pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_32x64_neon(
-    input: *const i16,
-    coeff: *mut i32,
-    stride: i32,
-    _tx_type: TX_TYPE,
-    _bd: i32,
-) {
-    let s = stride as usize;
-    let src = core::slice::from_raw_parts(input, 63 * s + 32);
-    let out = core::slice::from_raw_parts_mut(coeff.cast::<MaybeUninit<i32>>(), 1024);
-    fwd_txfm2d_32x64_neon_impl(src, out, s);
-}
+highbd_fwd_txfm2d_entry!(av1_fwd_txfm2d_32x64_neon, fwd_txfm2d_32x64_neon_impl, 32, 64, 1024);
 
 #[target_feature(enable = "neon")]
 fn fwd_txfm2d_64x32_neon_impl(
     input: &[i16],
     coeff: &mut [MaybeUninit<i32>],
     stride: usize,
+    _tx_type: TX_TYPE,
 ) {
     let bitcol = av1_fwd_cos_bit_col[4][3] as i32;
     let bitrow = av1_fwd_cos_bit_row[4][3] as i32;
@@ -2564,21 +2461,7 @@ fn fwd_txfm2d_64x32_neon_impl(
     store_buffer_64x32::<32>(&buf1, coeff, 0);
 }
 
-// SAFETY: caller guarantees `stride >= 64`, `input` points to 32 readable rows
-// of 64 `i16` residuals at `stride`, and `coeff` points to 2048 writable
-// (possibly uninitialized) `i32` coefficients not overlapping `input`.
-pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_64x32_neon(
-    input: *const i16,
-    coeff: *mut i32,
-    stride: i32,
-    _tx_type: TX_TYPE,
-    _bd: i32,
-) {
-    let s = stride as usize;
-    let src = core::slice::from_raw_parts(input, 31 * s + 64);
-    let out = core::slice::from_raw_parts_mut(coeff.cast::<MaybeUninit<i32>>(), 2048);
-    fwd_txfm2d_64x32_neon_impl(src, out, s);
-}
+highbd_fwd_txfm2d_entry!(av1_fwd_txfm2d_64x32_neon, fwd_txfm2d_64x32_neon_impl, 64, 32, 2048);
 
 #[target_feature(enable = "neon")]
 fn fwd_txfm2d_32x16_neon_impl(
@@ -2602,21 +2485,7 @@ fn fwd_txfm2d_32x16_neon_impl(
     call_row_rect_highbd_txfm32_x4::<16>(row_txfm, &mut buf1, coeff, bitrow, 4, 32);
 }
 
-// SAFETY: caller guarantees `stride >= 32`, `input` points to 16 readable rows
-// of 32 `i16` residuals at `stride`, and `coeff` points to 512 writable
-// (possibly uninitialized) `i32` coefficients not overlapping `input`.
-pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_32x16_neon(
-    input: *const i16,
-    coeff: *mut i32,
-    stride: i32,
-    tx_type: TX_TYPE,
-    _bd: i32,
-) {
-    let s = stride as usize;
-    let src = core::slice::from_raw_parts(input, 15 * s + 32);
-    let out = core::slice::from_raw_parts_mut(coeff.cast::<MaybeUninit<i32>>(), 512);
-    fwd_txfm2d_32x16_neon_impl(src, out, s, tx_type);
-}
+highbd_fwd_txfm2d_entry!(av1_fwd_txfm2d_32x16_neon, fwd_txfm2d_32x16_neon_impl, 32, 16, 512);
 
 #[target_feature(enable = "neon")]
 fn fwd_txfm2d_8x32_neon_impl(
@@ -2640,21 +2509,7 @@ fn fwd_txfm2d_8x32_neon_impl(
     call_row_highbd_txfm8_xn::<32>(row_txfm, &mut buf1, coeff, bitrow, 8, 8);
 }
 
-// SAFETY: caller guarantees `stride >= 8`, `input` points to 32 readable rows
-// of 8 `i16` residuals at `stride`, and `coeff` points to 256 writable
-// (possibly uninitialized) `i32` coefficients not overlapping `input`.
-pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_8x32_neon(
-    input: *const i16,
-    coeff: *mut i32,
-    stride: i32,
-    tx_type: TX_TYPE,
-    _bd: i32,
-) {
-    let s = stride as usize;
-    let src = core::slice::from_raw_parts(input, 31 * s + 8);
-    let out = core::slice::from_raw_parts_mut(coeff.cast::<MaybeUninit<i32>>(), 256);
-    fwd_txfm2d_8x32_neon_impl(src, out, s, tx_type);
-}
+highbd_fwd_txfm2d_entry!(av1_fwd_txfm2d_8x32_neon, fwd_txfm2d_8x32_neon_impl, 8, 32, 256);
 
 #[target_feature(enable = "neon")]
 fn fwd_txfm2d_32x8_neon_impl(
@@ -2678,21 +2533,7 @@ fn fwd_txfm2d_32x8_neon_impl(
     call_row_highbd_txfm32_x4::<8>(row_txfm, &mut buf1, coeff, bitrow, 2, 32);
 }
 
-// SAFETY: caller guarantees `stride >= 32`, `input` points to 8 readable rows
-// of 32 `i16` residuals at `stride`, and `coeff` points to 256 writable
-// (possibly uninitialized) `i32` coefficients not overlapping `input`.
-pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_32x8_neon(
-    input: *const i16,
-    coeff: *mut i32,
-    stride: i32,
-    tx_type: TX_TYPE,
-    _bd: i32,
-) {
-    let s = stride as usize;
-    let src = core::slice::from_raw_parts(input, 7 * s + 32);
-    let out = core::slice::from_raw_parts_mut(coeff.cast::<MaybeUninit<i32>>(), 256);
-    fwd_txfm2d_32x8_neon_impl(src, out, s, tx_type);
-}
+highbd_fwd_txfm2d_entry!(av1_fwd_txfm2d_32x8_neon, fwd_txfm2d_32x8_neon_impl, 32, 8, 256);
 
 #[target_feature(enable = "neon")]
 fn fwd_txfm2d_4x8_neon_impl(
@@ -2717,21 +2558,7 @@ fn fwd_txfm2d_4x8_neon_impl(
     call_row_rect_highbd_txfm4_xn::<8>(row_txfm, &mut buf1, coeff, bitrow, 2, 4);
 }
 
-// SAFETY: caller guarantees `stride >= 4`, `input` points to 8 readable rows
-// of 4 `i16` residuals at `stride`, and `coeff` points to 32 writable
-// (possibly uninitialized) `i32` coefficients not overlapping `input`.
-pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_4x8_neon(
-    input: *const i16,
-    coeff: *mut i32,
-    stride: i32,
-    tx_type: TX_TYPE,
-    _bd: i32,
-) {
-    let s = stride as usize;
-    let src = core::slice::from_raw_parts(input, 7 * s + 4);
-    let out = core::slice::from_raw_parts_mut(coeff.cast::<MaybeUninit<i32>>(), 32);
-    fwd_txfm2d_4x8_neon_impl(src, out, s, tx_type);
-}
+highbd_fwd_txfm2d_entry!(av1_fwd_txfm2d_4x8_neon, fwd_txfm2d_4x8_neon_impl, 4, 8, 32);
 
 #[target_feature(enable = "neon")]
 fn fwd_txfm2d_8x4_neon_impl(
@@ -2756,21 +2583,7 @@ fn fwd_txfm2d_8x4_neon_impl(
     call_row_highbd_txfm8_x4::<4>(row_txfm, &mut buf1, coeff, bitrow);
 }
 
-// SAFETY: caller guarantees `stride >= 8`, `input` points to 4 readable rows
-// of 8 `i16` residuals at `stride`, and `coeff` points to 32 writable
-// (possibly uninitialized) `i32` coefficients not overlapping `input`.
-pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_8x4_neon(
-    input: *const i16,
-    coeff: *mut i32,
-    stride: i32,
-    tx_type: TX_TYPE,
-    _bd: i32,
-) {
-    let s = stride as usize;
-    let src = core::slice::from_raw_parts(input, 3 * s + 8);
-    let out = core::slice::from_raw_parts_mut(coeff.cast::<MaybeUninit<i32>>(), 32);
-    fwd_txfm2d_8x4_neon_impl(src, out, s, tx_type);
-}
+highbd_fwd_txfm2d_entry!(av1_fwd_txfm2d_8x4_neon, fwd_txfm2d_8x4_neon_impl, 8, 4, 32);
 
 #[target_feature(enable = "neon")]
 fn fwd_txfm2d_16x64_neon_impl(
@@ -2797,21 +2610,7 @@ fn fwd_txfm2d_16x64_neon_impl(
     store_buffer_16x32::<32>(array_ref(&buf1, 0), coeff, 0);
 }
 
-// SAFETY: caller guarantees `stride >= 16`, `input` points to 64 readable rows
-// of 16 `i16` residuals at `stride`, and `coeff` points to 512 writable
-// (possibly uninitialized) `i32` coefficients not overlapping `input`.
-pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_16x64_neon(
-    input: *const i16,
-    coeff: *mut i32,
-    stride: i32,
-    tx_type: TX_TYPE,
-    _bd: i32,
-) {
-    let s = stride as usize;
-    let src = core::slice::from_raw_parts(input, 63 * s + 16);
-    let out = core::slice::from_raw_parts_mut(coeff.cast::<MaybeUninit<i32>>(), 512);
-    fwd_txfm2d_16x64_neon_impl(src, out, s, tx_type);
-}
+highbd_fwd_txfm2d_entry!(av1_fwd_txfm2d_16x64_neon, fwd_txfm2d_16x64_neon_impl, 16, 64, 512);
 
 #[target_feature(enable = "neon")]
 fn fwd_txfm2d_64x16_neon_impl(
@@ -2839,21 +2638,7 @@ fn fwd_txfm2d_64x16_neon_impl(
     coeff[16 * 32..32 * 32].fill(MaybeUninit::new(0));
 }
 
-// SAFETY: caller guarantees `stride >= 64`, `input` points to 16 readable rows
-// of 64 `i16` residuals at `stride`, and `coeff` points to 1024 writable
-// (possibly uninitialized) `i32` coefficients not overlapping `input`.
-pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_64x16_neon(
-    input: *const i16,
-    coeff: *mut i32,
-    stride: i32,
-    tx_type: TX_TYPE,
-    _bd: i32,
-) {
-    let s = stride as usize;
-    let src = core::slice::from_raw_parts(input, 15 * s + 64);
-    let out = core::slice::from_raw_parts_mut(coeff.cast::<MaybeUninit<i32>>(), 1024);
-    fwd_txfm2d_64x16_neon_impl(src, out, s, tx_type);
-}
+highbd_fwd_txfm2d_entry!(av1_fwd_txfm2d_64x16_neon, fwd_txfm2d_64x16_neon_impl, 64, 16, 1024);
 
 #[target_feature(enable = "neon")]
 fn fwd_txfm2d_32x32_neon_impl(
@@ -2875,27 +2660,14 @@ fn fwd_txfm2d_32x32_neon_impl(
     call_row_highbd_txfm32_x4::<32>(row_txfm, &mut buf1, output, 12, 8, 32);
 }
 
-// SAFETY: caller guarantees `stride >= 32`, `input` points to 32 readable rows
-// of 32 `i16` residuals at `stride`, and `output` points to 1024 writable
-// (possibly uninitialized) `i32` coefficients not overlapping `input`.
-pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_32x32_neon(
-    input: *const i16,
-    output: *mut i32,
-    stride: i32,
-    tx_type: TX_TYPE,
-    _bd: i32,
-) {
-    let s = stride as usize;
-    let src = core::slice::from_raw_parts(input, 31 * s + 32);
-    let out = core::slice::from_raw_parts_mut(output.cast::<MaybeUninit<i32>>(), 1024);
-    fwd_txfm2d_32x32_neon_impl(src, out, s, tx_type);
-}
+highbd_fwd_txfm2d_entry!(av1_fwd_txfm2d_32x32_neon, fwd_txfm2d_32x32_neon_impl, 32, 32, 1024);
 
 #[target_feature(enable = "neon")]
 fn fwd_txfm2d_64x64_neon_impl(
     input: &[i16],
     output: &mut [MaybeUninit<i32>],
     stride: usize,
+    _tx_type: TX_TYPE,
 ) {
     let mut buf0 = [vdupq_n_s32(0); 1024];
     load_buffer_64x64(input, &mut buf0, stride, false, 0);
@@ -2914,18 +2686,4 @@ fn fwd_txfm2d_64x64_neon_impl(
     store_buffer_64x32::<32>(&buf1, output, 0);
 }
 
-// SAFETY: caller guarantees `stride >= 64`, `input` points to 64 readable rows
-// of 64 `i16` residuals at `stride`, and `output` points to 2048 writable
-// (possibly uninitialized) `i32` coefficients not overlapping `input`.
-pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_64x64_neon(
-    input: *const i16,
-    output: *mut i32,
-    stride: i32,
-    _tx_type: TX_TYPE,
-    _bd: i32,
-) {
-    let s = stride as usize;
-    let src = core::slice::from_raw_parts(input, 63 * s + 64);
-    let out = core::slice::from_raw_parts_mut(output.cast::<MaybeUninit<i32>>(), 2048);
-    fwd_txfm2d_64x64_neon_impl(src, out, s);
-}
+highbd_fwd_txfm2d_entry!(av1_fwd_txfm2d_64x64_neon, fwd_txfm2d_64x64_neon_impl, 64, 64, 2048);

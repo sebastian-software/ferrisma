@@ -61,11 +61,9 @@ fn av1_wiener_convolve_add_src_sse2_body<
     _F5: Fn(isize, i64),
 >(
     (_op1, _op0, w, h): (_F0, _F1, i32, i32),
-    (_op7, _op4): (_F2, _F3),
-    (src_stride, dst_stride, x_step_q4, y_step_q4): (isize, isize, i32, i32),
-    (_op3, _op8): (_F4, _F5),
-    _op2: impl Fn(isize) -> i32,
-    _op6: impl Fn(isize) -> i32,
+    (_op5, _op3): (_F2, _F3),
+    (conv_params, src_stride, dst_stride, x_step_q4): (&WienerConvolveParams, isize, isize, i32),
+    (y_step_q4, _op2, _op6): (i32, _F4, _F5),
 ) {
     let bd: i32 = 8;
     debug_assert!(x_step_q4 == 16 && y_step_q4 == 16);
@@ -100,14 +98,15 @@ fn av1_wiener_convolve_add_src_sse2_body<
         // coeffs 4 5 4 5 4 5 4 5
         let coeff_67: __m128i = _mm_unpackhi_epi64(tmp_1, tmp_1);
         // coeffs 6 7 6 7 6 7 6 7
-        let round_const: __m128i = _mm_set1_epi32((1 << (_op2(0_isize) - 1)) + (1 << (bd + 7 - 1)));
+        let round_const: __m128i =
+            _mm_set1_epi32((1 << (conv_params.round_0 - 1)) + (1 << (bd + 7 - 1)));
         {
             i = 0;
             while i < intermediate_height {
                 {
                     j = 0;
                     while j < w {
-                        let data: __m128i = _op3(src_ptr + (i as isize * src_stride + j as isize));
+                        let data: __m128i = _op2(src_ptr + (i as isize * src_stride + j as isize));
                         let src_0: __m128i = _mm_unpacklo_epi8(data, zero);
                         // Filter even-index pixels
                         let res_0: __m128i = _mm_madd_epi16(src_0, coeff_01);
@@ -121,7 +120,7 @@ fn av1_wiener_convolve_add_src_sse2_body<
                             _mm_add_epi32(_mm_add_epi32(res_0, res_4), _mm_add_epi32(res_2, res_6));
                         res_even = _mm_sra_epi32(
                             _mm_add_epi32(res_even, round_const),
-                            _mm_cvtsi32_si128(_op2(0_isize)),
+                            _mm_cvtsi32_si128(conv_params.round_0),
                         );
                         let src_1: __m128i = _mm_unpacklo_epi8(_mm_srli_si128::<1>(data), zero);
                         // Filter odd-index pixels
@@ -136,15 +135,15 @@ fn av1_wiener_convolve_add_src_sse2_body<
                             _mm_add_epi32(_mm_add_epi32(res_1, res_5), _mm_add_epi32(res_3, res_7));
                         res_odd = _mm_sra_epi32(
                             _mm_add_epi32(res_odd, round_const),
-                            _mm_cvtsi32_si128(_op2(0_isize)),
+                            _mm_cvtsi32_si128(conv_params.round_0),
                         );
                         let mut res: __m128i = _mm_packs_epi32(res_even, res_odd);
                         // Pack in the column order 0, 2, 4, 6, 1, 3, 5, 7
                         res = _mm_min_epi16(
                             _mm_max_epi16(res, zero),
-                            _mm_set1_epi16(((1 << (bd + 1 + 7 - _op2(0_isize))) - 1) as i16),
+                            _mm_set1_epi16(((1 << (bd + 1 + 7 - conv_params.round_0)) - 1) as i16),
                         );
-                        _op4(((i * (1 << 7) + j) as isize) * 2_isize, res);
+                        _op3(((i * (1 << 7) + j) as isize) * 2_isize, res);
                         j += 8;
                     }
                 }
@@ -167,8 +166,9 @@ fn av1_wiener_convolve_add_src_sse2_body<
         // coeffs 4 5 4 5 4 5 4 5
         let coeff_67: __m128i = _mm_unpackhi_epi64(tmp_1, tmp_1);
         // coeffs 6 7 6 7 6 7 6 7
-        let round_const: __m128i =
-            _mm_set1_epi32((1 << (_op6(0_isize) - 1)) - (1 << (bd + _op6(0_isize) - 1)));
+        let round_const: __m128i = _mm_set1_epi32(
+            (1 << (conv_params.round_1 - 1)) - (1 << (bd + conv_params.round_1 - 1)),
+        );
         {
             i = 0;
             while i < h {
@@ -178,20 +178,20 @@ fn av1_wiener_convolve_add_src_sse2_body<
                         let mut data: isize = (i * (1 << 7) + j) as isize;
                         // Filter even-index pixels
                         let src_0: __m128i = _mm_unpacklo_epi16(
-                            _op7((data + ((0 * (1 << 7)) as isize)) * 2_isize),
-                            _op7((data + ((1 * (1 << 7)) as isize)) * 2_isize),
+                            _op5((data + ((0 * (1 << 7)) as isize)) * 2_isize),
+                            _op5((data + ((1 * (1 << 7)) as isize)) * 2_isize),
                         );
                         let src_2: __m128i = _mm_unpacklo_epi16(
-                            _op7((data + ((2 * (1 << 7)) as isize)) * 2_isize),
-                            _op7((data + ((3 * (1 << 7)) as isize)) * 2_isize),
+                            _op5((data + ((2 * (1 << 7)) as isize)) * 2_isize),
+                            _op5((data + ((3 * (1 << 7)) as isize)) * 2_isize),
                         );
                         let src_4: __m128i = _mm_unpacklo_epi16(
-                            _op7((data + ((4 * (1 << 7)) as isize)) * 2_isize),
-                            _op7((data + ((5 * (1 << 7)) as isize)) * 2_isize),
+                            _op5((data + ((4 * (1 << 7)) as isize)) * 2_isize),
+                            _op5((data + ((5 * (1 << 7)) as isize)) * 2_isize),
                         );
                         let src_6: __m128i = _mm_unpacklo_epi16(
-                            _op7((data + ((6 * (1 << 7)) as isize)) * 2_isize),
-                            _op7((data + ((7 * (1 << 7)) as isize)) * 2_isize),
+                            _op5((data + ((6 * (1 << 7)) as isize)) * 2_isize),
+                            _op5((data + ((7 * (1 << 7)) as isize)) * 2_isize),
                         );
                         let res_0: __m128i = _mm_madd_epi16(src_0, coeff_01);
                         let res_2: __m128i = _mm_madd_epi16(src_2, coeff_23);
@@ -200,21 +200,21 @@ fn av1_wiener_convolve_add_src_sse2_body<
                         let res_even: __m128i =
                             _mm_add_epi32(_mm_add_epi32(res_0, res_2), _mm_add_epi32(res_4, res_6));
                         let src_1: __m128i = _mm_unpackhi_epi16(
-                            _op7((data + ((0 * (1 << 7)) as isize)) * 2_isize),
-                            _op7((data + ((1 * (1 << 7)) as isize)) * 2_isize),
+                            _op5((data + ((0 * (1 << 7)) as isize)) * 2_isize),
+                            _op5((data + ((1 * (1 << 7)) as isize)) * 2_isize),
                         );
                         // Filter odd-index pixels
                         let src_3: __m128i = _mm_unpackhi_epi16(
-                            _op7((data + ((2 * (1 << 7)) as isize)) * 2_isize),
-                            _op7((data + ((3 * (1 << 7)) as isize)) * 2_isize),
+                            _op5((data + ((2 * (1 << 7)) as isize)) * 2_isize),
+                            _op5((data + ((3 * (1 << 7)) as isize)) * 2_isize),
                         );
                         let src_5: __m128i = _mm_unpackhi_epi16(
-                            _op7((data + ((4 * (1 << 7)) as isize)) * 2_isize),
-                            _op7((data + ((5 * (1 << 7)) as isize)) * 2_isize),
+                            _op5((data + ((4 * (1 << 7)) as isize)) * 2_isize),
+                            _op5((data + ((5 * (1 << 7)) as isize)) * 2_isize),
                         );
                         let src_7: __m128i = _mm_unpackhi_epi16(
-                            _op7((data + ((6 * (1 << 7)) as isize)) * 2_isize),
-                            _op7((data + ((7 * (1 << 7)) as isize)) * 2_isize),
+                            _op5((data + ((6 * (1 << 7)) as isize)) * 2_isize),
+                            _op5((data + ((7 * (1 << 7)) as isize)) * 2_isize),
                         );
                         let res_1: __m128i = _mm_madd_epi16(src_1, coeff_01);
                         let res_3: __m128i = _mm_madd_epi16(src_3, coeff_23);
@@ -227,16 +227,16 @@ fn av1_wiener_convolve_add_src_sse2_body<
                         let res_hi: __m128i = _mm_unpackhi_epi32(res_even, res_odd);
                         let res_lo_round: __m128i = _mm_sra_epi32(
                             _mm_add_epi32(res_lo, round_const),
-                            _mm_cvtsi32_si128(_op6(0_isize)),
+                            _mm_cvtsi32_si128(conv_params.round_1),
                         );
                         let res_hi_round: __m128i = _mm_sra_epi32(
                             _mm_add_epi32(res_hi, round_const),
-                            _mm_cvtsi32_si128(_op6(0_isize)),
+                            _mm_cvtsi32_si128(conv_params.round_1),
                         );
                         let res_16bit: __m128i = _mm_packs_epi32(res_lo_round, res_hi_round);
                         let mut res_8bit: __m128i = _mm_packus_epi16(res_16bit, res_16bit);
                         let mut p: isize = i as isize * dst_stride + j as isize;
-                        _op8(p, _mm_cvtsi128_si64(res_8bit));
+                        _op6(p, _mm_cvtsi128_si64(res_8bit));
                         j += 8;
                     }
                 }
@@ -267,9 +267,7 @@ pub unsafe extern "C-unwind" fn av1_wiener_convolve_add_src_sse2(
     av1_wiener_convolve_add_src_sse2_body(
         (_rdu_bn([filter_x, filter_y]), _wbytes(_p_temp), w, h),
         (_rda_b(_p_temp.cast_const()), _wru_b(_p_temp)),
-        (src_stride, dst_stride, x_step_q4, y_step_q4),
-        (_rdu(src), _wru(dst)),
-        |o| unsafe { (*conv_params.offset(o)).round_0 },
-        |o| unsafe { (*conv_params.offset(o)).round_1 },
+        (&*conv_params, src_stride, dst_stride, x_step_q4),
+        (y_step_q4, _rdu(src), _wru(dst)),
     );
 }

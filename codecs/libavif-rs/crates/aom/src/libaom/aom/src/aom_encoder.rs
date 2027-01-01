@@ -183,15 +183,6 @@ mod core {
     }
 
     #[cfg(feature = "encode")]
-    pub(super) fn cfg_slice_len(iface: &aom_codec_iface_t) -> usize {
-        if iface.enc.cfgs.is_null() {
-            0
-        } else {
-            iface.enc.cfg_count.max(0) as usize
-        }
-    }
-
-    #[cfg(feature = "encode")]
     pub(super) fn build_frame_packet(
         data: &[u8],
         pts: i64,
@@ -235,19 +226,16 @@ fn cx_iface_and_cfgs() -> Option<(&'static aom_codec_iface_t, &'static [aom_code
     let ptr = aom_codec_av1_cx();
     // SAFETY: `aom_codec_av1_cx()` returns the static AV1 encoder interface
     // table whose `enc.cfgs` slice has `enc.cfg_count` valid entries.
-    let (iface, cfgs) = unsafe {
+    unsafe {
         let iface = ptr.as_ref()?;
-        let n = core::cfg_slice_len(iface);
-        (
-            iface,
-            if n == 0 {
-                &[][..]
-            } else {
-                slice::from_raw_parts(iface.enc.cfgs, n)
-            },
-        )
-    };
-    Some((iface, cfgs))
+        let n = iface.enc.cfg_count.max(0) as usize;
+        let cfgs = if n == 0 || iface.enc.cfgs.is_null() {
+            &[]
+        } else {
+            slice::from_raw_parts(iface.enc.cfgs, n)
+        };
+        Some((iface, cfgs))
+    }
 }
 
 #[cfg(feature = "encode")]
@@ -275,30 +263,29 @@ enum EncCtxOp<'a> {
 fn call_enc_ctx(ctx: &mut CodecContext, op: EncCtxOp<'_>) -> aom_codec_err_t {
     let iface = ctx_iface(ctx);
     let mask = FE_DIVBYZERO | FE_UNDERFLOW | FE_OVERFLOW;
-    let priv_0 = ctx.ctx.priv_0;
-    let (cfg_set, enc_fn) = (
-        iface.enc.cfg_set.expect("non-null"),
-        iface.enc.encode.expect("non-null"),
-    );
-    let img_ptr = match op {
-        EncCtxOp::Encode(img, ..) => img.map_or(::core::ptr::null(), ::core::ptr::from_ref),
-        _ => ::core::ptr::null(),
-    };
     // SAFETY: `ctx` is an initialized encoder `CodecContext` owned exclusively
     // for this call, and any borrowed config/image/detail reference is valid
     // for the duration of the FFI invocation.
     unsafe {
         match op {
-            EncCtxOp::SetCfg(cfg) => cfg_set(priv_0.cast(), cfg),
-            EncCtxOp::SetErr(d) => {
-                if !priv_0.is_null() {
-                    (*priv_0).err_detail = d.as_ptr();
+            EncCtxOp::SetCfg(cfg) => {
+                (iface.enc.cfg_set).expect("non-null")(ctx.ctx.priv_0.cast(), cfg)
+            }
+            EncCtxOp::SetErr(detail) => {
+                if !ctx.ctx.priv_0.is_null() {
+                    (*ctx.ctx.priv_0).err_detail = detail.as_ptr();
                 }
                 AOM_CODEC_OK
             }
-            EncCtxOp::Encode(_, pts, dur, flags) => {
+            EncCtxOp::Encode(img, pts, dur, flags) => {
                 let fe = crate::platform::ferrisma_feenableexcept(mask) as i32;
-                let r = enc_fn(priv_0.cast(), img_ptr, pts, dur as _, flags as _);
+                let r = (iface.enc.encode).expect("non-null")(
+                    ctx.ctx.priv_0.cast(),
+                    img.map_or(::core::ptr::null(), ::core::ptr::from_ref),
+                    pts,
+                    dur as ::core::ffi::c_ulong,
+                    flags as aom_enc_frame_flags_t,
+                );
                 if fe != -1 {
                     crate::platform::ferrisma_fedisableexcept(FE_ALL_EXCEPT);
                     crate::platform::ferrisma_feenableexcept(fe);
@@ -400,21 +387,20 @@ pub(crate) fn enc_next_packet(ctx: &mut CodecContext) -> Option<Packet<'_>> {
         &raw mut ctx.iter,
     );
     // SAFETY: `ctx.ctx` is an initialized encoder context; returned slice borrows `&mut ctx`.
-    let (kind, frame) = unsafe {
+    let raw = unsafe {
         let p = get_cx(priv_0, iter).as_ref()?;
         let frame = (p.kind == AOM_CODEC_CX_FRAME_PKT).then(|| {
             let f = p.data.frame;
-            (
-                f,
-                if f.sz == 0 || f.buf.is_null() {
-                    &[][..]
-                } else {
-                    slice::from_raw_parts(f.buf.cast(), f.sz)
-                },
-            )
+            let d = if f.sz == 0 || f.buf.is_null() {
+                &[]
+            } else {
+                slice::from_raw_parts(f.buf.cast(), f.sz)
+            };
+            (f, d)
         });
         (p.kind, frame)
     };
+    let (kind, frame) = raw;
     let Some((f, data)) = frame else {
         return Some(Packet::Other { kind });
     };

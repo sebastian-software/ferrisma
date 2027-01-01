@@ -810,6 +810,8 @@ mod core {
         t.tail = ::core::ptr::null_mut();
     }
 
+    /// Reads and parses the table and hands each entry to `push_node` in file order.
+    /// `push_node` returns `false` when it can't allocate the entry.
     pub(super) fn read_table_flow(
         fname: Option<&[u8]>,
         err: &mut aom_internal_error_info,
@@ -855,7 +857,7 @@ pub unsafe extern "C-unwind" fn aom_film_grain_table_append(
     {
         return;
     }
-    let ne = aom_malloc(ENTRY_SZ).cast::<Entry>();
+    let ne = aom_malloc(ENTRY_SZ) as *mut Entry;
     if !ne.is_null() {
         ne.write(core::make_table_entry(ts, end, *g, nm()));
         core::link_append_tail(&mut *t, tail.as_mut(), ne);
@@ -872,16 +874,14 @@ pub unsafe extern "C-unwind" fn aom_film_grain_table_lookup(
     erase: i32,
     g: *mut aom_film_grain_t,
 ) -> i32 {
-    let (seed, mut cur, mut prev) = (
-        core::prepare_lookup_seed(g.as_mut()),
-        (*t).head,
-        nm::<Entry>(),
-    );
+    let seed = core::prepare_lookup_seed(g.as_mut());
+    let (mut cur, mut prev) = ((*t).head, nm::<Entry>());
     while let Some(e) = cur.as_mut() {
         let next = e.next;
         let rec = match core::lookup_step(e, ts, end, erase, g.as_mut(), seed) {
             core::LookupStep::NoMatch => {
-                (prev, cur) = (cur, next);
+                prev = cur;
+                cur = next;
                 continue;
             }
             core::LookupStep::Done(r) => r,
@@ -897,7 +897,7 @@ pub unsafe extern "C-unwind" fn aom_film_grain_table_lookup(
                 params: p,
                 recurse: r,
             } => {
-                let ne = aom_malloc(ENTRY_SZ).cast::<Entry>();
+                let ne = aom_malloc(ENTRY_SZ) as *mut Entry;
                 if ne.is_null() {
                     return 0;
                 }
@@ -922,16 +922,14 @@ pub unsafe extern "C-unwind" fn aom_film_grain_table_read(
     fname: *const ::core::ffi::c_char,
     err: *mut aom_internal_error_info,
 ) -> aom_codec_err_t {
-    let (f, mut prev) = (
-        (!fname.is_null()).then(|| CStr::from_ptr(fname).to_bytes()),
-        nm::<Entry>(),
-    );
-    core::read_table_flow(f, &mut *err, |s, et, p| {
-        let e = aom_malloc(ENTRY_SZ).cast::<Entry>();
+    let f = (!fname.is_null()).then(|| CStr::from_ptr(fname).to_bytes());
+    let mut prev = nm::<Entry>();
+    core::read_table_flow(f, &mut *err, |start, end, params| {
+        let e = aom_malloc(ENTRY_SZ) as *mut Entry;
         if e.is_null() {
             return false;
         }
-        e.write(core::make_table_entry(s, et, p, nm()));
+        e.write(core::make_table_entry(start, end, params, nm()));
         core::link_read_node(&mut *t, prev.as_mut(), e);
         prev = e;
         true
@@ -946,11 +944,8 @@ pub unsafe extern "C-unwind" fn aom_film_grain_table_write(
     fname: *const ::core::ffi::c_char,
     err: *mut aom_internal_error_info,
 ) -> aom_codec_err_t {
-    let (f, mut es, mut cur) = (
-        (!fname.is_null()).then(|| CStr::from_ptr(fname).to_bytes()),
-        Vec::new(),
-        (*t).head,
-    );
+    let f = (!fname.is_null()).then(|| CStr::from_ptr(fname).to_bytes());
+    let (mut es, mut cur) = (Vec::new(), (*t).head);
     while let Some(e) = cur.as_ref() {
         core::push_parsed(&mut es, e);
         cur = e.next;

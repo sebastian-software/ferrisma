@@ -82,13 +82,18 @@ fn fidentity4x4_new_sse2_core(input: &[__m128i; 4], output: &mut [__m128i; 4], c
     }
 }
 
-#[inline]
-#[target_feature(enable = "sse2")]
-pub unsafe fn fidentity4x4_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bit: i8) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 4 `__m128i`), `output` (>= 4 `__m128i`).
-    let input_v: [__m128i; 4] = core::ptr::read(input as *const [__m128i; 4]);
-    fidentity4x4_new_sse2_core(&input_v, &mut *(output as *mut [__m128i; 4]), cos_bit);
+macro_rules! _w_av1_fwd_txfm_sse2_h_0 {
+    ($name:ident, $a0:literal, $a1:ident) => {
+        #[inline]
+        #[target_feature(enable = "sse2")]
+        pub unsafe fn $name(input: *const __m128i, output: *mut __m128i, cos_bit: i8) {
+            // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            let input_v: [__m128i; $a0] = core::ptr::read(input as *const [__m128i; $a0]);
+            $a1(&input_v, &mut *(output as *mut [__m128i; $a0]), cos_bit);
+        }
+    };
 }
+_w_av1_fwd_txfm_sse2_h_0!(fidentity4x4_new_sse2, 4, fidentity4x4_new_sse2_core);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -104,13 +109,7 @@ fn fidentity8x4_new_sse2_core(input: &[__m128i; 4], output: &mut [__m128i; 4], c
     }
 }
 
-#[inline]
-#[target_feature(enable = "sse2")]
-pub unsafe fn fidentity8x4_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bit: i8) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 4 `__m128i`), `output` (>= 4 `__m128i`).
-    let input_v: [__m128i; 4] = core::ptr::read(input as *const [__m128i; 4]);
-    fidentity8x4_new_sse2_core(&input_v, &mut *(output as *mut [__m128i; 4]), cos_bit);
-}
+_w_av1_fwd_txfm_sse2_h_0!(fidentity8x4_new_sse2, 4, fidentity8x4_new_sse2_core);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -126,13 +125,7 @@ fn fidentity8x8_new_sse2_core(input: &[__m128i; 8], output: &mut [__m128i; 8], c
     output[7] = _mm_adds_epi16(input[7], input[7]);
 }
 
-#[inline]
-#[target_feature(enable = "sse2")]
-pub unsafe fn fidentity8x8_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bit: i8) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 8 `__m128i`), `output` (>= 8 `__m128i`).
-    let input_v: [__m128i; 8] = core::ptr::read(input as *const [__m128i; 8]);
-    fidentity8x8_new_sse2_core(&input_v, &mut *(output as *mut [__m128i; 8]), cos_bit);
-}
+_w_av1_fwd_txfm_sse2_h_0!(fidentity8x8_new_sse2, 8, fidentity8x8_new_sse2_core);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -229,13 +222,7 @@ fn fdct8x8_new_sse2_core(input: &[__m128i; 8], output: &mut [__m128i; 8], cos_bi
     );
 }
 
-#[inline]
-#[target_feature(enable = "sse2")]
-pub unsafe fn fdct8x8_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bit: i8) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 8 `__m128i`), `output` (>= 8 `__m128i`).
-    let input_v: [__m128i; 8] = core::ptr::read(input as *const [__m128i; 8]);
-    fdct8x8_new_sse2_core(&input_v, &mut *(output as *mut [__m128i; 8]), cos_bit);
-}
+_w_av1_fwd_txfm_sse2_h_0!(fdct8x8_new_sse2, 8, fdct8x8_new_sse2_core);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -379,13 +366,7 @@ fn fadst8x8_new_sse2_core(input: &[__m128i; 8], output: &mut [__m128i; 8], cos_b
     );
 }
 
-#[inline]
-#[target_feature(enable = "sse2")]
-pub unsafe fn fadst8x8_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bit: i8) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 8 `__m128i`), `output` (>= 8 `__m128i`).
-    let input_v: [__m128i; 8] = core::ptr::read(input as *const [__m128i; 8]);
-    fadst8x8_new_sse2_core(&input_v, &mut *(output as *mut [__m128i; 8]), cos_bit);
-}
+_w_av1_fwd_txfm_sse2_h_0!(fadst8x8_new_sse2, 8, fadst8x8_new_sse2_core);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -401,13 +382,7 @@ fn fidentity8x16_new_sse2_core(input: &[__m128i; 16], output: &mut [__m128i; 16]
     }
 }
 
-#[inline]
-#[target_feature(enable = "sse2")]
-pub unsafe fn fidentity8x16_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bit: i8) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 16 `__m128i`), `output` (>= 16 `__m128i`).
-    let input_v: [__m128i; 16] = core::ptr::read(input as *const [__m128i; 16]);
-    fidentity8x16_new_sse2_core(&input_v, &mut *(output as *mut [__m128i; 16]), cos_bit);
-}
+_w_av1_fwd_txfm_sse2_h_0!(fidentity8x16_new_sse2, 16, fidentity8x16_new_sse2_core);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -418,13 +393,7 @@ fn fidentity8x32_new_sse2_core(input: &[__m128i; 32], output: &mut [__m128i; 32]
     }
 }
 
-#[inline]
-#[target_feature(enable = "sse2")]
-pub unsafe fn fidentity8x32_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bit: i8) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 32 `__m128i`), `output` (>= 32 `__m128i`).
-    let input_v: [__m128i; 32] = core::ptr::read(input as *const [__m128i; 32]);
-    fidentity8x32_new_sse2_core(&input_v, &mut *(output as *mut [__m128i; 32]), cos_bit);
-}
+_w_av1_fwd_txfm_sse2_h_0!(fidentity8x32_new_sse2, 32, fidentity8x32_new_sse2_core);
 
 pub static col_txfm8x32_arr: [transform_1d_sse2; (TX_TYPES) as usize] = [
     Some(av1_fdct8x32_new_sse2),
@@ -500,13 +469,18 @@ fn fdct4x4_new_sse2_core(input: &[__m128i; 4], output: &mut [__m128i; 4], cos_bi
     output[3] = _mm_srli_si128::<8>(output[1]);
 }
 
-#[inline]
-#[target_feature(enable = "sse2")]
-unsafe fn fdct4x4_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bit: i8) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 4 `__m128i`), `output` (>= 4 `__m128i`).
-    let input_v: [__m128i; 4] = core::ptr::read(input as *const [__m128i; 4]);
-    fdct4x4_new_sse2_core(&input_v, &mut *(output as *mut [__m128i; 4]), cos_bit);
+macro_rules! _w_av1_fwd_txfm_sse2_0 {
+    ($name:ident, $a0:literal, $a1:ident) => {
+        #[inline]
+        #[target_feature(enable = "sse2")]
+        unsafe fn $name(input: *const __m128i, output: *mut __m128i, cos_bit: i8) {
+            // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            let input_v: [__m128i; $a0] = core::ptr::read(input as *const [__m128i; $a0]);
+            $a1(&input_v, &mut *(output as *mut [__m128i; $a0]), cos_bit);
+        }
+    };
 }
+_w_av1_fwd_txfm_sse2_0!(fdct4x4_new_sse2, 4, fdct4x4_new_sse2_core);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -552,13 +526,7 @@ fn fdct8x4_new_sse2_core(input: &[__m128i; 4], output: &mut [__m128i; 4], cos_bi
     output[3] = x2[3];
 }
 
-#[inline]
-#[target_feature(enable = "sse2")]
-unsafe fn fdct8x4_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bit: i8) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 4 `__m128i`), `output` (>= 4 `__m128i`).
-    let input_v: [__m128i; 4] = core::ptr::read(input as *const [__m128i; 4]);
-    fdct8x4_new_sse2_core(&input_v, &mut *(output as *mut [__m128i; 4]), cos_bit);
-}
+_w_av1_fwd_txfm_sse2_0!(fdct8x4_new_sse2, 4, fdct8x4_new_sse2_core);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -655,13 +623,7 @@ fn fdct4x8_new_sse2_core(input: &[__m128i; 8], output: &mut [__m128i; 8], cos_bi
     output[7] = x4[7];
 }
 
-#[inline]
-#[target_feature(enable = "sse2")]
-unsafe fn fdct4x8_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bit: i8) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 8 `__m128i`), `output` (>= 8 `__m128i`).
-    let input_v: [__m128i; 8] = core::ptr::read(input as *const [__m128i; 8]);
-    fdct4x8_new_sse2_core(&input_v, &mut *(output as *mut [__m128i; 8]), cos_bit);
-}
+_w_av1_fwd_txfm_sse2_0!(fdct4x8_new_sse2, 8, fdct4x8_new_sse2_core);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -917,13 +879,7 @@ fn fdct8x16_new_sse2_core(input: &[__m128i; 16], output: &mut [__m128i; 16], cos
     output[15] = x6[15];
 }
 
-#[inline]
-#[target_feature(enable = "sse2")]
-unsafe fn fdct8x16_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bit: i8) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 16 `__m128i`), `output` (>= 16 `__m128i`).
-    let input_v: [__m128i; 16] = core::ptr::read(input as *const [__m128i; 16]);
-    fdct8x16_new_sse2_core(&input_v, &mut *(output as *mut [__m128i; 16]), cos_bit);
-}
+_w_av1_fwd_txfm_sse2_0!(fdct8x16_new_sse2, 16, fdct8x16_new_sse2_core);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1537,12 +1493,17 @@ fn av1_fdct8x32_new_sse2_core(input: &[__m128i; 32], output: &mut [__m128i; 32],
     output[31] = x8[31];
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe fn av1_fdct8x32_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bit: i8) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 32 `__m128i`), `output` (>= 32 `__m128i`).
-    let input_v: [__m128i; 32] = core::ptr::read(input as *const [__m128i; 32]);
-    av1_fdct8x32_new_sse2_core(&input_v, &mut *(output as *mut [__m128i; 32]), cos_bit);
+macro_rules! _w_av1_fwd_txfm_sse2_1 {
+    ($name:ident, $a0:literal, $a1:ident) => {
+        #[target_feature(enable = "sse2")]
+        pub unsafe fn $name(input: *const __m128i, output: *mut __m128i, cos_bit: i8) {
+            // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            let input_v: [__m128i; $a0] = core::ptr::read(input as *const [__m128i; $a0]);
+            $a1(&input_v, &mut *(output as *mut [__m128i; $a0]), cos_bit);
+        }
+    };
 }
+_w_av1_fwd_txfm_sse2_1!(av1_fdct8x32_new_sse2, 32, av1_fdct8x32_new_sse2_core);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -2996,12 +2957,7 @@ fn av1_fdct8x64_new_sse2_core(input: &[__m128i; 64], output: &mut [__m128i; 64],
     output[63] = x10[63];
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe fn av1_fdct8x64_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bit: i8) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 64 `__m128i`), `output` (>= 64 `__m128i`).
-    let input_v: [__m128i; 64] = core::ptr::read(input as *const [__m128i; 64]);
-    av1_fdct8x64_new_sse2_core(&input_v, &mut *(output as *mut [__m128i; 64]), cos_bit);
-}
+_w_av1_fwd_txfm_sse2_1!(av1_fdct8x64_new_sse2, 64, av1_fdct8x64_new_sse2_core);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -3050,13 +3006,7 @@ fn fadst4x4_new_sse2_core(input: &[__m128i; 4], output: &mut [__m128i; 4], cos_b
     output[3] = _mm_srli_si128::<8>(output[1]);
 }
 
-#[inline]
-#[target_feature(enable = "sse2")]
-unsafe fn fadst4x4_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bit: i8) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 4 `__m128i`), `output` (>= 4 `__m128i`).
-    let input_v: [__m128i; 4] = core::ptr::read(input as *const [__m128i; 4]);
-    fadst4x4_new_sse2_core(&input_v, &mut *(output as *mut [__m128i; 4]), cos_bit);
-}
+_w_av1_fwd_txfm_sse2_0!(fadst4x4_new_sse2, 4, fadst4x4_new_sse2_core);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -3196,13 +3146,7 @@ fn fadst4x8_new_sse2_core(input: &[__m128i; 8], output: &mut [__m128i; 8], cos_b
     output[7] = x6[0];
 }
 
-#[inline]
-#[target_feature(enable = "sse2")]
-unsafe fn fadst4x8_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bit: i8) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 8 `__m128i`), `output` (>= 8 `__m128i`).
-    let input_v: [__m128i; 8] = core::ptr::read(input as *const [__m128i; 8]);
-    fadst4x8_new_sse2_core(&input_v, &mut *(output as *mut [__m128i; 8]), cos_bit);
-}
+_w_av1_fwd_txfm_sse2_0!(fadst4x8_new_sse2, 8, fadst4x8_new_sse2_core);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -3280,13 +3224,7 @@ fn fadst8x4_new_sse2_core(input: &[__m128i; 4], output: &mut [__m128i; 4], cos_b
     output[3] = _mm_packs_epi32(u_lo[3], u_hi[3]);
 }
 
-#[inline]
-#[target_feature(enable = "sse2")]
-unsafe fn fadst8x4_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bit: i8) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 4 `__m128i`), `output` (>= 4 `__m128i`).
-    let input_v: [__m128i; 4] = core::ptr::read(input as *const [__m128i; 4]);
-    fadst8x4_new_sse2_core(&input_v, &mut *(output as *mut [__m128i; 4]), cos_bit);
-}
+_w_av1_fwd_txfm_sse2_0!(fadst8x4_new_sse2, 4, fadst8x4_new_sse2_core);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -3644,13 +3582,7 @@ fn fadst8x16_new_sse2_core(input: &[__m128i; 16], output: &mut [__m128i; 16], co
     output[15] = x8[0];
 }
 
-#[inline]
-#[target_feature(enable = "sse2")]
-unsafe fn fadst8x16_new_sse2(input: *const __m128i, output: *mut __m128i, cos_bit: i8) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 16 `__m128i`), `output` (>= 16 `__m128i`).
-    let input_v: [__m128i; 16] = core::ptr::read(input as *const [__m128i; 16]);
-    fadst8x16_new_sse2_core(&input_v, &mut *(output as *mut [__m128i; 16]), cos_bit);
-}
+_w_av1_fwd_txfm_sse2_0!(fadst8x16_new_sse2, 16, fadst8x16_new_sse2_core);
 
 static col_txfm4x4_arr: [transform_1d_sse2; (TX_TYPES) as usize] = [
     Some(fdct4x4_new_sse2),
@@ -4041,19 +3973,19 @@ static row_txfm8x32_arr: [transform_1d_sse2; (TX_TYPES) as usize] = [
 #[target_feature(enable = "sse2")]
 fn av1_lowbd_fwd_txfm2d_4x4_sse2_body<
     _F0: Fn(usize, isize) -> i8,
-    _F1: Fn(isize, isize),
-    _F2: Fn(isize, __m128i),
+    _F1: Fn(transform_1d_sse2, (bool, isize), (bool, isize), i8),
+    _F2: Fn(transform_1d_sse2, isize, isize, i8),
     _F3: Fn(usize, isize) -> __m128i,
-    _F4: Fn(usize, isize, __m128i),
-    _F5: Fn(transform_1d_sse2, isize, isize, i8),
-    _F6: Fn(isize) -> i64,
+    _F4: Fn((bool, isize), __m128i),
+    _F5: Fn(usize, isize, __m128i),
+    _F6: Fn(isize, __m128i),
 >(
     (_op2, tx_type, bd): (_F0, u8, i32),
-    (_op5, _op10): (_F1, _F2),
-    (_op3, _op1): (_F3, _F4),
-    (_op4, _op0, stride): (_F5, _F6, i32),
-    _op7: impl Fn((bool, isize), __m128i),
-    _op8: impl Fn(transform_1d_sse2, (bool, isize), (bool, isize), i8),
+    (_op8, _op4, stride): (_F1, _F2, i32),
+    (_op3, _op7): (_F3, _F4),
+    (_op1, _op10): (_F5, _F6),
+    _op0: impl Fn(isize) -> i64,
+    _op5: impl Fn(isize, isize),
 ) {
     let _ = bd;
     let mut buf: (bool, isize) = (false, 0);
@@ -4141,45 +4073,56 @@ fn av1_lowbd_fwd_txfm2d_4x4_sse2_body<
     );
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe fn av1_lowbd_fwd_txfm2d_4x4_sse2(
-    input: *const i16,
-    output: *mut i32,
-    stride: i32,
-    tx_type: u8,
-    bd: i32,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_fwd_txfm2d_4x4_sse2`.
-    let (mut buf0, mut buf1) = ([_mm_setzero_si128(); 4], [_mm_setzero_si128(); 4]);
-    let (_p_buf0, _p_buf1) = (buf0.as_mut_ptr(), buf1.as_mut_ptr());
-    let _s0 = |(s, o): (bool, isize)| unsafe { (if s { _p_buf1 } else { _p_buf0 }).offset(o) };
-    av1_lowbd_fwd_txfm2d_4x4_sse2_body(
-        (_rd_tab(&raw const av1_fwd_txfm_shift_ls), tx_type, bd),
-        (_tr4x4(_p_buf0.cast_const(), _p_buf1), _wra_b(output)),
-        (_rdm_n([_p_buf0, _p_buf1]), _wr_n([_p_buf0, _p_buf1])),
-        (_fn_tx3(_p_buf0), _rdu_b(input), stride),
-        |(s, o), v| unsafe { *(_s0((s, o))) = v },
-        |f, p0, p1, a2| unsafe { f.unwrap()(_s0(p0) as *const _, _s0(p1), a2) },
-    );
+macro_rules! _w_av1_fwd_txfm_sse2_2 {
+    ($name:ident, $a0:literal, $a1:literal, $a2:ident, $a3:ident, $a4:ident) => {
+        #[target_feature(enable = "sse2")]
+        pub unsafe fn $name(
+            input: *const i16,
+            output: *mut i32,
+            stride: i32,
+            tx_type: u8,
+            bd: i32,
+        ) {
+            // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            let (mut buf0, mut buf1) = ([_mm_setzero_si128(); $a0], [_mm_setzero_si128(); $a1]);
+            let (_p_buf0, _p_buf1) = (buf0.as_mut_ptr(), buf1.as_mut_ptr());
+            $a2(
+                (_rd_tab(&raw const av1_fwd_txfm_shift_ls), tx_type, bd),
+                (_tx3_sel([_p_buf0, _p_buf1]), _fn_tx3(_p_buf0), stride),
+                (_rdm_n([_p_buf0, _p_buf1]), _w_sel([_p_buf0, _p_buf1])),
+                (_wr_n([_p_buf0, _p_buf1]), _wra_b(output)),
+                $a3(input),
+                _c2(_p_buf0.cast_const(), _p_buf1, $a4),
+            );
+        }
+    };
 }
+_w_av1_fwd_txfm_sse2_2!(
+    av1_lowbd_fwd_txfm2d_4x4_sse2,
+    4,
+    4,
+    av1_lowbd_fwd_txfm2d_4x4_sse2_body,
+    _rdu_b,
+    transpose_16bit_4x4
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
 fn av1_lowbd_fwd_txfm2d_4x8_sse2_body<
     _F0: Fn(usize, isize) -> i8,
-    _F1: Fn(isize, isize),
-    _F2: Fn(isize, __m128i),
+    _F1: Fn(transform_1d_sse2, (bool, isize), (bool, isize), i8),
+    _F2: Fn(transform_1d_sse2, isize, isize, i8),
     _F3: Fn(usize, isize) -> __m128i,
-    _F4: Fn(usize, isize, __m128i),
-    _F5: Fn(transform_1d_sse2, isize, isize, i8),
-    _F6: Fn(isize) -> i64,
+    _F4: Fn((bool, isize), __m128i),
+    _F5: Fn(usize, isize, __m128i),
+    _F6: Fn(isize, __m128i),
 >(
     (_op2, tx_type, bd): (_F0, u8, i32),
-    (_op5, _op10): (_F1, _F2),
-    (_op3, _op1): (_F3, _F4),
-    (_op4, _op0, stride): (_F5, _F6, i32),
-    _op7: impl Fn((bool, isize), __m128i),
-    _op8: impl Fn(transform_1d_sse2, (bool, isize), (bool, isize), i8),
+    (_op8, _op4, stride): (_F1, _F2, i32),
+    (_op3, _op7): (_F3, _F4),
+    (_op1, _op10): (_F5, _F6),
+    _op0: impl Fn(isize) -> i64,
+    _op5: impl Fn(isize, isize),
 ) {
     let _ = stride;
     let _ = bd;
@@ -4268,45 +4211,32 @@ fn av1_lowbd_fwd_txfm2d_4x8_sse2_body<
     );
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe fn av1_lowbd_fwd_txfm2d_4x8_sse2(
-    input: *const i16,
-    output: *mut i32,
-    stride: i32,
-    tx_type: u8,
-    bd: i32,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_fwd_txfm2d_4x8_sse2`.
-    let (mut buf0, mut buf1) = ([_mm_setzero_si128(); 8], [_mm_setzero_si128(); 8]);
-    let (_p_buf0, _p_buf1) = (buf0.as_mut_ptr(), buf1.as_mut_ptr());
-    let _s0 = |(s, o): (bool, isize)| unsafe { (if s { _p_buf1 } else { _p_buf0 }).offset(o) };
-    av1_lowbd_fwd_txfm2d_4x8_sse2_body(
-        (_rd_tab(&raw const av1_fwd_txfm_shift_ls), tx_type, bd),
-        (_tr4x8(_p_buf0.cast_const(), _p_buf1), _wra_b(output)),
-        (_rdm_n([_p_buf0, _p_buf1]), _wr_n([_p_buf0, _p_buf1])),
-        (_fn_tx3(_p_buf0), _rdu_b(input), stride),
-        |(s, o), v| unsafe { *(_s0((s, o))) = v },
-        |f, p0, p1, a2| unsafe { f.unwrap()(_s0(p0) as *const _, _s0(p1), a2) },
-    );
-}
+_w_av1_fwd_txfm_sse2_2!(
+    av1_lowbd_fwd_txfm2d_4x8_sse2,
+    8,
+    8,
+    av1_lowbd_fwd_txfm2d_4x8_sse2_body,
+    _rdu_b,
+    transpose_16bit_4x8
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
 fn av1_lowbd_fwd_txfm2d_4x16_sse2_body<
     _F0: Fn(usize, isize) -> i8,
-    _F1: Fn(isize, isize),
-    _F2: Fn(isize, __m128i),
+    _F1: Fn(transform_1d_sse2, (bool, isize), (bool, isize), i8),
+    _F2: Fn(transform_1d_sse2, isize, isize, i8),
     _F3: Fn(usize, isize) -> __m128i,
-    _F4: Fn(usize, isize, __m128i),
-    _F5: Fn(transform_1d_sse2, isize, isize, i8),
-    _F6: Fn(isize) -> i64,
+    _F4: Fn((bool, isize), __m128i),
+    _F5: Fn(usize, isize, __m128i),
+    _F6: Fn(isize, __m128i),
 >(
     (_op2, tx_type, bd): (_F0, u8, i32),
-    (_op5, _op10): (_F1, _F2),
-    (_op3, _op1): (_F3, _F4),
-    (_op4, _op0, stride): (_F5, _F6, i32),
-    _op7: impl Fn((bool, isize), __m128i),
-    _op8: impl Fn(transform_1d_sse2, (bool, isize), (bool, isize), i8),
+    (_op8, _op4, stride): (_F1, _F2, i32),
+    (_op3, _op7): (_F3, _F4),
+    (_op1, _op10): (_F5, _F6),
+    _op0: impl Fn(isize) -> i64,
+    _op5: impl Fn(isize, isize),
 ) {
     let _ = bd;
     let _shift_ti: usize = TX_4X16 as usize;
@@ -4400,45 +4330,32 @@ fn av1_lowbd_fwd_txfm2d_4x16_sse2_body<
     }
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe fn av1_lowbd_fwd_txfm2d_4x16_sse2(
-    input: *const i16,
-    output: *mut i32,
-    stride: i32,
-    tx_type: u8,
-    bd: i32,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_fwd_txfm2d_4x16_sse2`.
-    let (mut buf0, mut buf1) = ([_mm_setzero_si128(); 16], [_mm_setzero_si128(); 16]);
-    let (_p_buf0, _p_buf1) = (buf0.as_mut_ptr(), buf1.as_mut_ptr());
-    let _s0 = |(s, o): (bool, isize)| unsafe { (if s { _p_buf1 } else { _p_buf0 }).offset(o) };
-    av1_lowbd_fwd_txfm2d_4x16_sse2_body(
-        (_rd_tab(&raw const av1_fwd_txfm_shift_ls), tx_type, bd),
-        (_tr4x8(_p_buf0.cast_const(), _p_buf1), _wra_b(output)),
-        (_rdm_n([_p_buf0, _p_buf1]), _wr_n([_p_buf0, _p_buf1])),
-        (_fn_tx3(_p_buf0), _rdu_b(input), stride),
-        |(s, o), v| unsafe { *(_s0((s, o))) = v },
-        |f, p0, p1, a2| unsafe { f.unwrap()(_s0(p0) as *const _, _s0(p1), a2) },
-    );
-}
+_w_av1_fwd_txfm_sse2_2!(
+    av1_lowbd_fwd_txfm2d_4x16_sse2,
+    16,
+    16,
+    av1_lowbd_fwd_txfm2d_4x16_sse2_body,
+    _rdu_b,
+    transpose_16bit_4x8
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
 fn av1_lowbd_fwd_txfm2d_8x4_sse2_body<
     _F0: Fn(usize, isize) -> i8,
-    _F1: Fn(isize, isize),
-    _F2: Fn(isize, __m128i),
+    _F1: Fn(transform_1d_sse2, (bool, isize), (bool, isize), i8),
+    _F2: Fn(transform_1d_sse2, isize, isize, i8),
     _F3: Fn(usize, isize) -> __m128i,
-    _F4: Fn(usize, isize, __m128i),
-    _F5: Fn(transform_1d_sse2, isize, isize, i8),
-    _F6: Fn(isize) -> __m128i,
+    _F4: Fn((bool, isize), __m128i),
+    _F5: Fn(usize, isize, __m128i),
+    _F6: Fn(isize, __m128i),
 >(
     (_op2, tx_type, bd): (_F0, u8, i32),
-    (_op5, _op10): (_F1, _F2),
-    (_op3, _op1): (_F3, _F4),
-    (_op4, _op0, stride): (_F5, _F6, i32),
-    _op7: impl Fn((bool, isize), __m128i),
-    _op8: impl Fn(transform_1d_sse2, (bool, isize), (bool, isize), i8),
+    (_op8, _op4, stride): (_F1, _F2, i32),
+    (_op3, _op7): (_F3, _F4),
+    (_op1, _op10): (_F5, _F6),
+    _op0: impl Fn(isize) -> __m128i,
+    _op5: impl Fn(isize, isize),
 ) {
     let _ = bd;
     let mut buf: (bool, isize) = (false, 0);
@@ -4526,45 +4443,32 @@ fn av1_lowbd_fwd_txfm2d_8x4_sse2_body<
     );
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe fn av1_lowbd_fwd_txfm2d_8x4_sse2(
-    input: *const i16,
-    output: *mut i32,
-    stride: i32,
-    tx_type: u8,
-    bd: i32,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_fwd_txfm2d_8x4_sse2`.
-    let (mut buf0, mut buf1) = ([_mm_setzero_si128(); 8], [_mm_setzero_si128(); 8]);
-    let (_p_buf0, _p_buf1) = (buf0.as_mut_ptr(), buf1.as_mut_ptr());
-    let _s0 = |(s, o): (bool, isize)| unsafe { (if s { _p_buf1 } else { _p_buf0 }).offset(o) };
-    av1_lowbd_fwd_txfm2d_8x4_sse2_body(
-        (_rd_tab(&raw const av1_fwd_txfm_shift_ls), tx_type, bd),
-        (_tr8x8(_p_buf0.cast_const(), _p_buf1), _wra_b(output)),
-        (_rdm_n([_p_buf0, _p_buf1]), _wr_n([_p_buf0, _p_buf1])),
-        (_fn_tx3(_p_buf0), _rda_b(input), stride),
-        |(s, o), v| unsafe { *(_s0((s, o))) = v },
-        |f, p0, p1, a2| unsafe { f.unwrap()(_s0(p0) as *const _, _s0(p1), a2) },
-    );
-}
+_w_av1_fwd_txfm_sse2_2!(
+    av1_lowbd_fwd_txfm2d_8x4_sse2,
+    8,
+    8,
+    av1_lowbd_fwd_txfm2d_8x4_sse2_body,
+    _rda_b,
+    transpose_16bit_8x8
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
 fn av1_lowbd_fwd_txfm2d_8x8_sse2_body<
     _F0: Fn(usize, isize) -> i8,
-    _F1: Fn(isize, isize),
-    _F2: Fn(isize, __m128i),
+    _F1: Fn(transform_1d_sse2, (bool, isize), (bool, isize), i8),
+    _F2: Fn(transform_1d_sse2, isize, isize, i8),
     _F3: Fn(usize, isize) -> __m128i,
-    _F4: Fn(usize, isize, __m128i),
-    _F5: Fn(transform_1d_sse2, isize, isize, i8),
-    _F6: Fn(isize) -> __m128i,
+    _F4: Fn((bool, isize), __m128i),
+    _F5: Fn(usize, isize, __m128i),
+    _F6: Fn(isize, __m128i),
 >(
     (_op2, tx_type, bd): (_F0, u8, i32),
-    (_op5, _op10): (_F1, _F2),
-    (_op3, _op1): (_F3, _F4),
-    (_op4, _op0, stride): (_F5, _F6, i32),
-    _op7: impl Fn((bool, isize), __m128i),
-    _op8: impl Fn(transform_1d_sse2, (bool, isize), (bool, isize), i8),
+    (_op8, _op4, stride): (_F1, _F2, i32),
+    (_op3, _op7): (_F3, _F4),
+    (_op1, _op10): (_F5, _F6),
+    _op0: impl Fn(isize) -> __m128i,
+    _op5: impl Fn(isize, isize),
 ) {
     let _ = bd;
     let mut buf: (bool, isize) = (false, 0);
@@ -4652,45 +4556,32 @@ fn av1_lowbd_fwd_txfm2d_8x8_sse2_body<
     );
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe fn av1_lowbd_fwd_txfm2d_8x8_sse2(
-    input: *const i16,
-    output: *mut i32,
-    stride: i32,
-    tx_type: u8,
-    bd: i32,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_fwd_txfm2d_8x8_sse2`.
-    let (mut buf0, mut buf1) = ([_mm_setzero_si128(); 8], [_mm_setzero_si128(); 8]);
-    let (_p_buf0, _p_buf1) = (buf0.as_mut_ptr(), buf1.as_mut_ptr());
-    let _s0 = |(s, o): (bool, isize)| unsafe { (if s { _p_buf1 } else { _p_buf0 }).offset(o) };
-    av1_lowbd_fwd_txfm2d_8x8_sse2_body(
-        (_rd_tab(&raw const av1_fwd_txfm_shift_ls), tx_type, bd),
-        (_tr8x8(_p_buf0.cast_const(), _p_buf1), _wra_b(output)),
-        (_rdm_n([_p_buf0, _p_buf1]), _wr_n([_p_buf0, _p_buf1])),
-        (_fn_tx3(_p_buf0), _rda_b(input), stride),
-        |(s, o), v| unsafe { *(_s0((s, o))) = v },
-        |f, p0, p1, a2| unsafe { f.unwrap()(_s0(p0) as *const _, _s0(p1), a2) },
-    );
-}
+_w_av1_fwd_txfm_sse2_2!(
+    av1_lowbd_fwd_txfm2d_8x8_sse2,
+    8,
+    8,
+    av1_lowbd_fwd_txfm2d_8x8_sse2_body,
+    _rda_b,
+    transpose_16bit_8x8
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
 fn av1_lowbd_fwd_txfm2d_8x16_sse2_body<
     _F0: Fn(usize, isize) -> i8,
-    _F1: Fn(isize, isize),
-    _F2: Fn(isize, __m128i),
+    _F1: Fn(transform_1d_sse2, (bool, isize), (bool, isize), i8),
+    _F2: Fn(transform_1d_sse2, isize, isize, i8),
     _F3: Fn(usize, isize) -> __m128i,
-    _F4: Fn(usize, isize, __m128i),
-    _F5: Fn(transform_1d_sse2, isize, isize, i8),
-    _F6: Fn(isize) -> __m128i,
+    _F4: Fn((bool, isize), __m128i),
+    _F5: Fn(usize, isize, __m128i),
+    _F6: Fn(isize, __m128i),
 >(
     (_op2, tx_type, bd): (_F0, u8, i32),
-    (_op5, _op10): (_F1, _F2),
-    (_op3, _op1): (_F3, _F4),
-    (_op4, _op0, stride): (_F5, _F6, i32),
-    _op7: impl Fn((bool, isize), __m128i),
-    _op8: impl Fn(transform_1d_sse2, (bool, isize), (bool, isize), i8),
+    (_op8, _op4, stride): (_F1, _F2, i32),
+    (_op3, _op7): (_F3, _F4),
+    (_op1, _op10): (_F5, _F6),
+    _op0: impl Fn(isize) -> __m128i,
+    _op5: impl Fn(isize, isize),
 ) {
     let _ = bd;
     let _shift_ti: usize = TX_8X16 as usize;
@@ -4784,45 +4675,32 @@ fn av1_lowbd_fwd_txfm2d_8x16_sse2_body<
     }
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe fn av1_lowbd_fwd_txfm2d_8x16_sse2(
-    input: *const i16,
-    output: *mut i32,
-    stride: i32,
-    tx_type: u8,
-    bd: i32,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_fwd_txfm2d_8x16_sse2`.
-    let (mut buf0, mut buf1) = ([_mm_setzero_si128(); 16], [_mm_setzero_si128(); 16]);
-    let (_p_buf0, _p_buf1) = (buf0.as_mut_ptr(), buf1.as_mut_ptr());
-    let _s0 = |(s, o): (bool, isize)| unsafe { (if s { _p_buf1 } else { _p_buf0 }).offset(o) };
-    av1_lowbd_fwd_txfm2d_8x16_sse2_body(
-        (_rd_tab(&raw const av1_fwd_txfm_shift_ls), tx_type, bd),
-        (_tr8x8(_p_buf0.cast_const(), _p_buf1), _wra_b(output)),
-        (_rdm_n([_p_buf0, _p_buf1]), _wr_n([_p_buf0, _p_buf1])),
-        (_fn_tx3(_p_buf0), _rda_b(input), stride),
-        |(s, o), v| unsafe { *(_s0((s, o))) = v },
-        |f, p0, p1, a2| unsafe { f.unwrap()(_s0(p0) as *const _, _s0(p1), a2) },
-    );
-}
+_w_av1_fwd_txfm_sse2_2!(
+    av1_lowbd_fwd_txfm2d_8x16_sse2,
+    16,
+    16,
+    av1_lowbd_fwd_txfm2d_8x16_sse2_body,
+    _rda_b,
+    transpose_16bit_8x8
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
 fn av1_lowbd_fwd_txfm2d_8x32_sse2_body<
     _F0: Fn(usize, isize) -> i8,
-    _F1: Fn(isize, isize),
-    _F2: Fn(isize, __m128i),
+    _F1: Fn(transform_1d_sse2, (bool, isize), (bool, isize), i8),
+    _F2: Fn(transform_1d_sse2, isize, isize, i8),
     _F3: Fn(usize, isize) -> __m128i,
-    _F4: Fn(usize, isize, __m128i),
-    _F5: Fn(transform_1d_sse2, isize, isize, i8),
-    _F6: Fn(isize) -> __m128i,
+    _F4: Fn((bool, isize), __m128i),
+    _F5: Fn(usize, isize, __m128i),
+    _F6: Fn(isize, __m128i),
 >(
     (_op2, tx_type, bd): (_F0, u8, i32),
-    (_op5, _op10): (_F1, _F2),
-    (_op3, _op1): (_F3, _F4),
-    (_op4, _op0, stride): (_F5, _F6, i32),
-    _op7: impl Fn((bool, isize), __m128i),
-    _op8: impl Fn(transform_1d_sse2, (bool, isize), (bool, isize), i8),
+    (_op8, _op4, stride): (_F1, _F2, i32),
+    (_op3, _op7): (_F3, _F4),
+    (_op1, _op10): (_F5, _F6),
+    _op0: impl Fn(isize) -> __m128i,
+    _op5: impl Fn(isize, isize),
 ) {
     let _ = bd;
     let _shift_ti: usize = TX_8X32 as usize;
@@ -4918,45 +4796,32 @@ fn av1_lowbd_fwd_txfm2d_8x32_sse2_body<
     }
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe fn av1_lowbd_fwd_txfm2d_8x32_sse2(
-    input: *const i16,
-    output: *mut i32,
-    stride: i32,
-    tx_type: u8,
-    bd: i32,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_fwd_txfm2d_8x32_sse2`.
-    let (mut buf0, mut buf1) = ([_mm_setzero_si128(); 32], [_mm_setzero_si128(); 32]);
-    let (_p_buf0, _p_buf1) = (buf0.as_mut_ptr(), buf1.as_mut_ptr());
-    let _s0 = |(s, o): (bool, isize)| unsafe { (if s { _p_buf1 } else { _p_buf0 }).offset(o) };
-    av1_lowbd_fwd_txfm2d_8x32_sse2_body(
-        (_rd_tab(&raw const av1_fwd_txfm_shift_ls), tx_type, bd),
-        (_tr8x8(_p_buf0.cast_const(), _p_buf1), _wra_b(output)),
-        (_rdm_n([_p_buf0, _p_buf1]), _wr_n([_p_buf0, _p_buf1])),
-        (_fn_tx3(_p_buf0), _rda_b(input), stride),
-        |(s, o), v| unsafe { *(_s0((s, o))) = v },
-        |f, p0, p1, a2| unsafe { f.unwrap()(_s0(p0) as *const _, _s0(p1), a2) },
-    );
-}
+_w_av1_fwd_txfm_sse2_2!(
+    av1_lowbd_fwd_txfm2d_8x32_sse2,
+    32,
+    32,
+    av1_lowbd_fwd_txfm2d_8x32_sse2_body,
+    _rda_b,
+    transpose_16bit_8x8
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
 fn av1_lowbd_fwd_txfm2d_16x4_sse2_body<
     _F0: Fn(usize, isize) -> i8,
-    _F1: Fn(isize, isize),
-    _F2: Fn(isize, __m128i),
+    _F1: Fn(transform_1d_sse2, (bool, isize), (bool, isize), i8),
+    _F2: Fn(transform_1d_sse2, isize, isize, i8),
     _F3: Fn(usize, isize) -> __m128i,
-    _F4: Fn(usize, isize, __m128i),
-    _F5: Fn(transform_1d_sse2, isize, isize, i8),
-    _F6: Fn(isize) -> __m128i,
+    _F4: Fn((bool, isize), __m128i),
+    _F5: Fn(usize, isize, __m128i),
+    _F6: Fn(isize, __m128i),
 >(
     (_op2, tx_type, bd): (_F0, u8, i32),
-    (_op5, _op10): (_F1, _F2),
-    (_op3, _op1): (_F3, _F4),
-    (_op4, _op0, stride): (_F5, _F6, i32),
-    _op7: impl Fn((bool, isize), __m128i),
-    _op8: impl Fn(transform_1d_sse2, (bool, isize), (bool, isize), i8),
+    (_op8, _op4, stride): (_F1, _F2, i32),
+    (_op3, _op7): (_F3, _F4),
+    (_op1, _op10): (_F5, _F6),
+    _op0: impl Fn(isize) -> __m128i,
+    _op5: impl Fn(isize, isize),
 ) {
     let _ = bd;
     let _shift_ti: usize = TX_16X4 as usize;
@@ -5046,45 +4911,32 @@ fn av1_lowbd_fwd_txfm2d_16x4_sse2_body<
     );
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe fn av1_lowbd_fwd_txfm2d_16x4_sse2(
-    input: *const i16,
-    output: *mut i32,
-    stride: i32,
-    tx_type: u8,
-    bd: i32,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_fwd_txfm2d_16x4_sse2`.
-    let (mut buf0, mut buf1) = ([_mm_setzero_si128(); 16], [_mm_setzero_si128(); 16]);
-    let (_p_buf0, _p_buf1) = (buf0.as_mut_ptr(), buf1.as_mut_ptr());
-    let _s0 = |(s, o): (bool, isize)| unsafe { (if s { _p_buf1 } else { _p_buf0 }).offset(o) };
-    av1_lowbd_fwd_txfm2d_16x4_sse2_body(
-        (_rd_tab(&raw const av1_fwd_txfm_shift_ls), tx_type, bd),
-        (_tr8x4(_p_buf0.cast_const(), _p_buf1), _wra_b(output)),
-        (_rdm_n([_p_buf0, _p_buf1]), _wr_n([_p_buf0, _p_buf1])),
-        (_fn_tx3(_p_buf0), _rda_b(input), stride),
-        |(s, o), v| unsafe { *(_s0((s, o))) = v },
-        |f, p0, p1, a2| unsafe { f.unwrap()(_s0(p0) as *const _, _s0(p1), a2) },
-    );
-}
+_w_av1_fwd_txfm_sse2_2!(
+    av1_lowbd_fwd_txfm2d_16x4_sse2,
+    16,
+    16,
+    av1_lowbd_fwd_txfm2d_16x4_sse2_body,
+    _rda_b,
+    transpose_16bit_8x4
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
 fn av1_lowbd_fwd_txfm2d_16x8_sse2_body<
     _F0: Fn(usize, isize) -> i8,
-    _F1: Fn(isize, isize),
-    _F2: Fn(isize, __m128i),
+    _F1: Fn(transform_1d_sse2, (bool, isize), (bool, isize), i8),
+    _F2: Fn(transform_1d_sse2, isize, isize, i8),
     _F3: Fn(usize, isize) -> __m128i,
-    _F4: Fn(usize, isize, __m128i),
-    _F5: Fn(transform_1d_sse2, isize, isize, i8),
-    _F6: Fn(isize) -> __m128i,
+    _F4: Fn((bool, isize), __m128i),
+    _F5: Fn(usize, isize, __m128i),
+    _F6: Fn(isize, __m128i),
 >(
     (_op2, tx_type, bd): (_F0, u8, i32),
-    (_op5, _op10): (_F1, _F2),
-    (_op3, _op1): (_F3, _F4),
-    (_op4, _op0, stride): (_F5, _F6, i32),
-    _op7: impl Fn((bool, isize), __m128i),
-    _op8: impl Fn(transform_1d_sse2, (bool, isize), (bool, isize), i8),
+    (_op8, _op4, stride): (_F1, _F2, i32),
+    (_op3, _op7): (_F3, _F4),
+    (_op1, _op10): (_F5, _F6),
+    _op0: impl Fn(isize) -> __m128i,
+    _op5: impl Fn(isize, isize),
 ) {
     let _ = bd;
     let _shift_ti: usize = TX_16X8 as usize;
@@ -5174,45 +5026,32 @@ fn av1_lowbd_fwd_txfm2d_16x8_sse2_body<
     );
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe fn av1_lowbd_fwd_txfm2d_16x8_sse2(
-    input: *const i16,
-    output: *mut i32,
-    stride: i32,
-    tx_type: u8,
-    bd: i32,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_fwd_txfm2d_16x8_sse2`.
-    let (mut buf0, mut buf1) = ([_mm_setzero_si128(); 16], [_mm_setzero_si128(); 16]);
-    let (_p_buf0, _p_buf1) = (buf0.as_mut_ptr(), buf1.as_mut_ptr());
-    let _s0 = |(s, o): (bool, isize)| unsafe { (if s { _p_buf1 } else { _p_buf0 }).offset(o) };
-    av1_lowbd_fwd_txfm2d_16x8_sse2_body(
-        (_rd_tab(&raw const av1_fwd_txfm_shift_ls), tx_type, bd),
-        (_tr8x8(_p_buf0.cast_const(), _p_buf1), _wra_b(output)),
-        (_rdm_n([_p_buf0, _p_buf1]), _wr_n([_p_buf0, _p_buf1])),
-        (_fn_tx3(_p_buf0), _rda_b(input), stride),
-        |(s, o), v| unsafe { *(_s0((s, o))) = v },
-        |f, p0, p1, a2| unsafe { f.unwrap()(_s0(p0) as *const _, _s0(p1), a2) },
-    );
-}
+_w_av1_fwd_txfm_sse2_2!(
+    av1_lowbd_fwd_txfm2d_16x8_sse2,
+    16,
+    16,
+    av1_lowbd_fwd_txfm2d_16x8_sse2_body,
+    _rda_b,
+    transpose_16bit_8x8
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
 fn av1_lowbd_fwd_txfm2d_16x16_sse2_body<
     _F0: Fn(usize, isize) -> i8,
-    _F1: Fn(isize, isize),
-    _F2: Fn(isize, __m128i),
+    _F1: Fn(transform_1d_sse2, (bool, isize), (bool, isize), i8),
+    _F2: Fn(transform_1d_sse2, isize, isize, i8),
     _F3: Fn(usize, isize) -> __m128i,
-    _F4: Fn(usize, isize, __m128i),
-    _F5: Fn(transform_1d_sse2, isize, isize, i8),
-    _F6: Fn(isize) -> __m128i,
+    _F4: Fn((bool, isize), __m128i),
+    _F5: Fn(usize, isize, __m128i),
+    _F6: Fn(isize, __m128i),
 >(
     (_op2, tx_type, bd): (_F0, u8, i32),
-    (_op5, _op10): (_F1, _F2),
-    (_op3, _op1): (_F3, _F4),
-    (_op4, _op0, stride): (_F5, _F6, i32),
-    _op7: impl Fn((bool, isize), __m128i),
-    _op8: impl Fn(transform_1d_sse2, (bool, isize), (bool, isize), i8),
+    (_op8, _op4, stride): (_F1, _F2, i32),
+    (_op3, _op7): (_F3, _F4),
+    (_op1, _op10): (_F5, _F6),
+    _op0: impl Fn(isize) -> __m128i,
+    _op5: impl Fn(isize, isize),
 ) {
     let _ = bd;
     let _shift_ti: usize = TX_16X16 as usize;
@@ -5308,45 +5147,32 @@ fn av1_lowbd_fwd_txfm2d_16x16_sse2_body<
     }
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe fn av1_lowbd_fwd_txfm2d_16x16_sse2(
-    input: *const i16,
-    output: *mut i32,
-    stride: i32,
-    tx_type: u8,
-    bd: i32,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_fwd_txfm2d_16x16_sse2`.
-    let (mut buf0, mut buf1) = ([_mm_setzero_si128(); 16], [_mm_setzero_si128(); 32]);
-    let (_p_buf0, _p_buf1) = (buf0.as_mut_ptr(), buf1.as_mut_ptr());
-    let _s0 = |(s, o): (bool, isize)| unsafe { (if s { _p_buf1 } else { _p_buf0 }).offset(o) };
-    av1_lowbd_fwd_txfm2d_16x16_sse2_body(
-        (_rd_tab(&raw const av1_fwd_txfm_shift_ls), tx_type, bd),
-        (_tr8x8(_p_buf0.cast_const(), _p_buf1), _wra_b(output)),
-        (_rdm_n([_p_buf0, _p_buf1]), _wr_n([_p_buf0, _p_buf1])),
-        (_fn_tx3(_p_buf0), _rda_b(input), stride),
-        |(s, o), v| unsafe { *(_s0((s, o))) = v },
-        |f, p0, p1, a2| unsafe { f.unwrap()(_s0(p0) as *const _, _s0(p1), a2) },
-    );
-}
+_w_av1_fwd_txfm_sse2_2!(
+    av1_lowbd_fwd_txfm2d_16x16_sse2,
+    16,
+    32,
+    av1_lowbd_fwd_txfm2d_16x16_sse2_body,
+    _rda_b,
+    transpose_16bit_8x8
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
 fn av1_lowbd_fwd_txfm2d_16x32_sse2_body<
     _F0: Fn(usize, isize) -> i8,
-    _F1: Fn(isize, isize),
-    _F2: Fn(isize, __m128i),
+    _F1: Fn(transform_1d_sse2, (bool, isize), (bool, isize), i8),
+    _F2: Fn(transform_1d_sse2, isize, isize, i8),
     _F3: Fn(usize, isize) -> __m128i,
-    _F4: Fn(usize, isize, __m128i),
-    _F5: Fn(transform_1d_sse2, isize, isize, i8),
-    _F6: Fn(isize) -> __m128i,
+    _F4: Fn((bool, isize), __m128i),
+    _F5: Fn(usize, isize, __m128i),
+    _F6: Fn(isize, __m128i),
 >(
     (_op2, tx_type, bd): (_F0, u8, i32),
-    (_op5, _op10): (_F1, _F2),
-    (_op3, _op1): (_F3, _F4),
-    (_op4, _op0, stride): (_F5, _F6, i32),
-    _op7: impl Fn((bool, isize), __m128i),
-    _op8: impl Fn(transform_1d_sse2, (bool, isize), (bool, isize), i8),
+    (_op8, _op4, stride): (_F1, _F2, i32),
+    (_op3, _op7): (_F3, _F4),
+    (_op1, _op10): (_F5, _F6),
+    _op0: impl Fn(isize) -> __m128i,
+    _op5: impl Fn(isize, isize),
     _op11: impl Fn(i32, u8, i32),
 ) {
     let _ = bd;
@@ -5472,14 +5298,13 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_16x32_sse2(
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_fwd_txfm2d_16x32_sse2`.
     let (mut buf0, mut buf1) = ([_mm_setzero_si128(); 32], [_mm_setzero_si128(); 64]);
     let (_p_buf0, _p_buf1) = (buf0.as_mut_ptr(), buf1.as_mut_ptr());
-    let _s0 = |(s, o): (bool, isize)| unsafe { (if s { _p_buf1 } else { _p_buf0 }).offset(o) };
     av1_lowbd_fwd_txfm2d_16x32_sse2_body(
         (_rd_tab(&raw const av1_fwd_txfm_shift_ls), tx_type, bd),
-        (_tr8x8(_p_buf0.cast_const(), _p_buf1), _wra_b(output)),
-        (_rdm_n([_p_buf0, _p_buf1]), _wr_n([_p_buf0, _p_buf1])),
-        (_fn_tx3(_p_buf0), _rda_b(input), stride),
-        |(s, o), v| unsafe { *(_s0((s, o))) = v },
-        |f, p0, p1, a2| unsafe { f.unwrap()(_s0(p0) as *const _, _s0(p1), a2) },
+        (_tx3_sel([_p_buf0, _p_buf1]), _fn_tx3(_p_buf0), stride),
+        (_rdm_n([_p_buf0, _p_buf1]), _w_sel([_p_buf0, _p_buf1])),
+        (_wr_n([_p_buf0, _p_buf1]), _wra_b(output)),
+        _rda_b(input),
+        _c2(_p_buf0.cast_const(), _p_buf1, transpose_16bit_8x8),
         |a2, a3, a4| unsafe { av1_fwd_txfm2d_16x32_c(input, output, a2, a3, a4) },
     );
 }
@@ -5488,19 +5313,19 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_16x32_sse2(
 #[target_feature(enable = "sse2")]
 fn av1_lowbd_fwd_txfm2d_32x8_sse2_body<
     _F0: Fn(usize, isize) -> i8,
-    _F1: Fn(isize, isize),
-    _F2: Fn(isize, __m128i),
+    _F1: Fn(transform_1d_sse2, (bool, isize), (bool, isize), i8),
+    _F2: Fn(transform_1d_sse2, isize, isize, i8),
     _F3: Fn(usize, isize) -> __m128i,
-    _F4: Fn(usize, isize, __m128i),
-    _F5: Fn(transform_1d_sse2, isize, isize, i8),
-    _F6: Fn(isize) -> __m128i,
+    _F4: Fn((bool, isize), __m128i),
+    _F5: Fn(usize, isize, __m128i),
+    _F6: Fn(isize, __m128i),
 >(
     (_op2, tx_type, bd): (_F0, u8, i32),
-    (_op5, _op10): (_F1, _F2),
-    (_op3, _op1): (_F3, _F4),
-    (_op4, _op0, stride): (_F5, _F6, i32),
-    _op7: impl Fn((bool, isize), __m128i),
-    _op8: impl Fn(transform_1d_sse2, (bool, isize), (bool, isize), i8),
+    (_op8, _op4, stride): (_F1, _F2, i32),
+    (_op3, _op7): (_F3, _F4),
+    (_op1, _op10): (_F5, _F6),
+    _op0: impl Fn(isize) -> __m128i,
+    _op5: impl Fn(isize, isize),
     _op11: impl Fn(i32, u8, i32),
 ) {
     let _ = bd;
@@ -5611,14 +5436,13 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_32x8_sse2(
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_fwd_txfm2d_32x8_sse2`.
     let (mut buf0, mut buf1) = ([_mm_setzero_si128(); 32], [_mm_setzero_si128(); 32]);
     let (_p_buf0, _p_buf1) = (buf0.as_mut_ptr(), buf1.as_mut_ptr());
-    let _s0 = |(s, o): (bool, isize)| unsafe { (if s { _p_buf1 } else { _p_buf0 }).offset(o) };
     av1_lowbd_fwd_txfm2d_32x8_sse2_body(
         (_rd_tab(&raw const av1_fwd_txfm_shift_ls), tx_type, bd),
-        (_tr8x8(_p_buf0.cast_const(), _p_buf1), _wra_b(output)),
-        (_rdm_n([_p_buf0, _p_buf1]), _wr_n([_p_buf0, _p_buf1])),
-        (_fn_tx3(_p_buf0), _rda_b(input), stride),
-        |(s, o), v| unsafe { *(_s0((s, o))) = v },
-        |f, p0, p1, a2| unsafe { f.unwrap()(_s0(p0) as *const _, _s0(p1), a2) },
+        (_tx3_sel([_p_buf0, _p_buf1]), _fn_tx3(_p_buf0), stride),
+        (_rdm_n([_p_buf0, _p_buf1]), _w_sel([_p_buf0, _p_buf1])),
+        (_wr_n([_p_buf0, _p_buf1]), _wra_b(output)),
+        _rda_b(input),
+        _c2(_p_buf0.cast_const(), _p_buf1, transpose_16bit_8x8),
         |a2, a3, a4| unsafe { av1_fwd_txfm2d_32x16_c(input, output, a2, a3, a4) },
     );
 }
@@ -5627,19 +5451,19 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_32x8_sse2(
 #[target_feature(enable = "sse2")]
 fn av1_lowbd_fwd_txfm2d_32x16_sse2_body<
     _F0: Fn(usize, isize) -> i8,
-    _F1: Fn(isize, isize),
-    _F2: Fn(isize, __m128i),
+    _F1: Fn(transform_1d_sse2, (bool, isize), (bool, isize), i8),
+    _F2: Fn(transform_1d_sse2, isize, isize, i8),
     _F3: Fn(usize, isize) -> __m128i,
-    _F4: Fn(usize, isize, __m128i),
-    _F5: Fn(transform_1d_sse2, isize, isize, i8),
-    _F6: Fn(isize) -> __m128i,
+    _F4: Fn((bool, isize), __m128i),
+    _F5: Fn(usize, isize, __m128i),
+    _F6: Fn(isize, __m128i),
 >(
     (_op2, tx_type, bd): (_F0, u8, i32),
-    (_op5, _op10): (_F1, _F2),
-    (_op3, _op1): (_F3, _F4),
-    (_op4, _op0, stride): (_F5, _F6, i32),
-    _op7: impl Fn((bool, isize), __m128i),
-    _op8: impl Fn(transform_1d_sse2, (bool, isize), (bool, isize), i8),
+    (_op8, _op4, stride): (_F1, _F2, i32),
+    (_op3, _op7): (_F3, _F4),
+    (_op1, _op10): (_F5, _F6),
+    _op0: impl Fn(isize) -> __m128i,
+    _op5: impl Fn(isize, isize),
     _op11: impl Fn(i32, u8, i32),
 ) {
     let _ = bd;
@@ -5751,14 +5575,13 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_32x16_sse2(
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_fwd_txfm2d_32x16_sse2`.
     let (mut buf0, mut buf1) = ([_mm_setzero_si128(); 32], [_mm_setzero_si128(); 64]);
     let (_p_buf0, _p_buf1) = (buf0.as_mut_ptr(), buf1.as_mut_ptr());
-    let _s0 = |(s, o): (bool, isize)| unsafe { (if s { _p_buf1 } else { _p_buf0 }).offset(o) };
     av1_lowbd_fwd_txfm2d_32x16_sse2_body(
         (_rd_tab(&raw const av1_fwd_txfm_shift_ls), tx_type, bd),
-        (_tr8x8(_p_buf0.cast_const(), _p_buf1), _wra_b(output)),
-        (_rdm_n([_p_buf0, _p_buf1]), _wr_n([_p_buf0, _p_buf1])),
-        (_fn_tx3(_p_buf0), _rda_b(input), stride),
-        |(s, o), v| unsafe { *(_s0((s, o))) = v },
-        |f, p0, p1, a2| unsafe { f.unwrap()(_s0(p0) as *const _, _s0(p1), a2) },
+        (_tx3_sel([_p_buf0, _p_buf1]), _fn_tx3(_p_buf0), stride),
+        (_rdm_n([_p_buf0, _p_buf1]), _w_sel([_p_buf0, _p_buf1])),
+        (_wr_n([_p_buf0, _p_buf1]), _wra_b(output)),
+        _rda_b(input),
+        _c2(_p_buf0.cast_const(), _p_buf1, transpose_16bit_8x8),
         |a2, a3, a4| unsafe { av1_fwd_txfm2d_32x16_c(input, output, a2, a3, a4) },
     );
 }
@@ -5767,19 +5590,19 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_32x16_sse2(
 #[target_feature(enable = "sse2")]
 fn av1_lowbd_fwd_txfm2d_32x32_sse2_body<
     _F0: Fn(usize, isize) -> i8,
-    _F1: Fn(isize, isize),
-    _F2: Fn(isize, __m128i),
+    _F1: Fn(transform_1d_sse2, (bool, isize), (bool, isize), i8),
+    _F2: Fn(transform_1d_sse2, isize, isize, i8),
     _F3: Fn(usize, isize) -> __m128i,
-    _F4: Fn(usize, isize, __m128i),
-    _F5: Fn(transform_1d_sse2, isize, isize, i8),
-    _F6: Fn(isize) -> __m128i,
+    _F4: Fn((bool, isize), __m128i),
+    _F5: Fn(usize, isize, __m128i),
+    _F6: Fn(isize, __m128i),
 >(
     (_op2, tx_type, bd): (_F0, u8, i32),
-    (_op5, _op10): (_F1, _F2),
-    (_op3, _op1): (_F3, _F4),
-    (_op4, _op0, stride): (_F5, _F6, i32),
-    _op7: impl Fn((bool, isize), __m128i),
-    _op8: impl Fn(transform_1d_sse2, (bool, isize), (bool, isize), i8),
+    (_op8, _op4, stride): (_F1, _F2, i32),
+    (_op3, _op7): (_F3, _F4),
+    (_op1, _op10): (_F5, _F6),
+    _op0: impl Fn(isize) -> __m128i,
+    _op5: impl Fn(isize, isize),
     _op11: impl Fn(i32, u8, i32),
 ) {
     let _ = bd;
@@ -5905,14 +5728,13 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_32x32_sse2(
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_fwd_txfm2d_32x32_sse2`.
     let (mut buf0, mut buf1) = ([_mm_setzero_si128(); 32], [_mm_setzero_si128(); 128]);
     let (_p_buf0, _p_buf1) = (buf0.as_mut_ptr(), buf1.as_mut_ptr());
-    let _s0 = |(s, o): (bool, isize)| unsafe { (if s { _p_buf1 } else { _p_buf0 }).offset(o) };
     av1_lowbd_fwd_txfm2d_32x32_sse2_body(
         (_rd_tab(&raw const av1_fwd_txfm_shift_ls), tx_type, bd),
-        (_tr8x8(_p_buf0.cast_const(), _p_buf1), _wra_b(output)),
-        (_rdm_n([_p_buf0, _p_buf1]), _wr_n([_p_buf0, _p_buf1])),
-        (_fn_tx3(_p_buf0), _rda_b(input), stride),
-        |(s, o), v| unsafe { *(_s0((s, o))) = v },
-        |f, p0, p1, a2| unsafe { f.unwrap()(_s0(p0) as *const _, _s0(p1), a2) },
+        (_tx3_sel([_p_buf0, _p_buf1]), _fn_tx3(_p_buf0), stride),
+        (_rdm_n([_p_buf0, _p_buf1]), _w_sel([_p_buf0, _p_buf1])),
+        (_wr_n([_p_buf0, _p_buf1]), _wra_b(output)),
+        _rda_b(input),
+        _c2(_p_buf0.cast_const(), _p_buf1, transpose_16bit_8x8),
         |a2, a3, a4| unsafe { av1_fwd_txfm2d_32x32_c(input, output, a2, a3, a4) },
     );
 }
@@ -5921,20 +5743,19 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_32x32_sse2(
 #[target_feature(enable = "sse2")]
 fn av1_lowbd_fwd_txfm2d_64x16_sse2_body<
     _F0: Fn(usize, isize) -> i8,
-    _F1: Fn(isize, isize),
+    _F1: Fn(usize, transform_1d_sse2, isize, isize, i8),
     _F2: Fn(isize, u8, usize),
-    _F3: Fn(usize, transform_1d_sse2, isize, isize, i8),
-    _F4: Fn(isize, __m128i),
-    _F5: Fn(usize, isize) -> __m128i,
-    _F6: Fn(usize, isize, __m128i),
-    _F7: Fn(isize) -> i32,
-    _F8: Fn(isize) -> __m128i,
+    _F3: Fn(usize, isize) -> __m128i,
+    _F4: Fn(usize, isize, __m128i),
+    _F5: Fn(isize) -> i32,
+    _F6: Fn(isize, __m128i),
 >(
     (_op2, tx_type, bd): (_F0, u8, i32),
-    (_op5, _op11): (_F1, _F2),
-    (_op4, _op9, stride): (_F3, _F4, i32),
-    (_op3, _op1): (_F5, _F6),
-    (_op10, _op0): (_F7, _F8),
+    (_op4, _op11, stride): (_F1, _F2, i32),
+    (_op3, _op1): (_F3, _F4),
+    (_op10, _op9): (_F5, _F6),
+    _op0: impl Fn(isize) -> __m128i,
+    _op5: impl Fn(isize, isize),
 ) {
     let _ = bd;
     let _ = tx_type;
@@ -6011,10 +5832,11 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_64x16_sse2(
     let (_p_buf0, _p_buf1) = (buf0.as_mut_ptr(), buf1.as_mut_ptr());
     av1_lowbd_fwd_txfm2d_64x16_sse2_body(
         (_rd_tab(&raw const av1_fwd_txfm_shift_ls), tx_type, bd),
-        (_tr8x8(_p_buf0.cast_const(), _p_buf1), _wbytes(output)),
-        (_fn_tx3_n([_p_buf0, _p_buf1]), _wra_b(output), stride),
+        (_fn_tx3_n([_p_buf0, _p_buf1]), _wbytes(output), stride),
         (_rdm_n([_p_buf0, _p_buf1]), _wr_n([_p_buf0, _p_buf1])),
-        (_rd(output.cast_const()), _rda_b(input)),
+        (_rd(output.cast_const()), _wra_b(output)),
+        _rda_b(input),
+        _c2(_p_buf0.cast_const(), _p_buf1, transpose_16bit_8x8),
     );
 }
 
@@ -6022,17 +5844,16 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_64x16_sse2(
 #[target_feature(enable = "sse2")]
 fn av1_lowbd_fwd_txfm2d_16x64_sse2_body<
     _F0: Fn(usize, isize) -> i8,
-    _F1: Fn(isize, isize),
+    _F1: Fn(usize, transform_1d_sse2, isize, isize, i8),
     _F2: Fn(isize, __m128i),
-    _F3: Fn(usize, transform_1d_sse2, isize, isize, i8),
-    _F4: Fn(isize) -> __m128i,
-    _F5: Fn(usize, isize) -> __m128i,
-    _F6: Fn(usize, isize, __m128i),
+    _F3: Fn(usize, isize) -> __m128i,
+    _F4: Fn(usize, isize, __m128i),
 >(
     (_op2, tx_type, bd): (_F0, u8, i32),
-    (_op5, _op9): (_F1, _F2),
-    (_op4, _op0, stride): (_F3, _F4, i32),
-    (_op3, _op1): (_F5, _F6),
+    (_op4, _op9, stride): (_F1, _F2, i32),
+    (_op3, _op1): (_F3, _F4),
+    _op0: impl Fn(isize) -> __m128i,
+    _op5: impl Fn(isize, isize),
 ) {
     let _ = bd;
     let _ = tx_type;
@@ -6107,9 +5928,10 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_16x64_sse2(
     let (_p_buf0, _p_buf1) = (buf0.as_mut_ptr(), buf1.as_mut_ptr());
     av1_lowbd_fwd_txfm2d_16x64_sse2_body(
         (_rd_tab(&raw const av1_fwd_txfm_shift_ls), tx_type, bd),
-        (_tr8x8(_p_buf0.cast_const(), _p_buf1), _wra_b(output)),
-        (_fn_tx3_n([_p_buf0, _p_buf1]), _rda_b(input), stride),
+        (_fn_tx3_n([_p_buf0, _p_buf1]), _wra_b(output), stride),
         (_rdm_n([_p_buf0, _p_buf1]), _wr_n([_p_buf0, _p_buf1])),
+        _rda_b(input),
+        _c2(_p_buf0.cast_const(), _p_buf1, transpose_16bit_8x8),
     );
 }
 

@@ -58,15 +58,6 @@ mod core {
         )
     }
 
-    pub(super) fn validate_destroy_ctx(ctx: &mut aom_codec_ctx_t) -> bool {
-        if ctx.iface.is_null() || ctx.priv_0.is_null() {
-            ctx.err = AOM_CODEC_ERROR;
-            false
-        } else {
-            true
-        }
-    }
-
     pub(super) fn clear_destroyed_ctx(ctx: &mut aom_codec_ctx_t) {
         ctx.iface = ::core::ptr::null();
         ctx.name = ::core::ptr::null();
@@ -88,15 +79,6 @@ mod core {
             return Err(AOM_CODEC_ERROR);
         }
         Ok(())
-    }
-
-    pub(super) fn set_invalid_control_id(
-        ctx: &mut aom_codec_ctx_t,
-        priv_0: &mut aom_codec_priv_t,
-    ) -> aom_codec_err_t {
-        ctx.err = AOM_CODEC_ERROR;
-        priv_0.err_detail = c"Invalid control ID".as_ptr();
-        AOM_CODEC_ERROR
     }
 
     /// Writes a NUL-terminated C string into `dst`, truncating to at most
@@ -325,8 +307,11 @@ impl CodecContext {
 
 impl Drop for CodecContext {
     fn drop(&mut self) {
+        let ctx = &raw mut self.ctx;
         // SAFETY: `self.ctx` was initialized by libaom and is owned exclusively by `self`.
-        unsafe { aom_codec_destroy(&raw mut self.ctx) };
+        unsafe {
+            aom_codec_destroy(ctx);
+        }
     }
 }
 
@@ -358,7 +343,8 @@ pub(crate) unsafe extern "C-unwind" fn aom_codec_destroy(
     let Some(c) = ctx.as_mut() else {
         return AOM_CODEC_INVALID_PARAM;
     };
-    if !core::validate_destroy_ctx(c) {
+    if c.iface.is_null() || c.priv_0.is_null() {
+        c.err = AOM_CODEC_ERROR;
         return AOM_CODEC_ERROR;
     }
     ((*c.iface).destroy).expect("non-null")(c.priv_0.cast());
@@ -393,8 +379,9 @@ pub(crate) unsafe extern "C-unwind" fn aom_codec_control(
         }
         entry = entry.add(1);
     }
-    let p = c.priv_0;
-    core::set_invalid_control_id(c, &mut *p)
+    c.err = AOM_CODEC_ERROR;
+    (*c.priv_0).err_detail = c"Invalid control ID".as_ptr();
+    AOM_CODEC_ERROR
 }
 
 // SAFETY: caller guarantees `info` points to a valid `aom_internal_error_info`
@@ -405,12 +392,12 @@ pub unsafe extern "C-unwind" fn aom_set_error(
     fmt: *const ::core::ffi::c_char,
     args: ...
 ) {
-    let r = &mut *info;
-    if let Some((d, n)) = core::prepare_error_format(r, error, !fmt.is_null()) {
-        vsnprintf(d.as_mut_ptr(), n, fmt, args.clone());
-        d[n] = 0;
+    let info_ref = &mut *info;
+    if let Some((detail, max_len)) = core::prepare_error_format(info_ref, error, !fmt.is_null()) {
+        vsnprintf(detail.as_mut_ptr(), max_len, fmt, args.clone());
+        detail[max_len] = 0;
     }
-    core::assert_not_setjmp(r);
+    core::assert_not_setjmp(info_ref);
 }
 
 // SAFETY: caller guarantees `info` points to a valid `aom_internal_error_info`
@@ -422,12 +409,16 @@ pub unsafe extern "C-unwind" fn aom_internal_error(
     fmt: *const ::core::ffi::c_char,
     args: ...
 ) {
-    let r = &mut *info;
-    if let Some((d, n)) = core::prepare_error_format(r, error, !fmt.is_null()) {
-        vsnprintf(d.as_mut_ptr(), n, fmt, args.clone());
-        d[n] = 0;
-    }
-    if let Some(c) = core::finalize_error_jmp(r) {
+    let jmp = {
+        let info_ref = &mut *info;
+        if let Some((detail, max_len)) = core::prepare_error_format(info_ref, error, !fmt.is_null())
+        {
+            vsnprintf(detail.as_mut_ptr(), max_len, fmt, args.clone());
+            detail[max_len] = 0;
+        }
+        core::finalize_error_jmp(info_ref)
+    };
+    if let Some(c) = jmp {
         crate::jump::raise((&raw mut (*info).jmp).cast::<usize>(), c);
     }
 }
