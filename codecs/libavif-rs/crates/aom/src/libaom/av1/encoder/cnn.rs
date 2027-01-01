@@ -3569,7 +3569,8 @@ mod tests {
                 (five, (13, 5), true),
                 (five, (14, 5), true),
             ] {
-                if (neon && matches!(w, 13 | 14)) || (cfg!(miri) && w == 65) {
+                let slow = cfg!(miri) && (w > 16 || (w, h) == (16, 16) || (w, h) == (12, 6));
+                if (neon && matches!(w, 13 | 14)) || slow {
                     continue;
                 }
                 let (ow, oh) = safe::find_cnn_layer_output_size(w, h, &l);
@@ -3616,7 +3617,8 @@ mod tests {
                     );
                 }
                 if !(neon && own_neon_code) {
-                    for workers in [2, 3, 33] {
+                    let counts: &[usize] = if cfg!(miri) { &[2] } else { &[2, 3, 33] };
+                    for &workers in counts {
                         assert_eq!(predict(l, (w, h), workers), single, "{w}x{h}");
                     }
                 }
