@@ -8872,7 +8872,11 @@ mod tests {
             let mut seq = boxed_zeroed::<SequenceHeader>();
             let mut td = boxed_zeroed::<ThreadData>();
             let mut tile_data = boxed_zeroed::<TileDataEnc>();
+            seq.sb_size = BLOCK_64X64;
+            seq.mib_size = 16;
             cpi.common.seq_params = &raw mut *seq;
+            cpi.common.above_contexts.num_tile_rows = 1;
+            cpi.common.above_contexts.num_mi_cols = 16;
             cpi.common.mi_params.mi_rows = 16;
             cpi.common.mi_params.mi_cols = 16;
             cpi.consec_zero_mv = shared.as_mut_ptr();
@@ -9375,9 +9379,10 @@ mod tests {
         let mut grid = [mi.as_mut() as *mut MB_MODE_INFO; 4];
         cpi.ppi = ppi.as_mut();
         cpi.common.seq_params = &raw mut ppi.seq_params;
-        cpi.common.mi_params.mi_grid_base = grid.as_mut_ptr();
+        let mib = grid.as_mut_ptr();
+        cpi.common.mi_params.mi_grid_base = mib;
         cpi.common.mi_params.mi_grid_size = 4;
-        td.mb.e_mbd.mi = grid.as_mut_ptr();
+        td.mb.e_mbd.mi = mib;
         let mut tp = ::core::ptr::null_mut();
         // SAFETY: `cpi`, `td`, `tdata`, `tp`, `grid`, and `pc` are valid disjoint allocations.
         let (mut env, mib, root, _) = unsafe {
@@ -9386,7 +9391,7 @@ mod tests {
                 td.as_mut(),
                 tdata.as_mut(),
                 &raw mut tp,
-                grid.as_mut_ptr(),
+                mib,
                 pc.as_mut(),
                 ::core::ptr::null_mut(),
                 (0, 0),

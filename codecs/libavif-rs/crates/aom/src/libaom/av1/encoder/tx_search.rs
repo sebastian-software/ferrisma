@@ -15580,7 +15580,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "self.holds_tx_at(r, c, tx, bs)")]
+    #[should_panic(expected = "self.holds_tx_at(0, r, c, tx, bs)")]
     fn prune_2d_eval_rejects_a_block_outside_the_residual() {
         let mut src_diff = Aligned32([0i16; 64]);
         // SAFETY: `MACROBLOCK` is POD.
