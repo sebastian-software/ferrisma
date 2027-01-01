@@ -1510,6 +1510,44 @@ mod core_impl {
         pub tile_col_start_sb: [i32; 65],
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn make_frame_meta(
+        all_lossless: bool,
+        num_planes: i32,
+        base_qindex: i32,
+        rdmult: i32,
+        seq: &SequenceHeader,
+        tiles: &CommonTileParams,
+        lpf: &LOOP_FILTER_SPEED_FEATURES,
+        costs: &ModeCosts,
+    ) -> PickrstFrameMeta {
+        let sb_w = i32::from(block_size_wide[seq.sb_size as usize]);
+        let min_lr = lpf.min_lr_unit_size.max(sb_w);
+        PickrstFrameMeta {
+            all_lossless,
+            num_planes,
+            bit_depth: seq.bit_depth,
+            sb_size: seq.sb_size,
+            mib_size_log2: seq.mib_size_log2,
+            subsampling_x: seq.subsampling_x,
+            subsampling_y: seq.subsampling_y,
+            base_qindex,
+            rdmult,
+            min_lr_unit_size: min_lr,
+            max_lr_unit_size: lpf.max_lr_unit_size.max(min_lr),
+            disable_lr_luma: lpf.disable_loop_restoration_luma,
+            disable_lr_chroma: lpf.disable_loop_restoration_chroma,
+            lpf_sf: *lpf,
+            wiener_restore_cost: costs.wiener_restore_cost,
+            sgrproj_restore_cost: costs.sgrproj_restore_cost,
+            switchable_restore_cost: costs.switchable_restore_cost,
+            tile_rows: tiles.rows as usize,
+            tile_cols: tiles.cols as usize,
+            tile_row_start_sb: tiles.row_start_sb,
+            tile_col_start_sb: tiles.col_start_sb,
+        }
+    }
+
     pub(super) enum SearchFfi<'a> {
         ResetTileRefs(
             &'a mut WienerInfo,
@@ -2484,83 +2522,20 @@ mod raw_pickrst {
 
     impl PickrstOps for RawPickrstOps {
         fn read_frame_meta(&self) -> PickrstFrameMeta {
-            // SAFETY: `self.cpi` and `self.cm` are exclusively accessible on the main thread.
-            let (
-                all_lossless,
-                bit_depth,
-                sb_size,
-                mib_size_log2,
-                subsampling_x,
-                subsampling_y,
-                base_qindex,
-                rdmult,
-                lpf,
-                wiener_restore_cost,
-                sgrproj_restore_cost,
-                switchable_restore_cost,
-                tr,
-                tc,
-                tile_row_start_sb,
-                tile_col_start_sb,
-            ) = unsafe {
+            // SAFETY: per `new`, `self.cpi`, `self.cm` and `seq_params` are valid and exclusively
+            // accessible on the main thread; the references end with this call.
+            unsafe {
                 let (cm, cpi) = (self.cm, self.cpi);
-                let seq = (*cm).seq_params;
-                let (tr, tc) = ((*cm).tiles.rows as usize, (*cm).tiles.cols as usize);
-                let (mut trs, mut tcs) = ([0i32; 65], [0i32; 65]);
-                core::ptr::copy_nonoverlapping(
-                    (&raw const (*cm).tiles.row_start_sb).cast::<i32>(),
-                    trs.as_mut_ptr(),
-                    tr + 1,
-                );
-                core::ptr::copy_nonoverlapping(
-                    (&raw const (*cm).tiles.col_start_sb).cast::<i32>(),
-                    tcs.as_mut_ptr(),
-                    tc + 1,
-                );
-                (
+                super::core_impl::make_frame_meta(
                     (*cm).features.all_lossless,
-                    (*seq).bit_depth,
-                    (*seq).sb_size,
-                    (*seq).mib_size_log2,
-                    (*seq).subsampling_x,
-                    (*seq).subsampling_y,
+                    self.num_planes,
                     (*cm).quant_params.base_qindex,
                     (*cpi).td.mb.rdmult,
-                    (*cpi).sf.lpf_sf,
-                    (*cpi).td.mb.mode_costs.wiener_restore_cost,
-                    (*cpi).td.mb.mode_costs.sgrproj_restore_cost,
-                    (*cpi).td.mb.mode_costs.switchable_restore_cost,
-                    tr,
-                    tc,
-                    trs,
-                    tcs,
+                    &*(*cm).seq_params,
+                    &(*cm).tiles,
+                    &(*cpi).sf.lpf_sf,
+                    &(*cpi).td.mb.mode_costs,
                 )
-            };
-            let sb_w = i32::from(block_size_wide[sb_size as usize]);
-            let min_lr = lpf.min_lr_unit_size.max(sb_w);
-            let max_lr = lpf.max_lr_unit_size.max(min_lr);
-            PickrstFrameMeta {
-                all_lossless,
-                num_planes: self.num_planes,
-                bit_depth,
-                sb_size,
-                mib_size_log2,
-                subsampling_x,
-                subsampling_y,
-                base_qindex,
-                rdmult,
-                min_lr_unit_size: min_lr,
-                max_lr_unit_size: max_lr,
-                disable_lr_luma: lpf.disable_loop_restoration_luma,
-                disable_lr_chroma: lpf.disable_loop_restoration_chroma,
-                lpf_sf: lpf,
-                wiener_restore_cost,
-                sgrproj_restore_cost,
-                switchable_restore_cost,
-                tile_rows: tr,
-                tile_cols: tc,
-                tile_row_start_sb,
-                tile_col_start_sb,
             }
         }
 

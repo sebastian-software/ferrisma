@@ -1372,6 +1372,7 @@ mod core_impl {
         pub num_planes: i32,
     }
 
+    #[derive(Clone, Copy)]
     pub(super) enum AllocSlot {
         CtxIfNull,
         SbIndex,
@@ -1446,6 +1447,158 @@ mod core_impl {
             num_planes: p.num_planes,
         }));
     }
+
+    /// The values of the plan that do not sit in one of the parameter groups.
+    pub(super) struct PlanFrameState {
+        pub non_reference_frame: i32,
+        pub num_workers: i32,
+        pub rdmult: i32,
+        pub pyramid_level: u32,
+        pub num_planes: i32,
+    }
+
+    pub(super) fn make_plan_inputs(
+        ox: &AV1EncoderConfig,
+        rc: &RATE_CONTROL,
+        sf: &SPEED_FEATURES,
+        qp: &CommonQuantParams,
+        mp: &CommonModeInfoParams,
+        fr: PlanFrameState,
+    ) -> CdefPlanInputs {
+        CdefPlanInputs {
+            cdef_control: ox.tool_cfg.cdef_control,
+            rc_mode: ox.rc_cfg.mode,
+            non_reference_frame: fr.non_reference_frame,
+            cq_level: ox.rc_cfg.cq_level,
+            rtc_external_ratectrl: rc.rtc_external_ratectrl,
+            pick_method: sf.lpf_sf.cdef_pick_method,
+            screen_content_qindex_thresh: sf.rt_sf.screen_content_cdef_filter_qindex_thresh,
+            best_quality: rc.best_quality,
+            base_qindex: qp.base_qindex,
+            tune_content: ox.tune_cfg.content,
+            skip_cdef_sb: sf.rt_sf.skip_cdef_sb,
+            mi_rows: mp.mi_rows,
+            mi_cols: mp.mi_cols,
+            adaptive_cdef_mode: sf.lpf_sf.adaptive_cdef_mode,
+            num_workers: fr.num_workers,
+            rdmult: fr.rdmult,
+            zero_low_cdef_strengths: sf.lpf_sf.zero_low_cdef_strengths,
+            pyramid_level: fr.pyramid_level,
+            num_planes: fr.num_planes,
+        }
+    }
+
+    /// Rows, columns and total number of 64x64 filter blocks of the frame.
+    pub(super) fn cdef_grid(mi_rows: i32, mi_cols: i32) -> (i32, i32, usize) {
+        let nvfb = (mi_rows + MI_SIZE_64X64 - 1) / MI_SIZE_64X64;
+        let nhfb = (mi_cols + MI_SIZE_64X64 - 1) / MI_SIZE_64X64;
+        let fbs = (nvfb.max(0) as usize)
+            .checked_mul(nhfb.max(0) as usize)
+            .expect("cdef fbs overflow");
+        (nvfb, nhfb, fbs)
+    }
+
+    /// Readable extents of the planes that a CDEF search block may touch.
+    pub(super) struct PlaneBounds {
+        pub ref_w: [i32; 3],
+        pub ref_h: [i32; 3],
+        pub border_w: [i32; 3],
+        pub border_h: [i32; 3],
+        pub dst_w: [i32; 3],
+        pub dst_h: [i32; 3],
+    }
+
+    pub(super) fn plane_bounds(
+        xdec: [i32; 3],
+        ydec: [i32; 3],
+        border: i32,
+        rw: [i32; 3],
+        rh: [i32; 3],
+        pl: &[macroblockd_plane; 3],
+    ) -> PlaneBounds {
+        let align_up = |v: i32, dec: i32| {
+            let mask = 7 >> dec.clamp(0, 2);
+            v.saturating_add(mask) & !mask
+        };
+        let dst_w = [0, 1, 2].map(|i| {
+            let d = pl[i].dst;
+            if d.width > 0 && d.stride > 0 {
+                align_up(d.width, xdec[i]).min(d.stride)
+            } else {
+                0
+            }
+        });
+        let dst_h = [0, 1, 2].map(|i| {
+            let d = pl[i].dst;
+            if d.height > 0 {
+                align_up(d.height, ydec[i])
+            } else {
+                0
+            }
+        });
+        let border_w = [0, 1, 2].map(|i| border.max(0) >> xdec[i].clamp(0, 2));
+        let border_h = [0, 1, 2].map(|i| border.max(0) >> ydec[i].clamp(0, 2));
+        // CDEF works on whole 8x8 luma blocks. The size of the source frame need not be a
+        // multiple of 8 (`av1_lookahead_push` after a change to a smaller size), so the
+        // last block may reach into its border, as in C.
+        let padded = |v: i32, dec: i32, b: i32| align_up(v, dec).min(v.saturating_add(b));
+        PlaneBounds {
+            ref_w: [0, 1, 2].map(|i| padded(rw[i], xdec[i], border_w[i])),
+            ref_h: [0, 1, 2].map(|i| padded(rh[i], ydec[i], border_h[i])),
+            border_w,
+            border_h,
+            dst_w,
+            dst_h,
+        }
+    }
+
+    /// One allocation of the search: its size and the texts of C's `CHECK_MEM_ERROR`.
+    pub(super) struct AllocSpec {
+        pub bytes: usize,
+        pub zeroed: bool,
+        pub line: u32,
+        pub func: &'static core::ffi::CStr,
+        pub debug_msg: &'static core::ffi::CStr,
+        pub release_msg: &'static core::ffi::CStr,
+    }
+
+    pub(super) fn alloc_slot_spec(slot: AllocSlot, fbs: usize) -> AllocSpec {
+        let blocks = |size: usize| fbs.checked_mul(size).expect("cdef search buffer size");
+        match slot {
+            AllocSlot::CtxIfNull => AllocSpec {
+                bytes: size_of::<CdefSearchCtx>(),
+                zeroed: true,
+                line: 893,
+                func: c"av1_cdef_search",
+                debug_msg: c"Failed to allocate cpi->cdef_search_ctx at %s:%d",
+                release_msg: c"Failed to allocate cpi->cdef_search_ctx",
+            },
+            AllocSlot::SbIndex => AllocSpec {
+                bytes: blocks(size_of::<i32>()),
+                zeroed: false,
+                line: 660,
+                func: c"cdef_alloc_data",
+                debug_msg: c"Failed to allocate cdef_search_ctx->sb_index at %s:%d",
+                release_msg: c"Failed to allocate cdef_search_ctx->sb_index",
+            },
+            AllocSlot::Mse0 => AllocSpec {
+                bytes: blocks(size_of::<[u64; 64]>()),
+                zeroed: false,
+                line: 663,
+                func: c"cdef_alloc_data",
+                debug_msg: c"Failed to allocate cdef_search_ctx->mse[0] at %s:%d",
+                release_msg: c"Failed to allocate cdef_search_ctx->mse[0]",
+            },
+            AllocSlot::Mse1 => AllocSpec {
+                bytes: blocks(size_of::<[u64; 64]>()),
+                zeroed: false,
+                line: 665,
+                func: c"cdef_alloc_data",
+                debug_msg: c"Failed to allocate cdef_search_ctx->mse[1] at %s:%d",
+                release_msg: c"Failed to allocate cdef_search_ctx->mse[1]",
+            },
+        }
+    }
 }
 
 mod raw_cdef {
@@ -1501,36 +1654,11 @@ mod raw_cdef {
                 (*c).mi_high_l2,
                 &pl,
             );
-            let align_up = |v: i32, dec: i32| {
-                let mask = 7 >> dec.clamp(0, 2);
-                v.saturating_add(mask) & !mask
-            };
-            let dst_w = [0, 1, 2].map(|i| {
-                let d = pl[i].dst;
-                if d.width > 0 && d.stride > 0 {
-                    align_up(d.width, xdec[i]).min(d.stride)
-                } else {
-                    0
-                }
-            });
-            let dst_h = [0, 1, 2].map(|i| {
-                let d = pl[i].dst;
-                if d.height > 0 {
-                    align_up(d.height, ydec[i])
-                } else {
-                    0
-                }
-            });
-            let bw = [0, 1, 2].map(|i| border.max(0) >> xdec[i].clamp(0, 2));
-            let bh = [0, 1, 2].map(|i| border.max(0) >> ydec[i].clamp(0, 2));
-            // CDEF works on whole 8x8 luma blocks. The size of the source frame need not be a
-            // multiple of 8 (`av1_lookahead_push` after a change to a smaller size), so the
-            // last block may reach into its border, as in C.
-            let padded = |v: i32, dec: i32, b: i32| align_up(v, dec).min(v.saturating_add(b));
             let (rw, rh) = (
                 [(*rw).y_width, (*rw).uv_width, (*rw).uv_width],
                 [(*rh).y_height, (*rh).uv_height, (*rh).uv_height],
             );
+            let b = core_impl::plane_bounds(xdec, ydec, border, rw, rh, &pl);
             Self {
                 meta,
                 xdec,
@@ -1541,12 +1669,12 @@ mod raw_cdef {
                 plane: pl,
                 ref_buffer: [(*rb).y_buffer, (*rb).u_buffer, (*rb).v_buffer],
                 ref_stride: [(*rs).y_stride, (*rs).uv_stride, (*rs).uv_stride],
-                ref_w: [0, 1, 2].map(|i| padded(rw[i], xdec[i], bw[i])),
-                ref_h: [0, 1, 2].map(|i| padded(rh[i], ydec[i], bh[i])),
-                border_w: bw,
-                border_h: bh,
-                dst_w,
-                dst_h,
+                ref_w: b.ref_w,
+                ref_h: b.ref_h,
+                border_w: b.border_w,
+                border_h: b.border_h,
+                dst_w: b.dst_w,
+                dst_h: b.dst_h,
                 copy_fn: (*c).copy_fn,
                 compute_cdef_dist_fn: (*c).compute_cdef_dist_fn,
             }
@@ -1852,11 +1980,8 @@ mod raw_cdef {
         // `mt_info.num_workers > 1`.
         pub(super) unsafe fn new(cpi: *mut AV1_COMP) -> Self {
             let cm = &raw const (*cpi).common;
-            let nvfb = ((*cm).mi_params.mi_rows + MI_SIZE_64X64 - 1) / MI_SIZE_64X64;
-            let nhfb = ((*cm).mi_params.mi_cols + MI_SIZE_64X64 - 1) / MI_SIZE_64X64;
-            let fbs = (nvfb.max(0) as usize)
-                .checked_mul(nhfb.max(0) as usize)
-                .expect("cdef fbs overflow");
+            let (nvfb, nhfb, fbs) =
+                core_impl::cdef_grid((*cm).mi_params.mi_rows, (*cm).mi_params.mi_cols);
             let num_planes = if !(*cm).seq_params.is_null() {
                 av1_num_planes(cm)
             } else {
@@ -1903,6 +2028,8 @@ mod raw_cdef {
                     i32,
                     &'a [macroblockd_plane; 3],
                 ),
+                Allocated(AllocSlot),
+                Deallocated,
             }
             let cpi = self.cpi;
             match &op {
@@ -1960,6 +2087,10 @@ mod raw_cdef {
                 S::ReadPlan(_) | S::Disable | S::PickFromQp(_, _, _) => {}
             }
             let fbs = self.fbs;
+            let spec = match &op {
+                S::Alloc(slot) => Some(core_impl::alloc_slot_spec(*slot, fbs)),
+                _ => None,
+            };
             // SAFETY: `cpi` is exclusively accessible on the main thread per `RawCdefSearchOps::new`;
             // allocation/init state and block coordinates are validated above before dereference.
             let after = unsafe {
@@ -1969,130 +2100,68 @@ mod raw_cdef {
                     S::ReadPlan(out) => {
                         after = After::Plan(
                             out,
-                            core_impl::CdefPlanInputs {
-                                cdef_control: (*cpi).oxcf.tool_cfg.cdef_control,
-                                rc_mode: (*cpi).oxcf.rc_cfg.mode,
-                                non_reference_frame: (*(*cpi).ppi).rtc_ref.non_reference_frame,
-                                cq_level: (*cpi).oxcf.rc_cfg.cq_level,
-                                rtc_external_ratectrl: (*cpi).rc.rtc_external_ratectrl,
-                                pick_method: (*cpi).sf.lpf_sf.cdef_pick_method,
-                                screen_content_qindex_thresh: (*cpi)
-                                    .sf
-                                    .rt_sf
-                                    .screen_content_cdef_filter_qindex_thresh,
-                                best_quality: (*cpi).rc.best_quality,
-                                base_qindex: (*cm).quant_params.base_qindex,
-                                tune_content: (*cpi).oxcf.tune_cfg.content,
-                                skip_cdef_sb: (*cpi).sf.rt_sf.skip_cdef_sb,
-                                mi_rows: (*cm).mi_params.mi_rows,
-                                mi_cols: (*cm).mi_params.mi_cols,
-                                adaptive_cdef_mode: (*cpi).sf.lpf_sf.adaptive_cdef_mode,
-                                num_workers: (*cpi).mt_info.num_workers,
-                                rdmult: (*cpi).td.mb.rdmult,
-                                zero_low_cdef_strengths: (*cpi).sf.lpf_sf.zero_low_cdef_strengths,
-                                pyramid_level: (*cm).current_frame.pyramid_level,
-                                num_planes: av1_num_planes(cm),
-                            },
+                            core_impl::make_plan_inputs(
+                                &(*cpi).oxcf,
+                                &(*cpi).rc,
+                                &(*cpi).sf,
+                                &(*cm).quant_params,
+                                &(*cm).mi_params,
+                                core_impl::PlanFrameState {
+                                    non_reference_frame: (*(*cpi).ppi).rtc_ref.non_reference_frame,
+                                    num_workers: (*cpi).mt_info.num_workers,
+                                    rdmult: (*cpi).td.mb.rdmult,
+                                    pyramid_level: (*cm).current_frame.pyramid_level,
+                                    num_planes: av1_num_planes(cm),
+                                },
+                            ),
                         );
                     }
                     S::Disable => core_impl::disable_cdef_info(&mut (*cm).cdef_info),
                     S::PickFromQp(s, sc, nu) => av1_pick_cdef_from_qp(cm, s, sc, nu),
                     S::Alloc(slot) => {
-                        let (bytes, zeroed, line, func, dbg, rel): (
-                            usize,
-                            bool,
-                            u32,
-                            &core::ffi::CStr,
-                            &[u8],
-                            &[u8],
-                        ) = match slot {
-                            AllocSlot::CtxIfNull => (
-                                size_of::<CdefSearchCtx>(),
-                                true,
-                                893u32,
-                                c"av1_cdef_search",
-                                b"Failed to allocate cpi->cdef_search_ctx at %s:%d\0",
-                                b"Failed to allocate cpi->cdef_search_ctx\0",
-                            ),
-                            AllocSlot::SbIndex => (
-                                fbs.checked_mul(size_of::<i32>()).expect("sb_index size"),
-                                false,
-                                660u32,
-                                c"cdef_alloc_data",
-                                b"Failed to allocate cdef_search_ctx->sb_index at %s:%d\0",
-                                b"Failed to allocate cdef_search_ctx->sb_index\0",
-                            ),
-                            AllocSlot::Mse0 => (
-                                fbs.checked_mul(size_of::<[u64; 64]>()).expect("mse0 size"),
-                                false,
-                                663u32,
-                                c"cdef_alloc_data",
-                                b"Failed to allocate cdef_search_ctx->mse[0] at %s:%d\0",
-                                b"Failed to allocate cdef_search_ctx->mse[0]\0",
-                            ),
-                            AllocSlot::Mse1 => (
-                                fbs.checked_mul(size_of::<[u64; 64]>()).expect("mse1 size"),
-                                false,
-                                665u32,
-                                c"cdef_alloc_data",
-                                b"Failed to allocate cdef_search_ctx->mse[1] at %s:%d\0",
-                                b"Failed to allocate cdef_search_ctx->mse[1]\0",
-                            ),
-                        };
+                        let a = spec.expect("cdef alloc spec");
                         if !matches!(slot, AllocSlot::CtxIfNull) || (*cpi).cdef_search_ctx.is_null()
                         {
                             c_assert!(
                                 (*err).setjmp != 0,
                                 c"((cm)->error)->setjmp",
                                 c"upstream/aom/av1/encoder/pickcdef.c",
-                                line,
-                                func
+                                a.line,
+                                a.func
                             );
-                            let p = if zeroed {
-                                aom_calloc(1, bytes)
+                            let p = if a.zeroed {
+                                aom_calloc(1, a.bytes)
                             } else {
-                                aom_malloc(bytes)
+                                aom_malloc(a.bytes)
                             };
                             if p.is_null() {
                                 if cfg!(debug_assertions) {
                                     aom_internal_error(
                                         err,
                                         AOM_CODEC_MEM_ERROR,
-                                        dbg.as_ptr().cast(),
+                                        a.debug_msg.as_ptr(),
                                         c"upstream/aom/av1/encoder/pickcdef.c".as_ptr(),
-                                        line as i32,
+                                        a.line as i32,
                                     );
                                 } else {
                                     aom_internal_error(
                                         err,
                                         AOM_CODEC_MEM_ERROR,
-                                        rel.as_ptr().cast(),
+                                        a.release_msg.as_ptr(),
                                     );
                                 }
                             }
+                            let ctx = (*cpi).cdef_search_ctx;
                             match slot {
-                                AllocSlot::CtxIfNull => {
-                                    (*cpi).cdef_search_ctx = p.cast();
-                                    self.has_ctx = true;
-                                }
+                                AllocSlot::CtxIfNull => (*cpi).cdef_search_ctx = p.cast(),
                                 AllocSlot::SbIndex => {
-                                    let ctx = (*cpi).cdef_search_ctx;
                                     ((*ctx).sb_index, (*ctx).sb_count) = (p.cast(), 0);
-                                    self.has_sb_index = true;
-                                    self.blocks_ran = false;
                                 }
-                                AllocSlot::Mse0 => {
-                                    (*(*cpi).cdef_search_ctx).mse[0] = p.cast();
-                                    self.has_mse0 = true;
-                                }
-                                AllocSlot::Mse1 => {
-                                    (*(*cpi).cdef_search_ctx).mse[1] = p.cast();
-                                    self.has_mse1 = true;
-                                }
+                                AllocSlot::Mse0 => (*ctx).mse[0] = p.cast(),
+                                AllocSlot::Mse1 => (*ctx).mse[1] = p.cast(),
                             }
-                        } else {
-                            self.has_ctx = true;
                         }
+                        after = After::Allocated(slot);
                     }
                     S::InitCtx(pm, np) => {
                         let (ctx, seq) = ((*cpi).cdef_search_ctx, &*(*cm).seq_params);
@@ -2184,14 +2253,7 @@ mod raw_cdef {
                             |i, s| (**base.offset(sbi[i] as isize)).set_cdef_strength(s),
                         );
                         av1_cdef_dealloc_data(ctx);
-                        (
-                            self.ctx_inited,
-                            self.ctx_planes,
-                            self.has_sb_index,
-                            self.has_mse0,
-                            self.has_mse1,
-                            self.blocks_ran,
-                        ) = (false, 0, false, false, false, false);
+                        after = After::Deallocated;
                     }
                 }
                 after
@@ -2203,6 +2265,17 @@ mod raw_cdef {
                 }
                 After::Init(ctx, mr, mc, bd, hbd, bq, pm, np, pl) => {
                     core_impl::init_cdef_search_ctx_fields(ctx, mr, mc, bd, hbd, bq, pm, np, pl);
+                }
+                After::Allocated(AllocSlot::CtxIfNull) => self.has_ctx = true,
+                After::Allocated(AllocSlot::SbIndex) => {
+                    (self.has_sb_index, self.blocks_ran) = (true, false);
+                }
+                After::Allocated(AllocSlot::Mse0) => self.has_mse0 = true,
+                After::Allocated(AllocSlot::Mse1) => self.has_mse1 = true,
+                After::Deallocated => {
+                    (self.ctx_inited, self.ctx_planes) = (false, 0);
+                    (self.has_sb_index, self.has_mse0, self.has_mse1) = (false, false, false);
+                    self.blocks_ran = false;
                 }
             }
         }

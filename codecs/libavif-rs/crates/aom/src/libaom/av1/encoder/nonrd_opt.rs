@@ -1171,6 +1171,124 @@ mod core_impl {
         out
     }
 
+    #[inline]
+    pub(super) fn prune_palette_testing_inter_cfg(
+        ox: &AV1EncoderConfig,
+        rc: &RATE_CONTROL,
+        rt: &REAL_TIME_SPEED_FEATURES,
+        source_variance: u32,
+    ) -> bool {
+        prune_palette_testing_inter(
+            ox.tune_cfg.content,
+            ox.speed,
+            rc.high_source_sad,
+            rt.prune_palette_search_nonrd,
+            rt.rc_compute_spatial_var_sc_kf,
+            rc.frame_spatial_variance,
+            rc.perc_spatial_flat_blocks,
+            rc.percent_blocks_with_motion,
+            source_variance,
+        )
+    }
+
+    /// Rate-distortion thresholds and angle costs of the intra modes of real-time coding.
+    #[inline]
+    pub(super) fn intra_mode_costs(
+        threshes: &[i32; MAX_MODES as usize],
+        thresh_freq_fact: &[i32; MAX_MODES as usize],
+        mc: &ModeCosts,
+        angle_idx: usize,
+    ) -> ([(i64, i32); 4], [i32; 4]) {
+        let (mut thresh_freq, mut angle_costs) = ([(0i64, 0i32); 4], [0i32; 4]);
+        for (midx, (mi_i, dir)) in intra_mode_indices().into_iter().enumerate() {
+            thresh_freq[midx] = (i64::from(threshes[mi_i]), thresh_freq_fact[mi_i]);
+            if let Some(di) = dir {
+                angle_costs[midx] = mc.angle_delta_cost[di][angle_idx];
+            }
+        }
+        (thresh_freq, angle_costs)
+    }
+
+    /// State of the block that the intra search reads besides the frame-level settings.
+    pub(super) struct IntraBlockState {
+        pub svc_spatial_layer_id: i32,
+        pub svc_temporal_layer_id: i32,
+        pub svc_layer_kf: i32,
+        pub use_svc: i32,
+        pub intra_cost_penalty: i32,
+        pub filter_intra_allowed: bool,
+        pub y_max_blocks_wide: i32,
+        pub y_max_blocks_high: i32,
+        pub rdmult: i32,
+        pub source_variance: u32,
+        pub source_sad_nonrd: SOURCE_SAD,
+        pub color_sensitivity: [u8; 2],
+        pub tx_mode_search_type: TX_MODE,
+        pub uv_subsampling_x: i32,
+        pub uv_subsampling_y: i32,
+        pub segment_id: u8,
+        pub mv0: MV,
+        pub bsize: BLOCK_SIZE,
+        pub best_early_term: i32,
+        pub ref_cost_intra: u32,
+    }
+
+    #[inline]
+    pub(super) fn intra_search_snapshot(
+        tune_content: aom_tune_content,
+        sf: &SPEED_FEATURES,
+        rc: &RATE_CONTROL,
+        best_rdc: &RD_STATS,
+        best: &BEST_PICKMODE,
+        filter_cost: i32,
+        (thresh_freq, angle_costs): ([(i64, i32); 4], [i32; 4]),
+        b: IntraBlockState,
+    ) -> IntraSearchSnapshot {
+        let rt = &sf.rt_sf;
+        IntraSearchSnapshot {
+            tune_content,
+            check_intra_pred_nonrd: rt.check_intra_pred_nonrd,
+            svc_spatial_layer_id: b.svc_spatial_layer_id,
+            svc_temporal_layer_id: b.svc_temporal_layer_id,
+            svc_layer_kf: b.svc_layer_kf,
+            use_svc: b.use_svc,
+            use_nonrd_altref_frame: rt.use_nonrd_altref_frame,
+            nonrd_prune_ref_frame_search: rt.nonrd_prune_ref_frame_search,
+            source_metrics_sb_nonrd: rt.source_metrics_sb_nonrd,
+            skip_intra_pred: rt.skip_intra_pred,
+            max_intra_bsize: sf.part_sf.max_intra_bsize,
+            intra_y_mode_bsize_mask: rt.intra_y_mode_bsize_mask_nrd[b.bsize as usize],
+            prune_hv: rt.prune_hv_pred_modes_using_src_sad,
+            high_source_sad: rc.high_source_sad,
+            frame_source_sad: rc.frame_source_sad,
+            avg_source_sad: rc.avg_source_sad,
+            intra_cost_penalty: b.intra_cost_penalty,
+            filter_intra_allowed: b.filter_intra_allowed,
+            y_max_blocks_wide: b.y_max_blocks_wide,
+            y_max_blocks_high: b.y_max_blocks_high,
+            rdmult: b.rdmult,
+            source_variance: b.source_variance,
+            source_sad_nonrd: b.source_sad_nonrd,
+            color_sensitivity: b.color_sensitivity,
+            tx_mode_search_type: b.tx_mode_search_type,
+            uv_subsampling_x: b.uv_subsampling_x,
+            uv_subsampling_y: b.uv_subsampling_y,
+            segment_id: b.segment_id,
+            mv0: b.mv0,
+            best_rdcost: best_rdc.rdcost,
+            best_skip_txfm: best_rdc.skip_txfm,
+            best_ref_frame: best.best_ref_frame,
+            best_mode: best.best_mode,
+            best_mode_initial_skip_flag: best.best_mode_initial_skip_flag,
+            filter_cost,
+            thresh_freq,
+            angle_costs,
+            bsize: b.bsize,
+            best_early_term: b.best_early_term,
+            ref_cost_intra: b.ref_cost_intra,
+        }
+    }
+
     pub(super) struct IntraSearchSnapshot {
         pub tune_content: aom_tune_content,
         pub check_intra_pred_nonrd: i32,
@@ -1430,17 +1548,7 @@ pub(crate) unsafe extern "C-unwind" fn prune_palette_testing_inter(
     cpi: *mut AV1_COMP,
     sv: u32,
 ) -> bool {
-    core_impl::prune_palette_testing_inter(
-        (*cpi).oxcf.tune_cfg.content,
-        (*cpi).oxcf.speed,
-        (*cpi).rc.high_source_sad,
-        (*cpi).sf.rt_sf.prune_palette_search_nonrd,
-        (*cpi).sf.rt_sf.rc_compute_spatial_var_sc_kf,
-        (*cpi).rc.frame_spatial_variance,
-        (*cpi).rc.perc_spatial_flat_blocks,
-        (*cpi).rc.percent_blocks_with_motion,
-        sv,
-    )
+    core_impl::prune_palette_testing_inter_cfg(&(*cpi).oxcf, &(*cpi).rc, &(*cpi).sf.rt_sf, sv)
 }
 
 // SAFETY: caller guarantees `x` points to a valid `MACROBLOCK` with valid luma `src`/`dst`/
@@ -1781,58 +1889,43 @@ pub unsafe extern "C-unwind" fn av1_estimate_intra_mode(
         (*mi).segment_id(),
         (MAX_ANGLE_DELTA + i32::from((*mi).angle_delta[0])) as usize,
     );
-    let (mut thresh_freq, mut angle_costs) = ([(0i64, 0i32); 4], [0i32; 4]);
-    for (midx, (mi_i, dir)) in core_impl::intra_mode_indices().into_iter().enumerate() {
-        thresh_freq[midx] = (
-            (*cpi).rd.threshes[seg_id as usize][bs as usize][mi_i] as i64,
-            (*x).thresh_freq_fact[bs as usize][mi_i],
-        );
-        if let Some(di) = dir {
-            angle_costs[midx] = (*x).mode_costs.angle_delta_cost[di][angle_idx];
-        }
-    }
-    let snap = core_impl::IntraSearchSnapshot {
-        tune_content: (*cpi).oxcf.tune_cfg.content,
-        check_intra_pred_nonrd: (*cpi).sf.rt_sf.check_intra_pred_nonrd,
-        svc_spatial_layer_id: slid,
-        svc_temporal_layer_id: tlid,
-        svc_layer_kf: lkf,
-        use_svc: (*(*cpi).ppi).use_svc,
-        use_nonrd_altref_frame: (*cpi).sf.rt_sf.use_nonrd_altref_frame,
-        nonrd_prune_ref_frame_search: (*cpi).sf.rt_sf.nonrd_prune_ref_frame_search,
-        source_metrics_sb_nonrd: (*cpi).sf.rt_sf.source_metrics_sb_nonrd,
-        skip_intra_pred: (*cpi).sf.rt_sf.skip_intra_pred,
-        max_intra_bsize: (*cpi).sf.part_sf.max_intra_bsize,
-        intra_y_mode_bsize_mask: (*cpi).sf.rt_sf.intra_y_mode_bsize_mask_nrd[bs as usize],
-        prune_hv: (*cpi).sf.rt_sf.prune_hv_pred_modes_using_src_sad,
-        high_source_sad: (*cpi).rc.high_source_sad,
-        frame_source_sad: (*cpi).rc.frame_source_sad,
-        avg_source_sad: (*cpi).rc.avg_source_sad,
-        intra_cost_penalty: icp,
-        filter_intra_allowed: av1_filter_intra_allowed_bsize(cm, bs) != 0,
-        y_max_blocks_wide: max_block_wide(xd, ypb, 0),
-        y_max_blocks_high: max_block_high(xd, ypb, 0),
-        rdmult: (*x).rdmult,
-        source_variance: (*x).source_variance,
-        source_sad_nonrd: (*x).content_state_sb.source_sad_nonrd,
-        color_sensitivity: (*x).color_sensitivity,
-        tx_mode_search_type: (*x).txfm_search_params.tx_mode_search_type,
-        uv_subsampling_x: (*xd).plane[AOM_PLANE_U as usize].subsampling_x,
-        uv_subsampling_y: (*xd).plane[AOM_PLANE_U as usize].subsampling_y,
-        segment_id: seg_id,
-        mv0: (*mi).mv[0].as_mv,
-        best_rdcost: (*brdc).rdcost,
-        best_skip_txfm: (*brdc).skip_txfm,
-        best_ref_frame: (*bpm).best_ref_frame,
-        best_mode: (*bpm).best_mode,
-        best_mode_initial_skip_flag: (*bpm).best_mode_initial_skip_flag,
-        filter_cost: (*x).mode_costs.filter_intra_cost[bs as usize][0],
-        thresh_freq,
-        angle_costs,
-        bsize: bs,
-        best_early_term: et,
-        ref_cost_intra: rci,
-    };
+    let costs = core_impl::intra_mode_costs(
+        &(*cpi).rd.threshes[seg_id as usize][bs as usize],
+        &(*x).thresh_freq_fact[bs as usize],
+        &(*x).mode_costs,
+        angle_idx,
+    );
+    let snap = core_impl::intra_search_snapshot(
+        (*cpi).oxcf.tune_cfg.content,
+        &(*cpi).sf,
+        &(*cpi).rc,
+        &*brdc,
+        &*bpm,
+        (*x).mode_costs.filter_intra_cost[bs as usize][0],
+        costs,
+        core_impl::IntraBlockState {
+            svc_spatial_layer_id: slid,
+            svc_temporal_layer_id: tlid,
+            svc_layer_kf: lkf,
+            use_svc: (*(*cpi).ppi).use_svc,
+            intra_cost_penalty: icp,
+            filter_intra_allowed: av1_filter_intra_allowed_bsize(cm, bs) != 0,
+            y_max_blocks_wide: max_block_wide(xd, ypb, 0),
+            y_max_blocks_high: max_block_high(xd, ypb, 0),
+            rdmult: (*x).rdmult,
+            source_variance: (*x).source_variance,
+            source_sad_nonrd: (*x).content_state_sb.source_sad_nonrd,
+            color_sensitivity: (*x).color_sensitivity,
+            tx_mode_search_type: (*x).txfm_search_params.tx_mode_search_type,
+            uv_subsampling_x: (*xd).plane[AOM_PLANE_U as usize].subsampling_x,
+            uv_subsampling_y: (*xd).plane[AOM_PLANE_U as usize].subsampling_y,
+            segment_id: seg_id,
+            mv0: (*mi).mv[0].as_mv,
+            bsize: bs,
+            best_early_term: et,
+            ref_cost_intra: rci,
+        },
+    );
     let Some((plan, m)) = core_impl::prepare_intra_search(&snap) else {
         return;
     };
