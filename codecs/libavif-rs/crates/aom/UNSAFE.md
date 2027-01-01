@@ -25,9 +25,9 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 | Measure | Value |
 | --- | ---: |
 | Safe share of function-body lines | 85.25 % |
-| Function-body lines | 274,428 |
-| Safe function-body lines | 233,965 |
-| `unsafe` function-body lines | 40,463 |
+| Function-body lines | 274,460 |
+| Safe function-body lines | 233,992 |
+| `unsafe` function-body lines | 40,468 |
 | `unsafe` regions | 3,251 |
 | Regions without a `SAFETY:` comment | 0 |
 | Modules | 324 |
@@ -3341,7 +3341,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_dsp/noise_util.rs` | 8 | 0 | 126 | 38 | translated C |
 | `libaom/aom_dsp/prob.rs` | 1 | 0 | 20 | 3 | translated C |
 | `libaom/aom_dsp/psnr.rs` | 15 | 0 | 323 | 37 | translated C |
-| `libaom/aom_dsp/pyramid.rs` | 5 | 0 | 249 | 98 | translated C |
+| `libaom/aom_dsp/pyramid.rs` | 5 | 0 | 249 | 105 | translated C |
 | `libaom/aom_dsp/quantize.rs` | 13 | 0 | 249 | 31 | translated C |
 | `libaom/aom_dsp/sad.rs` | 12 | 0 | 52 | 16 | translated C |
 | `libaom/aom_dsp/sad_av1.rs` | 4 | 0 | 53 | 21 | translated C |
@@ -3358,7 +3358,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/av1_cx_iface.rs` | 44 | 0 | 3,489 | 1,107 | translated C |
 | `libaom/av1/av1_dx_iface.rs` | 29 | 0 | 903 | 677 | translated C |
 | `libaom/av1/av1_iface_common.rs` | 2 | 0 | 126 | 14 | translated C |
-| `libaom/av1/common/alloccommon.rs` | 18 | 0 | 355 | 400 | translated C |
+| `libaom/av1/common/alloccommon.rs` | 18 | 0 | 359 | 402 | translated C |
 | `libaom/av1/common/av1_common_int.rs` | 41 | 0 | 392 | 315 | translated C |
 | `libaom/av1/common/av1_inv_txfm1d.rs` | 11 | 0 | 1,493 | 11 | translated C |
 | `libaom/av1/common/av1_inv_txfm2d.rs` | 20 | 0 | 239 | 29 | translated C |
@@ -3381,7 +3381,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/reconinter.rs` | 37 | 0 | 932 | 484 | translated C |
 | `libaom/av1/common/reconintra.rs` | 26 | 0 | 2,626 | 160 | translated C |
 | `libaom/av1/common/resize.rs` | 17 | 0 | 1,354 | 225 | translated C |
-| `libaom/av1/common/restoration.rs` | 26 | 0 | 1,595 | 384 | translated C |
+| `libaom/av1/common/restoration.rs` | 26 | 0 | 1,618 | 380 | translated C |
 | `libaom/av1/common/scale.rs` | 6 | 0 | 41 | 20 | translated C |
 | `libaom/av1/common/seg_common.rs` | 8 | 0 | 48 | 20 | translated C |
 | `libaom/av1/common/thread_common.rs` | 33 | 0 | 1,200 | 938 | translated C |

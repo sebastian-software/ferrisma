@@ -496,7 +496,15 @@ pub unsafe extern "C-unwind" fn aom_alloc_pyramid(
     core::alloc_pyramid_flow(w, h, is_16bit, |st, l| match st {
         S::AllocPyr => aom_calloc(1, ::core::mem::size_of::<ImagePyramid>()),
         S::AllocLayers(n) => aom_calloc(n, ::core::mem::size_of::<PyramidLayer>()),
-        S::AllocBuf(sz) => aom_memalign(PYRAMID_ALIGNMENT as usize, sz),
+        S::AllocBuf(sz) => {
+            let buf = aom_memalign(PYRAMID_ALIGNMENT as usize, sz);
+            // Fresh memory is often zero already, which would hide a missing `write_bytes` below.
+            #[cfg(test)]
+            if !buf.is_null() {
+                buf.cast::<u8>().write_bytes(0xa5, sz);
+            }
+            buf
+        }
         S::InitLayers(lp, n, b) => {
             core::init_pyramid_layers(::core::slice::from_raw_parts_mut(lp, n), b, l);
             null_mut()

@@ -339,6 +339,8 @@ struct Sequence {
     end_usage: u32,
     speed: c_int,
     size: (u32, u32),
+    /// The size of the second quarter of the frames.
+    size_between: Option<(u32, u32)>,
     /// The size of the second half of the frames.
     new_size: Option<(u32, u32)>,
     depth: u32,
@@ -348,6 +350,7 @@ struct Sequence {
     row_mt: bool,
     lag_in_frames: u32,
     content: Content,
+    target_bitrate: u32,
     options: &'static [(&'static str, &'static str)],
 }
 
@@ -356,6 +359,7 @@ const GOOD_QUALITY: Sequence = Sequence {
     end_usage: AOM_Q,
     speed: 5,
     size: (178, 146),
+    size_between: None,
     new_size: None,
     depth: 8,
     format: PixelFormat::I420,
@@ -363,6 +367,7 @@ const GOOD_QUALITY: Sequence = Sequence {
     row_mt: true,
     lag_in_frames: 0,
     content: Content::Pan,
+    target_bitrate: 300,
     options: &[],
 };
 
@@ -370,6 +375,19 @@ const REALTIME: Sequence = Sequence {
     usage: AOM_USAGE_REALTIME,
     end_usage: AOM_CBR,
     speed: 7,
+    ..GOOD_QUALITY
+};
+
+/// The second size gets lossless frames. The encoder then keeps the stripe boundary buffers of that
+/// size for the third one, which is wider but lower.
+const SHRINK_AND_GROW: Sequence = Sequence {
+    end_usage: AOM_CBR,
+    speed: 6,
+    size: (144, 192),
+    size_between: Some((48, 128)),
+    new_size: Some((128, 64)),
+    content: Content::Screen,
+    target_bitrate: 600,
     ..GOOD_QUALITY
 };
 
@@ -389,7 +407,7 @@ impl Sequence {
             format: self.format,
             threads: self.threads,
             end_usage: self.end_usage,
-            target_bitrate: 300,
+            target_bitrate: self.target_bitrate,
             min_quantizer: 0,
             max_quantizer: 63,
             lag_in_frames: self.lag_in_frames,
@@ -414,11 +432,17 @@ impl Sequence {
         controls
     }
 
-    fn frame(&self, time: u32) -> FrameInput {
-        let size = match self.new_size {
-            Some(new_size) if time >= Self::FRAMES / 2 => new_size,
-            _ => self.size,
+    fn size_at(&self, time: u32) -> (u32, u32) {
+        let size = match time * 4 / Self::FRAMES {
+            0 => None,
+            1 => self.size_between,
+            _ => self.new_size,
         };
+        size.unwrap_or(self.size)
+    }
+
+    fn frame(&self, time: u32) -> FrameInput {
+        let size = self.size_at(time);
         moving_frame(size, self.depth, self.format, self.content, time)
     }
 
@@ -430,9 +454,9 @@ impl Sequence {
         mut encode: impl FnMut(&mut T, &FrameInput, i64),
     ) {
         for time in 0..Self::FRAMES {
-            if let Some(new_size) = self.new_size.filter(|_| time == Self::FRAMES / 2) {
+            if time > 0 && self.size_at(time) != self.size_at(time - 1) {
                 let mut config = default_enc_config(self.usage).unwrap();
-                self.config(new_size).apply(&mut config);
+                self.config(self.size_at(time)).apply(&mut config);
                 set_config(encoder, &config).unwrap();
             }
             encode(encoder, &self.frame(time), time.into());
@@ -614,6 +638,7 @@ fn encode_sequences_with_new_size() {
                 content: Content::Screen,
                 ..good
             },
+            SHRINK_AND_GROW,
             realtime,
             threads(realtime),
             // A height for which the source has the smallest border.
@@ -636,9 +661,10 @@ fn encode_sequences_with_new_size() {
 }
 
 /// The original reads or writes outside its buffers here, so there is nothing to compare with. The
-/// port leaves out the global motion for these references and must return the same each time.
+/// port leaves out the global motion for these references, or allocates the stripe boundary buffers
+/// again, and must return the same each time.
 #[test]
-fn encode_sequences_with_new_size_and_global_motion() {
+fn encode_sequences_with_new_size_outside_the_original_buffers() {
     let sequence = Sequence {
         new_size: Some((132, 108)),
         ..GOOD_QUALITY
@@ -654,6 +680,23 @@ fn encode_sequences_with_new_size_and_global_motion() {
             size: (322, 200),
             new_size: Some((240, 150)),
             ..sequence
+        },
+        // Here only single patches of the flow search are outside the reference.
+        Sequence {
+            size: (52, 140),
+            new_size: Some((52, 78)),
+            depth: 10,
+            speed: 3,
+            content: Content::Zoom,
+            ..sequence
+        },
+        Sequence {
+            size: (194, 141),
+            size_between: Some((41, 109)),
+            new_size: Some((134, 105)),
+            content: Content::Pan,
+            target_bitrate: 2000,
+            ..SHRINK_AND_GROW
         },
     ];
     for_each_sequence(&sequences, |sequence| {
