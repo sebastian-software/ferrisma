@@ -451,6 +451,68 @@ fn mt_decoder_worker_creation_fault_sweep() {
     }
 }
 
+/// An encoder or decoder without one of its threads must not be used again:
+/// later calls repeat the error instead of reaching the missing worker.
+#[cfg(all(feature = "encode", feature = "decode"))]
+#[test]
+fn encoder_and_decoder_repeat_a_failed_worker_creation() {
+    use worker_fault_hook::WorkerFaultGuard;
+
+    let bitstream = {
+        let _lock = WORKER_HOOK_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        run_mt_tiled_encode(Usage::AllIntra, 1, 1, None).bitstream
+    };
+    let (width, height) = (128usize, 128usize);
+    let [y, u, v] = fill_i420_pattern(width, height, 0);
+    let strides = [width, width / 2, width / 2];
+    let format = PixelFormat::I420;
+    let frame = Frame::from_u8(128, 128, format, [&y, &u, &v], strides).unwrap();
+    let mut cfg = EncodeConfig::default_for(Usage::AllIntra).unwrap();
+    cfg.set_size(128, 128).set_threads(4).set_lag_in_frames(0);
+
+    for fail_index in 1..=3 {
+        let guard = WorkerFaultGuard::install(fail_index, 0);
+        let mut decoder = Decoder::open(DecodeConfig {
+            threads: 4,
+            allow_lowbitdepth: true,
+        })
+        .unwrap();
+        let error = decoder.decode(&bitstream).unwrap_err();
+        assert!(error.to_string().ends_with("thread creation failed"));
+        assert_eq!(guard.reset_failures(), 1);
+        assert_eq!(decoder.decode(&bitstream), Err(error.clone()));
+        assert_eq!(decoder.next_picture().err(), Some(error.clone()));
+        assert_eq!(decoder.flush(), Err(error));
+        drop(decoder);
+        assert_eq!(guard.live_workers(), 0);
+        drop(guard);
+
+        let guard = WorkerFaultGuard::install(fail_index, 0);
+        let mut encoder = Encoder::open(&cfg).unwrap();
+        for control in [
+            EncoderControl::CpuUsed(8),
+            EncoderControl::SuperblockSize(SuperblockSize::Size64x64),
+            EncoderControl::TileColumns(1),
+            EncoderControl::TileRows(1),
+            EncoderControl::RowMt(true),
+        ] {
+            encoder.set_control(control).unwrap();
+        }
+        let none = EncodeFlags::NONE;
+        let error = encoder.encode(&frame, 0, 1, none).err().unwrap();
+        assert!(error.to_string().ends_with("thread creation failed"));
+        assert_eq!(guard.reset_failures(), 1);
+        let again = encoder.encode(&frame, 1, 1, none).err();
+        assert_eq!(again, Some(error.clone()));
+        assert_eq!(encoder.flush(-1, 0, none).err(), Some(error.clone()));
+        assert_eq!(encoder.set_config(&cfg), Err(error));
+        drop(encoder);
+        assert_eq!(guard.live_workers(), 0);
+    }
+}
+
 #[cfg(all(feature = "encode", feature = "decode"))]
 #[test]
 fn mt_encoder_and_decoder_worker_sync_fault_sweep() {
@@ -712,14 +774,15 @@ fn supported_tuning_modes_multithreaded_roundtrip() {
     }
 }
 
-/// Regression test for decoder reuse after an `mc_buf` OOM failure (PR #842).
+/// A decoder that lacks an `mc_buf` must not be used again (PR #842): every
+/// later call repeats the out-of-memory error, and a new decoder works.
 ///
 /// Lives in this serialized integration binary (not `--lib`) because
 /// `aom::faults::fail_after` uses a process-global atomic counter that would
 /// race with parallel unit tests.
 #[cfg(all(feature = "encode", feature = "decode", feature = "fault-injection"))]
 #[test]
-fn decoder_reuse_after_mc_buf_oom_decodes_cleanly() {
+fn decoder_repeats_mc_buf_oom_and_a_new_one_decodes() {
     let _lock = WORKER_HOOK_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -802,8 +865,9 @@ fn decoder_reuse_after_mc_buf_oom_decodes_cleanly() {
 
     // Sweep allocation faults on a fresh Decoder's first frame (which allocates
     // `td.mc_buf[0..2]`), verifying we hit OOM on both `mc_buf[0]` and
-    // `mc_buf[1]` and that reusing the exact same Decoder on the full keyframe
-    // + inter-frame sequence decodes bit-identically with no SIGSEGV.
+    // `mc_buf[1]`, that the same Decoder then refuses the full keyframe +
+    // inter-frame sequence with no SIGSEGV, and that a new one decodes it
+    // bit-identically.
     let mut mc_buf_oom_hits = 0usize;
     for k in 0..80u64 {
         let mut dec = Decoder::open(DecodeConfig {
@@ -830,13 +894,22 @@ fn decoder_reuse_after_mc_buf_oom_decodes_cleanly() {
         }
         mc_buf_oom_hits += 1;
 
-        // Reuse the same Decoder across both keyframe and inter frame (which
-        // exercises `td.mc_buf` during motion compensation).
-        for (idx, pkt) in packets.iter().enumerate() {
-            dec.decode(pkt).unwrap_or_else(|e| {
-                panic!("reuse decode after mc_buf OOM (k={k}, idx={idx}): {e:?}")
-            });
-            assert_eq!(grab_luma(&mut dec), expected[idx]);
+        for pkt in &packets {
+            let err = dec.decode(pkt).unwrap_err();
+            assert_eq!(err.code(), ErrorCode::OutOfMemory, "k={k}");
+            let err = dec.next_picture().err().unwrap();
+            assert_eq!(err.code(), ErrorCode::OutOfMemory, "k={k}");
+        }
+
+        // The inter frame exercises `td.mc_buf` during motion compensation.
+        let mut new_dec = Decoder::open(DecodeConfig {
+            threads: 1,
+            allow_lowbitdepth: true,
+        })
+        .unwrap();
+        for (pkt, luma) in packets.iter().zip(&expected) {
+            new_dec.decode(pkt).unwrap();
+            assert_eq!(&grab_luma(&mut new_dec), luma);
         }
     }
     assert!(

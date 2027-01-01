@@ -58,6 +58,13 @@ mod core {
         )
     }
 
+    /// Whether a call failed because there was not enough memory or no thread.
+    pub(super) fn lacks_resource(error: &Error) -> bool {
+        // libaom has no code of its own for a thread that could not be created.
+        let no_thread = |detail: &str| detail.ends_with("thread creation failed");
+        error.code() == ErrorCode::OutOfMemory || error.detail().is_some_and(no_thread)
+    }
+
     pub(super) fn clear_destroyed_ctx(ctx: &mut aom_codec_ctx_t) {
         ctx.iface = ::core::ptr::null();
         ctx.name = ::core::ptr::null();
@@ -204,6 +211,9 @@ pub(crate) use self::core::write_c_string;
 pub(crate) struct CodecContext {
     pub(crate) ctx: aom_codec_ctx_t,
     pub(crate) iter: aom_codec_iter_t,
+    /// The first error that left the codec without memory or threads it needs.
+    /// Later calls would use them without a check, so no call reaches it again.
+    lacking: Option<Error>,
 }
 
 // SAFETY: an initialized libaom context has no thread-local affinity; between
@@ -215,6 +225,7 @@ impl CodecContext {
         Self {
             ctx,
             iter: ::core::ptr::null(),
+            lacking: None,
         }
     }
 
@@ -227,30 +238,50 @@ impl CodecContext {
         error_from_ctx(&self.ctx, code)
     }
 
+    /// Repeats the error of an earlier call that lacked memory or threads.
+    ///
+    /// Every function that calls into the codec starts with this check.
+    pub(crate) fn check_usable(&self) -> Result<(), Error> {
+        self.lacking.clone().map_or(Ok(()), Err)
+    }
+
+    /// Records the status of a codec call and turns it into a `Result`.
+    pub(crate) fn finish(&mut self, code: aom_codec_err_t) -> Result<(), Error> {
+        self.ctx.err = code;
+        if code == AOM_CODEC_OK {
+            return Ok(());
+        }
+        let error = self.error(code);
+        Err(self.note(error))
+    }
+
+    /// Ends the use of the codec if `error` says that it lacks memory or threads.
+    pub(crate) fn note(&mut self, error: Error) -> Error {
+        if core::lacks_resource(&error) {
+            self.lacking = Some(error.clone());
+        }
+        error
+    }
+
     pub(crate) fn control_int(&mut self, ctrl_id: i32, value: i32) -> Result<(), Error> {
+        self.check_usable()?;
         // SAFETY: `self.ctx` is initialized and the caller selected a control
         // ID whose libaom variadic parameter is `c_int`.
         let err = unsafe { aom_codec_control(&raw mut self.ctx, ctrl_id, value) };
-        if err == AOM_CODEC_OK {
-            Ok(())
-        } else {
-            Err(self.error(err))
-        }
+        self.finish(err)
     }
 
     pub(crate) fn control_uint(&mut self, ctrl_id: i32, value: u32) -> Result<(), Error> {
+        self.check_usable()?;
         // SAFETY: `self.ctx` is initialized and the caller selected a control
         // ID whose libaom variadic parameter is `c_uint`.
         let err = unsafe { aom_codec_control(&raw mut self.ctx, ctrl_id, value) };
-        if err == AOM_CODEC_OK {
-            Ok(())
-        } else {
-            Err(self.error(err))
-        }
+        self.finish(err)
     }
 
     #[cfg(feature = "encode")]
     pub(crate) fn set_option(&mut self, name: &CStr, value: &CStr) -> Result<(), Error> {
+        self.check_usable()?;
         if self.ctx.iface.is_null() || self.ctx.priv_0.is_null() {
             self.ctx.err = AOM_CODEC_ERROR;
             return Err(self.error(AOM_CODEC_ERROR));
@@ -264,15 +295,11 @@ impl CodecContext {
         // SAFETY: `self.ctx` is initialized, `iface` and `priv_0` are non-null,
         // and `name`/`value` are valid NUL-terminated strings for the call.
         let err = unsafe { (*iface).set_option.map_or(AOM_CODEC_ERROR, |f| f(p, n, v)) };
-        self.ctx.err = err;
-        if err == AOM_CODEC_OK {
-            Ok(())
-        } else {
-            Err(self.error(err))
-        }
+        self.finish(err)
     }
 
     pub(crate) fn new_frame_image(&mut self) -> Result<aom_image_t, Error> {
+        self.check_usable()?;
         let mut img = zeroed_image();
         let (ctx, id, dst) = (
             &raw mut self.ctx,
@@ -281,11 +308,7 @@ impl CodecContext {
         );
         // SAFETY: `self.ctx` is initialized and `AV1_GET_NEW_FRAME_IMAGE` writes into `img`.
         let err = unsafe { aom_codec_control(ctx, id, dst) };
-        if err == AOM_CODEC_OK {
-            Ok(img)
-        } else {
-            Err(self.error(err))
-        }
+        self.finish(err).map(|()| img)
     }
 }
 

@@ -61,6 +61,10 @@ function Ports() {
           toolchain for the whole build; and no C compiler on the machine that builds your
           application.
         </p>
+        <p>
+          PNG input and output and JPEG output are not ports. They run on Ferrisma's own Rust
+          crates, <code>ferrisma-png</code> and <code>ferrisma-jpeg-enc</code>.
+        </p>
       </MonoPassage>
       <MonoWide>
         <AnatomyDrawing />

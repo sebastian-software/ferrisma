@@ -13,8 +13,8 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use ::aom::faults::fail_after;
 use ::aom::{
-    DecodeConfig, Decoder, EncodeConfig, EncodeFlags, Encoder, EncoderControl, Error, ErrorCode,
-    Frame, Packet, PixelFormat, Usage,
+    DecodeConfig, Decoder, DecoderControl, EncodeConfig, EncodeFlags, Encoder, EncoderControl,
+    Error, ErrorCode, Frame, Packet, PixelFormat, Usage,
 };
 use oracle::streams::random_stream;
 use oracle::{assert_often, for_each_case};
@@ -165,17 +165,26 @@ fn decode_packets(packets: &[Vec<u8>], threads: u32) -> (Vec<Vec<u8>>, Vec<Error
 }
 
 /// Sweeps every allocation during `Encoder::open` (8-bit and 10-bit, single-
-/// and multi-threaded) to verify clean error propagation without leaks.
+/// and multi-threaded, with and without lookahead) to verify clean error
+/// propagation without leaks.
 #[test]
 fn encoder_opens_completely_or_not_at_all() {
     let guard = FaultGuard::acquire();
-    for (bit_depth, threads) in [(8, 1), (8, 2), (10, 1)] {
-        let mut cfg = EncodeConfig::default_for(Usage::AllIntra).unwrap();
+    for (usage, bit_depth, threads, lag) in [
+        (Usage::AllIntra, 8, 1, 0),
+        (Usage::AllIntra, 8, 2, 0),
+        (Usage::AllIntra, 10, 1, 0),
+        // This one also creates the first-pass encoder for the lookahead.
+        (Usage::GoodQuality, 8, 1, 19),
+    ] {
+        let mut cfg = EncodeConfig::default_for(usage).unwrap();
         cfg.set_size(32, 32)
             .set_bit_depth(bit_depth)
             .set_threads(threads)
-            .set_limit(1)
-            .set_lag_in_frames(0);
+            .set_lag_in_frames(lag);
+        if usage == Usage::AllIntra {
+            cfg.set_limit(1);
+        }
 
         let mut failures = 0u64;
         loop {
@@ -188,7 +197,7 @@ fn encoder_opens_completely_or_not_at_all() {
             }
             assert!(
                 failures < 4096,
-                "Encoder::open(depth={bit_depth}, threads={threads}) never succeeded"
+                "Encoder::open({usage:?}, depth={bit_depth}, threads={threads}) never succeeded"
             );
         }
         assert!(
@@ -465,4 +474,101 @@ fn set_option_allocation_failure_reports_out_of_memory() {
         .expect_err("expected OutOfMemory on injected set_option allocation failure");
     guard.clear();
     assert_eq!(err.code(), ErrorCode::OutOfMemory);
+}
+
+fn is_out_of_memory<T>(result: Result<T, Error>) -> bool {
+    result.is_err_and(|err| err.code() == ErrorCode::OutOfMemory)
+}
+
+/// An encoder that ran out of memory may lack buffers. Using it again must
+/// repeat the error and must not reach the codec, which would crash.
+#[test]
+fn encoder_repeats_out_of_memory() {
+    let guard = FaultGuard::acquire();
+    let (w, h) = (160usize, 96usize);
+    let y: Vec<u8> = (0..w * h).map(|i| ((i * 7 + 31) % 251) as u8).collect();
+    let chroma = vec![128u8; w * h / 4];
+    let frame = Frame::from_u8(
+        w as u32,
+        h as u32,
+        PixelFormat::I420,
+        [&y, &chroma, &chroma],
+        [w, w / 2, w / 2],
+    )
+    .unwrap();
+
+    for (usage, threads, lag) in [
+        (Usage::AllIntra, 1, 0),
+        (Usage::GoodQuality, 2, 3),
+        (Usage::Realtime, 1, 0),
+    ] {
+        let mut cfg = EncodeConfig::default_for(usage).unwrap();
+        cfg.set_size(w as u32, h as u32)
+            .set_threads(threads)
+            .set_lag_in_frames(lag);
+        let mut failures = 0;
+        for call in (0..1200u64).step_by(7) {
+            let mut encoder = Encoder::open(&cfg).unwrap();
+            encoder.set_control(EncoderControl::CpuUsed(8)).unwrap();
+
+            guard.set(call, u64::MAX);
+            let mut failed = false;
+            for pts in 0..3 {
+                failed = failed || encoder.encode(&frame, pts, 1, EncodeFlags::NONE).is_err();
+            }
+            failed = failed || encoder.flush(-1, 0, EncodeFlags::NONE).is_err();
+            guard.clear();
+            if !failed {
+                break;
+            }
+            failures += 1;
+
+            let none = EncodeFlags::NONE;
+            assert!(is_out_of_memory(encoder.flush(-1, 0, none)), "{call}");
+            assert!(is_out_of_memory(encoder.encode(&frame, 3, 1, none)));
+            assert!(is_out_of_memory(encoder.set_config(&cfg)));
+            assert!(is_out_of_memory(encoder.set_option("cpu-used", "7")));
+            let control = EncoderControl::CpuUsed(7);
+            assert!(is_out_of_memory(encoder.set_control(control)));
+            assert!(is_out_of_memory(encoder.reconstructed_samples(3)));
+        }
+        assert!(failures >= 5, "{usage:?}: only {failures} failures");
+    }
+}
+
+/// The same for a decoder, with one and with several threads.
+#[test]
+fn decoder_repeats_out_of_memory() {
+    let guard = FaultGuard::acquire();
+    let failures = Cell::new(0);
+    for_each_case(12, |random| {
+        let packets = random_stream(random);
+        let threads = random.pick(&[1, 2, 4]);
+        for _ in 0..12 {
+            let mut decoder = Decoder::open(DecodeConfig {
+                threads,
+                allow_lowbitdepth: true,
+            })
+            .unwrap();
+            guard.set(u64::from(random.below(60)), u64::MAX);
+            let failed = packets
+                .iter()
+                .any(|packet| is_out_of_memory(decoder.decode(packet)));
+            guard.clear();
+            if !failed {
+                continue;
+            }
+            failures.set(failures.get() + 1);
+
+            for packet in &packets {
+                assert!(is_out_of_memory(decoder.decode(packet)));
+                assert!(is_out_of_memory(decoder.next_picture()));
+            }
+            assert!(is_out_of_memory(decoder.flush()));
+            assert!(is_out_of_memory(decoder.stream_info()));
+            let control = DecoderControl::RowMt(true);
+            assert!(is_out_of_memory(decoder.set_control(control)));
+        }
+    });
+    assert_often("decoders without memory", &failures, 20);
 }
