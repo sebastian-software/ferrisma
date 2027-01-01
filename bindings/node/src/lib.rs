@@ -759,6 +759,8 @@ fn build_recipe(opts: &JsRecipeOptions, policy: InputProfilePolicy) -> Result<Re
         ));
     }
     let mut recipe = Recipe::new();
+    let mut emits_webp = false;
+    let mut emits_avif = false;
     for v in &opts.variants {
         let crop = match &v.aspect {
             Some(pair) if pair.len() == 2 => Crop::aspect(pair[0], pair[1]).focus(Focus::Center),
@@ -775,6 +777,8 @@ fn build_recipe(opts: &JsRecipeOptions, policy: InputProfilePolicy) -> Result<Re
             .iter()
             .map(|f| parse_output_format(f))
             .collect::<Result<_>>()?;
+        emits_webp |= fmts.contains(&OutputFormat::WebP);
+        emits_avif |= fmts.contains(&OutputFormat::Avif);
         recipe = recipe
             .variant(crop)
             .widths(v.widths.clone())
@@ -782,19 +786,30 @@ fn build_recipe(opts: &JsRecipeOptions, policy: InputProfilePolicy) -> Result<Re
             .quality(Quality::High);
     }
 
-    let webp = build_webp_options(opts.webp_quality, opts.webp_method)?;
-    let avif = build_avif_options(
-        opts.avif_quality,
-        opts.avif_speed,
-        opts.avif_chroma.as_deref(),
-        opts.avif_depth,
-    )?;
+    // The engine refuses encoder options for a format that no variant emits
+    // (ADR-0042). So the defaults of this binding go only to emitted formats,
+    // but options the caller set always go to the engine, which refuses them if
+    // they have no effect.
+    if emits_webp || opts.webp_quality.is_some() || opts.webp_method.is_some() {
+        recipe = recipe.with_webp_options(build_webp_options(opts.webp_quality, opts.webp_method)?);
+    }
+    if emits_avif
+        || opts.avif_quality.is_some()
+        || opts.avif_speed.is_some()
+        || opts.avif_chroma.is_some()
+        || opts.avif_depth.is_some()
+    {
+        recipe = recipe.with_avif_options(build_avif_options(
+            opts.avif_quality,
+            opts.avif_speed,
+            opts.avif_chroma.as_deref(),
+            opts.avif_depth,
+        )?);
+    }
 
     Ok(recipe
         .with_filter(ResizeFilter::Lanczos3)
         .with_sharpen(build_sharpen_options(opts.sharpen)?)
-        .with_webp_options(webp)
-        .with_avif_options(avif)
         .with_profile_policy(policy))
 }
 

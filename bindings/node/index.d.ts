@@ -105,6 +105,7 @@ export interface RecipeVariant {
   formats: Array<"webp" | "avif" | "jxl">;
 }
 
+/** The engine refuses `webp*` or `avif*` options if no variant has that format. */
 export interface RecipeOptions {
   variants: RecipeVariant[];
   profilePolicy?: "auto" | "strict" | "assume-srgb" | "rendered-icc";
