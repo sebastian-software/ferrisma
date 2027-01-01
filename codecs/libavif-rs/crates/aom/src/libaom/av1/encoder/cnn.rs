@@ -3575,27 +3575,37 @@ mod tests {
                 let (ow, oh) = safe::find_cnn_layer_output_size(w, h, &l);
                 let n = (ow * oh) as usize;
                 let input = test_input(l.in_channels, w, h);
-                let mut ip: Vec<*const f32> = input
-                    .chunks_exact((w * h) as usize)
-                    .map(<[f32]>::as_ptr)
-                    .collect();
+                let planes: Vec<&[f32]> = input.chunks_exact((w * h) as usize).collect();
+                let cstep = (l.in_channels * l.out_channels) as usize;
+                let size = (l.filter_width * l.filter_height) as usize;
+                // SAFETY: the static arrays have the lengths that the layer states.
+                let (weights, bias) = unsafe {
+                    (
+                        core::slice::from_raw_parts(l.weights, size * cstep),
+                        core::slice::from_raw_parts(l.bias, l.out_channels as usize),
+                    )
+                };
                 let mut want = vec![f32::NAN; n * l.out_channels as usize];
-                let mut op: Vec<*mut f32> =
-                    want.chunks_exact_mut(n).map(<[f32]>::as_mut_ptr).collect();
-                // SAFETY: the planes have the size of the layer.
-                unsafe {
-                    av1_cnn_convolve_no_maxpool_padding_valid_c(
-                        ip.as_mut_ptr(),
+                for (c, out) in want.chunks_exact_mut(n).enumerate() {
+                    // What the C kernel runs for each output channel.
+                    safe::convolve_no_maxpool_padding_valid_ch(
+                        &planes,
                         w,
                         h,
-                        w,
-                        &raw const l,
-                        op.as_mut_ptr(),
-                        ow,
-                        0,
-                        l.in_channels * l.out_channels,
-                        1,
+                        w as usize,
+                        &l,
+                        weights,
+                        bias[c],
+                        c,
+                        out,
+                        ow as usize,
+                        cstep,
                     );
+                }
+                let mut op: Vec<*mut f32> =
+                    want.chunks_exact_mut(n).map(<[f32]>::as_mut_ptr).collect();
+                // SAFETY: the planes have the size of the output.
+                unsafe {
                     av1_cnn_activate_c(op.as_mut_ptr(), l.out_channels, ow, oh, ow, l.activation);
                 }
                 let single = predict(l, (w, h), 1);
