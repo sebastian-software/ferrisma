@@ -15,10 +15,10 @@
 #![allow(unused_mut, clippy::all)]
 
 use crate::simd::aom_dsp__arm__hadamard_neon::{
-    hadamard_32x32_combine, transpose_s16_8x8_inplace,
+    hadamard_32x32_combine, load_s16_8x8, transpose_s16_8x8_inplace,
 };
 use crate::simd::aom_dsp__arm__mem_neon::{
-    ld_s16x8_at, ld_s32x4_at, plane_span, st_s32x4_at, st_s32x4_uninit_at,
+    expect_dims, store_s32x4, Plane2D,
 };
 use crate::types::tran_low_t;
 use core::arch::aarch64::*;
@@ -90,7 +90,8 @@ fn hadamard_highbd_col4_second_pass(a: [int16x4_t; 8]) -> [int32x4_t; 8] {
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn hadamard_highbd_8x8_core(mut s: [int16x8_t; 8]) -> ([int32x4_t; 8], [int32x4_t; 8]) {
+fn hadamard_highbd_8x8_core(src: &Plane2D<'_, i16>, row: usize, col: usize) -> [[int32x4_t; 8]; 2] {
+    let mut s = load_s16_8x8(src, row, col);
     // For the first pass we can stay in 16-bit elements (4095*8 = 32760).
     hadamard_highbd_col8_first_pass(&mut s);
     transpose_s16_8x8_inplace(&mut s);
@@ -100,127 +101,81 @@ fn hadamard_highbd_8x8_core(mut s: [int16x8_t; 8]) -> ([int32x4_t; 8], [int32x4_
     // Skip the second transpose because it is not required.
     let lo = hadamard_highbd_col4_second_pass(core::array::from_fn(|r| vget_low_s16(s[r])));
     let hi = hadamard_highbd_col4_second_pass(core::array::from_fn(|r| vget_high_s16(s[r])));
-    (lo, hi)
+    [lo, hi]
 }
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn highbd_hadamard_8x8_slice(
-    src: &[i16],
-    off: usize,
-    stride: usize,
-    coeff: &mut [MaybeUninit<tran_low_t>; 64],
+fn highbd_hadamard_8x8_plane(src: Plane2D<'_, i16>, coeff: &mut [MaybeUninit<tran_low_t>; 64]) {
+    expect_dims(&src, 8, 8);
+    let out = hadamard_highbd_8x8_core(&src, 0, 0);
+    for (d, &v) in coeff.as_chunks_mut::<4>().0.iter_mut().zip(out.as_flattened()) {
+        store_s32x4(d, v);
+    }
+}
+
+/// 16x16 transform of the block at `(row, col)`; `store(i, v)` receives the
+/// coefficient vector `i`, which covers coefficients `4 * i..4 * i + 4`.
+#[inline]
+#[target_feature(enable = "neon")]
+fn hadamard_highbd_16x16_core(
+    src: &Plane2D<'_, i16>,
+    row: usize,
+    col: usize,
+    mut store: impl FnMut(usize, int32x4_t),
 ) {
-    let s = core::array::from_fn(|r| ld_s16x8_at(src, off + r * stride));
-    let (lo, hi) = hadamard_highbd_8x8_core(s);
-    for r in 0..8 {
-        st_s32x4_uninit_at(coeff, r * 4, lo[r]);
-    }
-    for r in 0..8 {
-        st_s32x4_uninit_at(coeff, 32 + r * 4, hi[r]);
-    }
-}
-
-#[inline]
-#[target_feature(enable = "neon")]
-fn highbd_hadamard_8x8_into_init(src: &[i16], off: usize, stride: usize, coeff: &mut [tran_low_t]) {
-    let s = core::array::from_fn(|r| ld_s16x8_at(src, off + r * stride));
-    let (lo, hi) = hadamard_highbd_8x8_core(s);
-    for r in 0..8 {
-        st_s32x4_at(coeff, r * 4, lo[r]);
-    }
-    for r in 0..8 {
-        st_s32x4_at(coeff, 32 + r * 4, hi[r]);
-    }
-}
-
-#[inline]
-#[target_feature(enable = "neon")]
-fn hadamard_highbd_16x16_combine(
-    mut load: impl FnMut(isize) -> int32x4_t,
-    mut store: impl FnMut(isize, int32x4_t),
-) {
-    for i in 0..16isize {
-        let base = 4 * i;
-        let a0: int32x4_t = load(base);
-        let a1: int32x4_t = load(base + 64);
-        let a2: int32x4_t = load(base + 128);
-        let a3: int32x4_t = load(base + 192);
+    let q = [
+        hadamard_highbd_8x8_core(src, row, col),
+        hadamard_highbd_8x8_core(src, row, col + 8),
+        hadamard_highbd_8x8_core(src, row + 8, col),
+        hadamard_highbd_8x8_core(src, row + 8, col + 8),
+    ];
+    for i in 0..16 {
+        let (half, k) = (i / 8, i % 8);
+        let a0 = q[0][half][k];
+        let a1 = q[1][half][k];
+        let a2 = q[2][half][k];
+        let a3 = q[3][half][k];
 
         let b0: int32x4_t = vhaddq_s32(a0, a1);
         let b1: int32x4_t = vhsubq_s32(a0, a1);
         let b2: int32x4_t = vhaddq_s32(a2, a3);
         let b3: int32x4_t = vhsubq_s32(a2, a3);
 
-        let c0: int32x4_t = vaddq_s32(b0, b2);
-        let c1: int32x4_t = vaddq_s32(b1, b3);
-        let c2: int32x4_t = vsubq_s32(b0, b2);
-        let c3: int32x4_t = vsubq_s32(b1, b3);
-
-        store(base, c0);
-        store(base + 64, c1);
-        store(base + 128, c2);
-        store(base + 192, c3);
+        store(i, vaddq_s32(b0, b2));
+        store(i + 16, vaddq_s32(b1, b3));
+        store(i + 32, vsubq_s32(b0, b2));
+        store(i + 48, vsubq_s32(b1, b3));
     }
 }
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn highbd_hadamard_16x16_into_init(
-    src: &[i16],
-    off: usize,
-    stride: usize,
-    coeff: &mut [tran_low_t],
-) {
-    let mut tmp = [0i32; 256];
-    highbd_hadamard_8x8_into_init(src, off, stride, &mut tmp[0..64]);
-    highbd_hadamard_8x8_into_init(src, off + 8, stride, &mut tmp[64..128]);
-    highbd_hadamard_8x8_into_init(src, off + 8 * stride, stride, &mut tmp[128..192]);
-    highbd_hadamard_8x8_into_init(src, off + 8 * stride + 8, stride, &mut tmp[192..256]);
-    hadamard_highbd_16x16_combine(
-        |o| ld_s32x4_at(&tmp, o as usize),
-        |o, v| st_s32x4_at(coeff, o as usize, v),
-    );
-}
-
-#[inline]
-#[target_feature(enable = "neon")]
-fn highbd_hadamard_16x16_slice(
-    src: &[i16],
-    stride: usize,
+fn highbd_hadamard_16x16_plane(
+    src: Plane2D<'_, i16>,
     coeff: &mut [MaybeUninit<tran_low_t>; 256],
 ) {
-    let mut tmp = [0i32; 256];
-    highbd_hadamard_8x8_into_init(src, 0, stride, &mut tmp[0..64]);
-    highbd_hadamard_8x8_into_init(src, 8, stride, &mut tmp[64..128]);
-    highbd_hadamard_8x8_into_init(src, 8 * stride, stride, &mut tmp[128..192]);
-    highbd_hadamard_8x8_into_init(src, 8 * stride + 8, stride, &mut tmp[192..256]);
-    hadamard_highbd_16x16_combine(
-        |o| ld_s32x4_at(&tmp, o as usize),
-        |o, v| st_s32x4_uninit_at(coeff, o as usize, v),
-    );
+    expect_dims(&src, 16, 16);
+    let out = coeff.as_chunks_mut::<4>().0;
+    hadamard_highbd_16x16_core(&src, 0, 0, |i, v| store_s32x4(&mut out[i], v));
 }
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn highbd_hadamard_32x32_slice(
-    src: &[i16],
-    stride: usize,
+fn highbd_hadamard_32x32_plane(
+    src: Plane2D<'_, i16>,
     coeff: &mut [MaybeUninit<tran_low_t>; 1024],
 ) {
-    let mut tmp = [0i32; 1024];
-    highbd_hadamard_16x16_into_init(src, 0, stride, &mut tmp[0..256]);
-    highbd_hadamard_16x16_into_init(src, 16, stride, &mut tmp[256..512]);
-    highbd_hadamard_16x16_into_init(src, 16 * stride, stride, &mut tmp[512..768]);
-    highbd_hadamard_16x16_into_init(src, 16 * stride + 16, stride, &mut tmp[768..1024]);
-    hadamard_32x32_combine(
-        |o| ld_s32x4_at(&tmp, o as usize),
-        |o, v| st_s32x4_uninit_at(coeff, o as usize, v),
-    );
+    expect_dims(&src, 32, 32);
+    let mut q = [[vdupq_n_s32(0); 64]; 4];
+    for (n, quad) in q.iter_mut().enumerate() {
+        hadamard_highbd_16x16_core(&src, 16 * (n / 2), 16 * (n % 2), |i, v| quad[i] = v);
+    }
+    hadamard_32x32_combine(&q, coeff);
 }
 
 macro_rules! highbd_hadamard_entry {
-    ($name:ident, $n:literal, $out_len:literal, $func:expr) => {
+    ($name:ident, $n:literal, $out_len:literal, $func:ident) => {
         // SAFETY: caller guarantees `src_diff` points to `$n` readable rows of
         // `$n` `i16` elements separated by `src_stride` and `coeff` points to
         // `$out_len` writable (possibly uninitialized) `tran_low_t` elements.
@@ -229,14 +184,12 @@ macro_rules! highbd_hadamard_entry {
             src_stride: isize,
             coeff: *mut tran_low_t,
         ) {
-            let s = src_stride as usize;
-            let src = core::slice::from_raw_parts(src_diff, plane_span($n, s, $n));
-            let dst = &mut *coeff.cast::<[MaybeUninit<tran_low_t>; $out_len]>();
-            $func(src, s, dst);
+            let src = Plane2D::from_raw(src_diff, src_stride, $n, $n);
+            $func(src, &mut *coeff.cast::<[MaybeUninit<tran_low_t>; $out_len]>());
         }
     };
 }
 
-highbd_hadamard_entry!(aom_highbd_hadamard_8x8_neon, 8, 64, |src, s, dst| highbd_hadamard_8x8_slice(src, 0, s, dst));
-highbd_hadamard_entry!(aom_highbd_hadamard_16x16_neon, 16, 256, highbd_hadamard_16x16_slice);
-highbd_hadamard_entry!(aom_highbd_hadamard_32x32_neon, 32, 1024, highbd_hadamard_32x32_slice);
+highbd_hadamard_entry!(aom_highbd_hadamard_8x8_neon, 8, 64, highbd_hadamard_8x8_plane);
+highbd_hadamard_entry!(aom_highbd_hadamard_16x16_neon, 16, 256, highbd_hadamard_16x16_plane);
+highbd_hadamard_entry!(aom_highbd_hadamard_32x32_neon, 32, 1024, highbd_hadamard_32x32_plane);

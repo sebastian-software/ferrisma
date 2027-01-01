@@ -29,8 +29,8 @@ use core::mem::MaybeUninit;
 use crate::simd::aom_dsp__arm__highbd_loopfilter_neon::{transpose_u16_4x4, transpose_u16_4x8};
 use crate::simd::aom_dsp__arm__intrapred_neon::{load_u8x16_arr, load_u8x8_arr};
 use crate::simd::aom_dsp__arm__mem_neon::{
-    ld1q_u16_x2_at, ld2_u16_at, ld2q_u16_at, ld_u16x4_at, ld_u16x8_at, row_mut_arr, row_mut_arr_at,
-    st_u16x4_uninit, st_u16x8_uninit, Plane2DMut,
+    array_mut, array_ref, expect_dims_mut, ld1q_u16_x2_at, ld2_u16_at, ld2q_u16_at, ld_u16x4,
+    ld_u16x4_at, ld_u16x8, ld_u16x8_at, row_mut_arr, row_mut_arr_at, st_u16x4_uninit, st_u16x8_uninit, Plane2DMut,
 };
 
 // Transcribed from upstream/aom/aom_dsp/intrapred_common.h.
@@ -112,8 +112,7 @@ const SMOOTH_WEIGHTS_64_X4: [[u16; 4]; 16] = [
 #[inline]
 #[target_feature(enable = "neon")]
 fn load_u16x4_arr(a: &[u16; 4]) -> uint16x4_t {
-    let v = (a[0] as u64) | ((a[1] as u64) << 16) | ((a[2] as u64) << 32) | ((a[3] as u64) << 48);
-    vreinterpret_u16_u64(vcreate_u64(v))
+    ld_u16x4(a)
 }
 
 #[inline]
@@ -125,11 +124,7 @@ fn load_u16x8_arr(a: &[u16; 8]) -> uint16x8_t {
 #[inline]
 #[target_feature(enable = "neon")]
 fn load_s16x4_arr(a: &[i16; 4]) -> int16x4_t {
-    let v = ((a[0] as u16) as u64)
-        | (((a[1] as u16) as u64) << 16)
-        | (((a[2] as u16) as u64) << 32)
-        | (((a[3] as u16) as u64) << 48);
-    vreinterpret_s16_u64(vcreate_u64(v))
+    crate::simd::aom_dsp__arm__mem_neon::load_s16x4(a)
 }
 
 #[inline]
@@ -147,6 +142,7 @@ fn highbd_dc_store_x4_plane<const H: usize>(
     dst: &mut Plane2DMut<'_, MaybeUninit<u16>>,
     dc: uint16x4_t,
 ) {
+    expect_dims_mut(dst, 4, H);
     for y in 0..H {
         st_u16x4_uninit(row_mut_arr(dst, y), dc);
     }
@@ -158,6 +154,7 @@ fn highbd_dc_store_x8_plane<const W: usize, const H: usize>(
     dst: &mut Plane2DMut<'_, MaybeUninit<u16>>,
     dc: uint16x8_t,
 ) {
+    expect_dims_mut(dst, W, H);
     for y in 0..H {
         for c in row_mut_arr::<_, W>(dst, y).as_chunks_mut::<8>().0 {
             st_u16x8_uninit(c, dc);
@@ -562,8 +559,10 @@ fn highbd_v_plane<const W: usize, const N: usize, const H: usize>(
     } else {
         let row: [uint16x8_t; N] = core::array::from_fn(|i| ld_u16x8_at(above, i * 8));
         for y in 0..H {
-            for (dst_c, &v) in row_mut_arr::<_, W>(&mut dst, y).as_chunks_mut::<8>().0.iter_mut().zip(row.iter()) {
-                st_u16x8_uninit(dst_c, v);
+            // Indexed, so that the unrolled loop keeps `row` in registers.
+            let dst_row = row_mut_arr::<_, W>(&mut dst, y).as_chunks_mut::<8>().0;
+            for i in 0..N {
+                st_u16x8_uninit(&mut dst_row[i], row[i]);
             }
         }
     }
@@ -614,16 +613,25 @@ fn highbd_h_plane<const W: usize, const H: usize>(
     mut dst: Plane2DMut<'_, MaybeUninit<u16>>,
     left: &[u16],
 ) {
-    let left_arr: &[u16; H] = left[..H].try_into().unwrap();
-    if W == 4 {
-        for r in 0..H {
-            st_u16x4_uninit(row_mut_arr(&mut dst, r), vdup_n_u16(left_arr[r]));
-        }
-    } else {
-        for r in 0..H {
-            let v = vdupq_n_u16(left_arr[r]);
-            for c in row_mut_arr::<_, W>(&mut dst, r).as_chunks_mut::<8>().0 {
-                st_u16x8_uninit(c, v);
+    let left_arr: &[u16; H] = array_ref(left, 0);
+    // Four rows per step, as no AV1 block is less than four rows high.
+    const { assert!(H % 4 == 0) };
+    for (i, l) in left_arr.as_chunks::<4>().0.iter().enumerate() {
+        let l = ld_u16x4(l);
+        let rows = [
+            vdupq_lane_u16::<0>(l),
+            vdupq_lane_u16::<1>(l),
+            vdupq_lane_u16::<2>(l),
+            vdupq_lane_u16::<3>(l),
+        ];
+        for k in 0..4 {
+            let row = row_mut_arr::<_, W>(&mut dst, 4 * i + k);
+            if W == 4 {
+                st_u16x4_uninit(array_mut(row, 0), vget_low_u16(rows[k]));
+            } else {
+                for c in row.as_chunks_mut::<8>().0 {
+                    st_u16x8_uninit(c, rows[k]);
+                }
             }
         }
     }
@@ -1387,24 +1395,42 @@ fn highbd_dr_z1_apply_shift_x8(a0: uint16x8_t, a1: uint16x8_t, shift: i32) -> ui
     )
 }
 
-#[rustfmt::skip]
-const K_LOAD_MAX_SHUFFLES: [[u8; 16]; 8] = [
-    [14, 15, 14, 15, 14, 15, 14, 15, 14, 15, 14, 15, 14, 15, 14, 15],
-    [12, 13, 14, 15, 14, 15, 14, 15, 14, 15, 14, 15, 14, 15, 14, 15],
-    [10, 11, 12, 13, 14, 15, 14, 15, 14, 15, 14, 15, 14, 15, 14, 15],
-    [ 8,  9, 10, 11, 12, 13, 14, 15, 14, 15, 14, 15, 14, 15, 14, 15],
-    [ 6,  7,  8,  9, 10, 11, 12, 13, 14, 15, 14, 15, 14, 15, 14, 15],
-    [ 4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15, 14, 15, 14, 15],
-    [ 2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15, 14, 15],
-    [ 0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15],
-];
+/// Longest non-upsampled z1/z3 edge index: `bw + bh - 1` with 64x64 blocks.
+const DR_EDGE_MAX_BASE: usize = 127;
 
+/// Edge pixels `[0, max_base]` followed by copies of the last one, so that a
+/// 9-pixel load at any base clamped to `max_base` is in bounds and yields the
+/// replicated tail the original builds with byte shuffles.
+struct DrPaddedEdge {
+    px: [u16; DR_EDGE_MAX_BASE + 9],
+    max_base: usize,
+}
+
+impl DrPaddedEdge {
+    #[inline(always)]
+    fn new(edge: &[u16], max_base: usize) -> Self {
+        assert!(max_base <= DR_EDGE_MAX_BASE);
+        let mut px = [0u16; DR_EDGE_MAX_BASE + 9];
+        px[..max_base].copy_from_slice(&edge[..max_base]);
+        *array_mut::<u16, 9>(&mut px, max_base) = [edge[max_base]; 9];
+        Self { px, max_base }
+    }
+
+    /// Loads the 8 pixels at `base` and the 8 pixels at `base + 1`.
+    #[inline]
+    #[target_feature(enable = "neon")]
+    fn load_pair(&self, base: usize) -> (uint16x8_t, uint16x8_t) {
+        let w: &[u16; 9] = array_ref(&self.px, base.min(self.max_base).min(DR_EDGE_MAX_BASE));
+        (ld_u16x8(array_ref(w, 0)), ld_u16x8(array_ref(w, 1)))
+    }
+}
+
+/// Loads the 4 pixels at `base` and the 4 pixels at `base + 1`.
 #[inline]
 #[target_feature(enable = "neon")]
-fn zn_shuffle_masked(src: uint16x8_t, shuffle_idx: i32) -> uint16x8_t {
-    debug_assert!((0..8).contains(&shuffle_idx));
-    let shuffle = load_u8x16_arr(&K_LOAD_MAX_SHUFFLES[(shuffle_idx as usize) & 7]);
-    vreinterpretq_u16_u8(vqtbl1q_u8(vreinterpretq_u8_u16(src), shuffle))
+fn dr_load_pair_x4(edge: &[u16], base: usize) -> (uint16x4_t, uint16x4_t) {
+    let w: &[u16; 5] = array_ref(edge, base);
+    (ld_u16x4(array_ref(w, 0)), ld_u16x4(array_ref(w, 1)))
 }
 
 #[inline]
@@ -1423,67 +1449,45 @@ fn highbd_dr_prediction_z1_upsample0_core(
     let max_base_x = (bw + bh) - 1;
     let above_max = above[max_base_x as usize];
     let iota1x4 = load_s16x4_arr(&IOTA1_S16_LO4);
+    let rows = dst.height();
 
+    // The C implementation of the z1 predictor when not upsampling uses:
+    // ((x & 0x3f) >> 1)
+    // The right shift is unnecessary here since we instead shift by +1 later,
+    // so adjust the mask to 0x3e to ensure we don't consider the extra bit.
     let mut x = dx;
-    let mut r = 0;
-    loop {
+    if bw == 4 {
+        for r in 0..rows {
+            let base = x >> 6;
+            let row = row_mut_arr::<_, 4>(dst, r);
+            if base >= max_base_x {
+                *row = [MaybeUninit::new(above_max); 4];
+            } else {
+                let (a0, a1) = dr_load_pair_x4(above, base as usize);
+                let val = highbd_dr_z1_apply_shift_x4(a0, a1, x & 0x3e);
+                let cmp = vcgt_s16(vdup_n_s16((max_base_x - base) as i16), iota1x4);
+                st_u16x4_uninit(row, vbsl_u16(cmp, val, vdup_n_u16(above_max)));
+            }
+            x += dx;
+        }
+        return;
+    }
+
+    let edge = DrPaddedEdge::new(above, max_base_x as usize);
+    for r in 0..rows {
         let base = x >> 6;
+        let row = dst.row_mut(r);
         if base >= max_base_x {
-            for rr in r..bh {
-                dst.row_mut(rr as usize).fill(MaybeUninit::new(above_max));
-            }
-            return;
-        }
-
-        // The C implementation of the z1 predictor when not upsampling uses:
-        // ((x & 0x3f) >> 1)
-        // The right shift is unnecessary here since we instead shift by +1 later,
-        // so adjust the mask to 0x3e to ensure we don't consider the extra bit.
-        let shift = x & 0x3e;
-
-        if bw == 4 {
-            let a0 = ld_u16x4_at(above, base as usize);
-            let a1 = ld_u16x4_at(above, (base + 1) as usize);
-            let val = highbd_dr_z1_apply_shift_x4(a0, a1, shift);
-            let cmp = vcgt_s16(vdup_n_s16((max_base_x - base) as i16), iota1x4);
-            let res = vbsl_u16(cmp, val, vdup_n_u16(above_max));
-            st_u16x4_uninit(row_mut_arr(dst, r as usize), res);
+            row.fill(MaybeUninit::new(above_max));
         } else {
-            let mut c = 0;
-            loop {
-                let a0: uint16x8_t;
-                let a1: uint16x8_t;
-                if base + c >= max_base_x {
-                    a1 = vdupq_n_u16(above_max);
-                    a0 = a1;
-                } else {
-                    if base + c + 7 >= max_base_x {
-                        let shuffle_idx = max_base_x - base - c;
-                        a0 = zn_shuffle_masked(ld_u16x8_at(above, (max_base_x - 7) as usize), shuffle_idx);
-                    } else {
-                        a0 = ld_u16x8_at(above, (base + c) as usize);
-                    }
-                    if base + c + 8 >= max_base_x {
-                        let shuffle_idx = max_base_x - base - c - 1;
-                        a1 = zn_shuffle_masked(ld_u16x8_at(above, (max_base_x - 7) as usize), shuffle_idx);
-                    } else {
-                        a1 = ld_u16x8_at(above, (base + c + 1) as usize);
-                    }
-                }
-
-                st_u16x8_uninit(row_mut_arr_at(dst, r as usize, c as usize), highbd_dr_z1_apply_shift_x8(a0, a1, shift));
-                c += 8;
-                if c >= bw {
-                    break;
-                }
+            let mut b = base as usize;
+            for d in row.as_chunks_mut::<8>().0 {
+                let (a0, a1) = edge.load_pair(b);
+                st_u16x8_uninit(d, highbd_dr_z1_apply_shift_x8(a0, a1, x & 0x3e));
+                b += 8;
             }
         }
-
         x += dx;
-        r += 1;
-        if r >= bh {
-            break;
-        }
     }
 }
 
@@ -1721,31 +1725,66 @@ fn highbd_dr_prediction_z2_tbl_left_x8_from_x16(
     vandq_u16(ret, load_u16x8_arr(&Z2_Y_ITER_MASKS_U16X8[(n as usize).min(8)]))
 }
 
+/// Number of `(left[base_y], left[base_y + 1])` pairs a z2 block can gather.
+///
+/// For row `r < bh` and column `c >= 0`,
+/// `base_y = ((r << 6) - (c + 1) * dy) >> 6` with `dy > 0` is at most `r - 1`,
+/// and only pixels left of the above/left boundary are gathered, where
+/// `base_y >= -1`. So `base_y` spans `-1..=bh - 2`: `bh` pairs, and no AV1
+/// block is taller than 64. `z2_gather_slots_fit_every_block_size` checks every
+/// block size and angle.
+const Z2_MAX_LEFT_PAIRS: usize = 64;
+
+/// `left[base_y] | left[base_y + 1] << 16`, indexed by `base_y + 1`.
+struct Z2LeftPairs {
+    pairs: [u32; Z2_MAX_LEFT_PAIRS],
+    len: usize,
+}
+
+impl Z2LeftPairs {
+    /// `left` starts at `base_y == -1` and holds `bh + 1` pixels.
+    #[inline(always)]
+    fn new<const BH: i32>(left: &[u16]) -> Self {
+        const { assert!(BH > 0 && BH as usize <= Z2_MAX_LEFT_PAIRS) };
+        let len = BH as usize;
+        let mut pairs = [0u32; Z2_MAX_LEFT_PAIRS];
+        let (lo, hi) = (&left[..len], &left[1..1 + len]);
+        for ((p, &a), &b) in pairs[..len].iter_mut().zip(lo).zip(hi) {
+            *p = u32::from(a) | (u32::from(b) << 16);
+        }
+        Self { pairs, len }
+    }
+
+    #[inline(always)]
+    fn get(&self, slot: u16) -> u32 {
+        debug_assert!(usize::from(slot) < self.len);
+        self.pairs[usize::from(slot) % Z2_MAX_LEFT_PAIRS]
+    }
+}
+
 #[inline]
 #[target_feature(enable = "neon")]
 fn highbd_dr_prediction_z2_gather_left_x4(
     indices: int16x4_t,
     n: i32,
-    mut load_pair: impl FnMut(isize) -> u32,
+    pairs: &Z2LeftPairs,
 ) -> uint16x4x2_t {
     debug_assert!(n > 0);
     debug_assert!(n <= 4);
     let mut ret0_u32 = vdup_n_u32(0);
     let mut ret1_u32 = vdup_n_u32(0);
 
-    let indices0123: u64 = vget_lane_u64::<0>(vreinterpret_u64_s16(indices));
-    let idx0 = (indices0123 & 0xffff) as i16 as isize;
-    let idx1 = ((indices0123 >> 16) & 0xffff) as i16 as isize;
-    let idx2 = ((indices0123 >> 32) & 0xffff) as i16 as isize;
-    let idx3 = ((indices0123 >> 48) & 0xffff) as i16 as isize;
+    // Table slot 0 holds the pair at `base_y == -1`.
+    let slots = vadd_s16(indices, vdup_n_s16(1));
+    let slots0123: u64 = vget_lane_u64::<0>(vreinterpret_u64_s16(slots));
 
-    ret0_u32 = vset_lane_u32::<0>(load_pair(idx0), ret0_u32);
+    ret0_u32 = vset_lane_u32::<0>(pairs.get(slots0123 as u16), ret0_u32);
     if n > 1 {
-        ret0_u32 = vset_lane_u32::<1>(load_pair(idx1), ret0_u32);
+        ret0_u32 = vset_lane_u32::<1>(pairs.get((slots0123 >> 16) as u16), ret0_u32);
         if n > 2 {
-            ret1_u32 = vset_lane_u32::<0>(load_pair(idx2), ret1_u32);
+            ret1_u32 = vset_lane_u32::<0>(pairs.get((slots0123 >> 32) as u16), ret1_u32);
             if n > 3 {
-                ret1_u32 = vset_lane_u32::<1>(load_pair(idx3), ret1_u32);
+                ret1_u32 = vset_lane_u32::<1>(pairs.get((slots0123 >> 48) as u16), ret1_u32);
             }
         }
     }
@@ -1757,39 +1796,33 @@ fn highbd_dr_prediction_z2_gather_left_x4(
 fn highbd_dr_prediction_z2_gather_left_x8(
     indices: int16x8_t,
     n: i32,
-    mut load_pair: impl FnMut(isize) -> u32,
+    pairs: &Z2LeftPairs,
 ) -> uint16x8x2_t {
     debug_assert!(n > 0);
     debug_assert!(n <= 8);
     let mut ret0_u32 = vdupq_n_u32(0);
     let mut ret1_u32 = vdupq_n_u32(0);
 
-    let indices0123: u64 = vgetq_lane_u64::<0>(vreinterpretq_u64_s16(indices));
-    let indices4567: u64 = vgetq_lane_u64::<1>(vreinterpretq_u64_s16(indices));
-    let idx0 = (indices0123 & 0xffff) as i16 as isize;
-    let idx1 = ((indices0123 >> 16) & 0xffff) as i16 as isize;
-    let idx2 = ((indices0123 >> 32) & 0xffff) as i16 as isize;
-    let idx3 = ((indices0123 >> 48) & 0xffff) as i16 as isize;
-    let idx4 = (indices4567 & 0xffff) as i16 as isize;
-    let idx5 = ((indices4567 >> 16) & 0xffff) as i16 as isize;
-    let idx6 = ((indices4567 >> 32) & 0xffff) as i16 as isize;
-    let idx7 = ((indices4567 >> 48) & 0xffff) as i16 as isize;
+    // Table slot 0 holds the pair at `base_y == -1`.
+    let slots = vreinterpretq_u64_s16(vaddq_s16(indices, vdupq_n_s16(1)));
+    let slots0123: u64 = vgetq_lane_u64::<0>(slots);
+    let slots4567: u64 = vgetq_lane_u64::<1>(slots);
 
-    ret0_u32 = vsetq_lane_u32::<0>(load_pair(idx0), ret0_u32);
+    ret0_u32 = vsetq_lane_u32::<0>(pairs.get(slots0123 as u16), ret0_u32);
     if n > 1 {
-        ret0_u32 = vsetq_lane_u32::<1>(load_pair(idx1), ret0_u32);
+        ret0_u32 = vsetq_lane_u32::<1>(pairs.get((slots0123 >> 16) as u16), ret0_u32);
         if n > 2 {
-            ret0_u32 = vsetq_lane_u32::<2>(load_pair(idx2), ret0_u32);
+            ret0_u32 = vsetq_lane_u32::<2>(pairs.get((slots0123 >> 32) as u16), ret0_u32);
             if n > 3 {
-                ret0_u32 = vsetq_lane_u32::<3>(load_pair(idx3), ret0_u32);
+                ret0_u32 = vsetq_lane_u32::<3>(pairs.get((slots0123 >> 48) as u16), ret0_u32);
                 if n > 4 {
-                    ret1_u32 = vsetq_lane_u32::<0>(load_pair(idx4), ret1_u32);
+                    ret1_u32 = vsetq_lane_u32::<0>(pairs.get(slots4567 as u16), ret1_u32);
                     if n > 5 {
-                        ret1_u32 = vsetq_lane_u32::<1>(load_pair(idx5), ret1_u32);
+                        ret1_u32 = vsetq_lane_u32::<1>(pairs.get((slots4567 >> 16) as u16), ret1_u32);
                         if n > 6 {
-                            ret1_u32 = vsetq_lane_u32::<2>(load_pair(idx6), ret1_u32);
+                            ret1_u32 = vsetq_lane_u32::<2>(pairs.get((slots4567 >> 32) as u16), ret1_u32);
                             if n > 7 {
-                                ret1_u32 = vsetq_lane_u32::<3>(load_pair(idx7), ret1_u32);
+                                ret1_u32 = vsetq_lane_u32::<3>(pairs.get((slots4567 >> 48) as u16), ret1_u32);
                             }
                         }
                     }
@@ -1845,8 +1878,8 @@ fn highbd_dr_prediction_z2_step_x4(
     dy: i32,
     r: i32,
     c: i32,
-    mut load_above_x4: impl FnMut(isize) -> uint16x4_t,
-    load_left_pair: impl FnMut(isize) -> u32,
+    above: &[u16],
+    pairs: &Z2LeftPairs,
 ) -> uint16x4_t {
     let iota = load_s16x4_arr(&IOTA1_S16_LO4);
 
@@ -1862,17 +1895,18 @@ fn highbd_dr_prediction_z2_step_x4(
     let base_shift = ((((r + 1) * dx) - 1) >> 6) - c;
 
     if base_shift <= 0 {
+        // `above` starts at `base_x == -1`.
         let base_x = x0 >> 6;
-        let a0 = load_above_x4(base_x as isize);
-        let a1 = load_above_x4(base_x as isize + 1);
+        let w: &[u16; 5] = array_ref(above, (base_x + 1) as usize);
+        let (a0, a1) = (ld_u16x4(array_ref(w, 0)), ld_u16x4(array_ref(w, 1)));
         highbd_dr_prediction_z2_apply_shift_x4(a0, a1, shift_x0123)
     } else if base_shift < 4 {
-        let l01 = highbd_dr_prediction_z2_gather_left_x4(base_y0123, base_shift, load_left_pair);
+        let l01 = highbd_dr_prediction_z2_gather_left_x4(base_y0123, base_shift, pairs);
         let out16_y = highbd_dr_prediction_z2_apply_shift_x4(l01.0, l01.1, shift_y0123);
         let out16_x = highbd_dr_prediction_z2_apply_shift_x4(above0, above1, shift_x0123);
         highbd_dr_prediction_z2_merge_x4(out16_x, out16_y, base_shift)
     } else {
-        let l01 = highbd_dr_prediction_z2_gather_left_x4(base_y0123, 4, load_left_pair);
+        let l01 = highbd_dr_prediction_z2_gather_left_x4(base_y0123, 4, pairs);
         highbd_dr_prediction_z2_apply_shift_x4(l01.0, l01.1, shift_y0123)
     }
 }
@@ -1887,8 +1921,8 @@ fn highbd_dr_prediction_z2_step_x8(
     dy: i32,
     r: i32,
     c: i32,
-    mut load_above_x8: impl FnMut(isize) -> uint16x8_t,
-    load_left_pair: impl FnMut(isize) -> u32,
+    above: &[u16],
+    pairs: &Z2LeftPairs,
 ) -> uint16x8_t {
     let iota = load_s16x8_arr(&IOTA1_S16_0_7);
 
@@ -1904,17 +1938,18 @@ fn highbd_dr_prediction_z2_step_x8(
     let base_shift = ((((r + 1) * dx) - 1) >> 6) - c;
 
     if base_shift <= 0 {
+        // `above` starts at `base_x == -1`.
         let base_x = x0 >> 6;
-        let a0 = load_above_x8(base_x as isize);
-        let a1 = load_above_x8(base_x as isize + 1);
+        let w: &[u16; 9] = array_ref(above, (base_x + 1) as usize);
+        let (a0, a1) = (ld_u16x8(array_ref(w, 0)), ld_u16x8(array_ref(w, 1)));
         highbd_dr_prediction_z2_apply_shift_x8(a0, a1, shift_x01234567)
     } else if base_shift < 8 {
-        let l01 = highbd_dr_prediction_z2_gather_left_x8(base_y01234567, base_shift, load_left_pair);
+        let l01 = highbd_dr_prediction_z2_gather_left_x8(base_y01234567, base_shift, pairs);
         let out16_y = highbd_dr_prediction_z2_apply_shift_x8(l01.0, l01.1, shift_y01234567);
         let out16_x = highbd_dr_prediction_z2_apply_shift_x8(above0, above1, shift_x01234567);
         highbd_dr_prediction_z2_merge_x8(out16_x, out16_y, base_shift)
     } else {
-        let l01 = highbd_dr_prediction_z2_gather_left_x8(base_y01234567, 8, load_left_pair);
+        let l01 = highbd_dr_prediction_z2_gather_left_x8(base_y01234567, 8, pairs);
         highbd_dr_prediction_z2_apply_shift_x8(l01.0, l01.1, shift_y01234567)
     }
 }
@@ -2083,30 +2118,26 @@ fn highbd_dr_prediction_z2_wxh_core<const BW: i32, const BH: i32>(
     dx: i32,
     dy: i32,
 ) {
-    debug_assert!(upsample_above == 0 && upsample_left == 0);
-    let _ = (upsample_above, upsample_left);
+    debug_assert!(upsample_above == 0 && upsample_left == 0 && ab == -1 && lb == -1);
+    let _ = (upsample_above, upsample_left, ab, lb);
     debug_assert!(BW % 4 == 0 && BH % 4 == 0 && dx > 0 && dy > 0);
-    let mut load_left_pair = |idx: isize| {
-        let i = (idx - lb) as usize;
-        (left[i] as u32) | ((left[i + 1] as u32) << 16)
-    };
+    expect_dims_mut(dst, BW as usize, BH as usize);
+    let above = &above[..BW as usize + 1];
+    let pairs = Z2LeftPairs::new::<BH>(left);
 
     if BW == 4 {
-        let mut load_a4 = |o: isize| ld_u16x4_at(above, (o - ab) as usize);
-        let (a0, a1) = (load_a4(-1), load_a4(0));
+        let (a0, a1) = (ld_u16x4_at(above, 0), ld_u16x4_at(above, 1));
         for r in 0..BH {
-            let out = highbd_dr_prediction_z2_step_x4(a0, a1, dx, dy, r, 0, &mut load_a4, &mut load_left_pair);
+            let out = highbd_dr_prediction_z2_step_x4(a0, a1, dx, dy, r, 0, above, &pairs);
             st_u16x4_uninit(row_mut_arr(dst, r as usize), out);
         }
     } else {
-        let mut load_a8 = |o: isize| ld_u16x8_at(above, (o - ab) as usize);
-        let (a0, a1) = (load_a8(-1), load_a8(0));
+        let (a0, a1) = (ld_u16x8_at(above, 0), ld_u16x8_at(above, 1));
         for r in 0..BH {
-            let mut c = 0;
-            while c < BW {
-                let out = highbd_dr_prediction_z2_step_x8(a0, a1, dx, dy, r, c, &mut load_a8, &mut load_left_pair);
-                st_u16x8_uninit(row_mut_arr_at(dst, r as usize, c as usize), out);
-                c += 8;
+            let row = dst.row_mut(r as usize).as_chunks_mut::<8>().0;
+            for (c, d) in row.iter_mut().enumerate() {
+                let out = highbd_dr_prediction_z2_step_x8(a0, a1, dx, dy, r, 8 * c as i32, above, &pairs);
+                st_u16x8_uninit(d, out);
             }
         }
     }
@@ -2307,35 +2338,13 @@ fn highbd_dr_z3_step_x8<const LANE: i32, const SHIFT: i32>(
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn z3_load_left_pair(
-    ofs: i32,
-    max_ofs: i32,
-    load_x8: &mut impl FnMut(isize) -> uint16x8_t,
-) -> uint16x8x2_t {
-    let r0 = if ofs + 7 >= max_ofs {
-        zn_shuffle_masked(load_x8((max_ofs - 7) as isize), max_ofs - ofs)
-    } else {
-        load_x8(ofs as isize)
-    };
-    let r1 = if ofs + 8 >= max_ofs {
-        zn_shuffle_masked(load_x8((max_ofs - 7) as isize), max_ofs - ofs - 1)
-    } else {
-        load_x8(ofs as isize + 1)
-    };
-    uint16x8x2_t(r0, r1)
-}
-
-#[inline]
-#[target_feature(enable = "neon")]
 #[allow(clippy::too_many_arguments)]
 fn highbd_dr_prediction_z3_upsample0_core(
     bw: i32,
     bh: i32,
     dy: i32,
     left_max: u16,
-    mut load_x4: impl FnMut(isize) -> uint16x4_t,
-    mut load_x4_plus1: impl FnMut(isize) -> uint16x4_t,
-    mut load_x8: impl FnMut(isize) -> uint16x8_t,
+    left: &[u16],
     mut store_x4: impl FnMut(i32, i32, uint16x4_t),
 ) {
     debug_assert!(bw % 4 == 0);
@@ -2360,29 +2369,25 @@ fn highbd_dr_prediction_z3_upsample0_core(
             let out0 = if base0 >= max_base_y {
                 vdup_n_u16(left_max)
             } else {
-                let l00 = load_x4(base0 as isize);
-                let l01 = load_x4_plus1(base0 as isize);
+                let (l00, l01) = dr_load_pair_x4(left, base0 as usize);
                 highbd_dr_z3_step_x4::<0, 6>(iota1x4, base0, l00, l01, shifts0, shifts1, max_base_y, left_max)
             };
             let out1 = if base1 >= max_base_y {
                 vdup_n_u16(left_max)
             } else {
-                let l10 = load_x4(base1 as isize);
-                let l11 = load_x4_plus1(base1 as isize);
+                let (l10, l11) = dr_load_pair_x4(left, base1 as usize);
                 highbd_dr_z3_step_x4::<1, 6>(iota1x4, base1, l10, l11, shifts0, shifts1, max_base_y, left_max)
             };
             let out2 = if base2 >= max_base_y {
                 vdup_n_u16(left_max)
             } else {
-                let l20 = load_x4(base2 as isize);
-                let l21 = load_x4_plus1(base2 as isize);
+                let (l20, l21) = dr_load_pair_x4(left, base2 as usize);
                 highbd_dr_z3_step_x4::<2, 6>(iota1x4, base2, l20, l21, shifts0, shifts1, max_base_y, left_max)
             };
             let out3 = if base3 >= max_base_y {
                 vdup_n_u16(left_max)
             } else {
-                let l30 = load_x4(base3 as isize);
-                let l31 = load_x4_plus1(base3 as isize);
+                let (l30, l31) = dr_load_pair_x4(left, base3 as usize);
                 highbd_dr_z3_step_x4::<3, 6>(iota1x4, base3, l30, l31, shifts0, shifts1, max_base_y, left_max)
             };
             let mut out = [out0, out1, out2, out3];
@@ -2398,6 +2403,9 @@ fn highbd_dr_prediction_z3_upsample0_core(
             }
         }
     } else {
+        // Bases past the edge clamp to the replicated last pixel, which the
+        // weights (summing to 64) reproduce exactly.
+        let edge = DrPaddedEdge::new(left, max_base_y as usize);
         let mut y = dy;
         let mut c = 0;
         loop {
@@ -2409,30 +2417,14 @@ fn highbd_dr_prediction_z3_upsample0_core(
                 let base1 = ((y + dy) >> frac_bits) + r;
                 let base2 = ((y + 2 * dy) >> frac_bits) + r;
                 let base3 = ((y + 3 * dy) >> frac_bits) + r;
-                let out0 = if base0 >= max_base_y {
-                    vdupq_n_u16(left_max)
-                } else {
-                    let l0 = z3_load_left_pair(base0, max_base_y, &mut load_x8);
-                    highbd_dr_z3_step_x8::<0, 6>(l0.0, l0.1, shifts0, shifts1)
-                };
-                let out1 = if base1 >= max_base_y {
-                    vdupq_n_u16(left_max)
-                } else {
-                    let l1 = z3_load_left_pair(base1, max_base_y, &mut load_x8);
-                    highbd_dr_z3_step_x8::<1, 6>(l1.0, l1.1, shifts0, shifts1)
-                };
-                let out2 = if base2 >= max_base_y {
-                    vdupq_n_u16(left_max)
-                } else {
-                    let l2 = z3_load_left_pair(base2, max_base_y, &mut load_x8);
-                    highbd_dr_z3_step_x8::<2, 6>(l2.0, l2.1, shifts0, shifts1)
-                };
-                let out3 = if base3 >= max_base_y {
-                    vdupq_n_u16(left_max)
-                } else {
-                    let l3 = z3_load_left_pair(base3, max_base_y, &mut load_x8);
-                    highbd_dr_z3_step_x8::<3, 6>(l3.0, l3.1, shifts0, shifts1)
-                };
+                let l0 = edge.load_pair(base0 as usize);
+                let out0 = highbd_dr_z3_step_x8::<0, 6>(l0.0, l0.1, shifts0, shifts1);
+                let l1 = edge.load_pair(base1 as usize);
+                let out1 = highbd_dr_z3_step_x8::<1, 6>(l1.0, l1.1, shifts0, shifts1);
+                let l2 = edge.load_pair(base2 as usize);
+                let out2 = highbd_dr_z3_step_x8::<2, 6>(l2.0, l2.1, shifts0, shifts1);
+                let l3 = edge.load_pair(base3 as usize);
+                let out3 = highbd_dr_z3_step_x8::<3, 6>(l3.0, l3.1, shifts0, shifts1);
                 let mut out = [out0, out1, out2, out3];
                 transpose_u16_4x8(&mut out);
                 store_x4(r, c, vget_low_u16(out[0]));
@@ -2562,20 +2554,17 @@ fn highbd_dr_prediction_z3_dispatch(
     bh: i32,
     upsample_left: i32,
     dy: i32,
-    mut load_l1: impl FnMut(isize) -> u16,
-    load_l4: impl FnMut(isize) -> uint16x4_t,
-    load_l4_plus1: impl FnMut(isize) -> uint16x4_t,
-    load_l8: impl FnMut(isize) -> uint16x8_t,
+    left: &[u16],
     load_l4x2: impl FnMut(isize) -> uint16x4x2_t,
     load_l8x2: impl FnMut(isize) -> uint16x8x2_t,
     store_x4: impl FnMut(i32, i32, uint16x4_t),
 ) {
     if upsample_left != 0 {
-        let left_max = load_l1(((bw + bh - 1) << 1) as isize);
+        let left_max = left[((bw + bh - 1) << 1) as usize];
         highbd_dr_prediction_z3_upsample1_core(bw, bh, dy, left_max, load_l4x2, load_l8x2, store_x4);
     } else {
-        let left_max = load_l1((bw + bh - 1) as isize);
-        highbd_dr_prediction_z3_upsample0_core(bw, bh, dy, left_max, load_l4, load_l4_plus1, load_l8, store_x4);
+        let left_max = left[(bw + bh - 1) as usize];
+        highbd_dr_prediction_z3_upsample0_core(bw, bh, dy, left_max, left, store_x4);
     }
 }
 
@@ -2605,10 +2594,7 @@ fn highbd_dr_prediction_z3_plane(
         bh,
         upsample_left,
         dy,
-        |o| left[o as usize],
-        |o| ld_u16x4_at(left, o as usize),
-        |o| ld_u16x4_at(left, o as usize + 1),
-        |o| ld_u16x8_at(left, o as usize),
+        left,
         |o| ld2_u16_at(left, o as usize),
         |o| ld2q_u16_at(left, o as usize),
         |r, c, v| st_u16x4_uninit(row_mut_arr_at(&mut dst, r as usize, c as usize), v),
@@ -2636,6 +2622,65 @@ pub unsafe extern "C-unwind" fn av1_highbd_dr_prediction_z3_neon(
     let d = Plane2DMut::from_raw(dst.cast(), stride, bw as usize, bh as usize);
     let l = core::slice::from_raw_parts(left, highbd_dr_z3_left_len(bw, bh, upsample_left, dy));
     highbd_dr_prediction_z3_plane(d, bw, bh, l, upsample_left, dy);
+}
+
+#[cfg(test)]
+mod z2_tests {
+    use super::*;
+    use crate::av1::common::reconintra::av1_highbd_dr_prediction_z2_c;
+
+    /// The non-zero entries `(angle, derivative)` of `DR_INTRA_DERIVATIVE`.
+    const DERIVATIVES: [(i32, i32); 27] = [
+        (3, 1023), (6, 547), (9, 372), (14, 273), (17, 215), (20, 178), (23, 151), (26, 132),
+        (29, 116), (32, 102), (36, 90), (39, 80), (42, 71), (45, 64), (48, 57), (51, 51), (54,
+        45), (58, 40), (61, 35), (64, 31), (67, 27), (70, 23), (73, 19), (76, 15), (81, 11),
+        (84, 7), (87, 3),
+    ];
+
+    /// Every z2 angle on every block size gathers only slots that
+    /// `Z2LeftPairs` holds (its `debug_assert!` checks each one), and the
+    /// output equals the scalar predictor.
+    #[test]
+    fn z2_gather_slots_fit_every_block_size() {
+        const SIZES: [(usize, usize); 19] = [
+            (4, 4), (4, 8), (4, 16), (8, 4), (8, 8), (8, 16), (8, 32), (16, 4), (16, 8), (16, 16),
+            (16, 32), (16, 64), (32, 8), (32, 16), (32, 32), (32, 64), (64, 16), (64, 32), (64, 64),
+        ];
+        let derivative = |angle| DERIVATIVES.iter().find(|d| d.0 == angle).map(|d| d.1);
+        let mut angles = 0;
+        for angle in 91..180 {
+            let (Some(dx), Some(dy)) = (derivative(180 - angle), derivative(angle - 90)) else {
+                continue;
+            };
+            angles += 1;
+            for (w, h) in SIZES {
+                // Exactly the readable spans, edge corner first.
+                let above: Vec<u16> = (0..=w).map(|i| (i * 397 % 1024) as u16).collect();
+                let left: Vec<u16> = (0..=h).map(|i| (1023 - i * 211 % 1024) as u16).collect();
+                let mut simd = vec![0u16; w * h];
+                let mut scalar = vec![0u16; w * h];
+                // SAFETY: both outputs hold `h` rows of `w` pixels, and both
+                // edges cover `[-1, w)` and `[-1, h)` around the passed pointers.
+                unsafe {
+                    for (f, out) in [
+                        (av1_highbd_dr_prediction_z2_neon as ZnFn, &mut simd),
+                        (av1_highbd_dr_prediction_z2_c as ZnFn, &mut scalar),
+                    ] {
+                        f(
+                            out.as_mut_ptr(), w as isize, w as i32, h as i32,
+                            above.as_ptr().add(1), left.as_ptr().add(1), 0, 0, dx, dy, 10,
+                        );
+                    }
+                }
+                assert_eq!(simd, scalar, "{w}x{h} angle {angle}");
+            }
+        }
+        assert_eq!(angles, 27);
+    }
+
+    type ZnFn = unsafe extern "C-unwind" fn(
+        *mut u16, isize, i32, i32, *const u16, *const u16, i32, i32, i32, i32, i32,
+    );
 }
 
 #[cfg(test)]

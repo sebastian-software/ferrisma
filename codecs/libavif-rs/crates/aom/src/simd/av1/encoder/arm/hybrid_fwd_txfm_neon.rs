@@ -13,7 +13,7 @@
 // (ADR 0056). Intrinsic sequence, helper structure, and names follow the
 // original. C locals that the original leaves uninitialized start zeroed here.
 use crate::simd::aom_dsp__arm__mem_neon::{
-    ld_s16x4_at, st_s32x4_uninit_at, strided_row_off, strided_slice_bounds,
+    expect_dims, load_s16x4, row_arr, store_s32x4, Plane2D,
 };
 use crate::types::tran_low_t;
 use core::arch::aarch64::*;
@@ -73,16 +73,11 @@ fn fwht4x4_core(rows: [int16x4_t; 4]) -> [int32x4_t; 4] {
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn fwht4x4_slice(
-    input: &[i16],
-    first_row: usize,
-    stride: isize,
-    output: &mut [MaybeUninit<tran_low_t>; 16],
-) {
-    let rows = core::array::from_fn(|r| ld_s16x4_at(input, strided_row_off(first_row, r, stride)));
-    let out = fwht4x4_core(rows);
-    for (i, &v) in out.iter().enumerate() {
-        st_s32x4_uninit_at(output, i * 4, v);
+fn fwht4x4_plane(input: Plane2D<'_, i16>, output: &mut [MaybeUninit<tran_low_t>; 16]) {
+    expect_dims(&input, 4, 4);
+    let out = fwht4x4_core(core::array::from_fn(|r| load_s16x4(row_arr(&input, r))));
+    for (d, &v) in output.as_chunks_mut::<4>().0.iter_mut().zip(out.iter()) {
+        store_s32x4(d, v);
     }
 }
 
@@ -94,8 +89,6 @@ pub unsafe extern "C-unwind" fn av1_fwht4x4_neon(
     output: *mut tran_low_t,
     stride: i32,
 ) {
-    let (base, first, len) = strided_slice_bounds(4, stride as isize, 4);
-    let src = core::slice::from_raw_parts(input.offset(base), len);
-    let dst = &mut *output.cast::<[MaybeUninit<tran_low_t>; 16]>();
-    fwht4x4_slice(src, first, stride as isize, dst);
+    let src = Plane2D::from_raw(input, stride as isize, 4, 4);
+    fwht4x4_plane(src, &mut *output.cast::<[MaybeUninit<tran_low_t>; 16]>());
 }

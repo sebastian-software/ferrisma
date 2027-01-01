@@ -1063,8 +1063,11 @@ mod concurrent_plane_tests {
         }
     }
 
+    /// Row views of the `Plane2DMut` windows that two neighboring vertical
+    /// filters build do not conflict. This covers the views only: Miri has no
+    /// `vabd_u8`, so `concurrent_neighbor_lpf_vertical_4` runs the kernel.
     #[test]
-    fn miri_concurrent_neighbor_lpf_plane_row_access() {
+    fn miri_concurrent_plane_row_views_of_vertical_edges() {
         const STRIDE: usize = 16;
         const H: usize = 4;
         let mut frame = vec![100u8; STRIDE * H];
@@ -1080,7 +1083,7 @@ mod concurrent_plane_tests {
         let t0 = std::thread::spawn(move || {
             let p = p0;
             b0.wait();
-            // SAFETY: mirrors `aom_lpf_vertical_4_neon`'s `Plane2DMut` entry over `[0..4)`.
+            // SAFETY: same window as `aom_lpf_vertical_4_neon` builds, over `[0..4)`.
             let mut plane = unsafe { Plane2DMut::from_raw(p.0.offset(-2), STRIDE as isize, 4, 4) };
             for y in 0..4 {
                 for px in plane.row_mut(y) {
@@ -1093,7 +1096,7 @@ mod concurrent_plane_tests {
         let t1 = std::thread::spawn(move || {
             let p = p1;
             b1.wait();
-            // SAFETY: mirrors `aom_lpf_vertical_4_neon`'s `Plane2DMut` entry over `[4..8)`.
+            // SAFETY: same window as `aom_lpf_vertical_4_neon` builds, over `[4..8)`.
             let mut plane = unsafe { Plane2DMut::from_raw(p.0.offset(-2), STRIDE as isize, 4, 4) };
             for y in 0..4 {
                 for px in plane.row_mut(y) {

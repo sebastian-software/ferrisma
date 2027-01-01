@@ -23,7 +23,10 @@ use crate::aom_ports::mem::CONVERT_TO_SHORTPTR;
 use crate::av1::common::restoration::{
     av1_decode_xq, av1_one_by_x, av1_sgr_params, av1_x_by_xplus1,
 };
-use crate::simd::aom_dsp__arm__mem_neon::{Plane2D, Plane2DMut};
+use crate::simd::aom_dsp__arm__mem_neon::{
+    array_mut, array_ref, load_s32x4, st_s16x8, st_s32x4, st_u16x4, st_u16x8, st_u16x8_uninit, store_s32x4,
+    Plane2D, Plane2DMut,
+};
 use crate::simd::av1__common__arm__cfl_neon::{load_s16x4, load_u16x4};
 use crate::simd::av1__common__arm__highbd_reconintra_neon::{load_u16x8, store_u16x8_to_array};
 use crate::simd::av1__common__arm__reconintra_neon::{load_u8x8, store_u8x8_uninit};
@@ -107,14 +110,26 @@ std::thread_local! {
     static SGR_SCRATCH: RefCell<Box<(SgrScratch, SgrFltScratch)>> = RefCell::new(SgrScratch::new_boxed());
 }
 
+/// Eight output slots of either kind, so that whole vectors can be stored.
+enum I32x8Mut<'a> {
+    Init(&'a mut [i32; 8]),
+    Uninit(&'a mut [MaybeUninit<i32>; 8]),
+}
+
 trait SgrSlot: Sized {
     fn from_i32(v: i32) -> Self;
+    fn slots(d: &mut [Self; 8]) -> I32x8Mut<'_>;
 }
 
 impl SgrSlot for i32 {
     #[inline(always)]
     fn from_i32(v: i32) -> Self {
         v
+    }
+
+    #[inline(always)]
+    fn slots(d: &mut [Self; 8]) -> I32x8Mut<'_> {
+        I32x8Mut::Init(d)
     }
 }
 
@@ -123,15 +138,11 @@ impl SgrSlot for MaybeUninit<i32> {
     fn from_i32(v: i32) -> Self {
         MaybeUninit::new(v)
     }
-}
 
-#[inline]
-#[target_feature(enable = "neon")]
-fn load_s32x4(a: &[i32; 4]) -> int32x4_t {
-    let v = vdupq_n_s32(a[0]);
-    let v = vsetq_lane_s32::<1>(a[1], v);
-    let v = vsetq_lane_s32::<2>(a[2], v);
-    vsetq_lane_s32::<3>(a[3], v)
+    #[inline(always)]
+    fn slots(d: &mut [Self; 8]) -> I32x8Mut<'_> {
+        I32x8Mut::Uninit(d)
+    }
 }
 
 #[inline]
@@ -143,107 +154,45 @@ fn load_u32x4_from_i32(a: &[i32; 4]) -> uint32x4_t {
 #[inline]
 #[target_feature(enable = "neon")]
 fn load_u16x8_pair(pair: &[[u16; 4]; 2]) -> uint16x8_t {
-    let a = &pair[0];
-    let b = &pair[1];
-    let v = vdupq_n_u16(a[0]);
-    let v = vsetq_lane_u16::<1>(a[1], v);
-    let v = vsetq_lane_u16::<2>(a[2], v);
-    let v = vsetq_lane_u16::<3>(a[3], v);
-    let v = vsetq_lane_u16::<4>(b[0], v);
-    let v = vsetq_lane_u16::<5>(b[1], v);
-    let v = vsetq_lane_u16::<6>(b[2], v);
-    vsetq_lane_u16::<7>(b[3], v)
+    load_u16x8(array_ref(pair.as_flattened(), 0))
 }
 
 #[inline]
 #[target_feature(enable = "neon")]
 fn store_u16x8_pair(pair: &mut [[u16; 4]; 2], v: uint16x8_t) {
-    let u = vreinterpretq_u64_u16(v);
-    let lo = vgetq_lane_u64::<0>(u);
-    let hi = vgetq_lane_u64::<1>(u);
-    pair[0] = [lo as u16, (lo >> 16) as u16, (lo >> 32) as u16, (lo >> 48) as u16];
-    pair[1] = [hi as u16, (hi >> 16) as u16, (hi >> 32) as u16, (hi >> 48) as u16];
+    st_u16x8(array_mut(pair.as_flattened_mut(), 0), v)
 }
 
 #[inline]
 #[target_feature(enable = "neon")]
 fn store_s16x8_pair(pair: &mut [[i16; 4]; 2], v: int16x8_t) {
-    let u = vreinterpretq_u64_s16(v);
-    let lo = vgetq_lane_u64::<0>(u);
-    let hi = vgetq_lane_u64::<1>(u);
-    pair[0] = [lo as i16, (lo >> 16) as i16, (lo >> 32) as i16, (lo >> 48) as i16];
-    pair[1] = [hi as i16, (hi >> 16) as i16, (hi >> 32) as i16, (hi >> 48) as i16];
-}
-
-#[inline]
-#[target_feature(enable = "neon")]
-fn store_s32x4(d: &mut [i32; 4], v: int32x4_t) {
-    let u = vreinterpretq_u64_s32(v);
-    let lo = vgetq_lane_u64::<0>(u);
-    let hi = vgetq_lane_u64::<1>(u);
-    d[0] = lo as i32;
-    d[1] = (lo >> 32) as i32;
-    d[2] = hi as i32;
-    d[3] = (hi >> 32) as i32;
+    st_s16x8(array_mut(pair.as_flattened_mut(), 0), v)
 }
 
 #[inline]
 #[target_feature(enable = "neon")]
 fn store_s32x8_uninit<T: SgrSlot>(d: &mut [T; 8], v0: int32x4_t, v1: int32x4_t) {
-    let u0 = vreinterpretq_u64_s32(v0);
-    let lo0 = vgetq_lane_u64::<0>(u0);
-    let hi0 = vgetq_lane_u64::<1>(u0);
-    let u1 = vreinterpretq_u64_s32(v1);
-    let lo1 = vgetq_lane_u64::<0>(u1);
-    let hi1 = vgetq_lane_u64::<1>(u1);
-    d[0] = T::from_i32(lo0 as i32);
-    d[1] = T::from_i32((lo0 >> 32) as i32);
-    d[2] = T::from_i32(hi0 as i32);
-    d[3] = T::from_i32((hi0 >> 32) as i32);
-    d[4] = T::from_i32(lo1 as i32);
-    d[5] = T::from_i32((lo1 >> 32) as i32);
-    d[6] = T::from_i32(hi1 as i32);
-    d[7] = T::from_i32((hi1 >> 32) as i32);
-}
-
-#[inline]
-#[target_feature(enable = "neon")]
-fn write_s32x8_tail_uninit<T: SgrSlot>(dst: &mut [T], v0: int32x4_t, v1: int32x4_t) {
-    let u0 = vreinterpretq_u64_s32(v0);
-    let lo0 = vgetq_lane_u64::<0>(u0);
-    let hi0 = vgetq_lane_u64::<1>(u0);
-    let u1 = vreinterpretq_u64_s32(v1);
-    let lo1 = vgetq_lane_u64::<0>(u1);
-    let hi1 = vgetq_lane_u64::<1>(u1);
-    let both = [
-        lo0 as i32,
-        (lo0 >> 32) as i32,
-        hi0 as i32,
-        (hi0 >> 32) as i32,
-        lo1 as i32,
-        (lo1 >> 32) as i32,
-        hi1 as i32,
-        (hi1 >> 32) as i32,
-    ];
-    for (d, &v) in dst.iter_mut().zip(&both) {
-        *d = T::from_i32(v);
+    match T::slots(d) {
+        I32x8Mut::Init(d) => {
+            st_s32x4(array_mut(d, 0), v0);
+            st_s32x4(array_mut(d, 4), v1);
+        }
+        I32x8Mut::Uninit(d) => {
+            store_s32x4(array_mut(d, 0), v0);
+            store_s32x4(array_mut(d, 4), v1);
+        }
     }
 }
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn store_u16x4(d: &mut [u16; 4], v: uint16x4_t) {
-    let w = vget_lane_u64::<0>(vreinterpret_u64_u16(v));
-    d[0] = w as u16;
-    d[1] = (w >> 16) as u16;
-    d[2] = (w >> 32) as u16;
-    d[3] = (w >> 48) as u16;
-}
-
-#[inline]
-#[target_feature(enable = "neon")]
-fn store_u16x8(d: &mut [u16; 8], v: uint16x8_t) {
-    *d = store_u16x8_to_array(v);
+fn write_s32x8_tail_uninit<T: SgrSlot>(dst: &mut [T], v0: int32x4_t, v1: int32x4_t) {
+    let mut both = [0i32; 8];
+    st_s32x4(array_mut(&mut both, 0), v0);
+    st_s32x4(array_mut(&mut both, 4), v1);
+    for (d, &v) in dst.iter_mut().zip(&both) {
+        *d = T::from_i32(v);
+    }
 }
 
 #[inline]
@@ -560,14 +509,14 @@ fn boxsum2(
                 vget_high_s16(t10),
                 vget_high_s16(t11),
             );
-            store_s32x4(&mut dst2[dy][c0], r_lo[0]);
-            store_s32x4(&mut dst2[dy + 2][c0], r_lo[1]);
-            store_s32x4(&mut dst2[dy + 4][c0], r_lo[2]);
-            store_s32x4(&mut dst2[dy + 6][c0], r_lo[3]);
-            store_s32x4(&mut dst2[dy][c1], r_hi[0]);
-            store_s32x4(&mut dst2[dy + 2][c1], r_hi[1]);
-            store_s32x4(&mut dst2[dy + 4][c1], r_hi[2]);
-            store_s32x4(&mut dst2[dy + 6][c1], r_hi[3]);
+            st_s32x4(&mut dst2[dy][c0], r_lo[0]);
+            st_s32x4(&mut dst2[dy + 2][c0], r_lo[1]);
+            st_s32x4(&mut dst2[dy + 4][c0], r_lo[2]);
+            st_s32x4(&mut dst2[dy + 6][c0], r_lo[3]);
+            st_s32x4(&mut dst2[dy][c1], r_hi[0]);
+            st_s32x4(&mut dst2[dy + 2][c1], r_hi[1]);
+            st_s32x4(&mut dst2[dy + 4][c1], r_hi[2]);
+            st_s32x4(&mut dst2[dy + 6][c1], r_hi[3]);
         }
     }
 
@@ -631,10 +580,10 @@ fn boxsum2(
             let q45678 = vaddq_s32(q4567, vmovl_s16(s8));
 
             let q_tr = transpose_s32_4x4([q12345, q23456, q34567, q45678]);
-            store_s32x4(&mut d32_blk[0][c], q_tr[0]);
-            store_s32x4(&mut d32_blk[2][c], q_tr[1]);
-            store_s32x4(&mut d32_blk[4][c], q_tr[2]);
-            store_s32x4(&mut d32_blk[6][c], q_tr[3]);
+            st_s32x4(&mut d32_blk[0][c], q_tr[0]);
+            st_s32x4(&mut d32_blk[2][c], q_tr[1]);
+            st_s32x4(&mut d32_blk[4][c], q_tr[2]);
+            st_s32x4(&mut d32_blk[6][c], q_tr[3]);
             s1 = s5;
             s2 = s6;
             s3 = s7;
@@ -651,10 +600,10 @@ fn boxsum2(
             let r45678 = vaddq_s32(r4567, d8);
 
             let r_tr = transpose_s32_4x4([r12345, r23456, r34567, r45678]);
-            store_s32x4(&mut d2_blk[0][c], r_tr[0]);
-            store_s32x4(&mut d2_blk[2][c], r_tr[1]);
-            store_s32x4(&mut d2_blk[4][c], r_tr[2]);
-            store_s32x4(&mut d2_blk[6][c], r_tr[3]);
+            st_s32x4(&mut d2_blk[0][c], r_tr[0]);
+            st_s32x4(&mut d2_blk[2][c], r_tr[1]);
+            st_s32x4(&mut d2_blk[4][c], r_tr[2]);
+            st_s32x4(&mut d2_blk[6][c], r_tr[3]);
             d1 = d5;
             d2 = d6;
             d3 = d7;
@@ -715,8 +664,8 @@ fn calc_ab_internal_lbd(
                 sgrproj_sgr,
             );
             store_u16x8_pair(a16_pair, a_out);
-            store_s32x4(&mut b_pair[0], b_lo);
-            store_s32x4(&mut b_pair[1], b_hi);
+            st_s32x4(&mut b_pair[0], b_lo);
+            st_s32x4(&mut b_pair[1], b_hi);
         }
     }
 }
@@ -777,8 +726,8 @@ fn calc_ab_internal_hbd(
                 sgrproj_sgr,
             );
             store_u16x8_pair(a16_pair, a_out);
-            store_s32x4(&mut b_pair[0], b_lo);
-            store_s32x4(&mut b_pair[1], b_hi);
+            st_s32x4(&mut b_pair[0], b_lo);
+            st_s32x4(&mut b_pair[1], b_hi);
         }
     }
 }
@@ -847,14 +796,14 @@ fn calc_ab_fast_internal_lbd(
                 one_by_n_minus_1_vec,
                 sgrproj_sgr,
             );
-            store_u16x4(&mut a16_blk[0][c], a_out[0]);
-            store_u16x4(&mut a16_blk[2][c], a_out[1]);
-            store_u16x4(&mut a16_blk[4][c], a_out[2]);
-            store_u16x4(&mut a16_blk[6][c], a_out[3]);
-            store_s32x4(&mut b_blk[0][c], b_out[0]);
-            store_s32x4(&mut b_blk[2][c], b_out[1]);
-            store_s32x4(&mut b_blk[4][c], b_out[2]);
-            store_s32x4(&mut b_blk[6][c], b_out[3]);
+            st_u16x4(&mut a16_blk[0][c], a_out[0]);
+            st_u16x4(&mut a16_blk[2][c], a_out[1]);
+            st_u16x4(&mut a16_blk[4][c], a_out[2]);
+            st_u16x4(&mut a16_blk[6][c], a_out[3]);
+            st_s32x4(&mut b_blk[0][c], b_out[0]);
+            st_s32x4(&mut b_blk[2][c], b_out[1]);
+            st_s32x4(&mut b_blk[4][c], b_out[2]);
+            st_s32x4(&mut b_blk[6][c], b_out[3]);
         }
     }
 }
@@ -935,14 +884,14 @@ fn calc_ab_fast_internal_hbd(
                 one_by_n_minus_1_vec,
                 sgrproj_sgr,
             );
-            store_u16x4(&mut a16_blk[0][c], a_out[0]);
-            store_u16x4(&mut a16_blk[2][c], a_out[1]);
-            store_u16x4(&mut a16_blk[4][c], a_out[2]);
-            store_u16x4(&mut a16_blk[6][c], a_out[3]);
-            store_s32x4(&mut b_blk[0][c], b_out[0]);
-            store_s32x4(&mut b_blk[2][c], b_out[1]);
-            store_s32x4(&mut b_blk[4][c], b_out[2]);
-            store_s32x4(&mut b_blk[6][c], b_out[3]);
+            st_u16x4(&mut a16_blk[0][c], a_out[0]);
+            st_u16x4(&mut a16_blk[2][c], a_out[1]);
+            st_u16x4(&mut a16_blk[4][c], a_out[2]);
+            st_u16x4(&mut a16_blk[6][c], a_out[3]);
+            st_s32x4(&mut b_blk[0][c], b_out[0]);
+            st_s32x4(&mut b_blk[2][c], b_out[1]);
+            st_s32x4(&mut b_blk[4][c], b_out[2]);
+            st_s32x4(&mut b_blk[6][c], b_out[3]);
         }
     }
 }
@@ -1047,10 +996,10 @@ fn boxsum1(
             let r567 = vaddq_s32(r7, r56);
             let r78 = vaddq_s32(r7, r8);
             let r678 = vaddq_s32(r6, r78);
-            store_s32x4(&mut d2_blk[0][c0], r234_low);
-            store_s32x4(&mut d2_blk[1][c0], r345);
-            store_s32x4(&mut d2_blk[2][c0], r456);
-            store_s32x4(&mut d2_blk[3][c0], r567);
+            st_s32x4(&mut d2_blk[0][c0], r234_low);
+            st_s32x4(&mut d2_blk[1][c0], r345);
+            st_s32x4(&mut d2_blk[2][c0], r456);
+            st_s32x4(&mut d2_blk[3][c0], r567);
 
             r4_low = r8;
             r34_low = r78;
@@ -1067,10 +1016,10 @@ fn boxsum1(
             let r567 = vaddq_s32(r7, r56);
             let r78 = vaddq_s32(r7, r8);
             let r678 = vaddq_s32(r6, r78);
-            store_s32x4(&mut d2_blk[0][c1], r234_high);
-            store_s32x4(&mut d2_blk[1][c1], r345);
-            store_s32x4(&mut d2_blk[2][c1], r456);
-            store_s32x4(&mut d2_blk[3][c1], r567);
+            st_s32x4(&mut d2_blk[0][c1], r234_high);
+            st_s32x4(&mut d2_blk[1][c1], r345);
+            st_s32x4(&mut d2_blk[2][c1], r456);
+            st_s32x4(&mut d2_blk[3][c1], r567);
 
             r4_high = r8;
             r34_high = r78;
@@ -1140,10 +1089,10 @@ fn boxsum1(
             let q78 = vadd_s16(d7, d8);
             let q678 = vadd_s16(d6, q78);
             let q_tr = transpose_s16_4x4([q234, q345, q456, q567]);
-            store_u16x4(&mut d1_blk[0][c], vreinterpret_u16_s16(q_tr[0]));
-            store_u16x4(&mut d1_blk[1][c], vreinterpret_u16_s16(q_tr[1]));
-            store_u16x4(&mut d1_blk[2][c], vreinterpret_u16_s16(q_tr[2]));
-            store_u16x4(&mut d1_blk[3][c], vreinterpret_u16_s16(q_tr[3]));
+            st_u16x4(&mut d1_blk[0][c], vreinterpret_u16_s16(q_tr[0]));
+            st_u16x4(&mut d1_blk[1][c], vreinterpret_u16_s16(q_tr[1]));
+            st_u16x4(&mut d1_blk[2][c], vreinterpret_u16_s16(q_tr[2]));
+            st_u16x4(&mut d1_blk[3][c], vreinterpret_u16_s16(q_tr[3]));
 
             d4 = d8;
             q34 = q78;
@@ -1156,10 +1105,10 @@ fn boxsum1(
             let r78 = vaddq_s32(r7, r8);
             let r678 = vaddq_s32(r6, r78);
             let r_tr = transpose_s32_4x4([r234, r345, r456, r567]);
-            store_s32x4(&mut d2_blk[0][c], r_tr[0]);
-            store_s32x4(&mut d2_blk[1][c], r_tr[1]);
-            store_s32x4(&mut d2_blk[2][c], r_tr[2]);
-            store_s32x4(&mut d2_blk[3][c], r_tr[3]);
+            st_s32x4(&mut d2_blk[0][c], r_tr[0]);
+            st_s32x4(&mut d2_blk[1][c], r_tr[1]);
+            st_s32x4(&mut d2_blk[2][c], r_tr[2]);
+            st_s32x4(&mut d2_blk[3][c], r_tr[3]);
 
             r4 = r8;
             r34 = r78;
@@ -1678,7 +1627,7 @@ fn copy_u8_to_u16_row(src: &[u8], dst: &mut [[u16; 8]; DGD_COLS8]) {
     let (src8, src_tail) = src.as_chunks::<8>();
     let n8 = src8.len();
     for (s, d) in src8.iter().zip(dst.iter_mut()) {
-        store_u16x8(d, vmovl_u8(load_u8x8(s)));
+        st_u16x8(d, vmovl_u8(load_u8x8(s)));
     }
     if !src_tail.is_empty() {
         let mut tail = [0u16; 8];
@@ -1713,10 +1662,7 @@ fn load_s32x8_tail(chunk: &[i32]) -> (int32x4_t, int32x4_t) {
     for (d, &v) in tmp.iter_mut().zip(chunk) {
         *d = v;
     }
-    (
-        load_s32x4(&[tmp[0], tmp[1], tmp[2], tmp[3]]),
-        load_s32x4(&[tmp[4], tmp[5], tmp[6], tmp[7]]),
-    )
+    (load_s32x4(array_ref(&tmp, 0)), load_s32x4(array_ref(&tmp, 4)))
 }
 
 #[inline]
@@ -1853,10 +1799,7 @@ fn apply_sgr_combine_row_u16(
         };
         let mut r4 = apply_sgr_combine_8_vecs(s0, has_r0, has_r1, f0, f1, xq0_vec, xq1_vec, zero);
         r4 = vminq_u16(r4, max);
-        let arr = store_u16x8_to_array(r4);
-        for i in 0..8 {
-            dst_chunk[i].write(arr[i]);
-        }
+        st_u16x8_uninit(dst_chunk, r4);
     }
     if !dst_tail.is_empty() {
         let d_next = load_u16x8(&dgd_row[n_full + 1]);

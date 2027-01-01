@@ -22,10 +22,7 @@ use core::arch::aarch64::*;
 #[inline]
 #[target_feature(enable = "neon")]
 pub(crate) fn load_s32x4(s: &[i32; 4]) -> int32x4_t {
-    let mut v = vdupq_n_s32(s[0]);
-    v = vsetq_lane_s32::<1>(s[1], v);
-    v = vsetq_lane_s32::<2>(s[2], v);
-    vsetq_lane_s32::<3>(s[3], v)
+    crate::simd::aom_dsp__arm__mem_neon::load_s32x4(s)
 }
 
 #[inline]
@@ -40,10 +37,7 @@ pub(crate) fn round_shift_array_slice(arr: &mut [i32], bit: i32) {
     for chunk in chunks {
         let mut tmp_q_s32: int32x4_t = load_s32x4(chunk);
         tmp_q_s32 = vrshlq_s32(tmp_q_s32, dup_bits_n_32x4);
-        chunk[0] = vgetq_lane_s32::<0>(tmp_q_s32);
-        chunk[1] = vgetq_lane_s32::<1>(tmp_q_s32);
-        chunk[2] = vgetq_lane_s32::<2>(tmp_q_s32);
-        chunk[3] = vgetq_lane_s32::<3>(tmp_q_s32);
+        crate::simd::aom_dsp__arm__mem_neon::st_s32x4(chunk, tmp_q_s32);
     }
 }
 

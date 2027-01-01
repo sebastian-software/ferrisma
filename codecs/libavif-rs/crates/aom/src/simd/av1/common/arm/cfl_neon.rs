@@ -22,7 +22,7 @@
 use crate::simd::aom_dsp__arm__mem_neon::{
     array_mut, array_ref, plane_span, row_arr, row_mut_arr, Plane2D, Plane2DMut,
 };
-use crate::simd::av1__common__arm__highbd_reconintra_neon::{load_u16x8, store_u16x8_to_array};
+use crate::simd::av1__common__arm__highbd_reconintra_neon::load_u16x8;
 use crate::simd::av1__common__arm__reconintra_neon::{
     load_u8x4_dup, load_u8x8, store_u8x8_uninit,
 };
@@ -50,21 +50,13 @@ pub(crate) fn load_u8x16(a: &[u8; 16]) -> uint8x16_t {
 #[inline]
 #[target_feature(enable = "neon")]
 pub(crate) fn load_u16x4(a: &[u16; 4]) -> uint16x4_t {
-    let packed = (a[0] as u64)
-        | ((a[1] as u64) << 16)
-        | ((a[2] as u64) << 32)
-        | ((a[3] as u64) << 48);
-    vreinterpret_u16_u64(vdup_n_u64(packed))
+    crate::simd::aom_dsp__arm__mem_neon::ld_u16x4(a)
 }
 
 #[inline]
 #[target_feature(enable = "neon")]
 pub(crate) fn load_s16x4(a: &[i16; 4]) -> int16x4_t {
-    let packed = (a[0] as u16 as u64)
-        | ((a[1] as u16 as u64) << 16)
-        | ((a[2] as u16 as u64) << 32)
-        | ((a[3] as u16 as u64) << 48);
-    vreinterpret_s16_u64(vdup_n_u64(packed))
+    crate::simd::aom_dsp__arm__mem_neon::load_s16x4(a)
 }
 
 #[inline]
@@ -83,39 +75,25 @@ fn store_u16x2_uninit(dst: &mut [MaybeUninit<u16>; 2], v: uint16x4_t) {
 #[inline]
 #[target_feature(enable = "neon")]
 pub(crate) fn store_u16x4_uninit(dst: &mut [MaybeUninit<u16>; 4], v: uint16x4_t) {
-    let w = vget_lane_u64::<0>(vreinterpret_u64_u16(v));
-    dst.write_copy_of_slice(&[w as u16, (w >> 16) as u16, (w >> 32) as u16, (w >> 48) as u16]);
+    crate::simd::aom_dsp__arm__mem_neon::st_u16x4_uninit(dst, v)
 }
 
 #[inline]
 #[target_feature(enable = "neon")]
 pub(crate) fn store_u16x8_uninit(dst: &mut [MaybeUninit<u16>; 8], v: uint16x8_t) {
-    dst.write_copy_of_slice(&store_u16x8_to_array(v));
+    crate::simd::aom_dsp__arm__mem_neon::st_u16x8_uninit(dst, v)
 }
 
 #[inline]
 #[target_feature(enable = "neon")]
 fn store_s16x4_uninit(dst: &mut [MaybeUninit<i16>; 4], v: int16x4_t) {
-    let w = vget_lane_u64::<0>(vreinterpret_u64_s16(v));
-    dst.write_copy_of_slice(&[w as i16, (w >> 16) as i16, (w >> 32) as i16, (w >> 48) as i16]);
+    crate::simd::aom_dsp__arm__mem_neon::st_s16x4_uninit(dst, v)
 }
 
 #[inline]
 #[target_feature(enable = "neon")]
 fn store_s16x8_uninit(dst: &mut [MaybeUninit<i16>; 8], v: int16x8_t) {
-    let u = vreinterpretq_u64_s16(v);
-    let lo = vgetq_lane_u64::<0>(u);
-    let hi = vgetq_lane_u64::<1>(u);
-    dst.write_copy_of_slice(&[
-        lo as i16,
-        (lo >> 16) as i16,
-        (lo >> 32) as i16,
-        (lo >> 48) as i16,
-        hi as i16,
-        (hi >> 16) as i16,
-        (hi >> 32) as i16,
-        (hi >> 48) as i16,
-    ]);
+    crate::simd::aom_dsp__arm__mem_neon::store_s16x8(dst, v)
 }
 
 #[inline]

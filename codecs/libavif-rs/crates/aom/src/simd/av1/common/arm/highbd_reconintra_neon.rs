@@ -19,37 +19,20 @@
 // versions.
 use core::arch::aarch64::*;
 use core::mem::MaybeUninit;
-use crate::simd::aom_dsp__arm__mem_neon::st_u16x8_uninit_at;
+use crate::simd::aom_dsp__arm__mem_neon::{ld_u16x8, st_u16x8, st_u16x8_uninit_at};
 
 #[inline]
 #[target_feature(enable = "neon")]
 pub(crate) fn load_u16x8(a: &[u16; 8]) -> uint16x8_t {
-    let v = vdupq_n_u16(a[0]);
-    let v = vsetq_lane_u16::<1>(a[1], v);
-    let v = vsetq_lane_u16::<2>(a[2], v);
-    let v = vsetq_lane_u16::<3>(a[3], v);
-    let v = vsetq_lane_u16::<4>(a[4], v);
-    let v = vsetq_lane_u16::<5>(a[5], v);
-    let v = vsetq_lane_u16::<6>(a[6], v);
-    vsetq_lane_u16::<7>(a[7], v)
+    ld_u16x8(a)
 }
 
 #[inline]
 #[target_feature(enable = "neon")]
 pub(crate) fn store_u16x8_to_array(v: uint16x8_t) -> [u16; 8] {
-    let u = vreinterpretq_u64_u16(v);
-    let lo = vgetq_lane_u64::<0>(u);
-    let hi = vgetq_lane_u64::<1>(u);
-    [
-        lo as u16,
-        (lo >> 16) as u16,
-        (lo >> 32) as u16,
-        (lo >> 48) as u16,
-        hi as u16,
-        (hi >> 16) as u16,
-        (hi >> 32) as u16,
-        (hi >> 48) as u16,
-    ]
+    let mut a = [0; 8];
+    st_u16x8(&mut a, v);
+    a
 }
 
 #[inline]

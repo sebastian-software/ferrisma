@@ -18,7 +18,7 @@
 use core::arch::aarch64::*;
 
 use crate::simd::aom_dsp__arm__mem_neon::{
-    ld_u8_4x2_plane, ld_u8x16, ld_u8x4_x2, load_u8x8, row_arr, row_arr_at, Plane2D,
+    array_ref, expect_dims, ld_u8_4x2_plane, ld_u8x16, ld_u8x4_x2, load_u8x8, row_arr, row_arr_at, Plane2D,
 };
 
 #[inline]
@@ -91,16 +91,14 @@ fn sse_wxh_plane(src: Plane2D<'_, u8>, ref_: Plane2D<'_, u8>, width: i32, height
 #[inline]
 #[target_feature(enable = "neon")]
 fn sse_wide_plane<const W: usize>(src: Plane2D<'_, u8>, ref_: Plane2D<'_, u8>, height: usize) -> u32 {
+    expect_dims(&src, W, height);
+    expect_dims(&ref_, W, height);
     let mut sse: [uint32x4_t; 2] = [vdupq_n_u32(0), vdupq_n_u32(0)];
     for y in 0..height {
         let (sr, rr) = (row_arr::<u8, W>(&src, y), row_arr::<u8, W>(&ref_, y));
         for (sc, rc) in sr.as_chunks::<32>().0.iter().zip(rr.as_chunks::<32>().0.iter()) {
-            let (s0, s1) = sc.split_first_chunk::<16>().unwrap();
-            let s1: &[u8; 16] = s1.try_into().unwrap();
-            let (r0, r1) = rc.split_first_chunk::<16>().unwrap();
-            let r1: &[u8; 16] = r1.try_into().unwrap();
-            sse_16x1_neon(ld_u8x16(s0), ld_u8x16(r0), &mut sse[0]);
-            sse_16x1_neon(ld_u8x16(s1), ld_u8x16(r1), &mut sse[1]);
+            sse_16x1_neon(ld_u8x16(array_ref(sc, 0)), ld_u8x16(array_ref(rc, 0)), &mut sse[0]);
+            sse_16x1_neon(ld_u8x16(array_ref(sc, 16)), ld_u8x16(array_ref(rc, 16)), &mut sse[1]);
         }
     }
     vaddvq_u32(vaddq_u32(sse[0], sse[1]))
@@ -109,8 +107,11 @@ fn sse_wide_plane<const W: usize>(src: Plane2D<'_, u8>, ref_: Plane2D<'_, u8>, h
 #[inline]
 #[target_feature(enable = "neon")]
 fn sse_16xh_plane(src: Plane2D<'_, u8>, ref_: Plane2D<'_, u8>, height: usize) -> u32 {
+    expect_dims(&src, 16, height);
+    expect_dims(&ref_, 16, height);
+    assert!(height % 2 == 0);
     let mut sse: [uint32x4_t; 2] = [vdupq_n_u32(0), vdupq_n_u32(0)];
-    for y in (0..height).step_by(2) {
+    for y in (0..height / 2).map(|pair| 2 * pair) {
         sse_16x1_neon(ld_u8x16(row_arr(&src, y)), ld_u8x16(row_arr(&ref_, y)), &mut sse[0]);
         sse_16x1_neon(
             ld_u8x16(row_arr(&src, y + 1)),
@@ -124,6 +125,8 @@ fn sse_16xh_plane(src: Plane2D<'_, u8>, ref_: Plane2D<'_, u8>, height: usize) ->
 #[inline]
 #[target_feature(enable = "neon")]
 fn sse_8xh_plane(src: Plane2D<'_, u8>, ref_: Plane2D<'_, u8>, height: usize) -> u32 {
+    expect_dims(&src, 8, height);
+    expect_dims(&ref_, 8, height);
     let mut sse: uint32x4_t = vdupq_n_u32(0);
     for y in 0..height {
         sse_8x1_neon(load_u8x8(row_arr(&src, y)), load_u8x8(row_arr(&ref_, y)), &mut sse);
@@ -134,8 +137,11 @@ fn sse_8xh_plane(src: Plane2D<'_, u8>, ref_: Plane2D<'_, u8>, height: usize) -> 
 #[inline]
 #[target_feature(enable = "neon")]
 fn sse_4xh_plane(src: Plane2D<'_, u8>, ref_: Plane2D<'_, u8>, height: usize) -> u32 {
+    expect_dims(&src, 4, height);
+    expect_dims(&ref_, 4, height);
+    assert!(height % 2 == 0);
     let mut sse: uint32x4_t = vdupq_n_u32(0);
-    for y in (0..height).step_by(2) {
+    for y in (0..height / 2).map(|pair| 2 * pair) {
         sse_4x2_neon(
             ld_u8x4_x2(row_arr(&src, y), row_arr(&src, y + 1)),
             ld_u8x4_x2(row_arr(&ref_, y), row_arr(&ref_, y + 1)),

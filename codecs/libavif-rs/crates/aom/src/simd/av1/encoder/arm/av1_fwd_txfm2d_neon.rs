@@ -25,10 +25,12 @@ use crate::av1::encoder::av1_fwd_txfm2d::{
 };
 use crate::av1::encoder::hybrid_fwd_txfm::av1_lowbd_fwd_txfm_c;
 use crate::simd::av1__common__av1_txfm::{av1_cospi_arr_q13_data, av1_sinpi_arr_q13_data};
+use crate::simd::aom_dsp__arm__mem_neon::{
+    array_mut, array_ref, load_s16x4, load_s16x8, store_s32x4,
+};
 use crate::simd::av1__encoder__arm__shift_neon::*;
 use crate::simd::av1__encoder__arm__txfm_neon::{
-    array_mut, array_ref, load_s16x4, load_s16x8, load_s16x8_u64, store_s16q_to_tran_low_uninit,
-    store_s32x4, transpose_s16_4x4, transpose_s16_4x8, transpose_s16_8x4, transpose_s16_8x8,
+    load_s16x8_u64, store_s16q_to_tran_low_uninit, transpose_s16_4x4, transpose_s16_4x8, transpose_s16_8x4, transpose_s16_8x8,
     zero_s16x4, zero_s16x8, Txfm1dKind, COL_LBD_TXFM32_KIND, COL_TXFM_KIND, ROW_LBD_TXFM32_KIND,
     ROW_TXFM_KIND,
 };
@@ -295,10 +297,9 @@ fn store_buffer_interleaved_s32_x8<const N: usize, const STRIDE: usize>(
     let (rows, _) = out.as_chunks_mut::<STRIDE>();
     for i in 0..N {
         let (cols, _) = rows[i].as_chunks_mut::<8>();
-        let (lo, hi) = cols[col_chunk].split_first_chunk_mut::<4>().unwrap();
-        let hi: &mut [MaybeUninit<i32>; 4] = hi.try_into().unwrap();
-        store_s32x4(lo, in1[i]);
-        store_s32x4(hi, in2[i]);
+        let col = &mut cols[col_chunk];
+        store_s32x4(array_mut(col, 0), in1[i]);
+        store_s32x4(array_mut(col, 4), in2[i]);
     }
 }
 
@@ -559,10 +560,9 @@ fn store_rect_buffer_s16_x8<const N: usize, const STRIDE: usize>(
     let (rows, _) = out.as_chunks_mut::<STRIDE>();
     for i in 0..N {
         let (cols, _) = rows[i].as_chunks_mut::<8>();
-        let (lo, hi) = cols[col_chunk].split_first_chunk_mut::<4>().unwrap();
-        let hi: &mut [MaybeUninit<i32>; 4] = hi.try_into().unwrap();
-        store_s32x4(lo, round_shift_sqrt2_s16_s32_4x1_neon(vget_low_s16(in_[i])));
-        store_s32x4(hi, round_shift_sqrt2_s16_s32_4x1_neon(vget_high_s16(in_[i])));
+        let col = &mut cols[col_chunk];
+        store_s32x4(array_mut(col, 0), round_shift_sqrt2_s16_s32_4x1_neon(vget_low_s16(in_[i])));
+        store_s32x4(array_mut(col, 4), round_shift_sqrt2_s16_s32_4x1_neon(vget_high_s16(in_[i])));
     }
 }
 

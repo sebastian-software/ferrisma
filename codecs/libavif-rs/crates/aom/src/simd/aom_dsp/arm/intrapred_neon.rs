@@ -609,20 +609,21 @@ fn h_predictor_plane<const W: usize, const H: usize>(
     mut dst: Plane2DMut<'_, MaybeUninit<u8>>,
     left: &[u8],
 ) {
-    let left_arr: &[u8; H] = left[..H].try_into().unwrap();
-    if W == 4 {
-        for r in 0..H {
-            st_u8x4_uninit(row_mut_arr(&mut dst, r), vdup_n_u8(left_arr[r]));
-        }
-    } else if W == 8 {
-        for r in 0..H {
-            st_u8x8_uninit(row_mut_arr(&mut dst, r), vdup_n_u8(left_arr[r]));
-        }
-    } else {
-        for r in 0..H {
-            let v = vdupq_n_u8(left_arr[r]);
-            for c in row_mut_arr::<_, W>(&mut dst, r).as_chunks_mut::<16>().0 {
-                st_u8x16_uninit(c, v);
+    let left_arr: &[u8; H] = array_ref(left, 0);
+    // Four rows per step, as no AV1 block is less than four rows high.
+    const { assert!(H % 4 == 0) };
+    for (i, l) in left_arr.as_chunks::<4>().0.iter().enumerate() {
+        let rows = h_broadcast_4_wide(ld_u8x4(l));
+        for k in 0..4 {
+            let row = row_mut_arr::<_, W>(&mut dst, 4 * i + k);
+            if W == 4 {
+                st_u8x4_uninit(array_mut(row, 0), vget_low_u8(rows[k]));
+            } else if W == 8 {
+                st_u8x8_uninit(array_mut(row, 0), vget_low_u8(rows[k]));
+            } else {
+                for c in row.as_chunks_mut::<16>().0 {
+                    st_u8x16_uninit(c, rows[k]);
+                }
             }
         }
     }
@@ -1431,8 +1432,7 @@ static BASE_MASK_HI: [[u8; 16]; 33] = base_mask_hi_table();
 #[target_feature(enable = "neon")]
 fn load_base_mask_u8x8(n: i32) -> uint8x8_t {
     debug_assert!((0..=32).contains(&n));
-    let m = &BASE_MASK_LO[(n as usize).min(32)];
-    load_u8x8_arr(&[m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7]])
+    load_u8x8_arr(array_ref(&BASE_MASK_LO[(n as usize).min(32)], 0))
 }
 
 #[inline]
@@ -1706,7 +1706,7 @@ fn dr_prediction_z1_plane(
             if upsample_above != 0 {
                 dr_prediction_z1_small_impl::<true>(4, bh, amax, dx, |o| ld2_u8_at(above, o as usize), |r, v| st_u8x4_uninit(row_mut_arr(&mut dst, r), v));
             } else {
-                dr_prediction_z1_small_impl::<false>(4, bh, amax, dx, |b| uint8x8x2_t(ld_u8x8_at(above, b as usize), ld_u8x8_at(above, (b + 1) as usize)), |r, v| st_u8x4_uninit(row_mut_arr(&mut dst, r), v));
+                dr_prediction_z1_small_impl::<false>(4, bh, amax, dx, |b| ld_u8x8_pair_at(above, b as usize), |r, v| st_u8x4_uninit(row_mut_arr(&mut dst, r), v));
             }
         }
         8 => {
@@ -1714,11 +1714,11 @@ fn dr_prediction_z1_plane(
             if upsample_above != 0 {
                 dr_prediction_z1_small_impl::<true>(8, bh, amax, dx, |o| ld2_u8_at(above, o as usize), |r, v| st_u8x8_uninit(row_mut_arr(&mut dst, r), v));
             } else {
-                dr_prediction_z1_small_impl::<false>(8, bh, amax, dx, |b| uint8x8x2_t(ld_u8x8_at(above, b as usize), ld_u8x8_at(above, (b + 1) as usize)), |r, v| st_u8x8_uninit(row_mut_arr(&mut dst, r), v));
+                dr_prediction_z1_small_impl::<false>(8, bh, amax, dx, |b| ld_u8x8_pair_at(above, b as usize), |r, v| st_u8x8_uninit(row_mut_arr(&mut dst, r), v));
             }
         }
-        16 => dr_prediction_z1_large_impl(16, bh, above[((16 + bh) - 1) as usize], dx, |b| (ld_u8x16_at(above, b as usize), ld_u8x16_at(above, (b + 1) as usize)), |r, v| st_u8x16_uninit(row_mut_arr(&mut dst, r), v)),
-        32 => dr_prediction_z1_32xh_impl(bh, above[((32 + bh) - 1) as usize], dx, |b| (ld_u8x16_at(above, b as usize), ld_u8x16_at(above, (b + 1) as usize)), |r, v0, v1| {
+        16 => dr_prediction_z1_large_impl(16, bh, above[((16 + bh) - 1) as usize], dx, |b| ld_u8x16_pair_at(above, b as usize), |r, v| st_u8x16_uninit(row_mut_arr(&mut dst, r), v)),
+        32 => dr_prediction_z1_32xh_impl(bh, above[((32 + bh) - 1) as usize], dx, |b| ld_u8x16_pair_at(above, b as usize), |r, v0, v1| {
             let (c, _) = row_mut_arr::<_, 32>(&mut dst, r).as_chunks_mut::<16>();
             st_u8x16_uninit(&mut c[0], v0);
             st_u8x16_uninit(&mut c[1], v1);
@@ -2780,9 +2780,9 @@ fn dr_prediction_z3_plane(
 ) {
     let max_base_y_up = (((bw + bh) - 1) << upsample_left) as usize;
     let max_base_y = ((bw + bh) - 1) as usize;
-    let load_u0 = |b: isize| uint8x8x2_t(ld_u8x8_at(left, b as usize), ld_u8x8_at(left, (b + 1) as usize));
+    let load_u0 = |b: isize| ld_u8x8_pair_at(left, b as usize);
     let load_u1 = |b: isize| ld2_u8_at(left, b as usize);
-    let load_pair = |b: isize| (ld_u8x16_at(left, b as usize), ld_u8x16_at(left, (b + 1) as usize));
+    let load_pair = |b: isize| ld_u8x16_pair_at(left, b as usize);
     let load_16 = |b: isize| ld_u8x16_at(left, b as usize);
 
     match (bw, bh) {

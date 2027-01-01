@@ -21,7 +21,7 @@
 
 use crate::av1::encoder::ml::av1_nn_output_prec_reduce;
 use crate::av1::encoder::types::NN_CONFIG;
-use crate::simd::av1__encoder__arm__txfm_neon::{array_mut, array_ref, load_f32x4};
+use crate::simd::aom_dsp__arm__mem_neon::{array_mut, array_ref, load_f32x4};
 use core::arch::aarch64::*;
 use core::mem::MaybeUninit;
 

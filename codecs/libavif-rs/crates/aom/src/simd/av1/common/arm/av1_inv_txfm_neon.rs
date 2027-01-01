@@ -30,7 +30,7 @@ use crate::av1::common::av1_txfm::{
 use crate::av1::common::common_data::{tx_size_high, tx_size_wide};
 use crate::av1::common::idct::av1_inv_txfm_add_c;
 use crate::simd::aom_dsp__arm__mem_neon::{
-    ld_u8x16, load_u8x8, row_mut_arr, st_u8x16, st_u8x8, Plane2DMut,
+    expect_dims_mut, ld_u8x16, load_u8x8, row_mut_arr, st_u8x16, st_u8x8, Plane2DMut,
 };
 use crate::simd::aom_dsp__arm__transpose_neon::transpose_arrays_s16_8x8;
 use crate::simd::av1__common__arm__av1_txfm_neon::{load_s32x4, round_shift_array_slice};
@@ -3966,6 +3966,7 @@ fn lowbd_inv_txfm2d_add_small<
     tx_type: TX_TYPE,
     shift: [i8; 2],
 ) {
+    expect_dims_mut(&output, W, H);
     let input_arr: &[i32; N] = input[..N].try_into().unwrap();
     let mut out_res = [[0i32; H]; W];
     lowbd_inv_txfm2d_small_core::<W, H, N, RECT_SCALE, ROW_SHIFT, STAGE_COUNT>(
@@ -4032,6 +4033,7 @@ fn lowbd_inv_txfm2d_add_sized<
     eob: i32,
     shift: [i8; 2],
 ) {
+    expect_dims_mut(&output, W, H);
     if eob == 1 && (tx_type as i32) == DCT_DCT {
         let rect_scale = get_rect_tx_log_ratio(W as i32, H as i32).abs() == 1;
         let dc = lowbd_inv_txfm2d_dc_only_core(input[0], rect_scale, shift);
@@ -4223,8 +4225,12 @@ mod concurrent_plane_tests {
         }
     }
 
+    /// Row views of a positive-stride and a negative-stride `Plane2DMut` on
+    /// neighboring blocks do not conflict. This covers the views only: Miri has
+    /// no `vrshlq_s32`, so `concurrent_neighbor_av1_lowbd_inv_txfm2d_add_4x4`
+    /// runs the kernel.
     #[test]
-    fn miri_concurrent_neighbor_inv_txfm_plane_row_access() {
+    fn miri_concurrent_plane_row_views_with_negative_stride() {
         const STRIDE: usize = 16;
         const H: usize = 4;
         let mut frame = vec![100u8; STRIDE * H];
@@ -4238,7 +4244,7 @@ mod concurrent_plane_tests {
         let t0 = std::thread::spawn(move || {
             let p = p0;
             b0.wait();
-            // SAFETY: mirrors `av1_lowbd_inv_txfm2d_add_neon`'s `Plane2DMut` over `[0..4)`.
+            // SAFETY: same plane as `av1_lowbd_inv_txfm2d_add_neon` builds, over `[0..4)`.
             let mut plane = unsafe { Plane2DMut::from_raw(p.0, STRIDE as isize, 4, H) };
             for y in 0..H {
                 for px in plane.row_mut(y) {
@@ -4251,7 +4257,7 @@ mod concurrent_plane_tests {
         let t1 = std::thread::spawn(move || {
             let p = p1;
             b1.wait();
-            // SAFETY: mirrors negative-stride `Plane2DMut` over disjoint columns `[4..8)`.
+            // SAFETY: the bottom-up plane covers disjoint columns `[4..8)`.
             let mut plane = unsafe { Plane2DMut::from_raw(p.0, -(STRIDE as isize), 4, H) };
             for y in 0..H {
                 for px in plane.row_mut(y) {

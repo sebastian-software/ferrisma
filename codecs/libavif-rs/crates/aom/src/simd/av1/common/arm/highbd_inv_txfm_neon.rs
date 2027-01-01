@@ -27,7 +27,7 @@ use crate::av1::common::blockd::av1_ext_tx_used;
 use crate::av1::common::common_data::{tx_size_high, tx_size_wide};
 use crate::av1::common::idct::av1_highbd_iwht4x4_add;
 use crate::simd::aom_dsp__arm__mem_neon::{
-    ld_u16x4, ld_u16x8, row_mut_arr, row_mut_arr_at, st_u16x4, st_u16x8, Plane2DMut,
+    expect_dims_mut, ld_u16x4, ld_u16x8, row_mut_arr, row_mut_arr_at, st_u16x4, st_u16x8, Plane2DMut,
 };
 use crate::simd::av1__common__arm__av1_txfm_neon::load_s32x4;
 use crate::simd::av1__common__inv_txfm_tables::{
@@ -414,10 +414,19 @@ fn highbd_write_buffer_4xn_plane<const H: usize>(
     flipud: i32,
     bd: i32,
 ) {
-    for r in 0..H {
-        let i = if flipud != 0 { H - 1 - r } else { r };
-        let row = row_mut_arr::<u16, 4>(output, r);
-        st_u16x4(row, highbd_get_recon_4xn_neon(ld_u16x4(row), col0[i], bd));
+    // One check here folds the height check of every row below.
+    assert!(output.height() == H);
+    // Separate loops keep the row pointer a plain induction variable.
+    if flipud != 0 {
+        for (r, &c0) in col0.iter().rev().enumerate() {
+            let row = row_mut_arr::<u16, 4>(output, r);
+            st_u16x4(row, highbd_get_recon_4xn_neon(ld_u16x4(row), c0, bd));
+        }
+    } else {
+        for (r, &c0) in col0.iter().enumerate() {
+            let row = row_mut_arr::<u16, 4>(output, r);
+            st_u16x4(row, highbd_get_recon_4xn_neon(ld_u16x4(row), c0, bd));
+        }
     }
 }
 
@@ -431,10 +440,20 @@ fn highbd_write_buffer_8xn_plane<const H: usize>(
     flipud: i32,
     bd: i32,
 ) {
-    for r in 0..H {
-        let i = if flipud != 0 { H - 1 - r } else { r };
-        let row = row_mut_arr_at::<u16, 8>(output, r, col_off);
-        st_u16x8(row, highbd_get_recon_8x8_neon(ld_u16x8(row), col0[i], col1[i], bd));
+    // One check here folds the height check of every row below.
+    assert!(output.height() == H);
+    let cols = col0.iter().zip(col1.iter());
+    // Separate loops keep the row pointer a plain induction variable.
+    if flipud != 0 {
+        for (r, (&c0, &c1)) in cols.rev().enumerate() {
+            let row = row_mut_arr_at::<u16, 8>(output, r, col_off);
+            st_u16x8(row, highbd_get_recon_8x8_neon(ld_u16x8(row), c0, c1, bd));
+        }
+    } else {
+        for (r, (&c0, &c1)) in cols.enumerate() {
+            let row = row_mut_arr_at::<u16, 8>(output, r, col_off);
+            st_u16x8(row, highbd_get_recon_8x8_neon(ld_u16x8(row), c0, c1, bd));
+        }
     }
 }
 
@@ -4547,6 +4566,7 @@ fn inv_txfm2d_add_4x4_plane(
     shift1: i32,
     bd: i32,
 ) {
+    expect_dims_mut(&output, 4, 4);
     let mut buf = [vdupq_n_s32(0); 4];
     if inv_txfm2d_4x4_core(input_arr, tx_type, bd, &mut buf) {
         let pred: [uint16x4_t; 4] =
@@ -4660,6 +4680,7 @@ fn inv_txfm2d_add_8x8_plane(
     shift: [i8; 2],
     bd: i32,
 ) {
+    expect_dims_mut(&output, 8, 8);
     let mut out = [vdupq_n_s32(0); 16];
     if inv_txfm2d_8x8_core(input_arr, tx_type, bd, -(shift[0] as i32), &mut out) {
         let pred: [uint16x8_t; 8] =
@@ -4816,6 +4837,7 @@ fn inv_txfm2d_add_4x8_plane(
     shift: [i8; 2],
     bd: i32,
 ) {
+    expect_dims_mut(&output, 4, 8);
     let mut buf1 = [vdupq_n_s32(0); 8];
     let ud_flip = inv_txfm2d_4x8_core(input_arr, tx_type, shift, bd, &mut buf1);
     highbd_write_buffer_4xn_plane::<8>(&buf1, &mut output, ud_flip, bd);
@@ -4830,6 +4852,7 @@ fn inv_txfm2d_add_8x4_plane(
     shift: [i8; 2],
     bd: i32,
 ) {
+    expect_dims_mut(&output, 8, 4);
     let mut buf0 = [vdupq_n_s32(0); 8];
     let ud_flip = inv_txfm2d_8x4_core(input_arr, tx_type, shift, bd, &mut buf0);
     let (cols, _) = buf0.as_chunks::<4>();
@@ -4845,6 +4868,7 @@ fn inv_txfm2d_add_4x16_plane(
     shift: [i8; 2],
     bd: i32,
 ) {
+    expect_dims_mut(&output, 4, 16);
     let mut buf1 = [vdupq_n_s32(0); 16];
     let ud_flip = inv_txfm2d_4x16_core(input_arr, tx_type, shift, bd, &mut buf1);
     highbd_write_buffer_4xn_plane::<16>(&buf1, &mut output, ud_flip, bd);
@@ -4859,6 +4883,7 @@ fn inv_txfm2d_add_16x4_plane(
     shift: [i8; 2],
     bd: i32,
 ) {
+    expect_dims_mut(&output, 16, 4);
     let mut buf0 = [vdupq_n_s32(0); 16];
     let ud_flip = inv_txfm2d_16x4_core(input_arr, tx_type, shift, bd, &mut buf0);
     let (cols, _) = buf0.as_chunks::<4>();
@@ -5225,6 +5250,7 @@ fn inv_txfm2d_add_universe_plane<
     shift: [i8; 2],
     bd: i32,
 ) {
+    expect_dims_mut(&dst, W, H);
     let mut buf1 = [[vdupq_n_s32(0); H]; W_DIV4];
     let Some((ud_flip, col_tx_type, fun_idx_y, active_cols)) =
         inv_txfm2d_rows_dispatch::<W, H, W_DIV4, W_IN, H_IN>(

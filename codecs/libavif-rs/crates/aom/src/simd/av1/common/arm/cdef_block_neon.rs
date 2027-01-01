@@ -902,7 +902,6 @@ fn cdef_filter_block_plane<
     mut dst8: Plane2DMut<'_, MaybeUninit<u8>>,
     mut dst16: Plane2DMut<'_, MaybeUninit<u16>>,
     in_slice: &[u16],
-    in_origin: usize,
     pri_strength: i32,
     sec_strength: i32,
     dir: i32,
@@ -917,7 +916,8 @@ fn cdef_filter_block_plane<
     const CENTER: usize = 2 * CDEF_BSTRIDE as usize + 2;
     const WIN_W8: usize = 4 * CDEF_BSTRIDE as usize + 12;
     const WIN_W4: usize = 5 * CDEF_BSTRIDE as usize + 8;
-    let use_win = (ENABLE_PRI || ENABLE_SEC) && in_origin == CENTER;
+    // Only the filtering variants read, and get, the 2-pixel border.
+    let filters = ENABLE_PRI || ENABLE_SEC;
     let p_idx = [
         (CENTER as isize + cfg.po[0]) as usize,
         (CENTER as isize - cfg.po[0]) as usize,
@@ -934,15 +934,15 @@ fn cdef_filter_block_plane<
         (CENTER as isize + cfg.so[3]) as usize,
         (CENTER as isize - cfg.so[3]) as usize,
     ];
-    if use_win {
+    if filters {
         assert!(p_idx.iter().all(|&i| i <= 2 * CENTER));
         assert!(s_idx.iter().all(|&i| i <= 2 * CENTER));
     }
     let step_h: usize = if W8 { 1 } else { 2 };
     let mut r = 0usize;
     while r < block_height {
-        let (s, pri, sec) = if use_win {
-            let row_start = r * CDEF_BSTRIDE as usize;
+        let row_start = r * CDEF_BSTRIDE as usize;
+        let (s, pri, sec) = if filters {
             if W8 {
                 let win: &[u16; WIN_W8] = array_ref(in_slice, row_start);
                 let ld = |idx: usize| ld_u16x8(array_ref(win, idx));
@@ -986,24 +986,13 @@ fn cdef_filter_block_plane<
                 (s, pri, sec)
             }
         } else {
-            let base = in_origin as isize + r as isize * CDEF_BSTRIDE;
-            let load = |off: isize| -> uint16x8_t {
-                let idx = (base + off) as usize;
-                if W8 {
-                    ld_u16x8_at(in_slice, idx)
-                } else {
-                    vcombine_u16(ld_u16x4_at(in_slice, idx), ld_u16x4_at(in_slice, idx + CDEF_BSTRIDE as usize))
-                }
-            };
-            let s = load(0);
-            let pri = if ENABLE_PRI { [load(cfg.po[0]), load(-cfg.po[0]), load(cfg.po[1]), load(-cfg.po[1])] } else { [s; 4] };
-            let sec = if ENABLE_SEC {
-                [load(cfg.so[0]), load(-cfg.so[0]), load(cfg.so[1]), load(-cfg.so[1]),
-                 load(cfg.so[2]), load(-cfg.so[2]), load(cfg.so[3]), load(-cfg.so[3])]
+            let s = if W8 {
+                ld_u16x8_at(in_slice, row_start)
             } else {
-                [s; 8]
+                let win: &[u16; CDEF_BSTRIDE as usize + 4] = array_ref(in_slice, row_start);
+                vcombine_u16(ld_u16x4_at(win, 0), ld_u16x4_at(win, CDEF_BSTRIDE as usize))
             };
-            (s, pri, sec)
+            (s, [s; 4], [s; 8])
         };
         if HIGHBD {
             let out = cdef_filter_dispatch_16::<ENABLE_PRI, ENABLE_SEC>(s, &pri, &sec, &cfg);
@@ -1032,7 +1021,6 @@ fn cdef_filter_block_dispatch<const HIGHBD: bool, const ENABLE_PRI: bool, const 
     dst8: Plane2DMut<'_, MaybeUninit<u8>>,
     dst16: Plane2DMut<'_, MaybeUninit<u16>>,
     in_slice: &[u16],
-    in_origin: usize,
     pri_strength: i32,
     sec_strength: i32,
     dir: i32,
@@ -1044,11 +1032,11 @@ fn cdef_filter_block_dispatch<const HIGHBD: bool, const ENABLE_PRI: bool, const 
 ) {
     if block_width == 8 {
         cdef_filter_block_plane::<HIGHBD, ENABLE_PRI, ENABLE_SEC, true>(
-            dst8, dst16, in_slice, in_origin, pri_strength, sec_strength, dir, pri_damping, sec_damping, coeff_shift, block_height,
+            dst8, dst16, in_slice, pri_strength, sec_strength, dir, pri_damping, sec_damping, coeff_shift, block_height,
         );
     } else {
         cdef_filter_block_plane::<HIGHBD, ENABLE_PRI, ENABLE_SEC, false>(
-            dst8, dst16, in_slice, in_origin, pri_strength, sec_strength, dir, pri_damping, sec_damping, coeff_shift, block_height,
+            dst8, dst16, in_slice, pri_strength, sec_strength, dir, pri_damping, sec_damping, coeff_shift, block_height,
         );
     }
 }
@@ -1072,7 +1060,7 @@ macro_rules! cdef_filter_entry {
             } else {
                 (Plane2DMut::from_raw((dest as *mut u8).cast(), ds, bw, bh), Plane2DMut::from_raw(core::ptr::NonNull::dangling().as_ptr(), 0, 0, 0))
             };
-            cdef_filter_block_dispatch::<$highbd, $pri, $sec>(d8, d16, in_s, border * CDEF_BSTRIDE as usize + border, pri_strength, sec_strength, dir, pri_damping, sec_damping, coeff_shift, bw, bh);
+            cdef_filter_block_dispatch::<$highbd, $pri, $sec>(d8, d16, in_s, pri_strength, sec_strength, dir, pri_damping, sec_damping, coeff_shift, bw, bh);
         }
     };
 }
