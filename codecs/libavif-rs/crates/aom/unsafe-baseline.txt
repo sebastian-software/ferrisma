@@ -8,7 +8,7 @@
 #   [forbid]: the file is under #![forbid(unsafe_code)].
 # copies <n>: the functions and statics that stand identically in more than one
 #   place, counted without the first of each; copy <kind> <name> <n> lists them.
-lines 241140 38468
+lines 248581 34999
 module api.rs 0 0 forbid
 module fast_paths.rs 0 0 forbid
 module jump.rs 0 0 forbid
@@ -166,8 +166,8 @@ module libaom/av1/encoder/mv_prec.rs 6 0
 module libaom/av1/encoder/nonrd_opt.rs 10 0
 module libaom/av1/encoder/nonrd_pickmode.rs 15 0
 module libaom/av1/encoder/palette.rs 14 0
-module libaom/av1/encoder/partition_search.rs 37 0
-module libaom/av1/encoder/partition_strategy.rs 25 0
+module libaom/av1/encoder/partition_search.rs 36 0
+module libaom/av1/encoder/partition_strategy.rs 23 0
 module libaom/av1/encoder/pass2_strategy.rs 20 0
 module libaom/av1/encoder/pickcdef.rs 12 0
 module libaom/av1/encoder/picklpf.rs 4 0
@@ -176,7 +176,7 @@ module libaom/av1/encoder/random.rs 2 0
 module libaom/av1/encoder/ratectrl.rs 29 0
 module libaom/av1/encoder/rc_utils.rs 2 0
 module libaom/av1/encoder/rd.rs 31 0
-module libaom/av1/encoder/rdopt.rs 49 0
+module libaom/av1/encoder/rdopt.rs 43 0
 module libaom/av1/encoder/rdopt_utils.rs 14 0
 module libaom/av1/encoder/reconinter_enc.rs 21 0
 module libaom/av1/encoder/segmentation.rs 5 0
@@ -186,7 +186,7 @@ module libaom/av1/encoder/svc_layercontext.rs 18 0
 module libaom/av1/encoder/temporal_filter.rs 20 0
 module libaom/av1/encoder/tokenize.rs 5 0
 module libaom/av1/encoder/tpl_model.rs 23 0
-module libaom/av1/encoder/tx_search.rs 33 0
+module libaom/av1/encoder/tx_search.rs 29 0
 module libaom/av1/encoder/txb_rdopt.rs 5 0
 module libaom/av1/encoder/txb_rdopt_utils.rs 1 0
 module libaom/av1/encoder/types.rs 0 0 forbid
