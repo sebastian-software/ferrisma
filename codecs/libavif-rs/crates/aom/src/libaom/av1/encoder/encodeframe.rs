@@ -15,7 +15,7 @@ use ::core::ffi::CStr;
 use ::core::marker::PhantomData;
 use ::core::ptr;
 
-use crate::aom::aom_codec::aom_internal_error_static;
+use crate::aom::aom_codec::aom_internal_error;
 use crate::aom_mem::aom_mem::{aom_calloc, aom_free, aom_malloc, aom_memalign};
 use crate::aom_ports::mem::CONVERT_TO_SHORTPTR;
 use crate::av1::common::av1_common_int::{
@@ -3239,7 +3239,7 @@ fn row_brw<'a>(e: &'a mut env::RowEnv<'_>, req: env::RB) -> env::RBO<'a> {
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn row_ffi(e: &mut env::RowEnv<'_>, call: env::RF<'_>) -> env::RFO {
     use crate::platform::{sync_op as sop, SyncOp};
-    use aom_internal_error_static as ierr;
+    use aom_internal_error as ierr;
     use av1_adjust_q_from_delta_q_res as adjq;
     use av1_alloc_pc_tree_node as apc;
     use av1_avg_cdf_symbols as acdf;
@@ -3470,7 +3470,13 @@ fn row_ffi(e: &mut env::RowEnv<'_>, call: env::RF<'_>) -> env::RFO {
             F::CbOff => set_cb_offsets((&raw mut (*x).cb_offset).cast(), 0, 0),
             F::Nrup(r, k) => (tok_ok(), nrup(c, td, t, g_at(r, k), tok, r, k, sb, pc)).1,
             F::Apc => (*td).pc_root = apc(sb),
-            F::XdErr(m) => ierr(ef_nn((*xd).error_info as *mut _), ME, Some(m)),
+            F::XdErr(m) => ierr(
+                ef_nn((*xd).error_info as *mut _),
+                ME,
+                c"%.*s".as_ptr(),
+                m.len() as i32,
+                m.as_ptr(),
+            ),
             F::Rup(r, k) => {
                 tok_ok();
                 rup(c, td, t, g_at(r, k), tok, r, k, sb, pdr, pdd, 1, pc)
@@ -3630,7 +3636,7 @@ fn frm_brw<'a>(e: &'a mut env::FrameEnv<'_>, req: env::FB) -> env::FBO<'a> {
 
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn frm_ffi(e: &mut env::FrameEnv<'_>, call: env::FF<'_>) -> env::FFO {
-    use aom_internal_error_static as ierr;
+    use aom_internal_error as ierr;
     use av1_add_to_hash_map_by_row_with_precal_data as addh;
     use av1_alloc_mb_data as amb;
     use av1_alloc_pc_tree_node as apc;
@@ -3721,8 +3727,20 @@ fn frm_ffi(e: &mut env::FrameEnv<'_>, call: env::FF<'_>) -> env::FFO {
         match call {
             F::Sgs => b = sgs(c) != 0,
             F::Sc2p => b = sc2p(c) != 0,
-            F::CmErr(m) => ierr(ef_nn((*cm).error), ME, Some(m)),
-            F::XdErr(m) => ierr(ef_nn((*xd).error_info as *mut _), ME, Some(m)),
+            F::CmErr(m) => ierr(
+                ef_nn((*cm).error),
+                ME,
+                c"%.*s".as_ptr(),
+                m.len() as i32,
+                m.as_ptr(),
+            ),
+            F::XdErr(m) => ierr(
+                ef_nn((*xd).error_info as *mut _),
+                ME,
+                c"%.*s".as_ptr(),
+                m.len() as i32,
+                m.as_ptr(),
+            ),
             F::FreeTileData => {
                 let old = (rmd(c), (*c).tile_data).1;
                 (

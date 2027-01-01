@@ -15,7 +15,7 @@ use ::core::ffi::c_char;
 use ::core::marker::PhantomData;
 use ::core::ptr;
 
-use crate::aom::aom_codec::aom_internal_error_static;
+use crate::aom::aom_codec::aom_internal_error;
 use crate::aom_dsp::grain_table::{aom_film_grain_table_free, aom_film_grain_table_read};
 use crate::aom_dsp::psnr::aom_calc_highbd_psnr;
 use crate::aom_mem::aom_mem::{aom_calloc, aom_free};
@@ -2123,27 +2123,13 @@ fn eu_idx(i: isize, cap: isize) -> isize {
 }
 
 /// Sample position of the block of `bs` luma samples at `(x, y)` when it lies
-/// inside the plane, extended by `border` samples to the right and bottom.
+/// inside a plane of `(width, height, stride)`, extended by `border` samples to the right and bottom.
 #[inline(always)]
-fn eu_block_off(y: &YV12_BUFFER_CONFIG, (px, py): (i32, i32), bs: i32, border: i32) -> isize {
-    let (w, h, st) = eu_luma(y);
+fn eu_block_off((w, h, st): (i32, i32, i32), (px, py): (i32, i32), bs: i32, border: i32) -> isize {
     let fits =
         |p: i32, n: i32| p >= 0 && i64::from(p) + i64::from(bs) <= i64::from(n) + i64::from(border);
     eu_chk(st >= w && fits(px, w) && fits(py, h), "block OOB");
     py as isize * st as isize + px as isize
-}
-
-/// Aligned luma width, height, and stride.
-#[inline(always)]
-fn eu_luma(y: &YV12_BUFFER_CONFIG) -> (i32, i32, i32) {
-    // SAFETY: every variant of these unions is plain `i32` data.
-    unsafe {
-        (
-            y.c2rust_unnamed.widths[0],
-            y.c2rust_unnamed_0.heights[0],
-            y.c2rust_unnamed_3.strides[0],
-        )
-    }
 }
 
 #[inline(always)]
@@ -2189,8 +2175,11 @@ fn eu_brw<'a, 'b>(e: &'a mut env::UtilsEnv<'_>, req: EuB<'b>) -> EuBO<'a> {
         let mp = if zc { nm() } else { &raw const (*m).mi_params };
         let yv_cap = |y: *const YV12_BUFFER_CONFIG, hbd: bool| {
             eu_chk(eu_is_hbd(&*y) == hbd, "sample size");
-            let (w, h, st) = eu_luma(&*y);
-            eu_yv_len(w, h, st)
+            eu_yv_len(
+                (*y).c2rust_unnamed.widths[0],
+                (*y).c2rust_unnamed_0.heights[0],
+                (*y).c2rust_unnamed_3.strides[0],
+            )
         };
         match req {
             B::Cpi => O::Cpi(&mut *c),
@@ -2301,7 +2290,7 @@ fn eu_ffi(e: &mut env::UtilsEnv<'_>, call: EuF) -> EuFO {
     use aom_calc_highbd_psnr as psnr;
     use aom_film_grain_table_free as fgf;
     use aom_film_grain_table_read as fgr;
-    use aom_internal_error_static as ierrs;
+    use aom_internal_error as ierr;
     use aom_realloc_frame_buffer as rfb;
     use aom_yv12_realloc_with_new_border_c as rnb;
     use assign_frame_buffer_p as afbp;
@@ -2396,13 +2385,21 @@ fn eu_ffi(e: &mut env::UtilsEnv<'_>, call: EuF) -> EuFO {
         let p = if zc { nm() } else { (*c).ppi };
         let m = if zc { nm() } else { &raw mut (*c).common };
         let d = if zf { nm() } else { &raw mut (*fb).buf };
+        // Aligned luma width, height, and stride.
+        let luma = |y: *const YV12_BUFFER_CONFIG| {
+            (
+                (*y).c2rust_unnamed.widths[0],
+                (*y).c2rust_unnamed_0.heights[0],
+                (*y).c2rust_unnamed_3.strides[0],
+            )
+        };
         match call {
             F::Pred(0) => vi = i32::from(is_one_pass_rt_params(c) != 0),
             F::Pred(1) => vi = i32::from(has_no_stats_stage(c) != 0),
             F::Pred(2) => vi = scs(c),
             F::Pred(3) => vi = i32::from(sc2p(c) != 0),
             F::Pred(_) => vi = i32::from(esef(m) != 0),
-            F::Err(k, msg) => ierrs(eu_nn((*m).error), k, Some(msg.to_bytes())),
+            F::Err(k, msg) => ierr(eu_nn((*m).error), k, c"%s".as_ptr(), msg.as_ptr()),
             F::RefFb(rf) => _ = (e.s.ref_fb = grfb(m, rf), vb = !e.s.ref_fb.is_null()),
             F::RefYv12(rf) => _ = (e.s.ref_yv12 = gryb(m, rf), vb = !e.s.ref_yv12.is_null()),
             F::QDelta(q1, q2, bd) => vi = cqd(&raw const (*c).rc, q1, q2, bd),
@@ -2482,7 +2479,7 @@ fn eu_ffi(e: &mut env::UtilsEnv<'_>, call: EuF) -> EuFO {
                     "sample size",
                 );
                 let pos = (col.saturating_mul(4), r.saturating_mul(4));
-                let off = eu_block_off(s, pos, 8, s.border);
+                let off = eu_block_off(luma(s), pos, 8, s.border);
                 let mut bf = buf_2d {
                     buf: eu_nn(s.c2rust_unnamed_4.buffers[0]).offset(off),
                     buf0: nm(),
@@ -2493,7 +2490,7 @@ fn eu_ffi(e: &mut env::UtilsEnv<'_>, call: EuF) -> EuFO {
                 vf = ppv(c, xd, &raw mut bf, BLOCK_8X8, 0) as f64;
             }
             F::HashPerf(x, y) => {
-                eu_block_off(&*y0, (x, y), BS, 0);
+                eu_block_off(luma(y0), (x, y), BS, 0);
                 eu_nn((*y0).c2rust_unnamed_4.buffers[0]);
                 vb = hhp(y0, BS, x, y) != 0 || hvp(y0, BS, x, y) != 0;
             }

@@ -16,7 +16,6 @@ use core::mem::{size_of, MaybeUninit};
 use core::ptr;
 use core::slice;
 
-use crate::aom_dsp::aom_dsp_common::clamp;
 use crate::aom_mem::aom_mem::{aom_calloc, aom_free};
 use crate::av1::common::av1_common_int::frame_is_intra_only;
 use crate::av1::common::blockd::{has_second_ref, is_inter_block};
@@ -28,21 +27,22 @@ use crate::av1::encoder::encoder::{
     is_lossless_requested, is_one_pass_rt_lag_params, is_stat_consumption_stage,
 };
 use crate::av1::encoder::ratectrl::{
-    av1_compute_qdelta_by_rate, av1_convert_qindex_to_q, av1_estimate_bits_at_q, av1_rc_bits_per_mb,
+    av1_compute_qdelta_by_rate, av1_estimate_bits_at_q, av1_rc_bits_per_mb,
 };
 use crate::av1::encoder::rd::av1_compute_rd_mult;
 use crate::av1::encoder::segmentation::{
     av1_disable_segfeature, av1_disable_segmentation, av1_enable_segmentation,
 };
 use crate::av1::encoder::types::*;
-use crate::platform::c_assert;
 use crate::types::*;
 
 #[forbid(unsafe_code)]
 mod core_impl {
     use core::mem::MaybeUninit;
 
+    use crate::aom_dsp::aom_dsp_common::clamp;
     use crate::av1::common::common_data::{mi_size_high, mi_size_wide};
+    use crate::av1::encoder::ratectrl::av1_convert_qindex_to_q;
     use crate::av1::encoder::types::*;
     use crate::platform::c_assert;
     use crate::types::*;
@@ -691,6 +691,317 @@ mod core_impl {
         }
         0
     }
+
+    #[inline]
+    pub(super) fn assert_seg_enabled(enabled: u8) {
+        c_assert!(
+            enabled != 0,
+            c"cm->seg.enabled",
+            c"upstream/aom/av1/encoder/aq_cyclicrefresh.c",
+            166,
+            c"av1_cyclic_reset_segment_skip"
+        );
+    }
+
+    #[inline]
+    pub(super) fn init_cyclic_refresh_struct(cr: &mut CYCLIC_REFRESH, map: *mut i8) {
+        cr.map = map;
+        cr.counter_encode_maxq_scene_change = 0;
+        cr.percent_refresh_adjustment = 5;
+        cr.rate_ratio_qdelta_adjustment = 0.25f64;
+    }
+
+    #[inline]
+    pub(super) fn apply_update_parameters(cr: &mut CYCLIC_REFRESH, out: &UpdateParamsOutputs) {
+        cr.percent_refresh_adjustment = out.percent_refresh_adjustment;
+        cr.rate_ratio_qdelta_adjustment = out.rate_ratio_qdelta_adjustment;
+        cr.skip_over4x4 = out.skip_over4x4;
+        cr.apply_cyclic_refresh = out.apply_cyclic_refresh;
+        if let Some(active) = &out.active_params {
+            cr.percent_refresh = active.percent_refresh;
+            cr.max_qdelta_perc = active.max_qdelta_perc;
+            cr.time_for_refresh = active.time_for_refresh;
+            cr.use_block_sad_scene_det = active.use_block_sad_scene_det;
+            cr.motion_thresh = active.motion_thresh;
+            cr.rate_boost_fac = active.rate_boost_fac;
+            cr.rate_ratio_qdelta = active.rate_ratio_qdelta;
+            if let Some((seg1, seg2)) = active.external_seg_blocks {
+                cr.actual_num_seg1_blocks = seg1;
+                cr.actual_num_seg2_blocks = seg2;
+            }
+        }
+    }
+
+    #[inline]
+    pub(super) fn for_each_block_row_offset(
+        mi_row: i32,
+        mi_col: i32,
+        mi_cols: i32,
+        ymis: i32,
+        step: usize,
+        mut f: impl FnMut(usize),
+    ) {
+        let block_index = (mi_row * mi_cols + mi_col) as usize;
+        let mi_stride = mi_cols as usize;
+        let mut mi_y = 0usize;
+        while mi_y < ymis as usize {
+            f(block_index + mi_y * mi_stride);
+            mi_y += step;
+        }
+    }
+
+    #[inline]
+    pub(super) fn apply_counter_delta(
+        seg1: &mut i32,
+        seg2: &mut i32,
+        segment_id: i32,
+        area: i32,
+        sign: i32,
+    ) {
+        let (d1, d2) = segment_counter_delta(segment_id, area);
+        if d1 != 0 {
+            *seg1 += sign * d1;
+        } else if d2 != 0 {
+            *seg2 += sign * d2;
+        }
+    }
+
+    #[inline]
+    pub(super) fn is_resolution_change(
+        rtc_external_ratectrl: i32,
+        has_prev_frame: bool,
+        num_spatial_layers: i32,
+        temporal_layer_id: i32,
+        width: i32,
+        height: i32,
+        prev_width: i32,
+        prev_height: i32,
+    ) -> bool {
+        rtc_external_ratectrl == 0
+            && has_prev_frame
+            && num_spatial_layers == 1
+            && (width != prev_width || height != prev_height)
+            && temporal_layer_id == 0
+    }
+
+    #[inline]
+    pub(super) fn reset_on_resolution_change(cr: &mut CYCLIC_REFRESH) {
+        cr.sb_index = 0;
+        cr.last_sb_index = 0;
+        cr.apply_cyclic_refresh = 0;
+        cr.counter_encode_maxq_scene_change = 0;
+        cr.percent_refresh_adjustment = 5;
+        cr.rate_ratio_qdelta_adjustment = 0.25f64;
+    }
+
+    #[inline]
+    pub(super) fn reset_when_disabled(cr: &mut CYCLIC_REFRESH) {
+        cr.sb_index = 0;
+        cr.last_sb_index = 0;
+        cr.counter_encode_maxq_scene_change = 0;
+        cr.actual_num_seg1_blocks = 0;
+        cr.actual_num_seg2_blocks = 0;
+    }
+
+    #[inline]
+    pub(super) fn apply_setup_map_outputs(cr: &mut CYCLIC_REFRESH, map_out: &UpdateMapOutputs) {
+        cr.sb_index = map_out.sb_index;
+        cr.last_sb_index = map_out.last_sb_index;
+        cr.target_num_seg_blocks = map_out.target_num_seg_blocks;
+    }
+
+    #[inline]
+    pub(super) fn setup_sb_grid_len(mi_rows: i32, mi_cols: i32, mib_size: i32) -> usize {
+        let sb_cols = (mi_cols + mib_size - 1) / mib_size;
+        let sb_rows = (mi_rows + mib_size - 1) / mib_size;
+        (sb_cols * sb_rows) as usize
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn update_parameters_from_state(
+        cr: &mut CYCLIC_REFRESH,
+        oxcf: &AV1EncoderConfig,
+        rc: &RATE_CONTROL,
+        svc: &SVC,
+        rf: &RefreshFrameInfo,
+        am: &ActiveMap,
+        mp: &CommonModeInfoParams,
+        sq: &SequenceHeader,
+        flags: (u8, i32, bool, bool, bool, bool, i32, i32, i32, i32),
+    ) {
+        let (roi_en, use_svc, intra, br, ll, lag, lk, avq, width, height) = flags;
+        let inputs = UpdateParamsInputs {
+            best_quality: rc.best_quality,
+            high_source_sad: rc.high_source_sad,
+            content: oxcf.tune_cfg.content,
+            use_svc,
+            frames_since_key: rc.frames_since_key,
+            counter_encode_maxq_scene_change: cr.counter_encode_maxq_scene_change,
+            frame_is_intra_only: intra,
+            bias_recovery_frame: br,
+            speed: oxcf.speed,
+            roi_enabled: roi_en,
+            lossless_requested: ll,
+            is_one_pass_rt_lag: lag,
+            refresh_alt_ref: rf.alt_ref_frame,
+            is_src_frame_alt_ref: rc.is_src_frame_alt_ref,
+            high_motion_content_screen_rtc: rc.high_motion_content_screen_rtc,
+            temporal_layer_id: svc.temporal_layer_id,
+            number_temporal_layers: svc.number_temporal_layers,
+            number_spatial_layers: svc.number_spatial_layers,
+            prev_number_spatial_layers: svc.prev_number_spatial_layers,
+            layer_is_key_frame: lk,
+            avg_frame_qindex_inter: avq,
+            avg_frame_low_motion: rc.avg_frame_low_motion,
+            active_map_enabled: am.enabled != 0,
+            percent_blocks_inactive: rc.percent_blocks_inactive,
+            sb_size: sq.sb_size,
+            rc_1_frame: rc.rc_1_frame,
+            rc_2_frame: rc.rc_2_frame,
+            width,
+            height,
+            avg_frame_bandwidth: rc.avg_frame_bandwidth,
+            rc_mode: oxcf.rc_cfg.mode,
+            refresh_golden_frame: rf.golden_frame,
+            rtc_external_ratectrl: rc.rtc_external_ratectrl,
+            mi_rows: mp.mi_rows,
+            mi_cols: mp.mi_cols,
+            cur_percent_refresh_adjustment: cr.percent_refresh_adjustment,
+            cur_rate_ratio_qdelta_adjustment: cr.rate_ratio_qdelta_adjustment,
+        };
+        let out = compute_update_parameters(&inputs);
+        apply_update_parameters(cr, &out);
+    }
+
+    #[derive(Clone, Copy)]
+    pub(super) enum SegOp {
+        Disable,
+        EnableAndInit { clear_all: bool },
+        SetAltQ(i32, i32),
+    }
+
+    #[inline]
+    pub(super) fn setup_cyclic_refresh_core(
+        muts: (&mut CYCLIC_REFRESH, &mut RefreshFrameInfo),
+        refs: (
+            &AV1EncoderConfig,
+            &RATE_CONTROL,
+            &SVC,
+            &CommonModeInfoParams,
+            &CommonQuantParams,
+            &SequenceHeader,
+        ),
+        frame: (bool, i32, i32, Option<(i32, i32)>, bool, bool),
+        maps: (
+            &mut [i8],
+            &mut [MaybeUninit<u8>],
+            Option<&[u8]>,
+            Option<&[u64]>,
+        ),
+        mut seg_op: impl FnMut(SegOp),
+        mut qdelta_by_rate: impl FnMut(i32, f64) -> i32,
+        mut compute_rdmult: impl FnMut(i32) -> i32,
+    ) {
+        let ((cr, refresh_frame), (oxcf, rc, svc, mp, qp, sq)) = (muts, refs);
+        let (active_map_enabled, width, height, prev_dims, frame_is_intra, bias_recovery_frame) =
+            frame;
+        let (cr_map, enc_seg_map, active_map, src_sad_blk) = maps;
+        let (mi_rows, mi_cols, mib_size, base_q, y_dc_delta_q, bit_depth) = (
+            mp.mi_rows,
+            mp.mi_cols,
+            sq.mib_size,
+            qp.base_qindex,
+            qp.y_dc_delta_q,
+            sq.bit_depth,
+        );
+        if let Some((pw, ph)) = prev_dims {
+            if is_resolution_change(
+                rc.rtc_external_ratectrl,
+                true,
+                svc.number_spatial_layers,
+                svc.temporal_layer_id,
+                width,
+                height,
+                pw,
+                ph,
+            ) {
+                cr_map.fill(0);
+                refresh_frame.golden_frame = true;
+                reset_on_resolution_change(cr);
+            }
+        }
+        if cr.apply_cyclic_refresh == 0 {
+            if !active_map_enabled || rc.percent_blocks_inactive == 100 {
+                enc_seg_map.fill(MaybeUninit::new(0));
+                seg_op(SegOp::Disable);
+            }
+            if frame_is_intra || rc.high_source_sad != 0 || bias_recovery_frame {
+                reset_when_disabled(cr);
+            }
+            return;
+        }
+        cr.counter_encode_maxq_scene_change += 1;
+        let q = av1_convert_qindex_to_q(base_q, bit_depth);
+        (cr.thresh_rate_sb, cr.thresh_dist_sb) =
+            setup_thresholds(rc.sb64_target_rate, q, oxcf.speed, width, height);
+        seg_op(SegOp::EnableAndInit {
+            clear_all: !active_map_enabled,
+        });
+        let (max_perc, rate_ratio) = (cr.max_qdelta_perc, cr.rate_ratio_qdelta);
+        let qd1 = clamp_deltaq(qdelta_by_rate(base_q, rate_ratio), max_perc, base_q);
+        cr.qindex_delta[1] = qd1;
+        cr.rdmult = compute_rdmult(clamp(base_q + y_dc_delta_q + qd1, 0, MAXQ));
+        seg_op(SegOp::SetAltQ(CR_SEGMENT_ID_BOOST1, qd1));
+        let rf2 = boost2_rate_factor(cr.rate_boost_fac, rate_ratio);
+        let qd2 = clamp_deltaq(qdelta_by_rate(base_q, rf2), max_perc, base_q);
+        cr.qindex_delta[2] = qd2;
+        seg_op(SegOp::SetAltQ(CR_SEGMENT_ID_BOOST2, qd2));
+        let map_inputs = UpdateMapInputs {
+            mi_rows,
+            mi_cols,
+            mib_size,
+            width,
+            height,
+            active_map_enabled,
+            percent_refresh: cr.percent_refresh,
+            sb_index: cr.sb_index,
+            use_block_sad_scene_det: cr.use_block_sad_scene_det != 0,
+            frames_since_key: rc.frames_since_key,
+            counter_encode_maxq_scene_change: cr.counter_encode_maxq_scene_change,
+            svc_spatial_layer_id: svc.spatial_layer_id,
+            svc_number_spatial_layers: svc.number_spatial_layers,
+            svc_number_temporal_layers: svc.number_temporal_layers,
+            svc_temporal_layer_id: svc.temporal_layer_id,
+        };
+        let map_out = update_map(&map_inputs, cr_map, enc_seg_map, active_map, src_sad_blk);
+        apply_setup_map_outputs(cr, &map_out);
+        if map_out.disable_segmentation {
+            seg_op(SegOp::Disable);
+        }
+    }
+
+    #[inline]
+    pub(super) fn disable_lf_cdef_from_state(
+        rc: &RATE_CONTROL,
+        sf: &SPEED_FEATURES,
+        active_map: &ActiveMap,
+        cr: &CYCLIC_REFRESH,
+        base_qindex: i32,
+    ) -> i32 {
+        should_disable_lf_cdef(
+            active_map.enabled != 0,
+            rc.percent_blocks_inactive,
+            sf.rt_sf.thresh_active_maps_skip_lf_cdef,
+            rc.frames_since_key,
+            cr.percent_refresh,
+            cr.counter_encode_maxq_scene_change,
+            rc.frame_source_sad,
+            base_qindex,
+            rc.worst_quality,
+            sf.rt_sf.skip_lf_screen,
+            rc.high_source_sad,
+        )
+    }
 }
 
 #[inline]
@@ -709,10 +1020,7 @@ pub unsafe extern "C-unwind" fn av1_cyclic_refresh_alloc(
         return ptr::null_mut();
     }
     let map = aom_calloc((mi_rows * mi_cols) as usize, size_of::<i8>()) as *mut i8;
-    (&raw mut (*cr).map).write(map);
-    (&raw mut (*cr).counter_encode_maxq_scene_change).write(0);
-    (&raw mut (*cr).percent_refresh_adjustment).write(5);
-    (&raw mut (*cr).rate_ratio_qdelta_adjustment).write(0.25f64);
+    core_impl::init_cyclic_refresh_struct(&mut *cr, map);
     if map.is_null() {
         av1_cyclic_refresh_free(cr);
         return ptr::null_mut();
@@ -724,7 +1032,8 @@ pub unsafe extern "C-unwind" fn av1_cyclic_refresh_alloc(
 // and is owned exclusively by this teardown call.
 pub unsafe extern "C-unwind" fn av1_cyclic_refresh_free(cr: *mut CYCLIC_REFRESH) {
     if !cr.is_null() {
-        aom_free((&raw const (*cr).map).read().cast());
+        let map = core::mem::replace(&mut (*cr).map, ptr::null_mut());
+        aom_free(map.cast());
         aom_free(cr.cast());
     }
 }
@@ -733,27 +1042,31 @@ pub unsafe extern "C-unwind" fn av1_cyclic_refresh_free(cr: *mut CYCLIC_REFRESH)
 // `common`, `rc`, and non-null `cyclic_refresh`.
 pub unsafe extern "C-unwind" fn av1_cyclic_refresh_estimate_bits_at_q(
     cpi: *const AV1_COMP,
-    correction_factor: f64,
+    cf: f64,
 ) -> i32 {
-    let cm = &raw const (*cpi).common;
-    let cr = (&raw const (*cpi).cyclic_refresh).read();
-    let base_qindex = (&raw const (*cm).quant_params.base_qindex).read();
-    let delta1 = (&raw const (*cr).qindex_delta[1]).read();
-    let delta2 = (&raw const (*cr).qindex_delta[2]).read();
-    let bits_base = av1_estimate_bits_at_q(cpi, base_qindex, correction_factor);
-    let bits_seg1 = av1_estimate_bits_at_q(cpi, base_qindex + delta1, correction_factor);
-    let bits_seg2 = av1_estimate_bits_at_q(cpi, base_qindex + delta2, correction_factor);
+    let (cm, cr) = (
+        &raw const (*cpi).common,
+        (&raw const (*cpi).cyclic_refresh).read(),
+    );
+    let bq = (&raw const (*cm).quant_params.base_qindex).read();
+    let (b0, b1, b2) = (
+        av1_estimate_bits_at_q(cpi, bq, cf),
+        av1_estimate_bits_at_q(cpi, bq + (&raw const (*cr).qindex_delta[1]).read(), cf),
+        av1_estimate_bits_at_q(cpi, bq + (&raw const (*cr).qindex_delta[2]).read(), cf),
+    );
+    let mp = &(*cm).mi_params;
+    let ext = (&raw const (*cpi).rc.rtc_external_ratectrl).read() != 0;
     core_impl::estimate_bits_at_q(
-        (&raw const (*cm).mi_params.MBs).read(),
-        (&raw const (*cm).mi_params.mi_rows).read(),
-        (&raw const (*cm).mi_params.mi_cols).read(),
-        (&raw const (*cr).actual_num_seg1_blocks).read(),
-        (&raw const (*cr).actual_num_seg2_blocks).read(),
-        (&raw const (*cr).percent_refresh).read(),
-        (&raw const (*cpi).rc.rtc_external_ratectrl).read() != 0,
-        bits_base,
-        bits_seg1,
-        bits_seg2,
+        mp.MBs,
+        mp.mi_rows,
+        mp.mi_cols,
+        (*cr).actual_num_seg1_blocks,
+        (*cr).actual_num_seg2_blocks,
+        (*cr).percent_refresh,
+        ext,
+        b0,
+        b1,
+        b2,
     )
 }
 
@@ -762,34 +1075,38 @@ pub unsafe extern "C-unwind" fn av1_cyclic_refresh_estimate_bits_at_q(
 pub unsafe extern "C-unwind" fn av1_cyclic_refresh_rc_bits_per_mb(
     cpi: *const AV1_COMP,
     i: i32,
-    correction_factor: f64,
+    cf: f64,
 ) -> i32 {
-    let cm = &raw const (*cpi).common;
-    let cr = (&raw const (*cpi).cyclic_refresh).read();
-    let frame_type = (&raw const (*cm).current_frame.frame_type).read();
-    let rate_factor = (&raw const (*cr).rate_ratio_qdelta).read();
-    let raw_deltaq = av1_compute_qdelta_by_rate(cpi, frame_type, i, rate_factor);
-    let deltaq = core_impl::clamp_deltaq(raw_deltaq, (&raw const (*cr).max_qdelta_perc).read(), i);
-    let accurate_estimate = (&raw const (*cpi).sf.hl_sf.accurate_bit_estimate).read();
-    let bits_base = av1_rc_bits_per_mb(cpi, frame_type, i, correction_factor, accurate_estimate);
-    let bits_boost = av1_rc_bits_per_mb(
-        cpi,
-        frame_type,
-        i + deltaq,
-        correction_factor,
-        accurate_estimate,
+    let (cm, cr) = (
+        &raw const (*cpi).common,
+        (&raw const (*cpi).cyclic_refresh).read(),
     );
+    let (ft, acc) = (
+        (&raw const (*cm).current_frame.frame_type).read(),
+        (&raw const (*cpi).sf.hl_sf.accurate_bit_estimate).read(),
+    );
+    let dq = core_impl::clamp_deltaq(
+        av1_compute_qdelta_by_rate(cpi, ft, i, (*cr).rate_ratio_qdelta),
+        (*cr).max_qdelta_perc,
+        i,
+    );
+    let (b0, bb, mp) = (
+        av1_rc_bits_per_mb(cpi, ft, i, cf, acc),
+        av1_rc_bits_per_mb(cpi, ft, i + dq, cf, acc),
+        &(*cm).mi_params,
+    );
+    let ext = (&raw const (*cpi).rc.rtc_external_ratectrl).read() != 0;
     core_impl::rc_bits_per_mb(
-        (&raw const (*cm).mi_params.MBs).read(),
-        (&raw const (*cm).mi_params.mi_rows).read(),
-        (&raw const (*cm).mi_params.mi_cols).read(),
-        (&raw const (*cr).target_num_seg_blocks).read(),
-        (&raw const (*cr).actual_num_seg1_blocks).read(),
-        (&raw const (*cr).actual_num_seg2_blocks).read(),
-        (&raw const (*cr).percent_refresh).read(),
-        (&raw const (*cpi).rc.rtc_external_ratectrl).read() != 0,
-        bits_base,
-        bits_boost,
+        mp.MBs,
+        mp.mi_rows,
+        mp.mi_cols,
+        (*cr).target_num_seg_blocks,
+        (*cr).actual_num_seg1_blocks,
+        (*cr).actual_num_seg2_blocks,
+        (*cr).percent_refresh,
+        ext,
+        b0,
+        bb,
     )
 }
 
@@ -801,65 +1118,50 @@ pub unsafe extern "C-unwind" fn av1_cyclic_refresh_rc_bits_per_mb(
 pub unsafe extern "C-unwind" fn av1_cyclic_reset_segment_skip(
     cpi: *const AV1_COMP,
     x: *mut MACROBLOCK,
-    mi_row: i32,
-    mi_col: i32,
-    bsize: BLOCK_SIZE,
-    dry_run: RUN_TYPE,
+    mr: i32,
+    mc: i32,
+    bs: BLOCK_SIZE,
+    dr: RUN_TYPE,
 ) {
-    let mut cdf_num: i32 = 0;
-    let cm = &raw const (*cpi).common;
-    let xd = &raw mut (*x).e_mbd;
-    let mbmi = (*xd).mi.read();
-    let prev_segment_id = (*mbmi).segment_id() as i32;
-    let cr = (&raw const (*cpi).cyclic_refresh).read();
-    let mi_rows = (&raw const (*cm).mi_params.mi_rows).read();
-    let mi_cols = (&raw const (*cm).mi_params.mi_cols).read();
-    let (xmis, ymis) = core_impl::clipped_block_mi_dims(bsize, mi_row, mi_col, mi_rows, mi_cols);
-    c_assert!(
-        (&raw const (*cm).seg.enabled).read() != 0,
-        c"cm->seg.enabled",
-        c"upstream/aom/av1/encoder/aq_cyclicrefresh.c",
-        166,
-        c"av1_cyclic_reset_segment_skip"
+    let (mut cn, cm, xd) = (0i32, &raw const (*cpi).common, &raw mut (*x).e_mbd);
+    let (mbmi, cr) = ((*xd).mi.read(), (&raw const (*cpi).cyclic_refresh).read());
+    let (ps, mrs, mcs) = (
+        (*mbmi).segment_id() as i32,
+        (&raw const (*cm).mi_params.mi_rows).read(),
+        (&raw const (*cm).mi_params.mi_cols).read(),
     );
-    let skip_over4x4 = (&raw const (*cr).skip_over4x4).read();
-    if skip_over4x4 == 0 && (&raw const (*cpi).roi.reference_enabled).read() == 0 {
-        let new_seg = av1_get_spatial_seg_pred(cm, xd, &raw mut cdf_num, skip_over4x4) as u8;
-        (*mbmi).set_segment_id(new_seg);
-        if prev_segment_id != new_seg as i32 {
-            let block_index = (mi_row * mi_cols + mi_col) as usize;
-            let mi_stride = mi_cols as usize;
-            let row_len = xmis as usize;
-            let cr_map_ptr = (&raw const (*cr).map).read().cast::<MaybeUninit<i8>>();
-            let enc_map_ptr = (&raw const (*cpi).enc_seg.map)
+    let (xm, ym) = core_impl::clipped_block_mi_dims(bs, mr, mc, mrs, mcs);
+    core_impl::assert_seg_enabled((&raw const (*cm).seg.enabled).read());
+    let so = (&raw const (*cr).skip_over4x4).read();
+    if so == 0 && (&raw const (*cpi).roi.reference_enabled).read() == 0 {
+        let ns = av1_get_spatial_seg_pred(cm, xd, &raw mut cn, so) as u8;
+        (*mbmi).set_segment_id(ns);
+        if ps != ns as i32 {
+            let (n, m0) = (
+                xm as usize,
+                (&raw const (*cr).map).read().cast::<MaybeUninit<i8>>(),
+            );
+            let m1 = (&raw const (*cpi).enc_seg.map)
                 .read()
                 .cast::<MaybeUninit<u8>>();
-            let cur_frame = (&raw const (*cm).cur_frame).read();
-            let cur_map_ptr = (&raw const (*cur_frame).seg_map)
+            let m2 = (&raw const (*(&raw const (*cm).cur_frame).read()).seg_map)
                 .read()
                 .cast::<MaybeUninit<u8>>();
-            // Slice strictly each row segment belonging to this block so concurrent
-            // tile/row-MT workers updating disjoint blocks never form overlapping `&mut` slices.
-            for mi_y in 0..ymis as usize {
-                let offset = block_index + mi_y * mi_stride;
-                slice::from_raw_parts_mut(cr_map_ptr.add(offset), row_len)
-                    .fill(MaybeUninit::new(0i8));
-                slice::from_raw_parts_mut(enc_map_ptr.add(offset), row_len)
-                    .fill(MaybeUninit::new(new_seg));
-                slice::from_raw_parts_mut(cur_map_ptr.add(offset), row_len)
-                    .fill(MaybeUninit::new(new_seg));
-            }
+            core_impl::for_each_block_row_offset(mr, mc, mcs, ym, 1, |o| {
+                slice::from_raw_parts_mut(m0.add(o), n).fill(MaybeUninit::new(0i8));
+                slice::from_raw_parts_mut(m1.add(o), n).fill(MaybeUninit::new(ns));
+                slice::from_raw_parts_mut(m2.add(o), n).fill(MaybeUninit::new(ns));
+            });
         }
     }
-    if dry_run == 0 {
-        let (d1, d2) = core_impl::segment_counter_delta(prev_segment_id, xmis * ymis);
-        if d1 != 0 {
-            let cur = (&raw const (*x).actual_num_seg1_blocks).read();
-            (&raw mut (*x).actual_num_seg1_blocks).write(cur - d1);
-        } else if d2 != 0 {
-            let cur = (&raw const (*x).actual_num_seg2_blocks).read();
-            (&raw mut (*x).actual_num_seg2_blocks).write(cur - d2);
-        }
+    if dr == 0 {
+        core_impl::apply_counter_delta(
+            &mut (*x).actual_num_seg1_blocks,
+            &mut (*x).actual_num_seg2_blocks,
+            ps,
+            xm * ym,
+            -1,
+        );
     }
 }
 
@@ -871,383 +1173,244 @@ pub unsafe extern "C-unwind" fn av1_cyclic_reset_segment_skip(
 pub unsafe extern "C-unwind" fn av1_cyclic_refresh_update_segment(
     cpi: *const AV1_COMP,
     x: *mut MACROBLOCK,
-    mi_row: i32,
-    mi_col: i32,
-    bsize: BLOCK_SIZE,
+    mr: i32,
+    mc: i32,
+    bs: BLOCK_SIZE,
     rate: i64,
     dist: i64,
     skip: i32,
-    dry_run: RUN_TYPE,
+    dr: RUN_TYPE,
 ) {
-    let cm = &raw const (*cpi).common;
-    let xd = &raw mut (*x).e_mbd;
-    let mbmi = (*xd).mi.read();
-    let cr = (&raw const (*cpi).cyclic_refresh).read();
-    let mi_rows = (&raw const (*cm).mi_params.mi_rows).read();
-    let mi_cols = (&raw const (*cm).mi_params.mi_cols).read();
-    let (xmis, ymis) = core_impl::clipped_block_mi_dims(bsize, mi_row, mi_col, mi_rows, mi_cols);
-    let block_index = (mi_row * mi_cols + mi_col) as usize;
-    let noise_level = if (&raw const (*cpi).noise_estimate.enabled).read() != 0 {
+    let (cm, mbmi, cr) = (
+        &raw const (*cpi).common,
+        (*x).e_mbd.mi.read(),
+        (&raw const (*cpi).cyclic_refresh).read(),
+    );
+    let (mrs, mcs) = (
+        (&raw const (*cm).mi_params.mi_rows).read(),
+        (&raw const (*cm).mi_params.mi_cols).read(),
+    );
+    let (xm, ym) = core_impl::clipped_block_mi_dims(bs, mr, mc, mrs, mcs);
+    let nl = if (&raw const (*cpi).noise_estimate.enabled).read() != 0 {
         (&raw const (*cpi).noise_estimate.level).read() as i32
     } else {
         0
     };
-    let refresh_this_block = core_impl::candidate_refresh_aq(
+    let (td, tr, mt, rb) = (
         (&raw const (*cr).thresh_dist_sb).read(),
         (&raw const (*cr).thresh_rate_sb).read(),
         (&raw const (*cr).motion_thresh).read(),
         (&raw const (*cr).rate_boost_fac).read(),
+    );
+    let (mv0, mvi, s2, inter) = (
         (&raw const (*mbmi).mv[0].as_mv).read(),
         (&raw const (*mbmi).mv[0].as_int).read(),
         has_second_ref(mbmi) != 0,
         is_inter_block(mbmi) != 0,
-        rate,
-        dist,
-        bsize,
-        noise_level,
     );
-    let sh = if (&raw const (*cr).skip_over4x4).read() != 0 {
-        2usize
-    } else {
-        1usize
-    };
-    let cr_map_ptr = (&raw const (*cr).map).read();
-    let cur_map_val = cr_map_ptr.add(block_index).read();
-    let (segment_id, new_map_val) = core_impl::compute_update_segment_state(
+    let rtb =
+        core_impl::candidate_refresh_aq(td, tr, mt, rb, mv0, mvi, s2, inter, rate, dist, bs, nl);
+    let (sh, mp) = (
+        if (&raw const (*cr).skip_over4x4).read() != 0 {
+            2
+        } else {
+            1
+        },
+        (&raw const (*cr).map).read(),
+    );
+    let (sid, mv) = core_impl::compute_update_segment_state(
         (*mbmi).segment_id(),
-        cur_map_val,
-        refresh_this_block,
+        mp.add((mr * mcs + mc) as usize).read(),
+        rtb,
         skip,
         (&raw const (*cr).time_for_refresh).read(),
     );
-    (*mbmi).set_segment_id(segment_id);
-
-    let mi_stride = mi_cols as usize;
-    let row_len = xmis as usize;
-    let cr_map_uninit = cr_map_ptr.cast::<MaybeUninit<i8>>();
-    let enc_map_ptr = (&raw const (*cpi).enc_seg.map)
+    (*mbmi).set_segment_id(sid);
+    let (n, m0) = (xm as usize, mp.cast::<MaybeUninit<i8>>());
+    let m1 = (&raw const (*cpi).enc_seg.map)
         .read()
         .cast::<MaybeUninit<u8>>();
-    let cur_frame = (&raw const (*cm).cur_frame).read();
-    let cur_map_ptr = (&raw const (*cur_frame).seg_map)
+    let m2 = (&raw const (*(&raw const (*cm).cur_frame).read()).seg_map)
         .read()
         .cast::<MaybeUninit<u8>>();
-    // Slice strictly each row segment belonging to this block so concurrent
-    // tile/row-MT workers updating disjoint blocks never form overlapping `&mut` slices.
-    let mut mi_y = 0usize;
-    while mi_y < ymis as usize {
-        let offset = block_index + mi_y * mi_stride;
-        slice::from_raw_parts_mut(cr_map_uninit.add(offset), row_len)
-            .fill(MaybeUninit::new(new_map_val));
-        slice::from_raw_parts_mut(enc_map_ptr.add(offset), row_len)
-            .fill(MaybeUninit::new(segment_id));
-        slice::from_raw_parts_mut(cur_map_ptr.add(offset), row_len)
-            .fill(MaybeUninit::new(segment_id));
-        mi_y += sh;
-    }
-
-    if dry_run == 0 {
-        let (d1, d2) = core_impl::segment_counter_delta(segment_id as i32, xmis * ymis);
-        if d1 != 0 {
-            let cur = (&raw const (*x).actual_num_seg1_blocks).read();
-            (&raw mut (*x).actual_num_seg1_blocks).write(cur + d1);
-        } else if d2 != 0 {
-            let cur = (&raw const (*x).actual_num_seg2_blocks).read();
-            (&raw mut (*x).actual_num_seg2_blocks).write(cur + d2);
-        }
+    core_impl::for_each_block_row_offset(mr, mc, mcs, ym, sh, |o| {
+        slice::from_raw_parts_mut(m0.add(o), n).fill(MaybeUninit::new(mv));
+        slice::from_raw_parts_mut(m1.add(o), n).fill(MaybeUninit::new(sid));
+        slice::from_raw_parts_mut(m2.add(o), n).fill(MaybeUninit::new(sid));
+    });
+    if dr == 0 {
+        core_impl::apply_counter_delta(
+            &mut (*x).actual_num_seg1_blocks,
+            &mut (*x).actual_num_seg2_blocks,
+            sid as i32,
+            xm * ym,
+            1,
+        );
     }
 }
 
 // SAFETY: caller guarantees `x` points to a valid `MACROBLOCK`.
 pub unsafe extern "C-unwind" fn av1_init_cyclic_refresh_counters(x: *mut MACROBLOCK) {
-    (&raw mut (*x).actual_num_seg1_blocks).write(0);
-    (&raw mut (*x).actual_num_seg2_blocks).write(0);
+    (
+        (&raw mut (*x).actual_num_seg1_blocks).write(0),
+        (&raw mut (*x).actual_num_seg2_blocks).write(0),
+    );
 }
 
 // SAFETY: caller guarantees `cyclic_refresh` and `x` point to valid initialized structs.
 pub unsafe extern "C-unwind" fn av1_accumulate_cyclic_refresh_counters(
-    cyclic_refresh: *mut CYCLIC_REFRESH,
+    cr: *mut CYCLIC_REFRESH,
     x: *const MACROBLOCK,
 ) {
-    let s1 = (&raw const (*cyclic_refresh).actual_num_seg1_blocks).read()
-        + (&raw const (*x).actual_num_seg1_blocks).read();
-    let s2 = (&raw const (*cyclic_refresh).actual_num_seg2_blocks).read()
-        + (&raw const (*x).actual_num_seg2_blocks).read();
-    (&raw mut (*cyclic_refresh).actual_num_seg1_blocks).write(s1);
-    (&raw mut (*cyclic_refresh).actual_num_seg2_blocks).write(s2);
+    (*cr).actual_num_seg1_blocks += (&raw const (*x).actual_num_seg1_blocks).read();
+    (*cr).actual_num_seg2_blocks += (&raw const (*x).actual_num_seg2_blocks).read();
 }
 
 // SAFETY: caller guarantees `cpi` points to a valid `AV1_COMP` with valid `ppi` and
 // `cyclic_refresh` pointers and `sf.rt_sf.gf_length_lvl` in `0..=1`.
 pub unsafe extern "C-unwind" fn av1_cyclic_refresh_set_golden_update(cpi: *mut AV1_COMP) {
-    let ppi = (&raw const (*cpi).ppi).read();
-    let cr = (&raw const (*cpi).cyclic_refresh).read();
-    let interval = core_impl::compute_golden_update_interval(
-        (&raw const (*cr).percent_refresh).read(),
-        (&raw const (*cpi).sf.rt_sf.gf_length_lvl).read(),
-        (&raw const (*cpi).rc.avg_frame_low_motion).read(),
+    let (ppi, cr) = (
+        (&raw const (*cpi).ppi).read(),
+        (&raw const (*cpi).cyclic_refresh).read(),
     );
-    (&raw mut (*ppi).p_rc.baseline_gf_interval).write(interval);
+    let iv = core_impl::compute_golden_update_interval(
+        (*cr).percent_refresh,
+        (*cpi).sf.rt_sf.gf_length_lvl,
+        (*cpi).rc.avg_frame_low_motion,
+    );
+    (&raw mut (*ppi).p_rc.baseline_gf_interval).write(iv);
 }
 
 // SAFETY: caller guarantees `cpi` points to a valid `AV1_COMP` with valid `ppi`,
 // `common.seq_params`, `cyclic_refresh`, and (when `svc.number_spatial_layers > 1`)
 // `svc.layer_context` covering `svc.temporal_layer_id`.
 pub unsafe extern "C-unwind" fn av1_cyclic_refresh_update_parameters(cpi: *mut AV1_COMP) {
-    let ppi = (&raw const (*cpi).ppi).read();
-    let cm = &raw const (*cpi).common;
-    let cr = (&raw const (*cpi).cyclic_refresh).read();
-    let seq_params = (&raw const (*cm).seq_params).read();
-    let num_sl = (&raw const (*cpi).svc.number_spatial_layers).read();
-    let tl_id = (&raw const (*cpi).svc.temporal_layer_id).read();
-    let layer_is_key_frame = if num_sl > 1 {
-        let lc_ptr = (&raw const (*cpi).svc.layer_context).read();
-        (&raw const (*lc_ptr.offset(tl_id as isize)).is_key_frame).read()
+    let (ppi, cm, cr) = ((*cpi).ppi, &raw const (*cpi).common, (*cpi).cyclic_refresh);
+    let lk = if (*cpi).svc.number_spatial_layers > 1 {
+        (*(*cpi)
+            .svc
+            .layer_context
+            .offset((*cpi).svc.temporal_layer_id as isize))
+        .is_key_frame
     } else {
         0
     };
-    let inputs = core_impl::UpdateParamsInputs {
-        best_quality: (&raw const (*cpi).rc.best_quality).read(),
-        high_source_sad: (&raw const (*cpi).rc.high_source_sad).read(),
-        content: (&raw const (*cpi).oxcf.tune_cfg.content).read(),
-        use_svc: (&raw const (*ppi).use_svc).read(),
-        frames_since_key: (&raw const (*cpi).rc.frames_since_key).read(),
-        counter_encode_maxq_scene_change: (&raw const (*cr).counter_encode_maxq_scene_change)
-            .read(),
-        frame_is_intra_only: frame_is_intra_only(cm) != 0,
-        bias_recovery_frame: (&raw const (*ppi).rtc_ref.bias_recovery_frame).read(),
-        speed: (&raw const (*cpi).oxcf.speed).read(),
-        roi_enabled: (&raw const (*cpi).roi.enabled).read(),
-        lossless_requested: is_lossless_requested(&raw const (*cpi).oxcf.rc_cfg) != 0,
-        is_one_pass_rt_lag: is_one_pass_rt_lag_params(cpi) != 0,
-        refresh_alt_ref: (&raw const (*cpi).refresh_frame.alt_ref_frame).read(),
-        is_src_frame_alt_ref: (&raw const (*cpi).rc.is_src_frame_alt_ref).read(),
-        high_motion_content_screen_rtc: (&raw const (*cpi).rc.high_motion_content_screen_rtc)
-            .read(),
-        temporal_layer_id: tl_id,
-        number_temporal_layers: (&raw const (*cpi).svc.number_temporal_layers).read(),
-        number_spatial_layers: num_sl,
-        prev_number_spatial_layers: (&raw const (*cpi).svc.prev_number_spatial_layers).read(),
-        layer_is_key_frame,
-        avg_frame_qindex_inter: (&raw const (*ppi).p_rc.avg_frame_qindex[INTER_FRAME as usize])
-            .read(),
-        avg_frame_low_motion: (&raw const (*cpi).rc.avg_frame_low_motion).read(),
-        active_map_enabled: (&raw const (*cpi).active_map.enabled).read() != 0,
-        percent_blocks_inactive: (&raw const (*cpi).rc.percent_blocks_inactive).read(),
-        sb_size: (&raw const (*seq_params).sb_size).read(),
-        rc_1_frame: (&raw const (*cpi).rc.rc_1_frame).read(),
-        rc_2_frame: (&raw const (*cpi).rc.rc_2_frame).read(),
-        width: (&raw const (*cm).width).read(),
-        height: (&raw const (*cm).height).read(),
-        avg_frame_bandwidth: (&raw const (*cpi).rc.avg_frame_bandwidth).read(),
-        rc_mode: (&raw const (*cpi).oxcf.rc_cfg.mode).read(),
-        refresh_golden_frame: (&raw const (*cpi).refresh_frame.golden_frame).read(),
-        rtc_external_ratectrl: (&raw const (*cpi).rc.rtc_external_ratectrl).read(),
-        mi_rows: (&raw const (*cm).mi_params.mi_rows).read(),
-        mi_cols: (&raw const (*cm).mi_params.mi_cols).read(),
-        cur_percent_refresh_adjustment: (&raw const (*cr).percent_refresh_adjustment).read(),
-        cur_rate_ratio_qdelta_adjustment: (&raw const (*cr).rate_ratio_qdelta_adjustment).read(),
-    };
-    let out = core_impl::compute_update_parameters(&inputs);
-    (&raw mut (*cr).percent_refresh_adjustment).write(out.percent_refresh_adjustment);
-    (&raw mut (*cr).rate_ratio_qdelta_adjustment).write(out.rate_ratio_qdelta_adjustment);
-    (&raw mut (*cr).skip_over4x4).write(out.skip_over4x4);
-    (&raw mut (*cr).apply_cyclic_refresh).write(out.apply_cyclic_refresh);
-    if let Some(active) = out.active_params {
-        (&raw mut (*cr).percent_refresh).write(active.percent_refresh);
-        (&raw mut (*cr).max_qdelta_perc).write(active.max_qdelta_perc);
-        (&raw mut (*cr).time_for_refresh).write(active.time_for_refresh);
-        (&raw mut (*cr).use_block_sad_scene_det).write(active.use_block_sad_scene_det);
-        (&raw mut (*cr).motion_thresh).write(active.motion_thresh);
-        (&raw mut (*cr).rate_boost_fac).write(active.rate_boost_fac);
-        (&raw mut (*cr).rate_ratio_qdelta).write(active.rate_ratio_qdelta);
-        if let Some((seg1, seg2)) = active.external_seg_blocks {
-            (&raw mut (*cr).actual_num_seg1_blocks).write(seg1);
-            (&raw mut (*cr).actual_num_seg2_blocks).write(seg2);
-        }
-    }
+    let (us, br, avq) = (
+        (&raw const (*ppi).use_svc).read(),
+        (&raw const (*ppi).rtc_ref.bias_recovery_frame).read(),
+        (&raw const (*ppi).p_rc.avg_frame_qindex[INTER_FRAME as usize]).read(),
+    );
+    let (io, ll, lag) = (
+        frame_is_intra_only(cm) != 0,
+        is_lossless_requested(&raw const (*cpi).oxcf.rc_cfg) != 0,
+        is_one_pass_rt_lag_params(cpi) != 0,
+    );
+    let fl = (
+        (*cpi).roi.enabled,
+        us,
+        io,
+        br,
+        ll,
+        lag,
+        lk,
+        avq,
+        (*cm).width,
+        (*cm).height,
+    );
+    core_impl::update_parameters_from_state(
+        &mut *cr,
+        &(*cpi).oxcf,
+        &(*cpi).rc,
+        &(*cpi).svc,
+        &(*cpi).refresh_frame,
+        &(*cpi).active_map,
+        &(*cm).mi_params,
+        &*(*cm).seq_params,
+        fl,
+    );
 }
 
 // SAFETY: caller guarantees `cpi` points to a valid `AV1_COMP` with valid `ppi`,
 // `common.seq_params`, `cyclic_refresh`, `cr->map`, `cpi->enc_seg.map`, and
 // optional `active_map.map` / `src_sad_blk_64x64` buffers matching the frame dimensions.
 pub unsafe extern "C-unwind" fn av1_cyclic_refresh_setup(cpi: *mut AV1_COMP) {
-    let cm = &raw mut (*cpi).common;
-    let ppi = (&raw const (*cpi).ppi).read();
-    let cr = (&raw const (*cpi).cyclic_refresh).read();
-    let seg = &raw mut (*cm).seg;
-    let scene_change_detected = (&raw const (*cpi).rc.high_source_sad).read() != 0;
-    let gf_idx = (&raw const (*cpi).gf_frame_index).read() as usize;
-    let boost_index = (15).min((&raw const (*ppi).p_rc.gfu_boost).read() / 100);
-    let layer_depth = (&raw const (*ppi).gf_group.layer_depth[gf_idx])
-        .read()
-        .min(6);
-    let frame_type = (&raw const (*cm).current_frame.frame_type).read();
-    let mi_rows = (&raw const (*cm).mi_params.mi_rows).read();
-    let mi_cols = (&raw const (*cm).mi_params.mi_cols).read();
-    let total_mi = (mi_rows * mi_cols) as usize;
-    let width = (&raw const (*cm).width).read();
-    let height = (&raw const (*cm).height).read();
-
-    let prev_frame = (&raw const (*cm).prev_frame).read();
-    let resolution_change = (&raw const (*cpi).rc.rtc_external_ratectrl).read() == 0
-        && !prev_frame.is_null()
-        && (&raw const (*cpi).svc.number_spatial_layers).read() == 1
-        && (width != (&raw const (*prev_frame).width).read()
-            || height != (&raw const (*prev_frame).height).read());
-    if resolution_change && (&raw const (*cpi).svc.temporal_layer_id).read() == 0 {
-        slice::from_raw_parts_mut(
-            (&raw const (*cr).map).read().cast::<MaybeUninit<i8>>(),
-            total_mi,
-        )
-        .fill(MaybeUninit::new(0));
-        (&raw mut (*cr).sb_index).write(0);
-        (&raw mut (*cr).last_sb_index).write(0);
-        (&raw mut (*cpi).refresh_frame.golden_frame).write(true);
-        (&raw mut (*cr).apply_cyclic_refresh).write(0);
-        (&raw mut (*cr).counter_encode_maxq_scene_change).write(0);
-        (&raw mut (*cr).percent_refresh_adjustment).write(5);
-        (&raw mut (*cr).rate_ratio_qdelta_adjustment).write(0.25f64);
-    }
-
-    if (&raw const (*cr).apply_cyclic_refresh).read() == 0 {
-        if (&raw const (*cpi).active_map.enabled).read() == 0
-            || (&raw const (*cpi).rc.percent_blocks_inactive).read() == 100
-        {
-            slice::from_raw_parts_mut(
-                (&raw const (*cpi).enc_seg.map)
-                    .read()
-                    .cast::<MaybeUninit<u8>>(),
-                total_mi,
-            )
-            .fill(MaybeUninit::new(0));
-            av1_disable_segmentation(seg);
-        }
-        if frame_is_intra_only(cm) != 0
-            || scene_change_detected
-            || (&raw const (*ppi).rtc_ref.bias_recovery_frame).read()
-        {
-            (&raw mut (*cr).sb_index).write(0);
-            (&raw mut (*cr).last_sb_index).write(0);
-            (&raw mut (*cr).counter_encode_maxq_scene_change).write(0);
-            (&raw mut (*cr).actual_num_seg1_blocks).write(0);
-            (&raw mut (*cr).actual_num_seg2_blocks).write(0);
-        }
-        return;
-    }
-
-    let counter = (&raw const (*cr).counter_encode_maxq_scene_change).read() + 1;
-    (&raw mut (*cr).counter_encode_maxq_scene_change).write(counter);
-    let seq_params = (&raw const (*cm).seq_params).read();
-    let bit_depth = (&raw const (*seq_params).bit_depth).read();
-    let base_qindex = (&raw const (*cm).quant_params.base_qindex).read();
-    let y_dc_delta_q = (&raw const (*cm).quant_params.y_dc_delta_q).read();
-    let q = av1_convert_qindex_to_q(base_qindex, bit_depth);
-    let (thresh_rate_sb, thresh_dist_sb) = core_impl::setup_thresholds(
-        (&raw const (*cpi).rc.sb64_target_rate).read(),
-        q,
-        (&raw const (*cpi).oxcf.speed).read(),
-        width,
-        height,
+    use core_impl::SegOp as S;
+    let (cm, ppi, cr) = (&raw mut (*cpi).common, (*cpi).ppi, (*cpi).cyclic_refresh);
+    let (seg, sq, mp) = (&raw mut (*cm).seg, &*(*cm).seq_params, &(*cm).mi_params);
+    let (gf, n) = (
+        (*cpi).gf_frame_index as usize,
+        (mp.mi_rows * mp.mi_cols) as usize,
     );
-    (&raw mut (*cr).thresh_rate_sb).write(thresh_rate_sb);
-    (&raw mut (*cr).thresh_dist_sb).write(thresh_dist_sb);
-
-    av1_enable_segmentation(seg);
-    let active_map_enabled = (&raw const (*cpi).active_map.enabled).read() != 0;
-    if !active_map_enabled {
-        av1_clearall_segfeatures(seg);
-    }
-    av1_disable_segfeature(seg, CR_SEGMENT_ID_BASE, SEG_LVL_ALT_Q as SEG_LVL_FEATURES);
-    av1_enable_segfeature(seg, CR_SEGMENT_ID_BOOST1, SEG_LVL_ALT_Q as SEG_LVL_FEATURES);
-    av1_enable_segfeature(seg, CR_SEGMENT_ID_BOOST2, SEG_LVL_ALT_Q as SEG_LVL_FEATURES);
-
-    let max_qdelta_perc = (&raw const (*cr).max_qdelta_perc).read();
-    let rate_ratio_qdelta = (&raw const (*cr).rate_ratio_qdelta).read();
-    let raw_delta1 = av1_compute_qdelta_by_rate(cpi, frame_type, base_qindex, rate_ratio_qdelta);
-    let qindex_delta1 = core_impl::clamp_deltaq(raw_delta1, max_qdelta_perc, base_qindex);
-    (&raw mut (*cr).qindex_delta[1]).write(qindex_delta1);
-    let qindex2 = clamp(base_qindex + y_dc_delta_q + qindex_delta1, 0, MAXQ);
-    let rdmult = av1_compute_rd_mult(
-        qindex2,
-        bit_depth,
-        (&raw const (*ppi).gf_group.update_type[gf_idx]).read(),
-        layer_depth,
-        boost_index,
-        frame_type,
-        (&raw const (*cpi).oxcf.q_cfg.use_fixed_qp_offsets).read(),
+    let (ae, sp, prev) = (
+        (*cpi).active_map.enabled != 0,
+        (*cpi).src_sad_blk_64x64,
+        (*cm).prev_frame,
+    );
+    let pd = (!prev.is_null()).then(|| ((*prev).width, (*prev).height));
+    let ut = (&raw const (*ppi).gf_group.update_type[gf]).read();
+    let ld = (&raw const (*ppi).gf_group.layer_depth[gf]).read().min(6);
+    let gb = 15.min((&raw const (*ppi).p_rc.gfu_boost).read() / 100);
+    let br = (&raw const (*ppi).rtc_ref.bias_recovery_frame).read();
+    let (ft, ox, sc) = (
+        (*cm).current_frame.frame_type,
+        &(*cpi).oxcf,
         is_stat_consumption_stage(cpi),
-        (&raw const (*cpi).oxcf.tune_cfg.tuning).read(),
-        (&raw const (*cpi).oxcf.mode).read(),
     );
-    (&raw mut (*cr).rdmult).write(rdmult);
-    av1_set_segdata(
-        seg,
-        CR_SEGMENT_ID_BOOST1,
-        SEG_LVL_ALT_Q as SEG_LVL_FEATURES,
-        qindex_delta1,
+    let sad_n = core_impl::setup_sb_grid_len(mp.mi_rows, mp.mi_cols, sq.mib_size);
+    let am = ae.then(|| slice::from_raw_parts((*cpi).active_map.map, n));
+    let ss = (!sp.is_null()).then(|| slice::from_raw_parts(sp, sad_n));
+    let (m0, m1) = (
+        slice::from_raw_parts_mut((*cr).map, n),
+        slice::from_raw_parts_mut((*cpi).enc_seg.map.cast(), n),
     );
-
-    let rate_factor2 =
-        core_impl::boost2_rate_factor((&raw const (*cr).rate_boost_fac).read(), rate_ratio_qdelta);
-    let raw_delta2 = av1_compute_qdelta_by_rate(cpi, frame_type, base_qindex, rate_factor2);
-    let qindex_delta2 = core_impl::clamp_deltaq(raw_delta2, max_qdelta_perc, base_qindex);
-    (&raw mut (*cr).qindex_delta[2]).write(qindex_delta2);
-    av1_set_segdata(
-        seg,
-        CR_SEGMENT_ID_BOOST2,
-        SEG_LVL_ALT_Q as SEG_LVL_FEATURES,
-        qindex_delta2,
+    let fr = (
+        ae,
+        (*cm).width,
+        (*cm).height,
+        pd,
+        frame_is_intra_only(cm) != 0,
+        br,
     );
-
-    let mib_size = (&raw const (*seq_params).mib_size).read();
-    let sb_cols = (mi_cols + mib_size - 1) / mib_size;
-    let sb_rows = (mi_rows + mib_size - 1) / mib_size;
-    let map_inputs = core_impl::UpdateMapInputs {
-        mi_rows,
-        mi_cols,
-        mib_size,
-        width,
-        height,
-        active_map_enabled,
-        percent_refresh: (&raw const (*cr).percent_refresh).read(),
-        sb_index: (&raw const (*cr).sb_index).read(),
-        use_block_sad_scene_det: (&raw const (*cr).use_block_sad_scene_det).read() != 0,
-        frames_since_key: (&raw const (*cpi).rc.frames_since_key).read(),
-        counter_encode_maxq_scene_change: counter,
-        svc_spatial_layer_id: (&raw const (*cpi).svc.spatial_layer_id).read(),
-        svc_number_spatial_layers: (&raw const (*cpi).svc.number_spatial_layers).read(),
-        svc_number_temporal_layers: (&raw const (*cpi).svc.number_temporal_layers).read(),
-        svc_temporal_layer_id: (&raw const (*cpi).svc.temporal_layer_id).read(),
+    let fa = SEG_LVL_ALT_Q as SEG_LVL_FEATURES;
+    let sop = |op| match op {
+        S::Disable => av1_disable_segmentation(seg),
+        S::EnableAndInit { clear_all } => {
+            av1_enable_segmentation(seg);
+            if clear_all {
+                av1_clearall_segfeatures(seg);
+            }
+            av1_disable_segfeature(seg, CR_SEGMENT_ID_BASE, fa);
+            av1_enable_segfeature(seg, CR_SEGMENT_ID_BOOST1, fa);
+            av1_enable_segfeature(seg, CR_SEGMENT_ID_BOOST2, fa);
+        }
+        S::SetAltQ(s, qd) => av1_set_segdata(seg, s, fa, qd),
     };
-    let cr_map = slice::from_raw_parts_mut((&raw const (*cr).map).read(), total_mi);
-    let seg_map = slice::from_raw_parts_mut(
-        (&raw const (*cpi).enc_seg.map)
-            .read()
-            .cast::<MaybeUninit<u8>>(),
-        total_mi,
+    let refs = (ox, &(*cpi).rc, &(*cpi).svc, mp, &(*cm).quant_params, sq);
+    let cp: *const AV1_COMP = cpi;
+    let qd = |bq, rr| av1_compute_qdelta_by_rate(cp, ft, bq, rr);
+    let rdm = |q| {
+        av1_compute_rd_mult(
+            q,
+            sq.bit_depth,
+            ut,
+            ld,
+            gb,
+            ft,
+            ox.q_cfg.use_fixed_qp_offsets,
+            sc,
+            ox.tune_cfg.tuning,
+            ox.mode,
+        )
+    };
+    core_impl::setup_cyclic_refresh_core(
+        (&mut *cr, &mut (*cpi).refresh_frame),
+        refs,
+        fr,
+        (m0, m1, am, ss),
+        sop,
+        qd,
+        rdm,
     );
-    let active_map_4x4 = if active_map_enabled {
-        Some(slice::from_raw_parts(
-            (&raw const (*cpi).active_map.map).read(),
-            total_mi,
-        ))
-    } else {
-        None
-    };
-    let sad_ptr = (&raw const (*cpi).src_sad_blk_64x64).read();
-    let src_sad = if !sad_ptr.is_null() {
-        Some(slice::from_raw_parts(sad_ptr, (sb_cols * sb_rows) as usize))
-    } else {
-        None
-    };
-    let map_out = core_impl::update_map(&map_inputs, cr_map, seg_map, active_map_4x4, src_sad);
-    (&raw mut (*cr).sb_index).write(map_out.sb_index);
-    (&raw mut (*cr).last_sb_index).write(map_out.last_sb_index);
-    (&raw mut (*cr).target_num_seg_blocks).write(map_out.target_num_seg_blocks);
-    if map_out.disable_segmentation {
-        av1_disable_segmentation(seg);
-    }
 }
 
 // SAFETY: caller guarantees `cr` points to an initialized `CYCLIC_REFRESH`.
@@ -1257,19 +1420,12 @@ pub unsafe extern "C-unwind" fn av1_cyclic_refresh_get_rdmult(cr: *const CYCLIC_
 
 // SAFETY: caller guarantees `cpi` points to a valid `AV1_COMP` with valid `cyclic_refresh`.
 pub unsafe extern "C-unwind" fn av1_cyclic_refresh_disable_lf_cdef(cpi: *mut AV1_COMP) -> i32 {
-    let cr = (&raw const (*cpi).cyclic_refresh).read();
-    core_impl::should_disable_lf_cdef(
-        (&raw const (*cpi).active_map.enabled).read() != 0,
-        (&raw const (*cpi).rc.percent_blocks_inactive).read(),
-        (&raw const (*cpi).sf.rt_sf.thresh_active_maps_skip_lf_cdef).read(),
-        (&raw const (*cpi).rc.frames_since_key).read(),
-        (&raw const (*cr).percent_refresh).read(),
-        (&raw const (*cr).counter_encode_maxq_scene_change).read(),
-        (&raw const (*cpi).rc.frame_source_sad).read(),
-        (&raw const (*cpi).common.quant_params.base_qindex).read(),
-        (&raw const (*cpi).rc.worst_quality).read(),
-        (&raw const (*cpi).sf.rt_sf.skip_lf_screen).read(),
-        (&raw const (*cpi).rc.high_source_sad).read(),
+    core_impl::disable_lf_cdef_from_state(
+        &(*cpi).rc,
+        &(*cpi).sf,
+        &(*cpi).active_map,
+        &*(*cpi).cyclic_refresh,
+        (*cpi).common.quant_params.base_qindex,
     )
 }
 

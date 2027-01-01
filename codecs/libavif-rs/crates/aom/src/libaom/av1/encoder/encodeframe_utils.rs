@@ -13,7 +13,7 @@
 
 use ::core::ptr;
 
-use crate::aom::aom_codec::{aom_internal_error, aom_internal_error_static};
+use crate::aom::aom_codec::aom_internal_error;
 use crate::aom_dsp::prob::update_cdf;
 use crate::aom_mem::aom_mem::{aom_free, aom_malloc, aom_memalign};
 use crate::av1::common::av1_common_int::{classify_partition, get_y_mode_cdf};
@@ -3469,7 +3469,6 @@ fn efu_bm<'a>(e: &'a mut env::UtilsEnv<'_>, req: EfuBM) -> EfuMO<'a> {
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn efu_ffi(e: &mut env::UtilsEnv<'_>, call: EfuF<'_>) -> EfuFO {
     use aom_internal_error as ierr;
-    use aom_internal_error_static as ierrs;
     use aom_malloc as mlc;
     use aom_memalign as mal;
     use av1_allow_intrabc as aibc;
@@ -3793,7 +3792,13 @@ fn efu_ffi(e: &mut env::UtilsEnv<'_>, call: EfuF<'_>) -> EfuFO {
                 &raw mut (*efu_nn((*t).mb.e_mbd.tile_ctx)).ndvc,
                 efu_nn((*t).mb.dv_costs),
             ),
-            F::MemErr(msg) => ierrs(efu_nn((*m).error), ME, Some(msg)),
+            F::MemErr(s) => ierr(
+                efu_nn((*m).error),
+                ME,
+                c"%.*s".as_ptr(),
+                s.len() as i32,
+                s.as_ptr(),
+            ),
         }
     }
     o

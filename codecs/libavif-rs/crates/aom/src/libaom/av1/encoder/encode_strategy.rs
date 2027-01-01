@@ -11,7 +11,7 @@
 
 // Ported from upstream/aom/av1/encoder/encode_strategy.c.
 
-use crate::aom::aom_codec::aom_internal_error_static;
+use crate::aom::aom_codec::aom_internal_error;
 use crate::aom_dsp::grain_table::aom_film_grain_table_lookup;
 use crate::aom_scale::generic::yv12config::{
     aom_copy_metadata_to_frame_buffer, aom_realloc_frame_buffer,
@@ -2475,25 +2475,6 @@ fn es_nnc<T>(p: *const T) -> *const T {
     p
 }
 
-/// Whether `np` planes of `dst` can hold the cropped planes of `src`.
-fn es_fits(src: &YV12_BUFFER_CONFIG, dst: &YV12_BUFFER_CONFIG, np: usize) -> bool {
-    const HBD: u32 = YV12_FLAG_HIGHBITDEPTH as u32;
-    // SAFETY: every variant of these unions is plain integer or pointer data.
-    unsafe {
-        let (cw, ch) = (
-            src.c2rust_unnamed_1.crop_widths,
-            src.c2rust_unnamed_2.crop_heights,
-        );
-        let (w, h) = (dst.c2rust_unnamed.widths, dst.c2rust_unnamed_0.heights);
-        let (sb, db) = (src.c2rust_unnamed_4.buffers, dst.c2rust_unnamed_4.buffers);
-        (src.flags as u32 & HBD) == (dst.flags as u32 & HBD)
-            && (0..np).all(|i| {
-                let u = i.min(1);
-                cw[u] <= w[u] && ch[u] <= h[u] && !sb[i].is_null() && !db[i].is_null()
-            })
-    }
-}
-
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn es_brw<'a>(e: &'a mut env::StrategyEnv<'_>, req: env::B) -> env::BO<'a> {
     use ::core::slice::from_raw_parts as sl;
@@ -2579,7 +2560,7 @@ fn es_ffi(e: &mut env::StrategyEnv<'_>, call: env::F<'_>) -> env::FO {
     use aom_copy_metadata_to_frame_buffer as cmeta;
     use aom_extend_frame_borders_c as extb;
     use aom_film_grain_table_lookup as fgl;
-    use aom_internal_error_static as ierrs;
+    use aom_internal_error as ierr;
     use aom_realloc_frame_buffer as rfb;
     use aom_yv12_copy_u_c as cpy_u;
     use aom_yv12_copy_v_c as cpy_v;
@@ -2676,6 +2657,20 @@ fn es_ffi(e: &mut env::StrategyEnv<'_>, call: env::F<'_>) -> env::FO {
             &raw mut (*c).scaled_source,
         );
         let fgp = &raw mut (*cm).film_grain_params;
+        // Whether `np` planes of `dst` can hold the cropped planes of `src`.
+        let fits = |src: &YV12_BUFFER_CONFIG, dst: &YV12_BUFFER_CONFIG, np: usize| {
+            let (cw, ch) = (
+                src.c2rust_unnamed_1.crop_widths,
+                src.c2rust_unnamed_2.crop_heights,
+            );
+            let (w, h) = (dst.c2rust_unnamed.widths, dst.c2rust_unnamed_0.heights);
+            let (sb, db) = (src.c2rust_unnamed_4.buffers, dst.c2rust_unnamed_4.buffers);
+            (src.flags ^ dst.flags) & YV12_FLAG_HIGHBITDEPTH == 0
+                && (0..np).all(|i| {
+                    let u = i.min(1);
+                    cw[u] <= w[u] && ch[u] <= h[u] && !sb[i].is_null() && !db[i].is_null()
+                })
+        };
         match call {
             F::EndFp => av1_end_first_pass(c),
             F::AllocMbmi => alloc_mb_mode_info_buffers(c),
@@ -2736,7 +2731,7 @@ fn es_ffi(e: &mut env::StrategyEnv<'_>, call: env::F<'_>) -> env::FO {
             F::TfArf2(o, gi) => {
                 let np = av1_num_planes(cm) as usize;
                 chk((*p).gf_group.frame_parallel_level[gi as usize] == 0);
-                chk(es_fits(&(*es_nn(lap(es_nn(la), o, stg))).img, &*a2, np));
+                chk(fits(&(*es_nn(lap(es_nn(la), o, stg))).img, &*a2, np));
                 atf(c, o, gi, fd, a2);
             }
             F::ExtArf2 => {
@@ -2744,14 +2739,14 @@ fn es_ffi(e: &mut env::StrategyEnv<'_>, call: env::F<'_>) -> env::FO {
                 extb(a2, av1_num_planes(cm));
                 st.frame_input.source = a2;
             }
-            F::MemErr(m) => ierrs(es_nn((*cm).error), ME, Some(m.to_bytes())),
+            F::MemErr(m) => ierr(es_nn((*cm).error), ME, c"%s".as_ptr(), m.as_ptr()),
             F::MvSearch => smsp(c),
             F::TplPre(fp) => tpre(c, fp),
             F::TplSet(fp) => _ = tss(c, 0, fp),
             F::InitTpl => av1_init_tpl_stats(&raw mut (*p).tpl_data),
             F::Rasr(f, bp, ap) => (*c).source = rasr(cm, ssb, ss, f, 0, F0, T0, bp, ap),
             F::CopyTl0 => {
-                chk(!us.is_null() && us != tl0 && es_fits(&*us, &*tl0, 3));
+                chk(!us.is_null() && us != tl0 && fits(&*us, &*tl0, 3));
                 cpy_y(us, tl0, 1);
                 cpy_u(us, tl0, 1);
                 cpy_v(us, tl0, 1);
