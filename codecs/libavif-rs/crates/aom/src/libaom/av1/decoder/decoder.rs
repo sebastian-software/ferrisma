@@ -48,6 +48,7 @@ mod core {
     use crate::av1::common::reconinter::av1_init_wedge_masks;
     use crate::av1::common::reconintra::av1_init_intra_predictors;
     use crate::av1::common::restoration::av1_loop_restoration_precal;
+    use crate::av1::decoder::types::AV1Decoder;
     use crate::platform::c_assert;
     use crate::types::*;
 
@@ -83,6 +84,34 @@ mod core {
         pub(super) error_code: &'a mut aom_codec_err_t,
         pub(super) decoding_first_frame: &'a mut i32,
         pub(super) meta: PbiMeta,
+    }
+
+    impl<'a> DecPbi<'a> {
+        pub(super) fn new(p: &'a mut AV1Decoder, prev_mi: Option<(i32, i32)>) -> Self {
+            let cm = &p.common;
+            let meta = make_pbi_meta(
+                p.camera_frame_header_ready,
+                p.output_all_layers,
+                p.num_output_frames,
+                p.num_workers,
+                p.allocated_tiles,
+                !p.thread_data.is_null(),
+                !p.tile_workers.is_null(),
+                !p.tile_data.is_null(),
+                cm.current_frame.refresh_frame_flags,
+                cm.show_existing_frame,
+                cm.show_frame,
+                cm.seg.enabled,
+                cm.mi_params.mi_rows,
+                cm.mi_params.mi_cols,
+                prev_mi,
+            );
+            Self {
+                error_code: &mut p.error.error_code,
+                decoding_first_frame: &mut p.decoding_first_frame,
+                meta,
+            }
+        }
     }
 
     #[derive(Clone, Copy)]
@@ -768,8 +797,9 @@ impl DecState {
 
 // SAFETY: caller guarantees the populated pointers in `st` are valid and
 // exclusively accessible for the active decoder entry point; every variant
-// checks nullable pointers and array bounds before dereference and holds no
-// whole-struct `&mut *pbi` borrow across FFI or worker calls.
+// checks nullable pointers and array bounds before dereference. Only `WithPbi`
+// borrows the whole decoder: no worker runs then, and the closure can't reach
+// `st`.
 unsafe fn dec_op(st: &mut DecState, op: core::DecOp<'_>) -> core::DecOut {
     use core::{DecOp as O, DecOut as R, DecPbi, RefKind as K};
     let p = st.pbi;
@@ -784,28 +814,7 @@ unsafe fn dec_op(st: &mut DecState, op: core::DecOp<'_>) -> core::DecOut {
         O::WithPbi(f) => {
             assert!(!p.is_null());
             let prev = (*cm).prev_frame.as_ref().map(|x| (x.mi_rows, x.mi_cols));
-            let meta = core::make_pbi_meta(
-                (*p).camera_frame_header_ready,
-                (*p).output_all_layers,
-                (*p).num_output_frames,
-                (*p).num_workers,
-                (*p).allocated_tiles,
-                !(*p).thread_data.is_null(),
-                !(*p).tile_workers.is_null(),
-                !(*p).tile_data.is_null(),
-                (*cm).current_frame.refresh_frame_flags,
-                (*cm).show_existing_frame,
-                (*cm).show_frame,
-                (*cm).seg.enabled,
-                (*cm).mi_params.mi_rows,
-                (*cm).mi_params.mi_cols,
-                prev,
-            );
-            f(DecPbi {
-                error_code: &mut *(&raw mut (*p).error.error_code),
-                decoding_first_frame: &mut *(&raw mut (*p).decoding_first_frame),
-                meta,
-            });
+            f(DecPbi::new(&mut *p, prev));
             R::Unit
         }
         O::AllocFc(def) => {
