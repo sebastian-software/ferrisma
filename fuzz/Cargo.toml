@@ -14,6 +14,10 @@ ferrisma = { path = "..", features = ["cli"] }
 ferrisma-jxl-decoder = { path = "../crates/ferrisma-jxl-decoder" }
 # Direct JPEG XL decoder fuzz target (`jxl_decode`, issue #94; already in the graph via `cli`).
 ferrisma-libjxl = { path = "../codecs/libjxl-rs" }
+# Direct PNG decoder fuzz target (`png_decode`, issue #857; already in the graph via `cli`).
+ferrisma-png = { path = "../crates/ferrisma-png" }
+# Independent sample oracle of `png_decode`, as in the PNG crate's own tests.
+png = "0.18.1"
 
 [[bin]]
 name = "transcode"
@@ -39,6 +43,27 @@ bench = false
 [[bin]]
 name = "parse_xmp_focus"
 path = "fuzz_targets/parse_xmp_focus.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "png_decode"
+path = "fuzz_targets/png_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "transcode_png"
+path = "fuzz_targets/transcode_png.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sanitize_metadata"
+path = "fuzz_targets/sanitize_metadata.rs"
 test = false
 doc = false
 bench = false

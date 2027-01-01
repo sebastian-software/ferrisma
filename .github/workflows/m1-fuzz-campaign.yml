@@ -25,11 +25,29 @@ jobs:
           - runner: ubuntu-latest
             target: transcode_jxl_out
             features: ''
+          - runner: ubuntu-latest
+            target: png_decode
+            features: ''
+          - runner: ubuntu-latest
+            target: transcode_png
+            features: ''
+          - runner: ubuntu-latest
+            target: sanitize_metadata
+            features: ''
           - runner: macos-26
             target: transcode
             features: ''
           - runner: macos-26
             target: transcode_jxl_out
+            features: ''
+          - runner: macos-26
+            target: png_decode
+            features: ''
+          - runner: macos-26
+            target: transcode_png
+            features: ''
+          - runner: macos-26
+            target: sanitize_metadata
             features: ''
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -1,6 +1,6 @@
 # Fuzzing and hostile-input policy
 
-**Status:** Harness and four-job ASan campaign workflow exist (eight jobs until 2026-11-15). The first hosted campaign ([run 43117625746](https://github.com/sebastian-software/ferrisma/actions/runs/43117625746), 2026-11-11) found one JPEG XL panic and three macOS link failures; both are fixed. Bounded 10-minute local ASan runs of all three lanes on macOS ARM64 (2026-11-12) found no further failure; a 20-minute local ASan run of the JPEG XL output lane `transcode_jxl_out` (2026-11-15) found none either. The hosted smoke [run 43690971661](https://github.com/sebastian-software/ferrisma/actions/runs/43690971661) (2026-11-15) found a 1 GiB allocation request in jxl-oxide from an 11-byte JPEG XL codestream; it was bounded by the input cap the same day ([details](#hosted-smoke-run-43690971661-2026-11-15)), and on 2026-11-15 jxl-oxide left the engine's runtime altogether (owner decision, [ADR-0032](adr/0032-jpeg-xl-workspace-decoder-input.md)): every lane now reads JPEG XL through the workspace libjxl-rs reader, and the `transcode_own_jxl` lane, which differed only by that reader, is merged into `transcode` ([lanes since 2026-11-15](#lanes-since-2026-11-15)). The hosted ten-lane ASan campaign [run 43699233171](https://github.com/sebastian-software/ferrisma/actions/runs/43699233171) (2026-11-15) found no crash, timeout, out-of-memory or sanitizer report; its per-lane review with peak RSS is [written below](#hosted-campaign-run-43699233171-2026-11-15). The campaign on the merged lanes with the dav1d default decoder, [run 45288062218](#hosted-campaign-run-45288062218-dav1d-default-2026-11-24) (2026-11-24), found nothing either; see [results](#campaign-results).
+**Status:** Harness and four-job ASan campaign workflow exist (eight jobs until 2026-11-15). The first hosted campaign ([run 43117625746](https://github.com/sebastian-software/ferrisma/actions/runs/43117625746), 2026-11-11) found one JPEG XL panic and three macOS link failures; both are fixed. Bounded 10-minute local ASan runs of all three lanes on macOS ARM64 (2026-11-12) found no further failure; a 20-minute local ASan run of the JPEG XL output lane `transcode_jxl_out` (2026-11-15) found none either. The hosted smoke [run 43690971661](https://github.com/sebastian-software/ferrisma/actions/runs/43690971661) (2026-11-15) found a 1 GiB allocation request in jxl-oxide from an 11-byte JPEG XL codestream; it was bounded by the input cap the same day ([details](#hosted-smoke-run-43690971661-2026-11-15)), and on 2026-11-15 jxl-oxide left the engine's runtime altogether (owner decision, [ADR-0032](adr/0032-jpeg-xl-workspace-decoder-input.md)): every lane now reads JPEG XL through the workspace libjxl-rs reader, and the `transcode_own_jxl` lane, which differed only by that reader, is merged into `transcode` ([lanes since 2026-11-15](#lanes-since-2026-11-15)). The hosted ten-lane ASan campaign [run 43699233171](https://github.com/sebastian-software/ferrisma/actions/runs/43699233171) (2026-11-15) found no crash, timeout, out-of-memory or sanitizer report; its per-lane review with peak RSS is [written below](#hosted-campaign-run-43699233171-2026-11-15). The campaign on the merged lanes with the dav1d default decoder, [run 45288062218](#hosted-campaign-run-45288062218-dav1d-default-2026-11-24) (2026-11-24), found nothing either; see [results](#campaign-results). Since 2027-01-01 PNG input and the metadata sanitizers have their own lanes ([PNG lanes](#png-lanes), [metadata sanitizer lane](#metadata-sanitizer-lane), issue #857); they have run locally, and no hosted run has included them yet.
 
 Ferrisma's public processing facade accepts untrusted JPEG, WebP, PNG, JPEG XL, and AVIF bytes. The core forbids unsafe Rust; optional decoder, assembler, SIMD and encoder dependencies do **not** inherit that guarantee. The workspace AVIF reader checks dimensions and reserves the emitted RGB frame before pixel decoding, but libavif/AOM still allocate opaque parser and codec buffers outside the engine budget.
 
@@ -131,9 +131,8 @@ with alpha, which now expand to RGB(A) under ADR-0043 and encode), 257×3 and
 `jxl-oversized-reference-frame`, `jxl-zero-duration-layer-flood`,
 `jxl-skinny-allocator-cap`), and extended multi-threaded / Libaom / HDR /
 `JpegHalf` / crop seeds. The deterministic replay
-(`campaign_seeds_report_reachability`) classifies every seed across `transcode`,
-`transcode_jxl_out`, and `parse_xmp_focus` and asserts no
-`ProcessingErrorKind::Internal`. Two unit tests (`jxl_output_lane_*`) run in
+(`campaign_seeds_report_reachability`) classifies every seed of every engine
+lane and asserts no `ProcessingErrorKind::Internal`. Two unit tests (`jxl_output_lane_*`) run in
 every smoke without the seed directory: all four inputs in both profiles, every
 exact geometry class from JPEG, and alpha surviving the round trip at 37×19 in
 both profiles.
@@ -191,15 +190,133 @@ CJK regressions straddling the 2,048-, 4,096-, and 65,536-byte slice caps.
 [m1-fuzz-smoke.yml](../.github/workflows/m1-fuzz-smoke.yml) runs 3,000 bounded
 attempts.
 
+## PNG lanes
+
+Issue #857. PNG input has its own targets, so the selector bits of `transcode`
+and `transcode_jxl_out` keep their meaning and every older seed and corpus file
+still selects the same case.
+
+```sh
+cargo fuzz run png_decode -- -max_len=65536 -timeout=5 -rss_limit_mb=1024
+cargo fuzz run transcode_png -- -max_len=65536 -timeout=10 -rss_limit_mb=1024
+```
+
+Both take one control byte, then PNG bytes. Every PNG chunk ends in a CRC-32 and
+the pixel stream in an Adler-32, so a plain mutation rarely gets past the
+checksums. The driver repairs them (`prepare_png` in `fuzz/src/png.rs`); the
+decoder is not changed for fuzzing. Bits 0–1 select the framing in both lanes:
+
+| Value | The driver passes on |
+|---|---|
+| 0 | the bytes as they are; the checksum refusals stay reachable |
+| 1 | the same chunks with correct CRCs |
+| 2 | as 1, and the `IDAT` payloads are raw filtered scanlines that it wraps into stored deflate blocks, so a mutation changes filter types and samples directly |
+| 3 | as 2, and the `iCCP` and compressed `iTXt` payloads are wrapped the same way |
+
+**`png_decode`** calls `ferrisma-png` directly: `parse_metadata` with caps of
+512×512 pixels and 64 KiB of inflated ICC or XMP data, then
+`decode_streaming_rows` or `decode_adam7_rows`. Bits 2–3 select all rows, the
+first half, the middle third, or the last row. The target checks the caps, the row
+order and lengths, and that the reader never reports a writer error. After a
+complete decode it compares every requested sample with the independent `png`
+crate. A file that only `png` refuses is not a finding. There is one correction:
+for 1-, 2- and 4-bit gray the driver masks the `tRNS` value that `png` gets, because
+`png` does not mask it to the sample depth as the standard requires.
+
+**`transcode_png`** runs the engine with 16 MiB of managed memory:
+
+| Bits | Selects |
+|---|---|
+| 2–3 | PNG (0), baseline JPEG (1), WebP (2), progressive 4:4:4 JPEG with alpha flattened onto white (3) |
+| 4–5 | `DropAll` (0), `RightsOnly` (1), `KeepSafe` (2), `KeepSafe` with `HdrPolicy::Preserve` (3) |
+| 6 | `AssumeSrgbIfMissing` (0) or `UseRenderedIcc` (1) |
+| 7 | 64×64 (0), or inside 256×256 without enlargement (1) |
+
+It fails on `ProcessingErrorKind::Internal`. A successful output must have the
+requested format and size, and the engine must read it back and report the same
+`preserved_metadata`. A PNG output must also match between `ferrisma-png` and
+`png`.
+
+`seed_campaign.py` writes 59 seeds for `png_decode` (eleven PNG files from
+libavif's test data, every color type and bit depth with and without Adam7, every
+known chunk, and `tRNS` values with unused bits set) and 32 for `transcode_png`.
+
+## Metadata sanitizer lane
+
+`sanitize_metadata` (issue #857) calls the EXIF, XMP and IPTC sanitizers of
+[ADR-0052](adr/0052-selective-metadata-preservation.md) through the hidden hook
+`ferrisma::pipeline::__fuzz_sanitize_metadata`, under both `RightsOnly` and
+`KeepSafe`:
+
+```sh
+cargo fuzz run sanitize_metadata -- -max_len=131072 -timeout=5 -rss_limit_mb=1024
+```
+
+Bits 0–1 of the control byte say what follows: EXIF (0), XMP (1), IPTC (2), or all
+three (3) behind two big-endian `u16` lengths for EXIF and XMP. A refusal must be
+`MalformedInput`, `InputLimitExceeded`, `OutputLimitExceeded` or
+`ResourceExhausted`. A successful result must stay within 64 KiB of EXIF and
+256 KiB of XMP, and it must be a fixed point: the same policy accepts it again,
+drops nothing, and returns the same bytes. `seed_campaign.py` writes 17 seeds:
+the metadata of the JPEG and PNG files that `tests/metadata_preservation.rs`
+reads, one small sample of each kind, and short versions of the costly shapes
+below.
+
+### Findings and local ASan run, 2027-01-01
+
+Two defects turned up while the lanes were written. Both came from reading the
+code and were then reproduced with the targets; a 100-second `png_decode` run
+without the `tRNS` seeds had not found the first one. Both are fixed with a
+regression test:
+
+- **Transparency lost.** `ferrisma-png` compared a gray or truecolor `tRNS` value
+  below 16 bits with all 16 bits. ISO/IEC 15948 §11.3.2.1 says to mask the bits
+  above the sample depth. A file with such bits set decoded with its transparent
+  pixels opaque. The `tRNS` seeds above reproduce it; the test is
+  `trns_ignores_bits_above_the_sample_depth` in
+  `crates/ferrisma-png/tests/conformance.rs`.
+- **Cost out of proportion to the input.** Three XMP and IPTC shapes within the
+  input limits took quadratic time, and a long namespace URI was copied for every
+  name that used it. The test is
+  `hostile_xmp_and_iptc_within_the_limits_stay_cheap` in `src/metadata.rs`. ASan
+  build, one input under both policies:
+
+| Input | Before | After |
+|---|---|---|
+| 177 KB XMP, thousands of URIs with one prefix | stopped at 100 s | 0.23 s |
+| 462 KB XMP, many declarations in scope of many elements | stopped at 100 s | 0.40 s |
+| 260 KB IPTC, distinct creators | 35 s | 0.21 s |
+| 150 KB XMP, one 100 KB URI on 5,000 attributes | 2.3 s, 1,101 MB peak RSS | 0.14 s, 121 MB |
+
+With both fixes, each target ran for five minutes without a crash, timeout,
+out-of-memory or sanitizer report:
+
+| | `png_decode` | `transcode_png` | `sanitize_metadata` |
+|---|---|---|---|
+| Seed files | 59 | 32 | 17 |
+| Executions | 282,663 (939/s) | 127,600 (423/s) | 325,919 (1,082/s) |
+| Coverage at `INITED` | `cov: 3351 ft: 7184` | `cov: 26101 ft: 47324` | `cov: 1986 ft: 4670` |
+| Final coverage (`DONE`) | `cov: 3835 ft: 11988` | `cov: 27843 ft: 73391` | `cov: 2860 ft: 11676` |
+| libFuzzer peak RSS (MB) | 561 | 697 | 605 |
+| Slowest unit (s) | below 1 | below 1 | below 1 |
+
+Settings: macOS 27.3.1 arm64 (Apple M1 Ultra, shared with other builds); `rustc
+1.100.0-nightly (5a2be9f5f 2026-09-06)` from `rust-toolchain.toml`; cargo-fuzz
+0.13.2 with its default AddressSanitizer, `RUSTFLAGS=--cfg libavif_rs_asan`;
+`-seed=1 -max_total_time=300 -max_len=524289 -timeout=10 -rss_limit_mb=2048`. The
+corpora and logs stayed on the local host. This is a bounded local run, not a
+sustained campaign, and source coverage was not reviewed.
+
 ## Sustained campaign workflow
 
 [M1 Sustained Fuzz Campaign](../.github/workflows/m1-fuzz-campaign.yml) runs
 in the weekly deep tier ([Deep validation](../.github/workflows/deep.yml) →
 `nightly.yml` with `tier: deep`) and on `workflow_dispatch`: the multi-format
-driver and the [JPEG XL output lane](#jpeg-xl-output-lane) each run on native
-Linux x86-64 and macOS ARM64, plus the [JPEG port's `decode` lane](#jpeg-port-target)
+driver, the [JPEG XL output lane](#jpeg-xl-output-lane), the two
+[PNG lanes](#png-lanes) and the [metadata sanitizer lane](#metadata-sanitizer-lane)
+each run on native Linux x86-64 and macOS ARM64, plus the [JPEG port's `decode` lane](#jpeg-port-target)
 and the [dav1d port's `dav1d` and `dav1d-mt` lanes](#dav1d-port-target) on the
-same two runners (ten jobs). Until 2026-11-15 there were also the `transcode_own_avif`
+same two runners (sixteen jobs; ten until 2027-01-01). Until 2026-11-15 there were also the `transcode_own_avif`
 lane (workspace AVIF/AOM writer) and the opt-in `transcode_own_jxl` lane
 (workspace JPEG XL decoder), merged into the multi-format driver when rav1e and
 jxl-oxide left the runtime; run 43699233171 still had them (ten jobs). The
@@ -212,7 +329,7 @@ AddressSanitizer, a libFuzzer seed of 1, and a 1,800-second mutation budget.
 The input limit is 524,289 bytes including the selector; per-input timeout is
 10 seconds (120 seconds for the multi-frame `dav1d` and `dav1d-mt` video lanes,
 and 240 seconds during their ASan + source-coverage replay) and the libFuzzer RSS
-limit is 4 GiB for the engine `transcode` / `transcode_jxl_out` lanes (whose
+limit is 4 GiB for the engine lanes (whose
 per-run engine memory stays capped at 32 MiB while macOS ASan + 30-minute
 in-memory corpora exceed 2 GiB) and 2 GiB for the port lanes. A 150-minute job
 timeout (270 minutes for `dav1d-port`) and 40-minute coverage-replay timeout
@@ -608,7 +725,7 @@ by the tests listed in the [silent-drops inventory](silent-drops-audit-2026-11-1
 
 ## CI bounded smoke
 
-The separate [M1 Decoder Fuzz Smoke](../.github/workflows/m1-fuzz-smoke.yml) uses the root pinned nightly and cargo-fuzz 0.13.2, verifies deterministic seed success, seeds eight input/output pairs from four real JPEG/JXL/AVIF/WebP fixtures, and runs **3,000 bounded attempts** with a 16 KiB maximum input and a 1 GiB process RSS cap. It then generates the campaign seeds, classifies them with `campaign_seeds_report_reachability` (the JPEG XL output lane's invariants included), and runs 3,000 bounded attempts of `transcode_jxl_out` from its 48 seeds with a 64 KiB maximum input, a 10-second timeout and the same RSS cap. Separate jobs in the same nightly workflow run 3,000 bounded attempts each for the JPEG port (`decode`), the JPEG XL port (`djxl`), the dav1d port (`dav1d` and `dav1d-mt`), and the WebP port (`webp-port`, which compiles all ten targets in `codecs/libwebp-rs/fuzz/` and runs 3,000 bounded attempts each of `dec_fuzzer`, `advanced_api_fuzzer`, and `mux_demux_api_fuzzer`). This is useful to catch shallow codec/protocol panics and integration bugs. It does **not** constitute a sustained, coverage-reviewed fuzz campaign and is not proof of process-wide memory safety; actual release acceptance still requires broader corpora, sanitizers and target-specific time budgets.
+The separate [M1 Decoder Fuzz Smoke](../.github/workflows/m1-fuzz-smoke.yml) uses the root pinned nightly and cargo-fuzz 0.13.2, verifies deterministic seed success, seeds eight input/output pairs from four real JPEG/JXL/AVIF/WebP fixtures, and runs **3,000 bounded attempts** with a 16 KiB maximum input and a 1 GiB process RSS cap. It then generates the campaign seeds, classifies them with `campaign_seeds_report_reachability` (the JPEG XL output lane's invariants included), and runs 3,000 bounded attempts of `transcode_jxl_out` from its 48 seeds with a 64 KiB maximum input, a 10-second timeout and the same RSS cap. The same job runs 3,000 attempts each of `parse_xmp_focus`, `png_decode`, `transcode_png` and `sanitize_metadata` with the limits in their sections. Separate jobs in the same nightly workflow run 3,000 bounded attempts each for the JPEG port (`decode`), the JPEG XL port (`djxl`), the dav1d port (`dav1d` and `dav1d-mt`), and the WebP port (`webp-port`, which compiles all ten targets in `codecs/libwebp-rs/fuzz/` and runs 3,000 bounded attempts each of `dec_fuzzer`, `advanced_api_fuzzer`, and `mux_demux_api_fuzzer`). This is useful to catch shallow codec/protocol panics and integration bugs. It does **not** constitute a sustained, coverage-reviewed fuzz campaign and is not proof of process-wide memory safety; actual release acceptance still requires broader corpora, sanitizers and target-specific time budgets.
 
 ### Expanded hosted smoke, 2026-11-11
 
