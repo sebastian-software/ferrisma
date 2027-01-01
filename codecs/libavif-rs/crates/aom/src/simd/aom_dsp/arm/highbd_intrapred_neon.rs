@@ -1728,11 +1728,12 @@ fn highbd_dr_prediction_z2_tbl_left_x8_from_x16(
 /// Number of `(left[base_y], left[base_y + 1])` pairs a z2 block can gather.
 ///
 /// For row `r < bh` and column `c >= 0`,
-/// `base_y = ((r << 6) - (c + 1) * dy) >> 6` with `dy > 0` is at most `r - 1`,
-/// and only pixels left of the above/left boundary are gathered, where
-/// `base_y >= -1`. So `base_y` spans `-1..=bh - 2`: `bh` pairs, and no AV1
-/// block is taller than 64. `z2_gather_slots_fit_every_block_size` checks every
-/// block size and angle.
+/// `base_y = ((r << 6) - (c + 1) * dy) >> 6` with `dy > 0` is at most `r - 1`.
+/// Only pixels left of the above/left boundary are gathered, so
+/// `(c + 1) * 64 < (r + 1) * dx`. With `dx * dy <= 4096`, which
+/// `DstRows::dispatch_dir` checks, that gives `base_y >= -1`. So `base_y` spans
+/// `-1..=bh - 2`: `bh` pairs, and no AV1 block is taller than 64.
+/// `z2_gather_slots_fit_every_block_size` checks every block size and angle.
 const Z2_MAX_LEFT_PAIRS: usize = 64;
 
 /// `left[base_y] | left[base_y + 1] << 16`, indexed by `base_y + 1`.
