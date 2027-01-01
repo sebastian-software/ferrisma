@@ -29,7 +29,14 @@ static av1_down2_symodd_half_filter: [i16; 4] = [64, 35, 0, -3];
 // SAFETY: caller guarantees `cm` points to an initialized `AV1_COMMON`.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn av1_superres_scaled(cm: *const AV1_COMMON) -> i32 {
-    i32::from((*cm).width != (*cm).superres_upscaled_width)
+    i32::from(superres_scaled((*cm).width, (*cm).superres_upscaled_width))
+}
+
+/// Whether super-resolution changes the width. The denominator does not tell: a
+/// frame with the minimum width of 16 keeps it.
+#[inline]
+pub(crate) fn superres_scaled(width: i32, upscaled_width: i32) -> bool {
+    width != upscaled_width
 }
 
 #[inline]
@@ -2626,6 +2633,25 @@ pub unsafe extern "C-unwind" fn av1_superres_upscale(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A denominator alone does not scale a frame: widths up to 16 stay as they are.
+    #[test]
+    fn superres_does_not_scale_a_frame_of_the_minimum_width() {
+        for (upscaled, denominator, width) in [
+            (64, 8, 64),
+            (64, 10, 51),
+            (17, 10, 16),
+            (16, 10, 16),
+            (16, 16, 16),
+            (9, 16, 9),
+        ] {
+            let (mut w, mut h) = (upscaled, 32);
+            // SAFETY: both are valid writable `i32` locals.
+            unsafe { av1_calculate_scaled_superres_size(&raw mut w, &raw mut h, denominator) };
+            assert_eq!((w, h), (width, 32), "{upscaled} / {denominator}");
+            assert_eq!(superres_scaled(w, upscaled), width != upscaled);
+        }
+    }
 
     #[test]
     fn scaled_size_helpers_and_down2_metrics() {
