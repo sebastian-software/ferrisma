@@ -6006,7 +6006,7 @@ fn mv_bits(mv: int_mv) -> (u32, MV, FULLPEL_MV) {
 }
 
 #[inline(always)]
-fn read_filter_x(f: int_interpfilters) -> (u32, u16) {
+pub(crate) fn read_filter_x(f: int_interpfilters) -> (u32, u16) {
     // SAFETY: `int_interpfilters` is a C union of `as_int: u32` and `as_filters: InterpFilters`,
     // both valid for any initialized bit pattern.
     unsafe { (f.as_int, f.as_filters.x_filter) }
@@ -6058,6 +6058,8 @@ mod raw_nonrd {
         block: BLOCK_SIZE,
         pos: (i32, i32),
         num_planes: i32,
+        /// The frame that is being encoded has 16-bit buffers.
+        hbd: bool,
         /// Luma destination of the current block when the search started.
         orig_dst: buf_2d,
         /// Last block vector that `av1_is_dv_valid` accepted.
@@ -6096,6 +6098,7 @@ mod raw_nonrd {
                 pred_pool.map_or((None, None), |(t, p)| (Some(t), Some(p)));
             let xd = &raw const (*x).e_mbd;
             let mono = (*(*cpi).common.seq_params).monochrome != 0;
+            let flags = (*xd).cur_buf.as_ref().map_or(0, |b| b.flags);
             Self {
                 cpi,
                 x,
@@ -6104,6 +6107,7 @@ mod raw_nonrd {
                 block: bsize,
                 pos: ((*xd).mi_row, (*xd).mi_col),
                 num_planes: if mono { 1 } else { MAX_MB_PLANE as i32 },
+                hbd: flags & YV12_FLAG_HIGHBITDEPTH != 0,
                 orig_dst: (*xd).plane[0].dst,
                 valid_dv: None,
                 subpel: None,
@@ -6154,8 +6158,7 @@ mod raw_nonrd {
 
         #[inline(always)]
         fn is_hbd(&self) -> bool {
-            // SAFETY: `cur_buf` is the frame that is being encoded (see `new`).
-            unsafe { is_cur_buf_hbd(&raw const (*self.x).e_mbd) != 0 }
+            self.hbd
         }
 
         /// Size of the current block in plane `p`.
@@ -6181,7 +6184,8 @@ mod raw_nonrd {
         }
 
         /// Whether the current mode info can be predicted from: its references have buffers and
-        /// scale factors in `x`, and a block vector was accepted before.
+        /// scale factors in `x`, and a block vector was accepted before. Other vectors must stay
+        /// inside the border of the reference.
         #[inline(always)]
         fn can_predict(&self, planes: ::core::ops::RangeInclusive<i32>) -> bool {
             let mi = self.mi();
@@ -6207,7 +6211,17 @@ mod raw_nonrd {
                             && planes
                                 .clone()
                                 .all(|p| !xd.plane[p as usize].pre[i].buf.is_null())
-                    })
+                    }) && (mi.use_intrabc() != 0
+                        // SAFETY: `cpi` is valid (see `new`), and the scale factors were checked.
+                        || unsafe {
+                            crate::av1::encoder::rdopt::vectors_in_border(
+                                self.cpi,
+                                xd,
+                                mi,
+                                refs,
+                                planes.clone(),
+                            )
+                        })
                 })
         }
 
@@ -6294,6 +6308,8 @@ mod raw_nonrd {
                         && (*w, *h) == (bw >> 1, bh >> 1)
                         && self.has_ref(i32::from(mi.ref_frame[0]))
                         && self.can_predict(0..=0)
+                        // libaom projects 8-bit samples whenever the bit depth is 8.
+                        && (self.with_x_ref(|x| x.e_mbd.bd) != 8 || !self.is_hbd())
                 }
                 M::GetRefMv(i) => (0..=1).contains(i) && mi.ref_frame[0] >= 0,
                 M::FindPredictors(rf, _, _, bs, ..) => {
@@ -6399,11 +6415,28 @@ mod raw_nonrd {
         fn check_search(&self, op: &ExtraMotion<'_>) -> bool {
             self.can_predict(0..=0)
                 && match op {
-                    ExtraMotion::Fullpel(bs, _, _, step, ..) => {
-                        *bs == self.block && (0..MAX_MVSEARCH_STEPS).contains(step)
+                    ExtraMotion::Fullpel(bs, center, _, step, ..) => {
+                        // libaom searches where the range around `center` meets the limits. If
+                        // they don't meet, it leaves the frame.
+                        let meets = |v: i16, lo: i32, hi: i32| {
+                            (i32::from(v) >> 3) + MAX_FULL_PEL_VAL as i32 >= lo
+                                && ((i32::from(v) + 7) >> 3) - MAX_FULL_PEL_VAL as i32 <= hi
+                        };
+                        let lim = self.with_x_ref(|x| x.mv_limits);
+                        *bs == self.block
+                            && (0..MAX_MVSEARCH_STEPS).contains(step)
+                            && meets(center.row, lim.row_min, lim.row_max)
+                            && meets(center.col, lim.col_min, lim.col_max)
                     }
-                    ExtraMotion::Subpel(bs, _, _, _, _, _, _, rf, ..) => {
-                        *bs == self.block && *rf < REF_FRAMES as usize
+                    ExtraMotion::Subpel(bs, _, _, _, start, _, _, rf, ..) => {
+                        // The start is read without a look at the limits.
+                        let inside =
+                            |v: i16, lo: i32, hi: i32| (lo * 8..=hi * 8).contains(&i32::from(v));
+                        let lim = self.with_x_ref(|x| x.mv_limits);
+                        *bs == self.block
+                            && *rf < REF_FRAMES as usize
+                            && inside(start.row, lim.row_min, lim.row_max)
+                            && inside(start.col, lim.col_min, lim.col_max)
                     }
                 }
         }
@@ -6526,7 +6559,14 @@ mod raw_nonrd {
         fn with_x<R>(&mut self, f: impl FnOnce(&mut MACROBLOCK) -> R) -> R {
             // SAFETY: `self.x` is valid and used by this thread only (see `new`), and `f` cannot
             // reach the adapter, so there is no other access while it runs.
-            f(unsafe { &mut *self.x })
+            let x = unsafe { &mut *self.x };
+            let before = crate::av1::encoder::rdopt::block_layout(x);
+            let res = f(x);
+            assert!(
+                before == crate::av1::encoder::rdopt::block_layout(x),
+                "block layout changed"
+            );
+            res
         }
 
         #[inline(always)]

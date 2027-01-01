@@ -17,8 +17,8 @@ use core::mem::MaybeUninit;
 use crate::aom::aom_codec::aom_internal_error;
 use crate::aom_dsp::bitwriter::{aom_start_encode, aom_stop_encode, aom_write_symbol};
 use crate::av1::common::av1_common_int::{
-    av1_init_above_context, av1_zero_above_context, get_partition, get_primary_ref_frame_buf,
-    get_y_mode_cdf, max_block_high_for_plane, max_block_wide_for_plane, num_planes_from_seq,
+    av1_init_above_context, av1_zero_above_context, get_primary_ref_frame_buf, get_y_mode_cdf,
+    max_block_high_for_plane, max_block_wide_for_plane, num_planes_from_seq,
     partition_gather_horz_alike, partition_gather_vert_alike, partition_plane_context,
     set_mi_row_col, set_txfm_ctxs, txfm_partition_context, txfm_partition_update,
     update_ext_partition_context,
@@ -6071,7 +6071,8 @@ mod raw_tile {
         /// `InitTile` has set the above context pointers of `td`.
         tile_set: bool,
         /// `SetCbCoefBuff` has set the coefficient buffer of `td`.
-        cb_set: bool,
+        /// Superblock whose coefficient buffer is set.
+        cb_sb: Option<(i32, i32)>,
         /// Row, column and size of the block `SetupBlock` has selected.
         block: Option<(i32, i32, BLOCK_SIZE)>,
         mp: CommonModeInfoParams,
@@ -6133,7 +6134,7 @@ mod raw_tile {
                 own_cols,
                 own_size: (inside(own_rows, mp.mi_rows), inside(own_cols, mp.mi_cols)),
                 tile_set: false,
-                cb_set: false,
+                cb_sb: None,
                 block: None,
                 mp,
                 ext_stride: (*cpi).mbmi_ext_info.stride,
@@ -6164,6 +6165,68 @@ mod raw_tile {
         #[inline(always)]
         fn holds_mi(&self, r: i32, c: i32) -> bool {
             (0..self.mp.mi_rows).contains(&r) && (0..self.mp.mi_cols).contains(&c)
+        }
+
+        /// Mode info in the cell (`r`, `c`) of the grid.
+        #[inline(always)]
+        fn grid_mi(&self, r: i32, c: i32) -> Option<&MB_MODE_INFO> {
+            assert!(
+                self.holds_mi(r, c) && !self.mp.mi_grid_base.is_null(),
+                "mode info outside the frame"
+            );
+            let cell = r as isize * self.mp.mi_stride as isize + c as isize;
+            // SAFETY: the cell lies inside the grid. It is null or points at mode info that no
+            // worker writes while tiles are packed (see `new`).
+            unsafe { self.mp.mi_grid_base.offset(cell).read().as_ref() }
+        }
+
+        /// Block size in the cell (`r`, `c`) of the mode info grid.
+        #[inline(always)]
+        fn grid_bsize(&self, r: i32, c: i32) -> BLOCK_SIZE {
+            self.grid_mi(r, c).expect("mode info").bsize
+        }
+
+        /// Whether the mode info at (`r`, `c`) is intra, without block copy. Only then do its
+        /// transforms have one size.
+        #[inline(always)]
+        fn is_intra(&self, r: i32, c: i32) -> bool {
+            self.grid_mi(r, c)
+                .is_some_and(|m| !crate::av1::common::blockd::mbmi_is_inter(m))
+        }
+
+        /// Superblock of (`r`, `c`).
+        #[inline(always)]
+        fn superblock(&self, r: i32, c: i32) -> (i32, i32) {
+            (r >> self.seq.mib_size_log2, c >> self.seq.mib_size_log2)
+        }
+
+        /// Whether the coefficient buffer is that of the superblock the current block is in.
+        #[inline(always)]
+        fn holds_coeffs(&self) -> bool {
+            self.cb_sb.is_some_and(|sb| {
+                self.block
+                    .is_some_and(|(r, c, _)| self.superblock(r, c) == sb)
+            })
+        }
+
+        /// `get_partition` of libaom.
+        #[inline]
+        fn partition_at(&self, r: i32, c: i32, bs: BLOCK_SIZE) -> PARTITION_TYPE {
+            if !self.holds_mi(r, c) {
+                return PARTITION_INVALID as PARTITION_TYPE;
+            }
+            let (w, h) = (
+                i32::from(mi_size_wide[bs as usize]),
+                i32::from(mi_size_high[bs as usize]),
+            );
+            let ext = bs > BLOCK_8X8 && r + w / 2 < self.mp.mi_rows && c + h / 2 < self.mp.mi_cols;
+            crate::av1::common::av1_common_int::classify_partition(
+                bs,
+                self.grid_bsize(r, c),
+                ext,
+                || self.grid_bsize(r, c + w / 2),
+                || self.grid_bsize(r + h / 2, c),
+            )
         }
 
         /// Whether (`r`, `c`) lies inside this worker's tile.
@@ -6232,6 +6295,7 @@ mod raw_tile {
                     bsize(*s)
                         && bsize(*b)
                         && *p < EXT_PARTITION_TYPES as PARTITION_TYPE
+                        && *s == crate::av1::common::blockd::get_partition_subsize(*b, *p)
                         && self.holds_ctx(
                             *r,
                             *c,
@@ -6245,6 +6309,13 @@ mod raw_tile {
                         && t.mi_row_start == self.own_rows.0
                         && t.mi_col_start == self.own_cols.0
                         && t.tile_row == self.own.0
+                        && {
+                            // libaom derives the neighbors from the position, so a block has to
+                            // start there.
+                            let bs = self.grid_bsize(*r, *c) as usize;
+                            let (w, h) = (mi_size_wide[bs], mi_size_high[bs]);
+                            r & (i32::from(h) - 1) | c & (i32::from(w) - 1) == 0
+                        }
                 }
                 T::TxfmPartUpdate(c, r, t, pt) => {
                     let (w, h) = if tx(*pt) { units(*pt) } else { (-1, -1) };
@@ -6252,10 +6323,13 @@ mod raw_tile {
                 }
                 T::SetTxfmCtxs(t, w, h, _) => tx(*t) && self.holds_block_ctx(0, 0, *w, *h),
                 T::WriteIntraCoeffsMb(b) => {
-                    self.cb_set && self.block.is_some_and(|(_, _, bs)| bs == *b)
+                    self.holds_coeffs()
+                        && self
+                            .block
+                            .is_some_and(|(r, c, bs)| bs == *b && self.is_intra(r, c))
                 }
                 T::WriteCoeffsTxb(r, c, p, b, t) => {
-                    self.cb_set
+                    self.holds_coeffs()
                         && tx(*t)
                         && (0..self.num_planes).contains(p)
                         && self.block.is_some_and(|(_, _, bs)| {
@@ -6489,8 +6563,8 @@ mod raw_tile {
                         return R::I32(crate::av1::encoder::rdopt::ref_frame_type_safe(rf));
                     }
                     T::Query(Q::InterpFiltersAsInt(f)) => {
-                        // SAFETY: both variants of `int_interpfilters` are plain 32-bit integers.
-                        return R::I32(unsafe { f.as_int } as i32);
+                        let (bits, _) = crate::av1::encoder::nonrd_pickmode::read_filter_x(f);
+                        return R::I32(bits as i32);
                     }
                     other => op_opt = Some(other),
                 }
@@ -6553,7 +6627,10 @@ mod raw_tile {
             };
             let (set_tile, set_cb) = (
                 matches!(op_opt, Some(T::InitTile(..))),
-                matches!(op_opt, Some(T::SetCbCoefBuff(..))),
+                match op_opt {
+                    Some(T::SetCbCoefBuff(r, c)) => Some(self.superblock(r, c)),
+                    _ => None,
+                },
             );
             let (mi_cur, ext_cur, ndvc_p, nmvc_p, ab_mb, lt_mb) = (
                 self.with_td(|t| t.mb.e_mbd.mi),
@@ -6849,8 +6926,7 @@ mod raw_tile {
                             }
 
                             Q::GetPartition(r, c, b) => {
-                                (a0, a1, b0) = (*r, *c, *b);
-                                34
+                                return R::I32(i32::from(self.partition_at(*r, *c, *b)));
                             }
                             Q::PartitionPlaneCtx(r, c, b) => {
                                 (a0, a1, b0) = (*r, *c, *b);
@@ -6912,11 +6988,7 @@ mod raw_tile {
                 get_comp_index_context,
                 av1_get_pred_context_switchable_interp,
             );
-            let (f_gp, f_pp, f_tp) = (
-                get_partition,
-                partition_plane_context,
-                txfm_partition_context,
-            );
+            let (f_pp, f_tp) = (partition_plane_context, txfm_partition_context);
             let (f_rlr, f_err, f_smrc, f_ss) = (
                 av1_reset_loop_restoration,
                 aom_internal_error,
@@ -7032,7 +7104,6 @@ mod raw_tile {
                     31 => res_i32 = f_ci(cm, xd),
                     32 => res_i32 = f_si(xd, a0),
 
-                    34 => res_i32 = f_gp(cm, a0, a1, b0) as i32,
                     35 => res_i32 = f_pp(xd, a0, a1, b0),
                     36 => res_i32 = f_tp(atx_p, ltx_p, b0, a0 as u8),
                     37 => {
@@ -7095,7 +7166,7 @@ mod raw_tile {
                 self.block = Some((r, c, blk_bs));
             }
             self.tile_set |= set_tile;
-            self.cb_set |= set_cb;
+            self.cb_sb = set_cb.or(self.cb_sb);
             if let Some((s, cnt)) = new_toks {
                 (self.tok_cur, self.tok_end) = (s, s.wrapping_add(cnt));
             }

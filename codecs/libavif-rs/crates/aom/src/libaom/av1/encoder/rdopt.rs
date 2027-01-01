@@ -22,7 +22,9 @@ use crate::aom_dsp::aom_convolve::{aom_convolve_copy_c, aom_highbd_convolve_copy
 use crate::aom_dsp::variance::{aom_calc_variance_stat_c, aom_highbd_calc_variance_stat_c};
 use crate::av1::common::av1_common_int::{get_ref_scale_factors_const, set_txfm_ctxs};
 use crate::av1::common::av1_rtcd::av1_nn_predict;
-use crate::av1::common::blockd::{get_plane_block_size, is_cur_buf_hbd, motion_mode_allowed};
+use crate::av1::common::blockd::{
+    get_plane_block_size, is_cur_buf_hbd, is_global_mv_block, motion_mode_allowed,
+};
 use crate::av1::common::cfl::is_cfl_allowed;
 use crate::av1::common::common_data::{mi_size_high, mi_size_wide};
 use crate::av1::common::mv::core::{clamp_mv, get_fullmv_from_mv};
@@ -48,7 +50,7 @@ use crate::av1::common::reconinter::{
     av1_build_obmc_inter_prediction, av1_count_overlappable_neighbors, av1_get_obmc_mask,
     av1_is_interp_needed, av1_setup_dst_planes, is_any_masked_compound_used,
 };
-use crate::av1::common::scale::av1_is_scaled;
+use crate::av1::common::scale::{av1_is_scaled, av1_scaled_x, av1_scaled_y};
 use crate::av1::common::warped_motion::av1_find_projection;
 use crate::av1::encoder::block::zero_winner_mode_stats;
 use crate::av1::encoder::compound_type::{av1_compound_type_rd, av1_handle_inter_intra_mode};
@@ -9972,8 +9974,8 @@ mod raw_rdopt {
         }
 
         /// Whether the current mode info can be predicted from: its references have buffers and
-        /// scale factors in `x`, and a block vector was accepted before. The predictor clamps other
-        /// vectors to the reference and sets the mask pointer itself.
+        /// scale factors in `x`, and a block vector was accepted before. Other vectors must stay
+        /// inside the border of the reference. The predictor sets the mask pointer itself.
         #[inline(always)]
         fn can_predict(&self, from: i32, to: i32) -> bool {
             use core::RdoptOps as _;
@@ -10000,7 +10002,9 @@ mod raw_rdopt {
                     (0..refs).all(|i| {
                         (mi.use_intrabc() != 0 || !xd.block_ref_scale_factors[i].is_null())
                             && (from..=to).all(|p| !xd.plane[p as usize].pre[i].buf.is_null())
-                    })
+                    }) && (mi.use_intrabc() != 0
+                        // SAFETY: `cpi` is valid (see `new`), and the scale factors were checked.
+                        || unsafe { vectors_in_border(self.cpi, xd, &mi, refs, from..=to) })
                 })
         }
 
@@ -10027,7 +10031,25 @@ mod raw_rdopt {
         #[inline(always)]
         fn owns(&self, d: &DstBufHandle) -> bool {
             let same = |b: &BUFFER_SET| (b.plane, b.stride) == (d.0.plane, d.0.stride);
-            same(&self.orig_dst) || same(&self.tmp_dst())
+            same(&self.orig_dst) || self.has_scratch() && same(&self.tmp_dst())
+        }
+
+        /// Whether the scratch predictions exist. Without inter frames libaom does not allocate them.
+        #[inline(always)]
+        fn has_scratch(&self) -> bool {
+            self.with_x_ref(|x| !x.tmp_pred_bufs[0].is_null())
+        }
+
+        /// Like [`Self::has_scratch`], for the buffers of overlapped prediction.
+        #[inline(always)]
+        fn has_obmc(&self) -> bool {
+            self.with_x_ref(|x| {
+                let o = &x.obmc_buffer;
+                !o.above_pred.is_null()
+                    && !o.left_pred.is_null()
+                    && !o.wsrc.is_null()
+                    && !o.mask.is_null()
+            })
         }
 
         /// Whether `d` is the place of the current block in the frame. Predictions that read the
@@ -10183,15 +10205,16 @@ mod raw_rdopt {
                         && self.can_predict(*from, *to)
                 }
                 P::EncBuildInterPredictorY(r, c) => (*r, *c) == self.pos && self.can_predict(0, 0),
-                P::CopyYPred(w, h) => (*w, *h) == (bw, bh) && self.predicts_to_frame(),
+                P::CopyYPred(w, h) => {
+                    (*w, *h) == (bw, bh) && self.predicts_to_frame() && self.has_scratch()
+                }
                 P::BuildObmcInterPrediction(a) => self.holds_obmc(a),
-                P::BuildObmcInterPredictorsSb
-                | P::ObmcPrepAndCount(_)
-                | P::CollectNeighborsRefCounts => true,
+                P::BuildObmcInterPredictorsSb | P::ObmcPrepAndCount(_) => self.has_obmc(),
+                P::CollectNeighborsRefCounts => true,
                 P::ObmcBuildNeighborPreds(bs, r, c, a) => {
                     self.is_current(*bs, *r, *c) && self.holds_obmc(a)
                 }
-                P::ObmcInitWsrcMask(n) => *n == area,
+                P::ObmcInitWsrcMask(n) => *n == area && self.has_obmc(),
                 P::ObmcScaleWsrcMask(n) => *n == area && self.obmc_len == area,
                 P::ObmcForeach(above, limit, stride, overlap) => {
                     *limit >= 0
@@ -13199,6 +13222,110 @@ pub(crate) fn mode_info_in_range(m: &MB_MODE_INFO, bs: BLOCK_SIZE) -> bool {
         & (u32::from(sizes) < TX_SIZES_ALL)
         & (i32::from(palette[0].max(palette[1])) <= PALETTE_MAX_SIZE)
         && is_ref_pair(m.ref_frame)
+}
+
+/// The numbers that say where the current block is and how large it is. The checks of the searches
+/// rely on them, so a closure that gets the whole `MACROBLOCK` must not change them.
+#[inline(always)]
+pub(crate) fn block_layout(x: &MACROBLOCK) -> impl PartialEq + use<> {
+    let (d, t, l) = (&x.e_mbd, &x.e_mbd.tile, &x.mv_limits);
+    let planes: [_; MAX_MB_PLANE as usize] = ::core::array::from_fn(|p| {
+        let pd = &d.plane[p];
+        (pd.width, pd.height, pd.subsampling_x, pd.subsampling_y)
+    });
+    (
+        (d.mi_row, d.mi_col, d.mi_stride, d.bd, d.width, d.height),
+        (
+            d.mb_to_left_edge,
+            d.mb_to_right_edge,
+            d.mb_to_top_edge,
+            d.mb_to_bottom_edge,
+        ),
+        (d.up_available, d.left_available, d.is_chroma_ref),
+        (t.mi_row_start, t.mi_row_end, t.mi_col_start, t.mi_col_end),
+        (l.row_min, l.row_max, l.col_min, l.col_max),
+        planes,
+    )
+}
+
+/// Whether the translations of `planes` by the vectors of `m` stay inside the allocated references.
+///
+/// The predictor clamps a position at `AOM_BORDER_IN_PIXELS` outside the frame, and references often
+/// have a smaller border.
+// SAFETY: caller guarantees that `cpi` and its references are valid, and that `xd` describes the
+// current block with a valid scale factor for each of the first `refs` references.
+pub(crate) unsafe fn vectors_in_border(
+    cpi: *const AV1_COMP,
+    xd: &MACROBLOCKD,
+    m: &MB_MODE_INFO,
+    refs: usize,
+    mut planes: ::core::ops::RangeInclusive<i32>,
+) -> bool {
+    const EXTEND: i32 = AOM_INTERP_EXTEND as i32;
+    let map = &*(&raw const (*cpi).common.ref_frame_map);
+    let index = &*(&raw const (*cpi).common.remapped_ref_idx);
+    // Position and last sample, in 1/1024 samples, of `n` samples at `pix`, moved by `mv`.
+    let span =
+        |pix: i32, mv: i16, ss: i32, n: i32, size: i32, step: i32, pos: &dyn Fn(i32) -> i32| {
+            let margin = ((AOM_BORDER_IN_PIXELS as i32 >> ss) - EXTEND) << 10;
+            let p = pos((pix << 4) + i32::from(mv) * (1 << (1 - ss))) + 32;
+            let p = p.max(-margin).min((size + EXTEND) << 10);
+            (p >> 10, (p + (n - 1) * step) >> 10)
+        };
+    planes.all(|p| {
+        let pd = &xd.plane[p as usize];
+        let (ssx, ssy, w, h) = (
+            pd.subsampling_x,
+            pd.subsampling_y,
+            i32::from(pd.width),
+            i32::from(pd.height),
+        );
+        (0..refs).all(|i| {
+            let (pre, sf, rf) = (&pd.pre[i], xd.block_ref_scale_factors[i], m.ref_frame[i]);
+            // A warp clamps each row itself.
+            if w >= 8 && h >= 8 && rf > 0 && av1_is_scaled(sf) == 0 {
+                let gm = &*xd.global_motion.add(rf as usize);
+                if u32::from(m.motion_mode) == WARPED_CAUSAL && m.wm_params.invalid == 0
+                    || is_global_mv_block(m, gm.wmtype) != 0 && gm.invalid == 0
+                {
+                    return true;
+                }
+            }
+            let buf = usize::try_from(i32::from(rf) - 1)
+                .ok()
+                .and_then(|r| usize::try_from(index[r]).ok())
+                .and_then(|r| map[r].as_ref())
+                .map(|b| &b.buf)
+                .filter(|b| b.c2rust_unnamed_4.buffers[p as usize] == pre.buf0);
+            let border = buf.map_or((*cpi).oxcf.border_in_pixels, |b| b.border);
+            let mv = m.mv[i].as_mv;
+            let scaled = av1_is_scaled(sf) != 0;
+            let (x0, x1) = span(
+                (xd.mi_col * 4) >> ssx,
+                mv.col,
+                ssx,
+                w,
+                pre.width,
+                (*sf).x_step_q4,
+                &|v| if scaled { av1_scaled_x(v, sf) } else { v * 64 },
+            );
+            let (y0, y1) = span(
+                (xd.mi_row * 4) >> ssy,
+                mv.row,
+                ssy,
+                h,
+                pre.height,
+                (*sf).y_step_q4,
+                &|v| if scaled { av1_scaled_y(v, sf) } else { v * 64 },
+            );
+            // The filters read 3 samples before and 4 after each position.
+            let inside = |a: i32, b: i32, size: i32, ss: i32| {
+                let aligned = (((size << ss) + 7) & !7) >> ss;
+                a - 3 >= -(border >> ss) && b + 4 < aligned + (border >> ss)
+            };
+            inside(x0, x1, pre.width, ssx) && inside(y0, y1, pre.height, ssy)
+        })
+    })
 }
 
 /// Whether a prediction from `m` keeps the warp filter inside its coefficient table.

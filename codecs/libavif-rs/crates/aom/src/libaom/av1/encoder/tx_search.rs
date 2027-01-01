@@ -13341,7 +13341,19 @@ mod raw_tx {
         fn with_x<R>(&mut self, f: impl FnOnce(&mut MACROBLOCK) -> R) -> R {
             // SAFETY: `self.x` is owned exclusively by this tile thread and no other alias into
             // `self.x` (or `(*self.cpi).td.mb`) is accessed while `f` runs.
-            f(unsafe { &mut *self.x })
+            let x = unsafe { &mut *self.x };
+            let layout = |x: &MACROBLOCK| {
+                let strides: [_; MAX_MB_PLANE as usize] = ::core::array::from_fn(|p| {
+                    (x.plane[p].src.stride, x.e_mbd.plane[p].dst.stride)
+                });
+                let block = crate::av1::encoder::rdopt::block_layout(x);
+                (x.e_mbd.tx_type_map_stride, strides, block)
+            };
+            let before = layout(x);
+            let res = f(x);
+            // The checks and the pointers in `x` are only good for the block they belong to.
+            assert!(before == layout(x), "block layout changed");
+            res
         }
 
         #[inline(always)]
@@ -13867,7 +13879,22 @@ mod raw_tx {
                         && !self.rd_cpi(fld!(AV1_COMP, ppi)).is_null()
                 }
                 // The transform type map covers the luma block, and thereby every chroma block.
-                F::Query(Q::GetTxType(_)) => self.tx_type_map_cap > 0,
+                F::Query(Q::GetTxType(_)) => {
+                    let p = self.cur.p as usize;
+                    let (stride, sx, sy) = self.with_x(|x| {
+                        let pd = &x.e_mbd.plane[p];
+                        (
+                            x.e_mbd.tx_type_map_stride,
+                            pd.subsampling_x,
+                            pd.subsampling_y,
+                        )
+                    });
+                    // Safe code can write the stride, so check the cell that libaom reads.
+                    (i64::from(self.cur.r) << (sy & 1)) * i64::from(stride)
+                        + (i64::from(self.cur.c) << (sx & 1))
+                        < self.tx_type_map_cap as i64
+                        && stride >= 0
+                }
                 F::Query(Q::IsHbd | Q::SkipTxfmCtx) => true,
                 F::Query(Q::TxfmPartCtxXd(b, t)) => {
                     self.holds_block(0, *b) && (*t as usize) < TX_SIZES_ALL as usize
