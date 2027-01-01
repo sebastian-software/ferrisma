@@ -24,10 +24,10 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 
 | Measure | Value |
 | --- | ---: |
-| Safe share of function-body lines | 85.59 % |
-| Function-body lines | 278,636 |
-| Safe function-body lines | 238,496 |
-| `unsafe` function-body lines | 40,140 |
+| Safe share of function-body lines | 85.58 % |
+| Function-body lines | 278,659 |
+| Safe function-body lines | 238,499 |
+| `unsafe` function-body lines | 40,160 |
 | `unsafe` regions | 3,250 |
 | Regions without a `SAFETY:` comment | 0 |
 | Modules | 324 |
@@ -3410,13 +3410,13 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/cost.rs` | 1 | 0 | 50 | 16 | translated C |
 | `libaom/av1/encoder/dwt.rs` | 2 | 0 | 108 | 24 | translated C |
 | `libaom/av1/encoder/encode_strategy.rs` | 11 | 0 | 1,761 | 496 | translated C |
-| `libaom/av1/encoder/encodeframe.rs` | 20 | 0 | 3,363 | 1,056 | translated C |
-| `libaom/av1/encoder/encodeframe_utils.rs` | 35 | 0 | 3,669 | 537 | translated C |
+| `libaom/av1/encoder/encodeframe.rs` | 20 | 0 | 3,366 | 1,058 | translated C |
+| `libaom/av1/encoder/encodeframe_utils.rs` | 35 | 0 | 3,669 | 545 | translated C |
 | `libaom/av1/encoder/encodemb.rs` | 22 | 0 | 772 | 426 | translated C |
 | `libaom/av1/encoder/encodemv.rs` | 8 | 0 | 382 | 27 | translated C |
 | `libaom/av1/encoder/encoder.rs` | 135 | 0 | 6,469 | 2,197 | translated C |
 | `libaom/av1/encoder/encoder_alloc.rs` | 9 | 0 | 158 | 124 | translated C |
-| `libaom/av1/encoder/encoder_utils.rs` | 22 | 0 | 1,811 | 834 | translated C |
+| `libaom/av1/encoder/encoder_utils.rs` | 22 | 0 | 1,811 | 844 | translated C |
 | `libaom/av1/encoder/encodetxb.rs` | 12 | 0 | 832 | 313 | translated C |
 | `libaom/av1/encoder/ethread.rs` | 58 | 0 | 4,245 | 1,589 | translated C |
 | `libaom/av1/encoder/extend.rs` | 2 | 0 | 115 | 56 | translated C |

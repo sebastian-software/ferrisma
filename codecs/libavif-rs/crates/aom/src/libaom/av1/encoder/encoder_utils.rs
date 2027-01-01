@@ -3229,6 +3229,18 @@ mod env {
                             fail_eu("LoadPrimaryRefContext: null")
                         };
                         ::core::slice::from_mut(dst).copy_from_slice(::core::slice::from_ref(src));
+                        // The segment map of a smaller reference can't be kept, so the frame sends its
+                        // own map, as without a reference.
+                        let EuBO::Fb(Some(pr)) = eu_brw(self, EuB::Fb(3, 0)) else {
+                            unreachable!()
+                        };
+                        let cells = eu_mul(pr.mi_rows, pr.mi_cols);
+                        let cm = &mut self.state_mut().common;
+                        if cm.seg.enabled != 0
+                            && cells < eu_mul(cm.mi_params.mi_rows, cm.mi_params.mi_cols)
+                        {
+                            cm.seg.update_map = 1;
+                        }
                     }
                     Out::Unit
                 }
@@ -5770,6 +5782,25 @@ mod bad_arguments {
         }
     }
 
+    #[test]
+    fn segment_map_is_sent_again_after_a_smaller_reference() {
+        for (reference, enabled, sent) in [(8, 1, 1), (16, 1, 0), (32, 1, 0), (8, 0, 0)] {
+            let a = Arena::default();
+            let mut e = cpi_env(&a);
+            let r = a.zeroed::<RefCntBuffer>(1);
+            let cm = &mut e.state_mut().common;
+            (cm.fc, cm.ref_frame_map[0]) = (a.zeroed(1), r);
+            cm.seg.enabled = enabled;
+            // SAFETY: a live arena allocation. Reference, contexts and sequence header are valid, as
+            // `LoadPrimaryRefContext` asks for.
+            unsafe {
+                ((*r).mi_rows, (*r).mi_cols) = (reference, reference);
+                e.exec_c(core::UtilsOpC::LoadPrimaryRefContext);
+            }
+            assert_eq!(e.state_mut().common.seg.update_map, sent, "{reference}");
+        }
+    }
+
     /// Each request is sent straight to the interpreter: the check must be there, not in the caller.
     macro_rules! rejects {
         ($($name:ident, $msg:literal, $body:expr;)*) => {$(
@@ -5946,6 +5977,7 @@ mod growing_frame {
             ctx: crate::aom::aom_codec::CodecContext,
             cfg: aom_codec_enc_cfg_t,
             pts: i64,
+            flags: u32,
         }
 
         impl Enc {
@@ -5954,7 +5986,12 @@ mod growing_frame {
                 (cfg.g_w, cfg.g_h, cfg.g_threads, cfg.g_lag_in_frames) = (size, size, 1, 0);
                 (cfg.g_forced_max_frame_width, cfg.g_forced_max_frame_height) = (max, max);
                 let ctx = enc_open(&cfg, 0).expect("open encoder");
-                let mut e = Self { ctx, cfg, pts: 0 };
+                let mut e = Self {
+                    ctx,
+                    cfg,
+                    pts: 0,
+                    flags: 0,
+                };
                 e.control(AOME_SET_CPUUSED as i32, cpu);
                 e
             }
@@ -5985,6 +6022,63 @@ mod growing_frame {
                         AOME_SET_ROI_MAP as i32,
                         (&raw mut roi).cast::<::core::ffi::c_void>(),
                     )
+                }
+            }
+
+            /// An active map for `size` in which every third block is inactive.
+            fn set_active_map(&mut self, size: u32) {
+                let n = size.div_ceil(16);
+                let mut cells: Vec<u8> = (0..n * n).map(|i| u8::from(i % 3 != 0)).collect();
+                let mut map = aom_active_map_t {
+                    active_map: cells.as_mut_ptr(),
+                    rows: n,
+                    cols: n,
+                };
+                // SAFETY: the context is open; the encoder copies the map before it returns.
+                let r = unsafe {
+                    aom_codec_control(
+                        &raw mut self.ctx.ctx,
+                        AOME_SET_ACTIVEMAP as i32,
+                        (&raw mut map).cast::<::core::ffi::c_void>(),
+                    )
+                };
+                assert_eq!(r, AOM_CODEC_OK);
+            }
+
+            /// Luma samples of the last frame as the encoder reconstructed them.
+            #[cfg(feature = "decode")]
+            fn reconstructed_luma(&mut self) -> Vec<u16> {
+                let img = self.ctx.new_frame_image().expect("new frame");
+                assert_eq!(img.fmt, AOM_IMG_FMT_I420);
+                let (w, h) = (img.d_w as usize, img.d_h as usize);
+                let mut out = Vec::with_capacity(w * h);
+                for y in 0..h {
+                    // SAFETY: the image describes a live frame buffer of this size.
+                    let row = unsafe {
+                        ::core::slice::from_raw_parts(
+                            img.planes[0].offset(y as isize * img.stride[0] as isize),
+                            w,
+                        )
+                    };
+                    out.extend(row.iter().map(|&v| u16::from(v)));
+                }
+                out
+            }
+
+            /// Checks that the segment map taken from the reference covers the last frame.
+            #[cfg(feature = "decode")]
+            fn check_segment_map(&self) {
+                let ctx = self.ctx.ctx.priv_0.cast::<aom_codec_alg_priv>();
+                // SAFETY: the context is open and a frame is encoded, so the compressor and the
+                // current frame exist, and a kept map comes from `prev_frame`.
+                unsafe {
+                    let cm = &raw const (*(*(*ctx).ppi).cpi).common;
+                    let cells = |f: *const RefCntBuffer| (*f).mi_rows * (*f).mi_cols;
+                    assert!(
+                        (*cm).last_frame_seg_map.is_null()
+                            || cells((*cm).prev_frame) >= cells((*cm).cur_frame),
+                        "segment map of a smaller frame"
+                    );
                 }
             }
 
@@ -6020,7 +6114,7 @@ mod growing_frame {
                             }
                         }
                     }
-                    let r = enc_encode(&mut self.ctx, Some(&*img), self.pts, 1, 0);
+                    let r = enc_encode(&mut self.ctx, Some(&*img), self.pts, 1, self.flags);
                     aom_img_free(img);
                     self.pts += 1;
                     r.map_err(|_| self.ctx.ctx.err)?;
@@ -6073,6 +6167,34 @@ mod growing_frame {
             assert_eq!(e.encode(), Err(wrong_size));
             assert_eq!(e.set_roi(64), AOM_CODEC_OK);
             assert!(!e.encode().expect("map of this size again").is_empty());
+        }
+
+        /// The frame after the growth isn't kept as a reference. So the next ones still follow the
+        /// small frame, whose segment map doesn't cover them.
+        #[cfg(feature = "decode")]
+        #[test]
+        fn segment_map_of_a_smaller_reference_is_not_kept() {
+            use crate::{DecodeConfig, Decoder};
+            let mut e = Enc::new(AOM_USAGE_GOOD_QUALITY, 5, 64, 200);
+            let mut dec = Decoder::open(DecodeConfig::default()).expect("open decoder");
+            let mut frame = |e: &mut Enc| {
+                let data = e.encode().expect("encode");
+                dec.decode(&data).expect("decode");
+                while dec.next_picture().expect("picture").is_some() {}
+                let want = e.reconstructed_luma();
+                assert!(dec.reconstructed_samples(1).expect("samples") == want);
+                e.check_segment_map();
+            };
+            frame(&mut e);
+            e.set_active_map(64);
+            (0..5).for_each(|_| frame(&mut e));
+            e.resize(200);
+            e.flags = (AOM_EFLAG_NO_UPD_LAST | AOM_EFLAG_NO_UPD_GF | AOM_EFLAG_NO_UPD_ARF) as u32;
+            frame(&mut e);
+            e.set_active_map(200);
+            (0..2).for_each(|_| frame(&mut e));
+            e.flags = 0;
+            (0..3).for_each(|_| frame(&mut e));
         }
 
         /// The configured size doesn't change here, so the map stays in use as in libaom.

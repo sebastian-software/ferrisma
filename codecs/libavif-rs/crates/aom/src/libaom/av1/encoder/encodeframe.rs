@@ -3793,17 +3793,20 @@ mod env {
                                 r >= 0 && col >= 0 && r < (*mp).mi_rows && col < (*mp).mi_cols,
                                 "gseg",
                             );
-                            u = get_segment_id(
-                                mp,
-                                ef_nnc(if enc {
-                                    (*c).enc_seg.map
-                                } else {
-                                    (*cm).last_frame_seg_map
-                                }),
-                                sb,
-                                r,
-                                col,
-                            );
+                            // The map of the previous frame keeps the size of that frame.
+                            let map = if enc {
+                                (*c).enc_seg.map
+                            } else {
+                                let pf = ef_nnc((*cm).prev_frame);
+                                ef_chk(
+                                    (*pf).seg_map == (*cm).last_frame_seg_map
+                                        && ef_mul((*pf).mi_rows, (*pf).mi_cols)
+                                            >= ef_mul((*mp).mi_rows, (*mp).mi_cols),
+                                    "previous segment map",
+                                );
+                                (*cm).last_frame_seg_map
+                            };
+                            u = get_segment_id(mp, ef_nnc(map), sb, r, col);
                         }
                         F::Ghog => b = ghog(c),
                         F::Sv4 => b = sv4(c),
@@ -5324,8 +5327,13 @@ mod env {
                     let FBO::CurPrev(cf, pf) = frm_brw(e, FB::CurPrev) else {
                         unreachable!()
                     };
+                    // A map for a smaller frame is unusable. libaom reads past its end, and the
+                    // decoder ignores it.
+                    let covers = |p: &RefCntBuffer| {
+                        ef_mul(p.mi_rows, p.mi_cols) >= ef_mul(cf.mi_rows, cf.mi_cols)
+                    };
                     let sm = pf
-                        .filter(|p| p.seg.enabled != 0 && nsl == 1)
+                        .filter(|p| p.seg.enabled != 0 && nsl == 1 && covers(p))
                         .map_or(ptr::null_mut(), |p| p.seg_map);
                     let lf_pair = if !def_lf {
                         pf.map_or((lf_rd, lf_md), |p| (p.ref_deltas, p.mode_deltas))

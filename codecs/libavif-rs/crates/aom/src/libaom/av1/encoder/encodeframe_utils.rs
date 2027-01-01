@@ -3997,7 +3997,16 @@ mod env {
                     ));
                 }
                 F::SegL(b, r, k) => {
-                    let (r, k) = efu_seg_ok(r, k, (*m).mi_params.mi_rows, (*m).mi_params.mi_cols);
+                    let mp = &raw const (*m).mi_params;
+                    let (r, k) = efu_seg_ok(r, k, (*mp).mi_rows, (*mp).mi_cols);
+                    // The map of the previous frame keeps the size of that frame.
+                    let pf = efu_nnc((*m).prev_frame);
+                    efu_chk(
+                        (*pf).seg_map == (*m).last_frame_seg_map
+                            && efu_mul((*pf).mi_rows, (*pf).mi_cols)
+                                >= efu_mul((*mp).mi_rows, (*mp).mi_cols),
+                        "previous segment map",
+                    );
                     o = O::U8(gsid(
                         &(*m).mi_params,
                         efu_nnc((*m).last_frame_seg_map),
