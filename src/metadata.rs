@@ -1629,7 +1629,7 @@ impl<'a> XmlParser<'a> {
         if children.iter().any(|n| matches!(n, XmlNode::Element(_))) {
             children.retain(|n| match n {
                 XmlNode::Element(_) => true,
-                XmlNode::Text(t) => !t.trim().is_empty(),
+                XmlNode::Text(t) => !is_xml_whitespace(t),
             });
         }
         Ok(children)
@@ -2071,10 +2071,7 @@ fn find_rdf_root<'a>(
                         *has_extra = true;
                     }
                 }
-                XmlNode::Text(t) if !t.trim().is_empty() => {
-                    *has_extra = true;
-                }
-                XmlNode::Text(_) => {}
+                XmlNode::Text(t) => *has_extra |= !is_xml_whitespace(t),
             }
         }
         Ok(contains_rdf)
@@ -2087,6 +2084,13 @@ fn find_rdf_root<'a>(
         rdf: found,
         has_unpreserved_siblings: has_extra,
     })
+}
+
+/// Whether `text` holds nothing but XML white space (XML 1.0 §2.3 `S`). Unlike
+/// `str::trim`, this treats other Unicode spaces, such as U+00A0, as content.
+fn is_xml_whitespace(text: &str) -> bool {
+    text.bytes()
+        .all(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
 }
 
 fn is_xmlns_attr(name: &str) -> bool {
@@ -2140,9 +2144,7 @@ fn sanitize_kept_subtree<'a>(
     for child in &elem.children {
         match child {
             XmlNode::Text(t) => {
-                if !t.trim().is_empty() {
-                    had_meaningful_content = true;
-                }
+                had_meaningful_content |= !is_xml_whitespace(t);
                 kept_children.push(SanitizedNode::Text(t.clone()));
             }
             XmlNode::Element(child_elem) => {
@@ -2219,8 +2221,13 @@ fn sanitize_rdf_description<'a>(
 
     let mut kept_children: Vec<SanitizedNode> = Vec::new();
     for prop_node in &desc.children {
-        let XmlNode::Element(prop) = prop_node else {
-            continue;
+        let prop = match prop_node {
+            XmlNode::Element(prop) => prop,
+            XmlNode::Text(t) => {
+                // Character data between properties belongs to none of them.
+                *dropped_any |= !is_xml_whitespace(t);
+                continue;
+            }
         };
         let prop_scope = push_ns_scope(&desc_scope, prop)?;
         let prop_name = resolve_elem_expanded(&prop.name, &prop_scope)?;
@@ -2301,16 +2308,15 @@ fn sanitize_xmp(
     let mut existing_props: BTreeSet<(&str, &str)> = BTreeSet::new();
 
     for child in &rdf_elem.children {
-        if let XmlNode::Element(desc) = child
-            && let Some(sanitized) = sanitize_rdf_description(
+        match child {
+            XmlNode::Element(desc) => descriptions.extend(sanitize_rdf_description(
                 desc,
                 &rdf_scope,
                 policy,
                 &mut existing_props,
                 &mut dropped_any,
-            )?
-        {
-            descriptions.push(sanitized);
+            )?),
+            XmlNode::Text(t) => dropped_any |= !is_xml_whitespace(t),
         }
     }
 
@@ -3852,6 +3858,67 @@ mod tests {
             assert!(
                 out.dropped_any,
                 "unpreserved non-RDF sibling under {policy:?} must set dropped_any"
+            );
+        }
+    }
+
+    /// Character data outside any property has no place in the sanitized packet,
+    /// so its loss is reported (ADR-0042), and the properties around it are kept.
+    #[test]
+    fn character_data_outside_properties_is_reported_as_dropped() {
+        let packet = |in_rdf: &str, in_description: &str| {
+            format!(
+                "<x:xmpmeta xmlns:x=\"{NS_X}\">\n <rdf:RDF xmlns:rdf=\"{NS_RDF}\">\n  {in_rdf}\
+                 <rdf:Description xmlns:dc=\"{NS_DC}\">\n   {in_description}\
+                 <dc:rights>Kept</dc:rights>\n  </rdf:Description>\n </rdf:RDF>\n</x:xmpmeta>"
+            )
+        };
+        for policy in [MetadataPolicy::KeepSafe, MetadataPolicy::RightsOnly] {
+            let run = |in_rdf: &str, in_description: &str| {
+                let none = IptcAttribution::default();
+                sanitize_xmp(packet(in_rdf, in_description).as_bytes(), &none, policy).unwrap()
+            };
+            let clean = run("", "");
+            assert!(!clean.dropped_any, "{policy:?}: indentation is not content");
+
+            for insignificant in [" \t\r\n", "&#x20;&#xA;", "<![CDATA[ ]]>", "<![CDATA[]]>"] {
+                for out in [run(insignificant, ""), run("", insignificant)] {
+                    assert!(!out.dropped_any, "{policy:?}: {insignificant:?}");
+                    assert_eq!(out.bytes, clean.bytes);
+                }
+            }
+            // XML white space is only space, tab, CR, and LF, so a no-break space
+            // is content.
+            for stray in ["stray", "<![CDATA[stray]]>", "&#x41;", "\u{A0}", "&#x3000;"] {
+                for (place, out) in [
+                    ("rdf:RDF", run(stray, "")),
+                    ("rdf:Description", run("", stray)),
+                ] {
+                    assert!(out.dropped_any, "{policy:?}: {stray:?} in {place}");
+                    assert_eq!(out.bytes, clean.bytes, "{policy:?}: {stray:?} in {place}");
+                }
+            }
+        }
+    }
+
+    /// Text next to the child elements of a kept property stays in the packet,
+    /// whatever it consists of, as long as XML does not call it white space.
+    #[test]
+    fn character_data_next_to_elements_of_a_property_is_kept() {
+        for text in ["mixed", "\u{A0}"] {
+            let packet = format!(
+                "<x:xmpmeta xmlns:x=\"{NS_X}\"><rdf:RDF xmlns:rdf=\"{NS_RDF}\">\
+                 <rdf:Description xmlns:dc=\"{NS_DC}\"><dc:rights>{text}<rdf:Alt> \
+                 <rdf:li>Kept</rdf:li></rdf:Alt></dc:rights></rdf:Description>\
+                 </rdf:RDF></x:xmpmeta>"
+            );
+            let none = IptcAttribution::default();
+            let out = sanitize_xmp(packet.as_bytes(), &none, MetadataPolicy::KeepSafe).unwrap();
+            let xml = String::from_utf8(out.bytes.unwrap()).unwrap();
+            assert!(!out.dropped_any);
+            assert!(
+                xml.contains(&format!("<dc:rights>{text}<rdf:Alt><rdf:li>")),
+                "{xml}"
             );
         }
     }
