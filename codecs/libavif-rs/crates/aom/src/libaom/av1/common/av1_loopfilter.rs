@@ -945,6 +945,8 @@ mod raw_lpf {
         // `MACROBLOCKD_PLANE` (and `plane_ptr.add(1)` when `joint_filter_chroma` is true) whose
         // `dst.buf` covers the remaining plane extent from `(mi_row, mi_col)` with exclusive
         // access to the filtered region (and already-decoded prefix up to `(mi_row, mi_col)`).
+        // The frame border must follow the plane: the SIMD kernels load whole vectors and read a
+        // few samples behind the right edge.
         // Only disjoint fields are projected via raw pointers so no whole-struct `&*cm` or `&*xd`
         // reference is formed on MT paths.
         #[inline]

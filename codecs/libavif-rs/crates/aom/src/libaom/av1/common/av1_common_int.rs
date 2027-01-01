@@ -1776,6 +1776,8 @@ mod tests {
         // must remain untouched when `is_chroma_ref == false`.
         xd.chroma_above_mbmi = sentinel;
         xd.chroma_left_mbmi = sentinel;
+        // The writes above end the life of the first `xd_ptr`.
+        let xd_ptr = &raw mut xd;
         unsafe {
             set_mi_row_col(xd_ptr, &raw const (*xd_ptr).tile, 2, 1, 2, 1, 4, 4);
         }

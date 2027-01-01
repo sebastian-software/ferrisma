@@ -3171,7 +3171,7 @@ mod tests {
     #[allow(clippy::too_many_arguments)]
     unsafe fn restore_processing_stripe_boundary(
         limits: &RestorationTileLimits,
-        rlbs: *const RestorationLineBuffers,
+        rlbs: *mut RestorationLineBuffers,
         use_highbd: i32,
         h: i32,
         data8: *mut u8,
@@ -3195,11 +3195,11 @@ mod tests {
         );
         if use_highbd != 0 {
             let mut d = raw_rst::MutRows::new(CONVERT_TO_SHORTPTR(data8), sp);
-            let mut lb = line_buf_save(rlbs as *mut RestorationLineBuffers);
+            let mut lb = line_buf_save(rlbs);
             restore_stripe_boundary_safe(limits, &mut d, &mut lb, h, copy_above, copy_below, opt);
         } else {
             let mut d = raw_rst::MutRows::new(data8, sp);
-            let mut lb = line_buf_save(rlbs as *mut RestorationLineBuffers);
+            let mut lb = line_buf_save(rlbs);
             restore_stripe_boundary_safe(limits, &mut d, &mut lb, h, copy_above, copy_below, opt);
         }
     }
@@ -3361,7 +3361,7 @@ mod tests {
                 );
                 restore_processing_stripe_boundary(
                     &limits,
-                    rlbs.as_ptr(),
+                    rlbs.as_mut_ptr(),
                     0,
                     H as i32,
                     data_base,
