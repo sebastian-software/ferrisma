@@ -2,7 +2,7 @@
 //!
 //! Ferrisma strictly budgets engine-managed buffers (`peak_managed_bytes`)
 //! against [`TransformOptions::max_managed_bytes`](crate::pipeline::TransformOptions::max_managed_bytes).
-//! Allocations inside codec libraries (JPEG, WebP, JPEG XL, AVIF) happen
+//! Allocations inside codec libraries (JPEG, WebP, PNG, JPEG XL, AVIF) happen
 //! outside direct engine ownership. This module produces deterministic,
 //! documented estimates of those codec-internal allocations from geometry,
 //! bit depth, layout, thread count, and codec mode, without ever claiming an
@@ -63,7 +63,7 @@ pub enum CodecMemoryEstimate {
     /// Deterministic, unenforced estimate of codec-internal working memory in
     /// bytes, paired with a short identifier naming the model basis.
     ///
-    /// For decoders and the AVIF/WebP encoders, this models codec-internal
+    /// For decoders and every encoder but JPEG XL, this models codec-internal
     /// working memory beyond the engine-managed frame buffers already counted
     /// in [`ProcessingReport::peak_managed_bytes`](crate::pipeline::ProcessingReport::peak_managed_bytes).
     /// For the built-in JPEG XL encoder, this reports the measured
@@ -142,7 +142,7 @@ pub(crate) struct DecoderMemoryContext {
     pub(crate) format: ImageFormat,
     pub(crate) avif_decoder: AvifDecoder,
     /// Full frame dimensions in the codec's own decode grid (stored pre-orientation
-    /// dimensions for JPEG/WebP/AVIF; upright dimensions for JPEG XL; half-scale
+    /// dimensions for JPEG/WebP/PNG/AVIF; upright dimensions for JPEG XL; half-scale
     /// dimensions when JPEG half-scale IDCT is active).
     pub(crate) stored_size: Size,
     /// Emitted channel layout before pipeline gray-to-RGB expansion.

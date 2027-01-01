@@ -4,7 +4,7 @@ Native N-API (`napi-rs` v3) binding exposing Ferrisma's SDR pipeline, parallel `
 
 ## Features & Platform Targets (Ferrisma 0.3.0+)
 
-All six native targets ship the `full` feature set (`ferrisma/cli`: JPEG, WebP, JPEG XL, AVIF, and ICC). A slimmer `no-avif` Cargo feature is also available for custom builds.
+All six native targets ship the `full` feature set (`ferrisma/full`). The binding reads JPEG, WebP, JPEG XL, and AVIF and writes WebP, AVIF, and JPEG XL; it does not expose the engine's PNG input or its PNG and JPEG output. A slimmer `no-avif` Cargo feature is also available for custom builds.
 
 | npm package | Rust target | Default features |
 | --- | --- | --- |

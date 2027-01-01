@@ -73,10 +73,11 @@ Changes to release automation, external APIs, bindings, C FFI, GPU execution,
 or public compatibility guarantees require an architectural decision. Existing
 `0.x` previews and experimental APIs do not grant `1.0` stability guarantees
 ([ADR-0040](docs/adr/0040-stable-public-contract-and-compatibility-policy.md)).
-All 15 workspace crates currently ship as `0.x` previews on crates.io (`0.2.0`
-through Release Please and `.github/workflows/publish.yml`; see
-[publishing](docs/publishing.md)), while internal adapters, tooling, and fuzz
-packages stay `publish = false`, the `0.0.0` npm package remains a name
+The engine and the workspace crates it needs ship as `0.x` previews on
+crates.io through Release Please and
+[`.github/workflows/publish.yml`](.github/workflows/publish.yml), which lists
+them (see [publishing](docs/publishing.md)), while internal adapters, tooling,
+and fuzz packages stay `publish = false`, the `0.0.0` npm package remains a name
 reservation, and `1.0.0` stays reserved until the
 [ADR-0041](docs/adr/0041-v1-quality-gate-equivalence-with-the-ported-original.md)
 quality gates pass. Project dual-licensing is accepted in

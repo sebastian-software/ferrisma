@@ -2,7 +2,8 @@
 
 Start with the [project overview](../README.md) and
 [current status](status.md). Ferrisma contains an experimental image engine,
-its CPU kernels and encoder adapter, and four codec ports in one workspace.
+its CPU kernels, its own PNG codec and JPEG encoder, and four codec ports in
+one workspace.
 This guide separates today's usable paths from design decisions and recorded
 experiments.
 
@@ -21,7 +22,7 @@ experiments.
 | Reproduce corpus and comparison checks | [Corpus inventory and harness](benchmarks/corpus-and-comparison.md), [quality and large-region smoke](benchmarks/M2-corpus-smoke-2026-11-11.md), [current encoder procedure](benchmarks/encoder-adoption.md), and [2026-11-11 encoder smoke](benchmarks/M2-encoder-smoke-2026-11-11.md) |
 | Review safety and distribution boundaries | [Fuzzing](fuzzing.md), [license audit](license-audit.md), [unsafe boundary review](unsafe-review.md), and each codec's own notices and safety policy |
 | Check triaged external upstream defects | [Upstream defect register](upstream-defects.md): verified reproducers, pinned-version status, and Ferrisma mitigations for `libwebp`, `jxl-oxide`/`jxl-image`/`jxl-color`, and `moxcms` |
-| Depend on Ferrisma or plan a release | [Compatibility and stability](compatibility.md), [crates.io publishing chain](publishing.md), [release automation draft](release-automation.md), and the [consumer example](../examples/consumer.rs) |
+| Depend on Ferrisma or plan a release | [Compatibility and stability](compatibility.md), [crates.io publishing chain](publishing.md), [release automation](release-automation.md), and the [consumer example](../examples/consumer.rs) |
 
 ## Component guides
 
@@ -31,6 +32,8 @@ experiments.
 | WebP | [Port overview](../codecs/libwebp-rs/README.md) | [Porting rules](../codecs/libwebp-rs/docs/PORTING.md), [provenance](../codecs/libwebp-rs/docs/PROVENANCE.md), [ADRs](../codecs/libwebp-rs/docs/adr/README.md) |
 | JPEG XL | [Port overview](../codecs/libjxl-rs/README.md) | [Porting rules](../codecs/libjxl-rs/docs/PORTING.md), [provenance](../codecs/libjxl-rs/docs/PROVENANCE.md), [ADRs](../codecs/libjxl-rs/docs/adr/README.md) |
 | AVIF and its codec dependencies | [Port overview](../codecs/libavif-rs/README.md) | [Porting rules](../codecs/libavif-rs/docs/PORTING.md), [native licenses](../codecs/libavif-rs/docs/NATIVE-LICENSES.md), [ADRs](../codecs/libavif-rs/docs/adr/) |
+| PNG | [Crate overview](../crates/ferrisma-png/README.md) | [ADR-0050](adr/0050-png-codec-and-input-output.md) |
+| JPEG encoder | [Crate overview](../crates/ferrisma-jpeg-enc/README.md) | [ADR-0053](adr/0053-jpeg-output-and-ferrisma-jpeg-enc.md) |
 | Ferrisma's optional libavif encoder adapter | [Adapter guide](../crates/ferrisma-libavif/README.md) | [ADR-0024](adr/0024-pluggable-encoders-and-libavif-rs-backend.md) |
 | CPU kernels | [Source and API contracts](../crates/ferrisma-kernels/src/lib.rs) | [ADR-0020](adr/0020-kernel-crate-and-isa-dispatch.md) and [precision policy](adr/0021-working-precision-policy.md) |
 

@@ -1,6 +1,6 @@
 # Codec development in the shared workspace
 
-Ferrisma, its encoder adapter, and the four codec ports share one Cargo workspace,
+Ferrisma, its own codecs and adapters, and the four codec ports share one Cargo workspace,
 lockfile, development toolchain, and repository. [ADR-0026](adr/0026-codecs-in-one-repository-and-workspace.md)
 owns the consolidation decision. Importing a port does not select it as a pipeline
 backend or approve publication; [ADR-0025](adr/0025-codec-selection-reference-conformance-and-image-scope.md)
@@ -10,17 +10,24 @@ and the M1 acceptance gates still apply. For the current pipeline, see [status](
 | --- | --- | --- |
 | Engine | `ferrisma` | repository root |
 | SIMD kernels | `ferrisma-kernels` | `crates/ferrisma-kernels` |
+| Shared SIMD load/store helpers | `ferrisma-simd` | `crates/ferrisma-simd` |
+| PNG decoder and encoder | `ferrisma-png` | `crates/ferrisma-png` |
+| JPEG encoder | `ferrisma-jpeg-enc` | `crates/ferrisma-jpeg-enc` |
 | Shared SharpYUV conversion | `ferrisma-sharpyuv` | `crates/libsharpyuv-core` |
-| AVIF encoder adapter | `ferrisma-libavif` | `crates/ferrisma-libavif` |
+| AVIF encoder compatibility adapter | `ferrisma-avif-adapter` | `crates/ferrisma-libavif` |
 | AVIF input adapter | `ferrisma-avif-read` | `crates/ferrisma-avif-read` |
 | AVIF output boundary | `ferrisma-avif-write` | `crates/ferrisma-avif-write` |
 | JPEG XL input adapter (default reader) | `ferrisma-jxl-decoder` | `crates/ferrisma-jxl-decoder` |
+| JPEG XL output adapter | `ferrisma-jxl-encoder` | `crates/ferrisma-jxl-encoder` |
+| Responsive image renditions | `ferrisma-responsive` | `crates/ferrisma-responsive` |
 | JPEG | `ferrisma-libjpeg-turbo` | `codecs/libjpeg-turbo-rs` |
 | WebP | `ferrisma-libwebp` | `codecs/libwebp-rs` |
 | JPEG XL | `ferrisma-libjxl` | `codecs/libjxl-rs` |
 | Tooling | `ferrisma-xtask` (invoked as `cargo xtask`) | `tools/xtask` |
 | Tooling | `ferrisma-unsafe-ratchet` (invoked as `cargo xtask aom-unsafe`) | `tools/unsafe-ratchet` |
-| AVIF, AOM, dav1d | `ferrisma-libavif`, `ferrisma-libaom`, `ferrisma-dav1d` | `codecs/libavif-rs` |
+| Test helpers | `ferrisma-testkit` | `crates/ferrisma-testkit` |
+| AVIF, AOM, dav1d | `ferrisma-libavif`, `ferrisma-libaom`, `ferrisma-dav1d`, `ferrisma-dav1d-kernels` | `codecs/libavif-rs` |
+| AVIF comparison with the C originals | `ferrisma-libavif-oracle` | `codecs/libavif-rs/oracle` |
 
 ## Setup
 
@@ -56,8 +63,8 @@ until the file is edited, uses a function-scoped `#[allow(..., reason)]`
 instead of an `#[expect]` for a lint the two versions disagree on. MSRV jobs also select their toolchain
 explicitly. This is a verifier exception, not another workspace or dependency graph.
 The engine builds on Rust 1.99 or later with every feature; enabling an AVIF
-feature reaches generated libavif/AOM code and requires native macOS ARM64 or
-GNU Linux x86-64. The handwritten ports declare and check their own lower
+feature reaches the libavif/AOM port and requires one of its
+[native targets](supported-matrix.md#native-targets). The handwritten ports declare and check their own lower
 floors: `ferrisma-libjxl` 1.94, `ferrisma-libjpeg-turbo` 1.93, `ferrisma-libwebp` 1.95
 ([minimum Rust versions](supported-matrix.md#minimum-rust-versions)).
 
@@ -70,9 +77,9 @@ stable Clippy. See [contributing](../CONTRIBUTING.md) for the full command.
 ## Checks
 
 Root default members are the engine and kernels. This keeps the ordinary
-contributor loop bounded and preserves a stable-compatible codec-free engine. All 19 members participate
+contributor loop bounded. All members participate
 in `cargo check --workspace --all-targets` on the AVIF port's supported native
-hosts (macOS ARM64 and GNU Linux x86-64).
+hosts.
 
 ```sh
 cargo fmt --all --check
@@ -81,7 +88,7 @@ cargo clippy --all-targets -- -D warnings
 cargo xtask codecs --codec webp --stage pr
 # Deep local differential checks, when needed:
 cargo xtask codecs --codec webp --stage oracle
-cargo test -p ferrisma-libavif --release --all-features
+cargo test -p ferrisma-avif-adapter --release --all-features
 ```
 
 The `pr` stage is the contributor fast loop for one codec. On JPEG, WebP,
@@ -107,8 +114,7 @@ Do not use workspace-wide `--all-features`: component-specific native and
 validation configurations still need scoped checks. The former
 `avif-decode`/libavif `dav1d_*` collision is removed; current AVIF input and
 the libavif encoder adapter can link together. Engine all-feature checks select
-`-p ferrisma -p ferrisma-kernels` on the pinned nightly; stable checks omit
-`avif-read` and `avif-write`. No codec has a Cargo configuration of its own: its
+`-p ferrisma -p ferrisma-kernels`. No codec has a Cargo configuration of its own: its
 gate builds with the code generation the engine ships. Run JXL's
 reference-sensitive checks through its script or from its directory. Rust artifacts live in the root `target/`; C/C++ reference outputs
 stay local to each codec. The SIMD kernels of libaom and dav1d and
@@ -135,9 +141,11 @@ git diff <integrated-revision>^{tree} HEAD:codecs/<component>
 This comparison includes relocated workflow files as removals; their replacements
 live under the root `.github/workflows/` with codec prefixes.
 
-Package versions, licenses, and publication gates remain independent. Internal
-production dependencies use `path` and a compatible `version` where needed for
-eventual crates.io publication. Every imported package remains `publish = false`.
+Licenses and codec acceptance gates remain independent; all published packages
+share one version. Internal production dependencies use `path` and a compatible
+`version`, as crates.io requires. The codec ports are published with the engine;
+[publishing](publishing.md) describes the chain and the packages that stay
+`publish = false`.
 The former C ABI test crates for JPEG XL (`ferrisma-libjxl-abi`) and WebP
 (`ferrisma-libwebp-abi`, WebP
 [ADR 0004](../codecs/libwebp-rs/docs/adr/0004-c-abi-boundary.md)) were both

@@ -1,6 +1,7 @@
 # Release automation and crates.io publication (ADR-0041 D10, #137).
-# Activated on 2026-12-08 (configuration A: one shared version across all 18
-# published crates; see docs/release-automation.md and docs/publishing.md).
+# Activated on 2026-12-08 (configuration A: one shared version across all
+# published crates, listed in `publish-crates` below; see
+# docs/release-automation.md and docs/publishing.md).
 #
 # One release signal. Every push to `main` runs `release-gate` followed by
 # Release Please, which keeps one release pull request open. Ordinary pushes
@@ -92,7 +93,7 @@ jobs:
           token: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
 
       # Release Please writes the engine's exact (`=`) requirements on its
-      # kernels and bridges without the `=` (ADR-0040 problem 7, amendment of
+      # internal crates without the `=` (ADR-0040 problem 7, amendment of
       # 2026-11-16). Restore them on the release branch and push with the same
       # token so CI runs on the corrected manifest.
       - name: Check out the Release Please branch
@@ -217,8 +218,8 @@ jobs:
         with:
           toolchain: stable
 
-      # Catch packaging or lockfile errors across all 17 crates before
-      # uploading the first crate to crates.io.
+      # Catch packaging or lockfile errors across all published crates before
+      # uploading the first one to crates.io.
       - name: Package the whole chain before uploading
         run: |
           cargo package --locked --no-verify --registry crates-io \

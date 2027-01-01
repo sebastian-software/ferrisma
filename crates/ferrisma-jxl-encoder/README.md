@@ -11,8 +11,8 @@ on its own.
   the caller's pixels, and drains the codestream into a caller-owned
   `Vec<u8>` with an output-byte limit.
 - Only the profile the port admits is exposed (effort 7, VarDCT with XYB, a
-  bounded distance range, gray or RGB with optional 8-bit alpha, one frame,
-  raw codestream). Requests outside it return `Error::NotAdmitted`.
+  bounded distance range, gray or RGB with optional straight alpha at the same
+  depth, one frame). Requests outside it return `Error::NotAdmitted`.
 - Builds on stable Rust (see `rust-version`).
 
 Internal to `ferrisma`: this crate follows no SemVer of its own. `ferrisma`

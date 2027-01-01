@@ -1,6 +1,6 @@
 //! Gray and gray-with-alpha input expanded to RGB and RGBA (owner decision
 //! 2026-11-15, ADR-0043 D2): one operation for every format that carries
-//! gray (JPEG, JPEG XL, AVIF), at one stage of the pipeline, after color
+//! gray (JPEG, PNG, JPEG XL, AVIF), at one stage of the pipeline, after color
 //! handling and before the graph, at the decoder's own sample precision.
 //!
 //! The expansion copies the gray sample into R, G and B and the alpha

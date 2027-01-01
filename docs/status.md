@@ -1,14 +1,18 @@
 # Current project status
 
-**Reviewed: 2026-11-23** (`main` at `6205c45f`; before, 2026-11-16 at `abd11e6a` and 2026-11-14 at `5004f34e`). Ferrisma is an experimental image engine
+**Reviewed: 2026-11-23** (`main` at `6205c45f`; before, 2026-11-16 at `abd11e6a` and 2026-11-14 at `5004f34e`). The
+statements on distribution, formats, and packages were checked again on
+2027-01-01 (`main` at `773aad6c`). Ferrisma is an experimental image engine
 and codec workspace. This page summarizes the components and how they fit
 together. The [release gates guide](release-gates.md) links the decisions and
 checks for publishing a candidate.
 
-**Distribution update, 2026-12-08.** The
-[0.2.0 Rust preview on crates.io](https://crates.io/crates/ferrisma)
-([`ferrisma-v0.2.0`](https://github.com/sebastian-software/ferrisma/releases/tag/ferrisma-v0.2.0))
-ships the engine and CLI (following the initial 0.1.0 preview on 2026-11-27).
+**Distribution.** The engine and CLI ship as `0.x` previews on
+[crates.io](https://crates.io/crates/ferrisma), together with the workspace
+crates they need. The
+[GitHub releases](https://github.com/sebastian-software/ferrisma/releases) list
+every version since the automation started on 2026-12-08, and
+[publishing](publishing.md) describes the process.
 The [npm package](https://www.npmjs.com/package/ferrisma)
 at 0.0.0 remains a name reservation. The name and domain are recorded in
 [ADR-0038](adr/0038-ferrisma-project-name.md). The domain `ferrisma.dev` has
@@ -26,23 +30,25 @@ The optional Rust facade and CLI run this supported SDR path by default (with op
 
 ```mermaid
 flowchart TD
-  In(["JPEG / WebP / JPEG XL / AVIF"]) --> Decode["Decode and interpret rendered color"]
+  In(["JPEG / WebP / PNG / JPEG XL / AVIF"]) --> Decode["Decode and interpret rendered color"]
   Decode --> Geom["Apply orientation, crop, and resize in linear light"]
   Geom --> Out(["Quantize and encode AVIF, still WebP, PNG, opt-in JPEG, or JPEG XL (lossy or lossless)"])
 ```
 
 | Format | Current engine path | Workspace port relationship |
 | --- | --- | --- |
-| JPEG | Input through workspace `ferrisma-libjpeg-turbo` (`jpeg-read`); codec-level crop request and budgeted RGB row; opt-in still output through Ferrisma-owned `ferrisma-jpeg-enc` (`jpeg-write`, in `cli`, Baseline `SOF0` default or Progressive `SOF2`, 8-bit SDR RGB, alpha refused; [ADR-0053](adr/0053-jpeg-output-and-ferrisma-jpeg-enc.md)) | Scaled IDCT remains unused by the adapter; decoder memory is opaque, while `ferrisma-jpeg-enc` reserves quantized block planes and MCU strip scratch from `MemoryBudget` |
-| JPEG XL | Input through workspace `ferrisma-libjxl` via `ferrisma-jxl-decoder` (`jpeg-xl-read`, in `cli`), the only JPEG XL reader since 2026-11-15: `jxl-oxide` left the runtime by owner decision (the former `jpeg-xl-read` reader, `--jxl-decoder=`, `JpegXlDecoder`) and remains a test-only cross-check ([ADR-0032](adr/0032-jpeg-xl-workspace-decoder-input.md)); the feature formerly named `jpeg-xl-own-read` is now `jpeg-xl-read`. Experimental output (`jpeg-xl-write`, in `cli` since 2026-11-12): lossy d1.0 by default through `ferrisma-jxl-encoder`, or lossless | The workspace reader reconstructs the full frame for every crop and reports `FullFrameFallback`. The engine retains and budgets one F32 buffer for the requested region. A full-frame request retains one full-frame output buffer. Decoder-internal allocations remain opaque ([ADR-0032](adr/0032-jpeg-xl-workspace-decoder-input.md)). The external conformance corpus passes on macOS ARM64 ([record](../codecs/libjxl-rs/docs/CONFORMANCE.md)). The owner confirmed it as the default on 2026-11-13 ([ADR-0041](adr/0041-v1-quality-gate-equivalence-with-the-ported-original.md) D1). The decoder runs its NEON path by default on AArch64 since 2026-11-14 and its AVX2 path on x86-64 since `7b48bc81`, and the encoder selects its SIMD path the same way since 2026-11-16 (libjxl-rs [ADR 0004](../codecs/libjxl-rs/docs/adr/0004-simd-paths.md)). Its speed is reported against libjxl, not as a gate: on AArch64, one machine, 1.3–2.9× libjxl's NEON build with one thread, and 1.28× and 1.57× on the two inputs measured again after the render-pipeline changes ([record of 2026-11-14](benchmarks/v1.0-jxl-decode-three-column-2026-11-14.md)); on x86-64 the hosted run 43697684326 after `75c31f0d` measured lossy decode at 1.38× to 1.46× libjxl's AVX2 build. The jxl-oxide gap of 2026-11-11 (about 3.6× slower full, 9.5× slower crop, [one photo](benchmarks/M2-jxl-input-switch.md)) predates the SIMD path and is superseded; it has not been measured again. The external conformance corpus also passes on hosted Linux x86-64 hardware, on the AVX2 and the forced scalar decoder path (run [45343416525](https://github.com/sebastian-software/ferrisma/actions/runs/45343416525), 2026-11-24; [ADR-0032](adr/0032-jpeg-xl-workspace-decoder-input.md)). Lossy output (VarDCT, effort 7, distance 0.05 to below 3.0, XYB with enum sRGB, patches off, straight 8-bit alpha coded losslessly) uses the port's public encoder, byte-identical with libjxl on macOS AArch64, and encodes every still image since the 2026-11-12 alpha/patches amendment; the patches-off policy and its unmeasured size cost on text-like content are pending owner confirmation. Lossless uses the verified effort-2 profile (enum sRGB, straight alpha), is encoded chunked like the original's default since 2026-11-15, and reserves its measured peak; the [supported matrix](supported-matrix.md) lists the largest outputs under the default 2 GiB budget (#223). The engine reads its own straight-alpha lossy output back under `--use-rendered-icc` since 2026-11-13 (#222). The lossy default and the lossy codec-memory estimate are pending owner confirmation ([ADR-0039](adr/0039-jpeg-xl-output-through-the-workspace-encoder.md)) |
-| AVIF | Workspace libavif input (`avif-read`), decoding AV1 with the workspace dav1d port by default since 2026-11-22 (owner decision; libaom, the reference decoder every read used before, stays selectable as `TransformOptions::avif_decoder` / `--avif-decoder=libaom`; [ADR-0031](adr/0031-workspace-libavif-input-experiment.md)); workspace libavif/AOM output (`avif-write`, in `cli`), the only AVIF writer since 2026-11-15: rav1e left the runtime by owner decision (the former `avif-write`, `--avif-encoder=`, `AvifEncoder`); the feature formerly named `avif-own-write` is now `avif-write`, and the depth is `TransformOptions::avif_depth` / `--avif-depth=` | Independent read/write wrappers isolate the unsafe ABI. `quality`/`speed` are passed unchanged on libavif's scale (one scale now; rav1e's 70/80/90 ≈ AOM 50/55/78). Since 2026-11-15 the AVIF port builds on stable Rust 1.99 or later (libavif-rs [ADR 0060](../codecs/libavif-rs/docs/adr/0060-build-the-translations-on-stable-rust.md)); the native-target restriction stays. The default quality (#216) is still pending ([ADR-0037](adr/0037-selectable-workspace-avif-encoder.md)) |
+| JPEG | Input through workspace `ferrisma-libjpeg-turbo` (`jpeg-read`); codec-level crop request and budgeted RGB row; opt-in still output through Ferrisma-owned `ferrisma-jpeg-enc` (`jpeg-write`, in `cli`, Baseline `SOF0` default or Progressive `SOF2`, 8-bit SDR RGB, alpha refused; [ADR-0053](adr/0053-jpeg-output-and-ferrisma-jpeg-enc.md)) | Half-scale IDCT runs only on request (`--jpeg-shrink-on-load`, [ADR-0023](adr/0023-decode-side-work-and-scaling-policy.md)); decoder memory is opaque, while `ferrisma-jpeg-enc` reserves quantized block planes and MCU strip scratch from `MemoryBudget` |
+| JPEG XL | Input through workspace `ferrisma-libjxl` via `ferrisma-jxl-decoder` (`jpeg-xl-read`, in `cli`), the only JPEG XL reader since 2026-11-15: `jxl-oxide` left the runtime by owner decision (the former `jpeg-xl-read` reader, `--jxl-decoder=`, `JpegXlDecoder`) and remains a test-only cross-check ([ADR-0032](adr/0032-jpeg-xl-workspace-decoder-input.md)); the feature formerly named `jpeg-xl-own-read` is now `jpeg-xl-read`. Experimental output (`jpeg-xl-write`, in `cli` since 2026-11-12): lossy d1.0 by default through `ferrisma-jxl-encoder`, or lossless | The workspace reader reconstructs the full frame for every crop and reports `FullFrameFallback`. The engine retains and budgets one F32 buffer for the requested region. A full-frame request retains one full-frame output buffer. Decoder-internal allocations remain opaque ([ADR-0032](adr/0032-jpeg-xl-workspace-decoder-input.md)). The external conformance corpus passes on macOS ARM64 ([record](../codecs/libjxl-rs/docs/CONFORMANCE.md)). The owner confirmed it as the default on 2026-11-13 ([ADR-0041](adr/0041-v1-quality-gate-equivalence-with-the-ported-original.md) D1). The decoder runs its NEON path by default on AArch64 since 2026-11-14 and its AVX2 path on x86-64 since `7b48bc81`, and the encoder selects its SIMD path the same way since 2026-11-16 (libjxl-rs [ADR 0004](../codecs/libjxl-rs/docs/adr/0004-simd-paths.md)). Its speed is reported against libjxl, not as a gate: on AArch64, one machine, 1.3–2.9× libjxl's NEON build with one thread, and 1.28× and 1.57× on the two inputs measured again after the render-pipeline changes ([record of 2026-11-14](benchmarks/v1.0-jxl-decode-three-column-2026-11-14.md)); on x86-64 the hosted run 43697684326 after `75c31f0d` measured lossy decode at 1.38× to 1.46× libjxl's AVX2 build. The jxl-oxide gap of 2026-11-11 (about 3.6× slower full, 9.5× slower crop, [one photo](benchmarks/M2-jxl-input-switch.md)) predates the SIMD path and is superseded; it has not been measured again. The external conformance corpus also passes on hosted Linux x86-64 hardware, on the AVX2 and the forced scalar decoder path (run [45343416525](https://github.com/sebastian-software/ferrisma/actions/runs/45343416525), 2026-11-24; [ADR-0032](adr/0032-jpeg-xl-workspace-decoder-input.md)). Lossy output (VarDCT, effort 7, distance 0.05 to below 3.0, XYB with enum sRGB, patches off, straight alpha at the color depth coded losslessly) uses the port's public encoder, byte-identical with libjxl on macOS AArch64, and encodes every still image since the 2026-11-12 alpha/patches amendment; the patches-off policy and its unmeasured size cost on text-like content are pending owner confirmation. Lossless uses the verified effort-2 profile (enum sRGB, straight alpha), is encoded chunked like the original's default since 2026-11-15, and reserves its measured peak; the [supported matrix](supported-matrix.md) lists the largest outputs under the default 2 GiB budget (#223). The engine reads its own straight-alpha lossy output back under `--use-rendered-icc` since 2026-11-13 (#222). The lossy default and the lossy codec-memory estimate are pending owner confirmation ([ADR-0039](adr/0039-jpeg-xl-output-through-the-workspace-encoder.md)) |
+| AVIF | Workspace libavif input (`avif-read`), decoding AV1 with the workspace dav1d port by default since 2026-11-22 (owner decision; libaom, the reference decoder every read used before, stays selectable as `TransformOptions::avif_decoder` / `--avif-decoder=libaom`; [ADR-0031](adr/0031-workspace-libavif-input-experiment.md)); workspace libavif/AOM output (`avif-write`, in `cli`), the only AVIF writer since 2026-11-15: rav1e left the runtime by owner decision (the former `avif-write`, `--avif-encoder=`, `AvifEncoder`); the feature formerly named `avif-own-write` is now `avif-write`, and the depth is `AvifOptions::depth` / `--avif-depth=` | Independent read/write wrappers isolate the unsafe ABI. `quality`/`speed` are passed unchanged on libavif's scale (one scale now; rav1e's 70/80/90 ≈ AOM 50/55/78). Since 2026-11-15 the AVIF port builds on stable Rust 1.99 or later (libavif-rs [ADR 0060](../codecs/libavif-rs/docs/adr/0060-build-the-translations-on-stable-rust.md)); the native-target restriction stays. The defaults are `avifenc`'s (#216, [ADR-0037](adr/0037-selectable-workspace-avif-encoder.md)) |
 | WebP | Still input and output through workspace `ferrisma-libwebp` (`webp-read`, `webp-write`); lossy crop requests, lossless full-frame internal work | The output sink budgets an ARGB frame and predictable lossy planes, tags sRGB ICC, and reports opaque codec memory; animation is unsupported |
+| PNG | Still input and output through Ferrisma-owned `ferrisma-png` (`png-read`, `png-write`, in `cli`), written at 8 or 16 bits ([ADR-0050](adr/0050-png-codec-and-input-output.md)) | Ferrisma's own codec, not a port. Non-interlaced input streams rows; interlaced input uses a budgeted full-frame fallback. Output streams rows; animation is refused |
 
 The `cli` feature enables the current engine adapters and ICC path together.
 The authoritative feature selection is in [Cargo.toml](../Cargo.toml); the
 [public facade](../src/pipeline.rs) and [CLI](../src/cli.rs) expose the supported
-operations. Opt-in JPEG output requires `jpeg-write`, and JPEG XL output (lossy
-by default, or lossless) requires `jpeg-xl-write`; `cli` includes both.
+operations. PNG output requires `png-write`, opt-in JPEG output `jpeg-write`,
+and JPEG XL output (lossy by default, or lossless) `jpeg-xl-write`; the default
+`full` set and `cli` include all three.
 
 Current behavior and boundaries:
 
@@ -51,13 +57,13 @@ Current behavior and boundaries:
   explicit. The rendered-ICC path accepts opaque RGB and RGBA with straight
   alpha, which bypasses the transform (#222). BT.2100 PQ and HLG inputs fail
   closed by default (`HdrPolicy::Refuse`), with opt-in HDR-to-HDR pass-through
-  (`HdrPolicy::Preserve` for 10/12-bit AVIF and 10–16-bit JPEG XL) and
+  (`HdrPolicy::Preserve` for 10/12-bit AVIF, 16-bit PNG, and 10–16-bit JPEG XL) and
   HDR-to-SDR tone mapping (`HdrPolicy::ToneMapToSdr` with ITU-R BT.2408
   reference white and display/scene HLG modes; [ADR-0047](adr/0047-hdr-pq-hlg-tone-mapping-and-reference-white.md)).
   Unsupported HDR primaries, embedded HDR ICC profiles, contradictory metadata,
   premultiplied or unspecified alpha under ICC, and other unsupported alpha
   cases fail closed. The JPEG input adapter emits RGB8 and rejects CMYK/YCCK files;
-  supported JPEG, WebP, JPEG XL, and AVIF orientation is applied before crop;
+  supported JPEG, WebP, PNG, JPEG XL, and AVIF orientation is applied before crop;
   AVIF `clap` and unsupported transform orderings are rejected.
 - **Execution:** the default `f32` executor is checked against an `f64`
   reference. Runtime CPU dispatch, a parallel row pipeline, and batch execution
@@ -69,12 +75,12 @@ Current behavior and boundaries:
   inside/centered-cover/fill geometry, and explicit no-enlargement behavior
   after orientation and an optional upright crop. Existing exact-size calls
   retain their pixel behavior. Results report actual dimensions; the public
-  `Output` type gains fields in this experimental API. JPEG/WebP
+  `Output` type gains fields in this experimental API. JPEG, WebP, and PNG
   header inspection has byte/pixel limits and does not validate complete pixel
   data or assume a color profile ([ADR-0034](adr/0034-thumbnail-geometry.md)).
 - **Output depth:** output depth follows the input (owner decision of
   2026-11-15): AVIF is written at 8, 10 or 12 bits, JPEG XL at 8 to 16
-  bits, WebP at 8; an output shallower than the input reports
+  bits, PNG at 8 or 16, WebP and JPEG at 8; an output shallower than the input reports
   `PrecisionReduced` ([supported matrix](supported-matrix.md#outputs)).
 - **Memory:** engine-managed frame, row, and scratch allocations are budgeted
   against one managed budget, 2 GiB by default since 2026-11-16 (1 GiB
@@ -118,23 +124,29 @@ contracts and their limits.
 
 ## Components in the workspace
 
-There are **15 Cargo packages**. The four packages in the AVIF row below are
-separate workspace members; they are grouped here by their shared port.
+The `members` list in the root [`Cargo.toml`](../Cargo.toml) names every package
+of the workspace. The packages in the AVIF row below are separate members; they
+are grouped here by their shared port.
 
 | Component | Implemented role | Remaining boundary or adoption gate |
 | --- | --- | --- |
 | [`ferrisma`](../Cargo.toml) | Feature-gated facade/CLI and the SDR pipeline above | M1 quality, resource, security, license, and release acceptance |
 | [`ferrisma-kernels`](../crates/ferrisma-kernels) | Safe API over scalar, NEON, AVX2, and AVX-512 resampling; runtime selection | Host-specific evidence still applies; no SVE2 kernel or GPU backend |
 | [`ferrisma-sharpyuv`](../crates/libsharpyuv-core) | One safe SharpYUV numeric conversion shared by WebP and AVIF | WebP adds its SIMD kernels, AVIF uses the scalar ones; both are compared with the original C SharpYUV; the extraction is recorded in [ADR-0033](adr/0033-shared-sharpyuv-conversion-core.md) |
-| [`ferrisma-libavif`](../crates/ferrisma-libavif/README.md) | Compatibility adapter and CLI re-exporting the engine's libavif backend | Delegates to the independent writer; native-target and codec acceptance gates remain |
+| [`ferrisma-simd`](../crates/ferrisma-simd) | Checked unaligned SIMD loads and stores and cached CPU feature snapshots, shared by the kernels and the codecs | No arithmetic and no shared dispatch rules; each port keeps its original's ([ADR-0020](adr/0020-kernel-crate-and-isa-dispatch.md)) |
+| [`ferrisma-png`](../crates/ferrisma-png) | Ferrisma-owned PNG decoder and encoder, used by `png-read` and `png-write` | Not a port, so checked by its own tests instead of an original ([ADR-0050](adr/0050-png-codec-and-input-output.md)) |
+| [`ferrisma-jpeg-enc`](../crates/ferrisma-jpeg-enc) | Ferrisma-owned JPEG encoder, used by `jpeg-write` | 8-bit SDR without alpha, baseline or progressive ([ADR-0053](adr/0053-jpeg-output-and-ferrisma-jpeg-enc.md)) |
+| [`ferrisma-responsive`](../crates/ferrisma-responsive) | Responsive image renditions for build tools, on top of the engine | Internal (`publish = false`) |
+| [`ferrisma-avif-adapter`](../crates/ferrisma-libavif/README.md) | Compatibility adapter and CLI re-exporting the engine's libavif backend | Internal (`publish = false`); delegates to the independent writer; native-target and codec acceptance gates remain |
 | [`ferrisma-avif-read`](../crates/ferrisma-avif-read) | Safe, independent read wrapper over libavif with the dav1d decoder by default and the libaom decoder on request (since 2026-11-22; libaom only before); selected by `avif-read` | Stable Rust 1.99 or later (pinned nightly before 2026-11-15) and supported macOS ARM64, GNU Linux x86-64/ARM64, Linux musl x86-64/ARM64, or Windows x86-64 MSVC; the dav1d default rests on bit identity with libaom and stock dav1d, checked on every committed AVIF file in CI; Argon conformance was recorded on 2026-11-23 ([record](benchmarks/v1.0-argon-dav1d-2026-11-23.md)) |
 | [`ferrisma-avif-write`](../crates/ferrisma-avif-write) | Independent safe row writer over the workspace AOM encoder; selected by `avif-write` | Isolates unsafe ABI calls; known RGBA/YUV(A) bytes are reserved, codec scratch and encoded output remain opaque |
 | [`ferrisma-jxl-decoder`](../crates/ferrisma-jxl-decoder) | Safe, independent wrapper for the engine's only JPEG XL decoder (`jpeg-xl-read`) | Full-frame fallback for every crop; default confirmed (ADR-0041 D1); speed is reported against libjxl, `jxl-oxide` is context; conformance corpus passes on hosted Linux x86-64 (2026-11-24) |
-| [`ferrisma-jxl-encoder`](../crates/ferrisma-jxl-encoder) | Safe, independent wrapper for the port's public JPEG XL encoder; lossy output of `jpeg-xl-write` | Admits only the port's lossy profile (straight 8-bit alpha; patches off by default, on only by request, then a typed `PatchDictionary` admission for text-like content); codec memory is a source-derived estimate; x86-64 parity passed on hosted hardware (nightly 44890912987), timing recorded 2026-11-20 |
+| [`ferrisma-jxl-encoder`](../crates/ferrisma-jxl-encoder) | Safe, independent wrapper for the port's public JPEG XL encoder; lossy output of `jpeg-xl-write` | Admits only the port's lossy profile (straight alpha at the color depth; patches off by default, on only by request, then a typed `PatchDictionary` admission for text-like content); codec memory is a source-derived estimate; x86-64 parity passed on hosted hardware (nightly 44890912987), timing recorded 2026-11-20 |
 | [`ferrisma-libjpeg-turbo`](../codecs/libjpeg-turbo-rs/README.md) | 8-bit decoder, scaled decode, crop/skip, metadata, safe scanlines, and SIMD; selected for engine JPEG input | Scaled-IDCT quality policy and deeper cross-platform adoption evidence remain open; encoding, lossless JPEG, and 12/16-bit samples are outside the port's scope |
 | [`ferrisma-libwebp`](../codecs/libwebp-rs/README.md) | Safe decode/encode APIs, incremental decode, containers/animation, and SharpYUV | Still-image input and output adopted through `webp-read` and `webp-write`; SIMD paths are gated against libwebp's SIMD build per level ([status](../codecs/libwebp-rs/docs/SIMD-STATUS.md)) |
-| [`ferrisma-libjxl`](../codecs/libjxl-rs/README.md#scope) | Incremental decoder with a SIMD translation of every decode-path Highway export (NEON selected by default on AArch64, AVX2 on x86-64; AC groups decode concurrently under a runner), C-ABI surface, and reference comparison suites | Default engine JPEG XL input since 2026-11-12, confirmed by the owner on 2026-11-13 ([ADR-0041](adr/0041-v1-quality-gate-equivalence-with-the-ported-original.md) D1), and the lossy and lossless `jpeg-xl-write` profiles; public APIs are provisional, encoder incomplete (patch encoding, other efforts); since 2026-11-16 the encoder selects its SIMD path by default (NEON on AArch64, AVX2 on x86-64), compared with the original natively on NEON, under Rosetta 2 on AVX2 and on hosted Linux x86-64 hardware (nightly run 44890912987: 44 `simd_encoder*` tests, 0 failed); the lossless and color-management encoder kernels have no SIMD translation (#243); deeper acceptance remains open |
-| [`ferrisma-libavif`](../codecs/libavif-rs/README.md), `ferrisma-libaom`, `ferrisma-dav1d` | AVIF container and codec ports, owned single-tree Rust with C-ABI boundaries (none for `ferrisma-libavif` since 2026-12-26 and `ferrisma-dav1d` since 2026-12-27) | No stable safe Rust API claim; validated native targets are macOS ARM64, GNU Linux x86-64/ARM64, Linux musl x86-64/ARM64, and Windows x86-64 MSVC; package-specific deep gates remain |
+| [`ferrisma-libjxl`](../codecs/libjxl-rs/README.md#scope) | Incremental decoder with a SIMD translation of every decode-path Highway export (NEON selected by default on AArch64, AVX2 on x86-64; AC groups decode concurrently under a runner) and reference comparison suites | Default engine JPEG XL input since 2026-11-12, confirmed by the owner on 2026-11-13 ([ADR-0041](adr/0041-v1-quality-gate-equivalence-with-the-ported-original.md) D1), and the lossy and lossless `jpeg-xl-write` profiles; public APIs are provisional, encoder incomplete (patch encoding, other efforts); since 2026-11-16 the encoder selects its SIMD path by default (NEON on AArch64, AVX2 on x86-64), compared with the original natively on NEON, under Rosetta 2 on AVX2 and on hosted Linux x86-64 hardware (nightly run 44890912987: 44 `simd_encoder*` tests, 0 failed); the lossless and color-management encoder kernels have no SIMD translation (#243); deeper acceptance remains open |
+| [`ferrisma-libavif`](../codecs/libavif-rs/README.md), `ferrisma-libaom`, `ferrisma-dav1d`, `ferrisma-dav1d-kernels` | AVIF container and codec ports, owned single-tree Rust without exported C symbols | No stable safe Rust API claim; validated native targets are macOS ARM64, GNU Linux x86-64/ARM64, Linux musl x86-64/ARM64, and Windows x86-64 MSVC; package-specific deep gates remain |
+| [`ferrisma-libavif-oracle`](../codecs/libavif-rs/oracle), [`ferrisma-testkit`](../crates/ferrisma-testkit) | Comparison of the AVIF ports with the original C libraries, and test helpers shared across the workspace | Internal (`publish = false`) |
 | [`ferrisma-xtask`](../tools/xtask) | Standard-library Rust control plane, invoked as `cargo xtask`, for affected components and validation stages | Existing Python oracle harnesses migrate incrementally without losing evidence |
 | [`ferrisma-unsafe-ratchet`](../tools/unsafe-ratchet) | Measures the safe share and the `unsafe` regions of `ferrisma-libaom` with a Rust parser and compares them with the committed baseline (libavif-rs ADR 0059); started by `cargo xtask aom-unsafe` | Starting point 0.06 % safe function-body lines; the `SAFETY:` comments and reviewed reasons of the regions are open ([`UNSAFE.md`](../codecs/libavif-rs/crates/aom/UNSAFE.md)) |
 
@@ -150,7 +162,8 @@ The pinned nightly is a development tool, not a requirement.
 
 The engine forbids unsafe code. The kernel, adapter, and codec boundaries have
 their own policies; that engine rule does not describe the entire dependency
-graph. Package versions, licenses, and eventual publication remain independent.
+graph. Published packages share one version ([publishing](publishing.md)); their
+licenses remain independent.
 All four original codec repositories are retired; work and issue tracking now
 live here. [Codec development](codecs.md) owns setup, package selection,
 provenance, toolchains, and release boundaries.

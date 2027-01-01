@@ -12,13 +12,14 @@ Part of [Ferramenta](https://ferramenta.dev), a family of Rust tools.
 
 **A Rust image pipeline and its codec ports, developed in one repository.**
 
-Ferrisma combines an image processing engine, CPU kernels, and Rust ports of
-JPEG, WebP, JPEG XL, and AVIF libraries. The goal is to make color, decoder
+Ferrisma combines an image processing engine, CPU kernels, Rust ports of
+JPEG, WebP, JPEG XL, and AVIF libraries, and its own PNG codec and JPEG
+encoder. The goal is to make color, decoder
 capabilities, intermediate buffers, and execution costs explicit throughout
 the pipeline.
 
-**Experimental.** The JPEG/WebP/JPEG XL/AVIF → crop/resize → AVIF/WebP/JPEG XL
-pipeline, Rust facade, and CLI work for supported SDR inputs. The
+**Experimental.** The JPEG/WebP/PNG/JPEG XL/AVIF → crop/resize →
+AVIF/WebP/PNG/JPEG/JPEG XL pipeline, Rust facade, and CLI work for supported SDR inputs. The
 [release gates](docs/release-gates.md) describe what remains before 1.0 and
 the stable API.
 
@@ -42,6 +43,8 @@ The pinned nightly in `rust-toolchain.toml` is for development only
 | [WebP port](codecs/libwebp-rs) | Decoder, encoder, container, and SharpYUV APIs; still-image input and output are connected through `webp-read` and `webp-write` |
 | [JPEG XL port](codecs/libjxl-rs) | Translates the full public decoder and encoder (NEON on AArch64 and AVX2 on x86-64); the engine uses it as its sole JPEG XL input (`jpeg-xl-read`) and output (`jpeg-xl-write`, in `cli`), currently admitting the lossy (d1.0 default) and lossless profiles while broader engine encoder profiles remain open |
 | [AVIF ports](codecs/libavif-rs) | libavif and its AOM and dav1d ports; `avif-read` decodes with the dav1d port by default (since 2026-11-22; the AOM reference decoder stays selectable) through an [isolated safe adapter](crates/ferrisma-avif-read), with a separate [optional encoder adapter](crates/ferrisma-libavif) |
+| [PNG codec](crates/ferrisma-png) | Ferrisma's own decoder and encoder, used by `png-read` and `png-write` ([ADR-0050](docs/adr/0050-png-codec-and-input-output.md)) |
+| [JPEG encoder](crates/ferrisma-jpeg-enc) | Ferrisma's own encoder for opt-in JPEG output, used by `jpeg-write` ([ADR-0053](docs/adr/0053-jpeg-output-and-ferrisma-jpeg-enc.md)) |
 | [Shared SharpYUV core](crates/libsharpyuv-core) | One safe numeric conversion used by WebP and AVIF |
 | [Validation tooling](docs/codecs.md) | One Rust runner, scoped PR checks, and deeper independent oracle suites |
 
@@ -56,7 +59,9 @@ through the workspace libavif/AOM encoder (the only AVIF writer since
 [ADR-0037](docs/adr/0037-selectable-workspace-avif-encoder.md)). These two
 defaults changed on 2026-11-12; the owner confirmed them on 2026-11-13
 ([ADR-0041](docs/adr/0041-v1-quality-gate-equivalence-with-the-ported-original.md) D1).
-AVIF settings are libavif's own, at `avifenc`'s defaults (owner decision of 2026-11-15, [#216](https://github.com/sebastian-software/ferrisma/issues/216)); the fixed default depth of 8 awaits the owner's confirmation.
+PNG input and output and opt-in JPEG output do not use a port: they run on
+Ferrisma's own `ferrisma-png` and `ferrisma-jpeg-enc`.
+AVIF settings are libavif's own, at `avifenc`'s defaults (owner decision of 2026-11-15, [#216](https://github.com/sebastian-software/ferrisma/issues/216)); the output depth follows the input.
 **Ferrisma needs Rust 1.99 or later** (`rust-version`), for every feature:
 AVIF is the preferred output format, and the AVIF port's C-variadic functions
 are stable Rust since 1.99. By default (`default = ["full"]`), `cargo add ferrisma`
@@ -157,7 +162,7 @@ even when the transform streams rows.
 For the experimental Rust API, the [thumbnail example](examples/thumbnail.rs)
 uses centered cover and avoids enlargement. `pipeline::transcode` with
 `OutputGeometry::Resize` also supports inside, fill, and a single
-aspect-preserving dimension; it reports the actual output size. `pipeline::inspect` reads bounded JPEG/WebP headers
+aspect-preserving dimension; it reports the actual output size. `pipeline::inspect` reads bounded JPEG, WebP, and PNG headers
 without requesting pixels. A header alone does not establish that a complete
 image can be decoded or that its color is supported.
 

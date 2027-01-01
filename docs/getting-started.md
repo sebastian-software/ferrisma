@@ -7,9 +7,10 @@ remains before 1.0 and the stable API.
 ## Install the CLI
 
 The [Ferrisma crate on crates.io](https://crates.io/crates/ferrisma)
-includes the CLI behind the `cli` feature. On macOS ARM64 or GNU Linux
-x86-64 with Rust 1.99 or later, install the latest release and check the
-compiled features:
+includes the CLI behind the `cli` feature. That feature covers AVIF, so it needs one
+of the [native AVIF targets](supported-matrix.md#native-targets): macOS ARM64,
+Linux x86-64 or ARM64 (GNU or musl), or Windows x86-64 MSVC. With Rust 1.99 or
+later, install the latest release and check the compiled features:
 
 ```sh
 cargo install --locked --features cli ferrisma
@@ -89,8 +90,9 @@ previous file's ordinary permission bits. Ownership, access control lists,
 and other metadata come from new file creation. Other hard links continue
 to refer to the prior file.
 
-The `cli` feature enables JPEG, still WebP, JPEG XL and AVIF input, AVIF,
-still WebP and JPEG XL (`jpeg-xl-write`) output, and ICC support. The AVIF encoder is the workspace
+The `cli` feature enables JPEG, still WebP, still PNG, JPEG XL and AVIF input,
+AVIF, still WebP, PNG, JPEG (`jpeg-write`) and JPEG XL (`jpeg-xl-write`) output,
+and ICC support. The AVIF encoder is the workspace
 libavif/AOM writer (`avif-write`; `AvifOptions` in Rust, `--avif-*` on
 the command line), the only one since 2026-11-15:
 `rav1e`, `--avif-encoder=` and `AvifEncoder` were removed. The separate
@@ -121,7 +123,7 @@ WebP lossy uses libwebp's own quality (`--webp-quality=`, 1–100, default
 lossless uses the extra thread at level 9 and for palette images at level 8).
 Still WebP output embeds an sRGB ICC
 profile for the rendered samples and drops source EXIF orientation and XMP.
-`--max-output-mb` caps the retained file. WebP and JPEG XL check while
+`--max-output-mb` caps the retained file. WebP, PNG, JPEG and JPEG XL check while
 collecting encoded bytes. The AVIF writer checks the size of the codec's
 output buffer before copying it into the result.
 
