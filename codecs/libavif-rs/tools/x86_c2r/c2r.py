@@ -114,7 +114,14 @@ ELEM_SIZES = {
 
 
 def elem_size(t):
-    return ELEM_SIZES.get(t)
+    s = ELEM_SIZES.get(t)
+    if s is not None:
+        return s
+    if t and t[0] == 'arr' and t[2] is not None and str(t[2]).isdigit():
+        inner = elem_size(t[1])
+        if inner is not None:
+            return inner * int(t[2])
+    return None
 
 
 # Types: ('int', rust) | ('lit',) integer literal/const expr | ('bool',) | ('vec', name) |
@@ -435,8 +442,82 @@ class Printer:
             return f'{sname}({sel_var[:-2]})'
         return f'{sname}(({sel_var}, {off_var}))'
 
+    def _poffn_ptr_expr(self, bases, tag_var, off_var, is_bytes, target_ptr_t=None, infer_ok=False, sa_si_var=None):
+        """Build a pointer expression selecting among `bases` (strings in `closure_bases`, or
+        `('sptr_arr', bid, fname)` entries) by `u8` tag `tag_var` and offset `off_var`."""
+        rt = rust_type(target_ptr_t) if target_ptr_t is not None else ''
+        if sa_si_var is None and all(isinstance(b, str) for b in bases):
+            elems = [self.closure_bases[b][1] for b in bases]
+            if len(set(elems)) == 1:
+                skey = ('poffn', bases, is_bytes, '')
+                base_c = any(self.closure_bases[b][2] for b in bases)
+                if skey not in self.closure_sel_helpers:
+                    sname = f'_s{len(self.closure_sel_helpers)}'
+                    self.closure_sel_helpers[skey] = sname
+                    arr_ps = [
+                        (f'{e} as *const {rust_type(el)}' if (base_c and not c) else e)
+                        for e, el, c in (self.closure_bases[b] for b in bases)
+                    ]
+                    meth = 'byte_offset' if (is_bytes and elem_size(elems[0]) != 1) else 'offset'
+                    self.closure_shim_setup.append(
+                        f'let {sname} = |(t, o): (u8, isize)| unsafe {{ [{", ".join(arr_ps)}][t as usize].{meth}(o) }};'
+                    )
+                sname = self.closure_sel_helpers[skey]
+                if tag_var.endswith('.0') and off_var.endswith('.1') and tag_var[:-2] == off_var[:-2]:
+                    call = f'{sname}({tag_var[:-2]})'
+                else:
+                    call = f'{sname}(({tag_var}, {off_var}))'
+                if target_ptr_t is None or target_ptr_t == ('ptr', elems[0], base_c):
+                    return call
+                return f'{call} as {"*const _" if target_ptr_t[2] else "*mut _"}' if infer_ok else f'{call} as {rt}'
+        if sa_si_var is not None:
+            skey = ('poffn_sa', bases, is_bytes, rt)
+            if skey not in self.closure_sel_helpers:
+                sname = f'_s{len(self.closure_sel_helpers)}'
+                self.closure_sel_helpers[skey] = sname
+                arms = []
+                last = len(bases) - 1
+                for idx, b in enumerate(bases):
+                    pat = '_' if idx == last else f'{idx}'
+                    if isinstance(b, tuple) and b[0] == 'sptr_arr':
+                        _, bid, fname = b
+                        base_e = self._poff_ptr_expr(bid, '0', is_bytes)
+                        pe = f'(*{base_e}).{fname}[si].offset(o)'
+                        if target_ptr_t is not None:
+                            pe = f'{pe} as {rt}'
+                    else:
+                        pe = self._poff_ptr_expr(b, 'o', is_bytes, target_ptr_t, infer_ok=False)
+                    arms.append(f'{pat} => {pe}')
+                self.closure_shim_setup.append(
+                    f'let {sname} = |(t, o): (u8, isize), si: usize| unsafe {{ match t {{ {", ".join(arms)} }} }};'
+                )
+            sname = self.closure_sel_helpers[skey]
+            if tag_var.endswith('.0') and off_var.endswith('.1') and tag_var[:-2] == off_var[:-2]:
+                return f'{sname}({tag_var[:-2]}, {sa_si_var})'
+            return f'{sname}(({tag_var}, {off_var}), {sa_si_var})'
+        arms = []
+        last = len(bases) - 1
+        for idx, b in enumerate(bases):
+            pat = '_' if idx == last else f'{idx}'
+            pe = self._poff_ptr_expr(b, off_var, is_bytes, target_ptr_t, infer_ok=False)
+            arms.append(f'{pat} => {pe}')
+        return f'match {tag_var} {{ {", ".join(arms)} }}'
+
     def _cast_poff(self, e, target):
-        """Cast a `('poff', ...)` or `('poff2', ...)` to pointer type `('ptr', T2, c2)`."""
+        """Cast a `('poff', ...)`, `('poff2', ...)` or `('poffn', ...)` to pointer type `('ptr', T2, c2)`."""
+        if e.typ[0] == 'poffn':
+            _, bases, t1, c1, is_bytes, sa_var = e.typ
+            _, t2, c2 = target
+            if t2[0] == 'void':
+                return E(e.code, ('poffn', bases, t1, c2, is_bytes, sa_var), 'atom' if e.prec == PREC['atom'] else 'low', e.const)
+            s1, s2 = elem_size(t1), elem_size(t2)
+            if t1 == t2 or (s1 is not None and s1 == s2):
+                return E(e.code, ('poffn', bases, t2, c2, is_bytes, sa_var), 'atom' if e.prec == PREC['atom'] else 'low', e.const)
+            if s1 is None or s2 is None:
+                raise _ClosureBail(f'cannot cast poffn {t1} -> {t2}')
+            if is_bytes or s1 == 1:
+                return E(e.code, ('poffn', bases, t2, c2, True, sa_var), 'atom' if e.prec == PREC['atom'] else 'low', e.const)
+            return E(f'{{ let _p = {e.code}; (_p.0, _p.1 * {s1}_isize) }}', ('poffn', bases, t2, c2, True, sa_var), 'atom')
         if e.typ[0] == 'poff2':
             _, b0, b1, t1, c1, is_bytes = e.typ
             _, t2, c2 = target
@@ -581,15 +662,34 @@ class Printer:
             return None
 
     def _closure_read(self, p, unaligned=False):
+        if p.typ[0] == 'poffn':
+            _, bases, elem_t, _, is_bytes, sa_var = p.typ
+            rt = rust_type(elem_t)
+            key = ('readn', bases, rt, is_bytes, unaligned)
+            if sa_var is not None:
+                ptr_e = self._poffn_ptr_expr(bases, 's', 'o', is_bytes, ('ptr', elem_t, True), sa_si_var='si')
+                clos = f'|(s, o), si| unsafe {{ core::ptr::read_unaligned({ptr_e}) }}' if unaligned else f'|(s, o), si| unsafe {{ *({ptr_e}) }}'
+                op = self._reg_op(key, f'impl Fn((u8, isize), usize) -> {rt}', clos)
+                return E(f'{op}({p.code}, {sa_var})', elem_t, 'postfix')
+            ptr_e = self._poffn_ptr_expr(bases, 's', 'o', is_bytes, ('ptr', elem_t, True))
+            clos = f'|(s, o)| unsafe {{ core::ptr::read_unaligned({ptr_e}) }}' if unaligned else f'|(s, o)| unsafe {{ *({ptr_e}) }}'
+            op = self._reg_op(key, f'impl Fn((u8, isize)) -> {rt}', clos)
+            return E(f'{op}({p.code})', elem_t, 'postfix')
         if p.typ[0] == 'poff2':
             _, b0, b1, elem_t, _, is_bytes = p.typ
             rt = rust_type(elem_t)
             key = ('read2', b0, b1, rt, is_bytes, unaligned)
-            ptr_e = self._poff2_ptr_expr(b0, b1, 's', 'o', is_bytes, ('ptr', elem_t, True))
-            if unaligned:
-                clos = f'|(s, o)| unsafe {{ core::ptr::read_unaligned({ptr_e}) }}'
-            else:
+            e0, el0, c0 = self.closure_bases[b0]
+            e1, el1, c1 = self.closure_bases[b1]
+            if not unaligned and not is_bytes and el0 == elem_t and el1 == elem_t:
+                ptr_e = self._poff2_ptr_expr(b0, b1, 's', 'o', is_bytes, ('ptr', elem_t, True))
                 clos = f'|(s, o)| unsafe {{ *({ptr_e}) }}'
+            else:
+                ptr_e = self._poff2_ptr_expr(b0, b1, 's', 'o', is_bytes, ('ptr', elem_t, True))
+                if unaligned:
+                    clos = f'|(s, o)| unsafe {{ core::ptr::read_unaligned({ptr_e}) }}'
+                else:
+                    clos = f'|(s, o)| unsafe {{ *({ptr_e}) }}'
             op = self._reg_op(key, f'impl Fn((bool, isize)) -> {rt}', clos,
                               desc=('read2', b0, b1, elem_t, is_bytes, unaligned))
             return E(f'{op}({p.code})', elem_t, 'postfix')
@@ -612,25 +712,48 @@ class Printer:
             rt = rust_type(elem_t)
             base_e = self._poff_ptr_expr(bid, 'di', False)
             orig_inner = self.closure_bases[bid][1][1]
-            meth = 'byte_offset' if (isb and elem_size(orig_inner) != 1) else 'offset'
+            use_b = isb and elem_size(orig_inner) != 1
+            meth = 'byte_offset' if use_b else 'offset'
             pe = f'(*{base_e}).{meth}(o)'
             key = ('dptr_write', op_str, bid, rt, isb, unaligned)
-            if unaligned and op_str == '=':
+            se_d, el_d, sc_d = self.closure_bases[bid]
+            pa_d = se_d if sc_d else f'{se_d}.cast_const()'
+            if op_str == '=' and not use_b and el_d[0] == 'ptr' and not el_d[2]:
+                if unaligned:
+                    clos = f'_dwru({pa_d})'
+                elif elem_t == el_d[1]:
+                    clos = f'_dwr({pa_d})'
+                else:
+                    clos = f'|di, o, v| unsafe {{ *({pe} as *mut {rt}) = v }}'
+            elif unaligned and op_str == '=':
                 clos = f'|di, o, v| unsafe {{ core::ptr::write_unaligned({pe} as *mut _, v) }}'
             else:
                 clos = f'|di, o, v| unsafe {{ *({pe}) {op_str} v }}'
-            op = self._reg_op(key, f'impl Fn(isize, isize, {rt})', clos)
+            op = self._reg_op(key, f'impl Fn(isize, isize, {rt})', clos,
+                              desc=('dptr_write', op_str, bid, elem_t, isb, unaligned))
             return f'{op}({di_var}, {p.code}, {rhs_code})'
         if p.typ[0] == 'poff2':
             _, b0, b1, elem_t, _, is_bytes = p.typ
             rt = rust_type(elem_t)
             key = ('write2', op_str, b0, b1, rt, is_bytes, unaligned)
-            ptr_e = self._poff2_ptr_expr(b0, b1, 's', 'o', is_bytes, ('ptr', elem_t, False))
-            if unaligned and op_str == '=':
-                clos = f'|(s, o), v| unsafe {{ core::ptr::write_unaligned({ptr_e}, v) }}'
+            e0, el0, c0 = self.closure_bases[b0]
+            e1, el1, c1 = self.closure_bases[b1]
+            if op_str == '=' and not is_bytes and not c0 and not c1:
+                if not unaligned and el0 == elem_t and el1 == elem_t:
+                    clos = f'_w_sel([{e0}, {e1}])'
+                elif unaligned and el0 == el1:
+                    clos = f'_wru_sel([{e0}, {e1}])'
+                else:
+                    ptr_e = self._poff2_ptr_expr(b0, b1, 's', 'o', is_bytes, ('ptr', elem_t, False))
+                    clos = f'|(s, o), v| unsafe {{ core::ptr::write_unaligned({ptr_e}, v) }}' if unaligned else f'|(s, o), v| unsafe {{ *({ptr_e}) {op_str} v }}'
             else:
-                clos = f'|(s, o), v| unsafe {{ *({ptr_e}) {op_str} v }}'
-            op = self._reg_op(key, f'impl Fn((bool, isize), {rt})', clos)
+                ptr_e = self._poff2_ptr_expr(b0, b1, 's', 'o', is_bytes, ('ptr', elem_t, False))
+                if unaligned and op_str == '=':
+                    clos = f'|(s, o), v| unsafe {{ core::ptr::write_unaligned({ptr_e}, v) }}'
+                else:
+                    clos = f'|(s, o), v| unsafe {{ *({ptr_e}) {op_str} v }}'
+            op = self._reg_op(key, f'impl Fn((bool, isize), {rt})', clos,
+                              desc=('write2', op_str, b0, b1, elem_t, is_bytes, unaligned))
             return f'{op}({p.code}, {rhs_code})'
         _, base_id, elem_t, _, is_bytes = p.typ
         rt = rust_type(elem_t)
@@ -683,11 +806,123 @@ class Printer:
             clos_params.append('f')
             body_call_args.append(fnptr_e.code)
             callee_expr = 'f.unwrap()'
+            # Fast-path compact `_tx2_sel` / `_tx3_sel` when calling a transform fnptr on two `poff2` args
+            # sharing the same `(b0, b1)` mutable bases, avoiding emitting a `_s0` selector closure.
+            if ret[0] == 'void' and len(args) in (2, 3) and params[0][1][0] == 'ptr' and params[1][1][0] == 'ptr':
+                a0_e = self._try_expr_no_bail(args[0])
+                a1_e = self._try_expr_no_bail(args[1])
+                if (a0_e is not None and a1_e is not None
+                        and a0_e.typ[0] == 'poff2' and a1_e.typ[0] == 'poff2'
+                        and a0_e.typ[1] == a1_e.typ[1] and a0_e.typ[2] == a1_e.typ[2]
+                        and not a0_e.typ[5] and not a1_e.typ[5]):
+                    b0, b1 = a0_e.typ[1], a0_e.typ[2]
+                    e0, el0, c0 = self.closure_bases[b0]
+                    e1, el1, c1 = self.closure_bases[b1]
+                    pt0, pt1 = params[0][1], params[1][1]
+                    if (not c0 and not c1 and el0 == el1 and pt0[2] and not pt1[2]
+                            and pt0[1] == el0 and pt1[1] == el0):
+                        if len(args) == 2:
+                            pass
+                        elif params[2][1][0] not in ('ptr', 'ref', 'slice'):
+                            pt2 = params[2][1]
+                            a2_e = self.cast(self.as_int(self.expr(args[2])) if is_int(pt2) else self.expr(args[2]), pt2)
+                            key = ('tx3_sel', b0, b1, ft, rust_type(pt2))
+                            op = self._reg_op(key, f'impl Fn({ft}, (bool, isize), (bool, isize), {rust_type(pt2)})',
+                                              f'_tx3_sel([{e0}, {e1}])')
+                            return E(f'{op}({fnptr_e.code}, {a0_e.code}, {a1_e.code}, {a2_e.code})', ret, 'postfix')
         else:
             callee_expr = callee_name
+            # Fast-path compact `_c_sel2p` for 3-arg helpers like `pack_reg(p0, p1, p2)` where
+            # `p0`/`p1` are `poff2` sharing `(b0, b1)` mutable bases and `p2` is `poff`.
+            if (len(args) == 3 and params[0][1][0] == 'ptr' and params[1][1][0] == 'ptr' and params[2][1][0] == 'ptr'
+                    and params[0][1][2] and params[1][1][2] and not params[2][1][2]
+                    and callee_name not in self.exports
+                    and callee_name not in self.cfg.get('extern_c', [])
+                    and not re.match(self.cfg.get('extern_c_regex', '$^'), callee_name)
+                    and not callee_name.endswith('_c')):
+                a0_e = self._try_expr_no_bail(args[0])
+                a1_e = self._try_expr_no_bail(args[1])
+                a2_e = self._try_expr_no_bail(args[2])
+                if (a0_e is not None and a1_e is not None and a2_e is not None
+                        and a0_e.typ[0] == 'poff2' and a1_e.typ[0] == 'poff2' and a2_e.typ[0] == 'poff'
+                        and a0_e.typ[1] == a1_e.typ[1] and a0_e.typ[2] == a1_e.typ[2]
+                        and not a0_e.typ[5] and not a1_e.typ[5] and not a2_e.typ[4]):
+                    b0, b1, b2 = a0_e.typ[1], a0_e.typ[2], a2_e.typ[1]
+                    e0, el0, c0 = self.closure_bases[b0]
+                    e1, el1, c1 = self.closure_bases[b1]
+                    e2, el2, c2 = self.closure_bases[b2]
+                    if not c0 and not c1 and not c2 and el0 == el1:
+                        ret_s_sp = '' if ret[0] == 'void' else f' -> {rust_type(ret)}'
+                        op_sp = self._reg_op(('c_sel2p', callee_name, b0, b1, b2),
+                                             f'impl Fn((bool, isize), (bool, isize), isize){ret_s_sp}',
+                                             f'_c_sel2p([{e0}, {e1}], {e2}, {callee_name})')
+                        return E(f'{op_sp}({a0_e.code}, {a1_e.code}, {a2_e.code})', ret, 'postfix')
+            if (len(args) == 3 and params[0][1][0] == 'ptr' and params[1][1][0] == 'ptr' and params[2][1][0] not in ('ptr', 'ref', 'slice')
+                    and not params[0][1][2] and not params[1][1][2]
+                    and callee_name not in self.exports
+                    and callee_name not in self.cfg.get('extern_c', [])
+                    and not re.match(self.cfg.get('extern_c_regex', '$^'), callee_name)
+                    and not callee_name.endswith('_c')):
+                a0_e = self._try_expr_no_bail(args[0])
+                a1_e = self._try_expr_no_bail(args[1])
+                if (a0_e is not None and a1_e is not None
+                        and a0_e.typ[0] == 'poff' and not a0_e.typ[4]
+                        and a1_e.typ[0] == 'poff2' and not a1_e.typ[5]):
+                    b0, pb0, pb1 = a0_e.typ[1], a1_e.typ[1], a1_e.typ[2]
+                    e0, _, c0 = self.closure_bases[b0]
+                    pe0, el0, pc0 = self.closure_bases[pb0]
+                    pe1, el1, pc1 = self.closure_bases[pb1]
+                    if not c0 and not pc0 and not pc1 and el0 == el1:
+                        pt2 = params[2][1]
+                        a2_e = self.cast(self.as_int(self.expr(args[2])) if is_int(pt2) else self.expr(args[2]), pt2)
+                        ret_s_sp = '' if ret[0] == 'void' else f' -> {rust_type(ret)}'
+                        op_sp = self._reg_op(('c_psel_a1', callee_name, b0, pb0, pb1, rust_type(pt2)),
+                                             f'impl Fn(isize, (bool, isize), {rust_type(pt2)}){ret_s_sp}',
+                                             f'_c_psel_a1({e0}, [{pe0}, {pe1}], {callee_name})')
+                        return E(f'{op_sp}({a0_e.code}, {a1_e.code}, {a2_e.code})', ret, 'postfix')
+            if (len(args) == 3 and params[0][1][0] == 'ptr' and not params[0][1][2]
+                    and params[1][1][0] not in ('ptr', 'ref', 'slice') and params[2][1][0] not in ('ptr', 'ref', 'slice')
+                    and callee_name not in self.exports
+                    and callee_name not in self.cfg.get('extern_c', [])
+                    and not re.match(self.cfg.get('extern_c_regex', '$^'), callee_name)
+                    and not callee_name.endswith('_c')):
+                a0_e = self._try_expr_no_bail(args[0])
+                if a0_e is not None and a0_e.typ[0] == 'poff2' and not a0_e.typ[5]:
+                    pb0, pb1 = a0_e.typ[1], a0_e.typ[2]
+                    pe0, el0, pc0 = self.closure_bases[pb0]
+                    pe1, el1, pc1 = self.closure_bases[pb1]
+                    if not pc0 and not pc1 and el0 == el1:
+                        pt1, pt2 = params[1][1], params[2][1]
+                        a1_e = self.cast(self.as_int(self.expr(args[1])) if is_int(pt1) else self.expr(args[1]), pt1)
+                        a2_e = self.cast(self.as_int(self.expr(args[2])) if is_int(pt2) else self.expr(args[2]), pt2)
+                        ret_s_sp = '' if ret[0] == 'void' else f' -> {rust_type(ret)}'
+                        op_sp = self._reg_op(('c_sel_a2', callee_name, pb0, pb1, rust_type(pt1), rust_type(pt2)),
+                                             f'impl Fn((bool, isize), {rust_type(pt1)}, {rust_type(pt2)}){ret_s_sp}',
+                                             f'_c_sel_a2([{pe0}, {pe1}], {callee_name})')
+                        return E(f'{op_sp}({a0_e.code}, {a1_e.code}, {a2_e.code})', ret, 'postfix')
 
+        can_capture_outer = (
+            fnptr_e is None
+            and bool(getattr(self, 'closure_outer_const_params', None))
+            and callee_name not in getattr(self, 'local_rust_fns', ())
+            and len(params) >= 8
+        )
         for idx_i, (a, p) in enumerate(zip(args, params)):
             pt = p[1]
+            # Capture unmodified outer ro_struct or scalar parameters directly inside extern fallback closures.
+            if (can_capture_outer and isinstance(a, c_ast.ID)
+                    and not any(a.name in sc for sc in self.scopes[1:])):
+                if pt[0] == 'ptr' and a.name in getattr(self, 'closure_outer_ro_structs', ()):
+                    rn_o = rename(a.name)
+                    key_parts.append(('outer_s', rn_o, rust_type(pt)))
+                    clos_call_args.append(rn_o if pt == ('ptr', self.closure_bases[rn_o][1], True) else f'{rn_o} as *const _')
+                    continue
+                if pt[0] in ('int', 'float', 'bool') and a.name in self.closure_outer_const_params:
+                    ot = self.closure_outer_const_params[a.name]
+                    rn_o = rename(a.name)
+                    key_parts.append(('outer_v', rn_o, rust_type(pt)))
+                    clos_call_args.append(rn_o if ot == pt else f'{rn_o} as {rust_type(pt)}')
+                    continue
             # Check for `&local_var` or `local_arr` / `&local_arr[k]` passed to a pointer parameter
             if pt[0] == 'ptr':
                 ua = a
@@ -776,10 +1011,37 @@ class Printer:
                     else:
                         clos_call_args.append(f'{p_expr} as {"*const _" if pt[2] else "*mut _"}')
                     continue
-                # Otherwise evaluate expression: must be `poff` / `poff2` / `ptab` / `sptr` / `sptr_arr`!
+                # Otherwise evaluate expression: must be `poff` / `poff2` / `ptab` / `sptr` / `sptr_arr` / `ref`!
                 ae = self.expr(a)
+                if ae.typ[0] == 'ref' and (pt[2] or not ae.typ[2]):
+                    rname = f'a{idx_i}'
+                    key_parts.append(('ref_val', rust_type(ae.typ), rust_type(pt), pt[1] == ae.typ[1]))
+                    fn_arg_types.append(rust_type(ae.typ))
+                    clos_params.append(rname)
+                    body_call_args.append(ae.code)
+                    if pt[1] == ae.typ[1]:
+                        clos_call_args.append(f'{rname} as {"*const _" if pt[2] else "*mut _"}')
+                    else:
+                        clos_call_args.append(f'{rname} as *{"const" if pt[2] else "mut"} {rust_type(ae.typ[1])} as {rust_type(pt)}')
+                    continue
                 if ae.typ[0] == 'arr':
                     ae = self.decay(ae)
+                if ae.typ[0] == 'poffn':
+                    _, bases, _, _, isb, sa_var = ae.typ
+                    pn = f'p{idx_i}'
+                    key_parts.append(('poffn', bases, isb, rust_type(pt)))
+                    if sa_var is not None:
+                        sn = f'si{idx_i}'
+                        fn_arg_types.extend(['(u8, isize)', 'usize'])
+                        clos_params.extend([pn, sn])
+                        body_call_args.extend([ae.code, sa_var])
+                        clos_call_args.append(self._poffn_ptr_expr(bases, f'{pn}.0', f'{pn}.1', isb, pt, sa_si_var=sn))
+                    else:
+                        fn_arg_types.append('(u8, isize)')
+                        clos_params.append(pn)
+                        body_call_args.append(ae.code)
+                        clos_call_args.append(self._poffn_ptr_expr(bases, f'{pn}.0', f'{pn}.1', isb, pt))
+                    continue
                 if ae.typ[0] == 'poff2':
                     _, b0, b1, _, _, isb = ae.typ
                     pn = f'p{idx_i}'
@@ -837,7 +1099,7 @@ class Printer:
                 if ae.typ[0] != 'poff':
                     raise _ClosureBail(f'non-poff ptr arg {ae.typ} in call to {callee_name}')
                 _, base_id, _, _, is_bytes = ae.typ
-                if ae.const and ae.code == '0_isize' and len(params) >= 4:
+                if ae.const and ae.code == '0_isize' and len(params) >= 4 and callee_name not in ('transpose_16x8', 'transpose_16x8_to_8x16'):
                     shim_expr, orig_elem, orig_const = self.closure_bases[base_id]
                     pe = shim_expr if pt == ('ptr', orig_elem, orig_const) else f'{shim_expr} as {"*const _" if pt[2] else "*mut _"}'
                     key_parts.append(('poff0', base_id, rust_type(pt)))
@@ -878,7 +1140,7 @@ class Printer:
         clos = f'|{", ".join(clos_params)}| unsafe {{ {callee_expr}({", ".join(clos_call_args)}) }}'
         # Record descriptor for `body_twins` forwarding when all args are simple poff/val/null/arr_off/ref_local (optionally fnptr).
         c_desc = None
-        if all(kp[0] in ('poff', 'poff0', 'val', 'null', 'arr_off', 'ref_local') for kp in key_parts[2:]):
+        if all(kp[0] in ('poff', 'poff0', 'val', 'null', 'arr_off', 'ref_local', 'ref_val') for kp in key_parts[2:]):
             fnptr_ty = rust_type(fnptr_e.typ) if fnptr_e is not None else None
             c_desc = ('call_simple', callee_name, ret, list(key_parts[2:]), [p[1] for p in params], fnptr_ty)
         op = self._reg_op(('call', tuple(key_parts)), fn_type, clos, desc=c_desc)
@@ -919,6 +1181,18 @@ class Printer:
             if t[0] in ('int', 'bool'):
                 return E(f'{e.at("as")} as {target[1]}', target, 'as', e.const)
             raise Unsupported(f'convert {t} to {target}')
+        if target[0] == 'poffn':
+            _, bases, t_elem, t_c, t_bytes, sa_var = target
+            if t[0] == 'poffn' and t[1] == bases and t[4] == t_bytes:
+                return E(e.code, target, 'atom' if e.prec == PREC['atom'] else 'low', e.const)
+            if t[0] == 'poff2' and t[1] in bases and t[2] in bases and t[5] == t_bytes:
+                i0, i1 = bases.index(t[1]), bases.index(t[2])
+                return E(f'{{ let _p = {e.code}; (if _p.0 {{ {i1}_u8 }} else {{ {i0}_u8 }}, _p.1) }}', target, 'atom')
+            if t[0] == 'poff' and t[1] in bases:
+                idx_b = bases.index(t[1])
+                off_c = self._poff_to_bytes(e) if t_bytes else e.code
+                return E(f'({idx_b}_u8, {off_c})', target, 'atom')
+            raise _ClosureBail(f'convert {t} to poffn')
         if target[0] == 'poff2':
             _, b0, b1, t_elem, t_c, t_bytes = target
             if t[0] == 'poff2' and (t[1], t[2]) == (b0, b1):
@@ -950,7 +1224,7 @@ class Printer:
                 if t[0] == 'arr':
                     e = self.decay(e)
                     t = e.typ
-                if t[0] in ('poff', 'poff2'):
+                if t[0] in ('poff', 'poff2', 'poffn'):
                     return self._cast_poff(e, target)
                 if t[0] in ('ptab', 'sptr', 'sptr_arr', 'dptr'):
                     return e
@@ -1112,11 +1386,24 @@ class Printer:
                         idx = self.index_value(n.expr.subscript)
                         icode = idx.code if idx.typ == ('int', 'isize') else f'{idx.at("as")} as isize'
                         return E(icode, ('sptr', sbase.typ[1], n.expr.name.field.name, ftype[1], ftype[2], sbase.typ[4]), 'low')
+                elif sbase.typ[0] == 'ref' and sbase.typ[1][0] == 'struct' and sbase.code in self.closure_bases:
+                    sname = sbase.typ[1][1]
+                    ftype = ftype_parse(self.structs[sname][n.expr.name.field.name])
+                    if ftype[0] == 'ptr':
+                        idx = self.index_value(n.expr.subscript)
+                        icode = idx.code if idx.typ == ('int', 'isize') else f'{idx.at("as")} as isize'
+                        return E(icode, ('sptr', sbase.code, n.expr.name.field.name, ftype[1], ftype[2], False), 'low')
             base = self.expr(n.expr.name)
             idx = self.index_value(n.expr.subscript)
+            if self.closure_mode and base.typ[0] == 'arr' and base.typ[1][0] == 'struct':
+                base_raw = base.code.split('[')[0]
+                base_nm = base_raw[:-2] if base_raw.endswith('.0') else base_raw
+                if base_nm in self.globals and not any(base_nm in sc for sc in self.scopes):
+                    icode = idx.code if idx.typ == ('int', 'usize') else f'{idx.at("as")} as usize'
+                    return E(f'&{base.at("postfix")}[{icode}]', ('ref', base.typ[1], True), 'unary')
             if base.typ[0] in ('arr', 'slice'):
                 p = self.decay(base)
-            elif base.typ[0] in ('ptr', 'poff', 'poff2', 'ptab', 'sptr', 'sptr_arr', 'dptr'):
+            elif base.typ[0] in ('ptr', 'poff', 'poff2', 'poffn', 'ptab', 'sptr', 'sptr_arr', 'dptr'):
                 p = base
             else:
                 raise Unsupported(f'&[] of {base.typ}')
@@ -1141,8 +1428,10 @@ class Printer:
         if op == '*':
             if isinstance(n.expr, c_ast.ID) and n.expr.name in self.by_val_deref_params:
                 return E(rename(n.expr.name), e.typ, place=True)
-            if e.typ[0] in ('poff', 'poff2'):
-                et = e.typ[2] if e.typ[0] == 'poff' else e.typ[3]
+            if self.closure_mode and e.typ[0] == 'ref':
+                return E(f'*{e.code}', e.typ[1], 'unary', place=not e.typ[2])
+            if e.typ[0] in ('poff', 'poff2', 'poffn'):
+                et = e.typ[2] if e.typ[0] in ('poff', 'poffn') else e.typ[3]
                 if e.typ[0] == 'poff' and et[0] == 'ptr' and not e.typ[4]:
                     return E('0_isize', ('dptr', e.typ[1], et[1], et[2], False, e.code), 'atom', const=True)
                 unaligned = isinstance(n.expr, c_ast.Cast) and et[0] == 'int'
@@ -1152,9 +1441,16 @@ class Printer:
                 rt = rust_type(elem_t)
                 base_e = self._poff_ptr_expr(bid, 'di', False)
                 orig_inner = self.closure_bases[bid][1][1]
-                meth = 'byte_offset' if (isb and elem_size(orig_inner) != 1) else 'offset'
-                op_fn = self._reg_op(('dptr_read', bid, rt, isb), f'impl Fn(isize, isize) -> {rt}',
-                                     f'|di, o| unsafe {{ *(*{base_e}).{meth}(o) }}')
+                use_b = isb and elem_size(orig_inner) != 1
+                meth = 'byte_offset' if use_b else 'offset'
+                se_d, el_d, sc_d = self.closure_bases[bid]
+                pa_d = se_d if sc_d else f'{se_d}.cast_const()'
+                if not use_b and el_d[0] == 'ptr' and el_d[2] and elem_t == el_d[1]:
+                    cl_dr = f'_drd({pa_d})'
+                else:
+                    cl_dr = f'|di, o| unsafe {{ *(*{base_e}).{meth}(o) }}'
+                op_fn = self._reg_op(('dptr_read', bid, rt, isb, False), f'impl Fn(isize, isize) -> {rt}',
+                                     cl_dr, desc=('dptr_read', bid, elem_t, isb, False))
                 return E(f'{op_fn}({di_var}, {e.code})', elem_t, 'postfix')
             if e.typ[0] == 'ptab':
                 _, tab_expr, elem_t, _, ti_var = e.typ
@@ -1224,6 +1520,22 @@ class Printer:
             if p.code == '0_isize':
                 return E(f'-({code})' if negate else code, p.typ, 'unary' if negate else 'low')
             return E(f'{p.at("+")} {"-" if negate else "+"} ({code})', p.typ, '+')
+        if p.typ[0] == 'poffn':
+            _, bases, elem_t, is_const, is_bytes, sa_var = p.typ
+            scale = elem_size(elem_t) if is_bytes else 1
+            if scale is None:
+                raise _ClosureBail(f'unknown scale for poffn byte offset on {elem_t}')
+            if idx.typ[0] == 'lit' and idx.code.lstrip('-').isdigit():
+                v = (-int(idx.code) if negate else int(idx.code)) * scale
+                if v == 0:
+                    return p
+                delta = f'- {-v}_isize' if v < 0 else f'+ {v}_isize'
+            else:
+                code = idx.code if idx.typ == ('int', 'isize') else f'{idx.at("as")} as isize'
+                if scale != 1:
+                    code = f'({code}) * {scale}_isize'
+                delta = f'- ({code})' if negate else f'+ ({code})'
+            return E(f'{{ let _p = {p.code}; (_p.0, _p.1 {delta}) }}', p.typ, 'atom')
         if p.typ[0] == 'poff2':
             _, b0, b1, elem_t, is_const, is_bytes = p.typ
             scale = elem_size(elem_t) if is_bytes else 1
@@ -1287,6 +1599,26 @@ class Printer:
     def x_ArrayRef(self, n):
         if self.closure_mode and isinstance(n.name, c_ast.StructRef) and n.name.type == '->':
             sbase = self.expr(n.name.name)
+            if sbase.typ[0] == 'ref' and sbase.typ[1][0] == 'struct' and sbase.code in self.closure_bases:
+                sname = sbase.typ[1][1]
+                ftype = ftype_parse(self.structs[sname][n.name.field.name])
+                if ftype[0] == 'arr' and ftype[1][0] == 'ptr':
+                    idx = self.index_value(n.subscript)
+                    icode = idx.code if idx.typ == ('int', 'usize') else f'{idx.at("as")} as usize'
+                    return E('0_isize', ('sptr_arr', sbase.code, n.name.field.name, ftype[1][1], ftype[1][2], False, icode), 'atom', const=True)
+                if ftype[0] == 'ptr':
+                    idx = self.index_value(n.subscript)
+                    icode = idx.code if idx.typ == ('int', 'isize') else f'{idx.at("as")} as isize'
+                    if ftype[1][0] == 'ptr':
+                        return E('0_isize', ('sptr_arr', sbase.code, n.name.field.name, ftype[1][1], ftype[1][2], False, icode), 'atom', const=True)
+                    rt = rust_type(ftype[1])
+                    se_s = self.closure_bases[sbase.code][0]
+                    fp_c = f'(*{se_s}).{n.name.field.name}'
+                    if not ftype[2]:
+                        fp_c = f'{fp_c}.cast_const()'
+                    key = ('fpread_ref', sbase.code, n.name.field.name)
+                    op = self._reg_op(key, f'impl Fn(isize) -> {rt}', f'_rd({fp_c})')
+                    return E(f'{op}({icode})', ftype[1], 'postfix')
             if sbase.typ[0] == 'poff':
                 sname = sbase.typ[2][1]
                 ftype = ftype_parse(self.structs[sname][n.name.field.name])
@@ -1329,8 +1661,8 @@ class Printer:
                 if base_nm in self.globals and not any(base_nm in sc for sc in self.scopes):
                     return E('0_isize', ('ptab', base.at('postfix'), base.typ[1][1], base.typ[1][2], i), 'atom', const=True)
             return E(f'{base.at("postfix")}[{i}]', base.typ[1], 'postfix', place=True)
-        if base.typ[0] in ('poff', 'poff2'):
-            et = base.typ[2] if base.typ[0] == 'poff' else base.typ[3]
+        if base.typ[0] in ('poff', 'poff2', 'poffn'):
+            et = base.typ[2] if base.typ[0] in ('poff', 'poffn') else base.typ[3]
             if base.typ[0] == 'poff' and et[0] == 'arr':
                 # Indexing outer dimension of a hoisted 2D local array (e.g. `buf[buf_index]`)
                 inner_elem, inner_len = et[1], et[2]
@@ -1350,9 +1682,16 @@ class Printer:
             rt = rust_type(elem_t)
             base_e = self._poff_ptr_expr(bid, 'di', False)
             orig_inner = self.closure_bases[bid][1][1]
-            meth = 'byte_offset' if (isb and elem_size(orig_inner) != 1) else 'offset'
-            op_fn = self._reg_op(('dptr_read', bid, rt, isb), f'impl Fn(isize, isize) -> {rt}',
-                                 f'|di, o| unsafe {{ *(*{base_e}).{meth}(o) }}')
+            use_b = isb and elem_size(orig_inner) != 1
+            meth = 'byte_offset' if use_b else 'offset'
+            se_d, el_d, sc_d = self.closure_bases[bid]
+            pa_d = se_d if sc_d else f'{se_d}.cast_const()'
+            if not use_b and el_d[0] == 'ptr' and el_d[2] and elem_t == el_d[1]:
+                cl_dr = f'_drd({pa_d})'
+            else:
+                cl_dr = f'|di, o| unsafe {{ *(*{base_e}).{meth}(o) }}'
+            op_fn = self._reg_op(('dptr_read', bid, rt, isb, False), f'impl Fn(isize, isize) -> {rt}',
+                                 cl_dr, desc=('dptr_read', bid, elem_t, isb, False))
             return E(f'{op_fn}({di_var}, {p.code})', elem_t, 'postfix')
         if base.typ[0] == 'ptab':
             p = self.ptr_offset(base, idx)
@@ -1392,6 +1731,13 @@ class Printer:
     def x_StructRef(self, n):
         base = self.expr(n.name)
         if n.type == '->':
+            if base.typ[0] == 'ref' and base.typ[1][0] == 'struct':
+                sname = base.typ[1][1]
+                ftype = ftype_parse(self.structs[sname][n.field.name])
+                if self.closure_mode and ftype[0] == 'ptr' and base.code in self.closure_bases:
+                    return E('0_isize', ('sptr', base.code, n.field.name, ftype[1], ftype[2], False), 'atom', const=True)
+                code = f'{base.at("postfix")}.{n.field.name}'
+                return E(code, ftype, 'postfix', place=True)
             if base.typ[0] == 'poff' and base.typ[2][0] == 'struct':
                 sname = base.typ[2][1]
                 ftype = ftype_parse(self.structs[sname][n.field.name])
@@ -1417,6 +1763,10 @@ class Printer:
         if target[0] == 'void':
             return E(f'let _ = {e.code}', ('void',), 'low')
         if target[0] in ('int', 'bool'):
+            if e.typ[0] == 'ptr' and target[0] == 'int':
+                if target[1] == 'usize':
+                    return E(f'{e.at("postfix")}.addr()', target, 'postfix', e.const)
+                return E(f'{e.at("postfix")}.addr() as {target[1]}', target, 'as', e.const)
             e = self.as_int(e)
             if e.typ == target:
                 return e
@@ -1458,10 +1808,10 @@ class Printer:
         if op in ('&&', '||'):
             a, b = self.boolean(a), self.boolean(b)
             return E(f'{a.at(op)} {op} {b.at(op)}' if True else '', ('bool',), op, a.const and b.const)
-        if op in ('+', '-') and a.typ[0] in ('ptr', 'poff', 'poff2', 'ptab', 'sptr', 'sptr_arr', 'dptr', 'arr', 'slice'):
+        if op in ('+', '-') and a.typ[0] in ('ptr', 'poff', 'poff2', 'poffn', 'ptab', 'sptr', 'sptr_arr', 'dptr', 'arr', 'slice'):
             if a.typ[0] in ('arr', 'slice'):
                 a = self.decay(a)
-            if a.typ[0] in ('poff2', 'ptab', 'sptr', 'sptr_arr', 'dptr'):
+            if a.typ[0] in ('poff2', 'poffn', 'ptab', 'sptr', 'sptr_arr', 'dptr'):
                 if op == '-' and b.typ[0] == a.typ[0]:
                     raise _ClosureBail('poff2/ptab/sptr sub')
                 return self.ptr_offset(a, self.as_int(b), op == '-')
@@ -1565,6 +1915,14 @@ class Printer:
             if t == ('flit',):
                 t = ('float', 'f64')
             a, b = self.cast(a, t), self.cast(b, t)
+        elif a.typ[0] == 'poff2' and b.typ[0] == 'sptr_arr' and not a.typ[5] and not b.typ[5] and a.typ[3] == b.typ[3]:
+            bases = (a.typ[1], a.typ[2], ('sptr_arr', b.typ[1], b.typ[2]))
+            t = ('poffn', bases, a.typ[3], True, False, b.typ[6])
+            return E(f'if {c.code} {{ let _p = {a.code}; (if _p.0 {{ 1_u8 }} else {{ 0_u8 }}, _p.1) }} else {{ (2_u8, {b.code}) }}', t, 'low')
+        elif a.typ[0] == 'sptr_arr' and b.typ[0] == 'poff2' and not a.typ[5] and not b.typ[5] and a.typ[3] == b.typ[3]:
+            bases = (b.typ[1], b.typ[2], ('sptr_arr', a.typ[1], a.typ[2]))
+            t = ('poffn', bases, b.typ[3], True, False, a.typ[6])
+            return E(f'if {c.code} {{ (2_u8, {a.code}) }} else {{ let _p = {b.code}; (if _p.0 {{ 1_u8 }} else {{ 0_u8 }}, _p.1) }}', t, 'low')
         elif a.typ[0] == 'poff' and b.typ[0] == 'poff':
             if a.typ[1] != b.typ[1]:
                 if a.typ[4] == b.typ[4] and (a.typ[4] or a.typ[2] == b.typ[2]):
@@ -1637,12 +1995,12 @@ class Printer:
                         if dkey not in self.closure_derived_map:
                             shim_expr, _, _ = self.closure_bases[base_id]
                             dbid = f'_b_{len(self.closure_bases)}'
-                            self.closure_shim_setup.append(f'let {dbid}: *mut u16 = (({shim_expr} as usize) << 1) as *mut u16;')
+                            self.closure_shim_setup.append(f'let {dbid}: *mut u16 = ({shim_expr}.addr() << 1) as *mut u16;')
                             self.closure_bases[dbid] = (dbid, ('int', 'u16'), False)
                             self.closure_derived_map[dkey] = dbid
                         return E(x.code, ('poff', self.closure_derived_map[dkey], ('int', 'u16'), False, False), 'atom' if x.code == '0_isize' else 'low', x.const)
                     raise _ClosureBail('CONVERT_TO_SHORTPTR on non-zero poff')
-                return E(f'(({x.at("as")} as usize) << 1) as *mut u16', ('ptr', ('int', 'u16'), False), 'as')
+                return E(f'({x.at("postfix")}.addr() << 1) as *mut u16', ('ptr', ('int', 'u16'), False), 'as')
             if name == 'CONVERT_TO_BYTEPTR':
                 x = self.expr(args[0])
                 if self.closure_mode:
@@ -1652,12 +2010,12 @@ class Printer:
                         if dkey not in self.closure_derived_map:
                             shim_expr, _, _ = self.closure_bases[base_id]
                             dbid = f'_b_{len(self.closure_bases)}'
-                            self.closure_shim_setup.append(f'let {dbid}: *mut u8 = (({shim_expr} as usize) >> 1) as *mut u8;')
+                            self.closure_shim_setup.append(f'let {dbid}: *mut u8 = ({shim_expr}.addr() >> 1) as *mut u8;')
                             self.closure_bases[dbid] = (dbid, ('int', 'u8'), False)
                             self.closure_derived_map[dkey] = dbid
                         return E('0_isize', ('poff', self.closure_derived_map[dkey], ('int', 'u8'), False, False), 'atom', const=True)
                     raise _ClosureBail('CONVERT_TO_BYTEPTR on non-zero poff')
-                return E(f'(({x.at("as")} as usize) >> 1) as *mut u8', ('ptr', ('int', 'u8'), False), 'as')
+                return E(f'({x.at("postfix")}.addr() >> 1) as *mut u8', ('ptr', ('int', 'u8'), False), 'as')
             if name == '_MM_SHUFFLE':
                 # xmmintrin.h: (((z) << 6) | ((y) << 4) | ((x) << 2) | (w))
                 z, y, x, w = (self.as_int(self.expr(a)) for a in args)
@@ -1667,6 +2025,41 @@ class Printer:
                 return self.expr(args[0])
             if name in ('memcpy', 'memset'):
                 if self.closure_mode:
+                    if name == 'memcpy':
+                        def _unwrap_addr_local(an):
+                            u = an
+                            while isinstance(u, c_ast.Cast):
+                                u = u.expr
+                            if isinstance(u, c_ast.UnaryOp) and u.op == '&' and isinstance(u.expr, c_ast.ID):
+                                vt = self.lookup(u.expr.name)
+                                if vt[0] in ('int', 'float', 'vec') and elem_size(vt) is not None:
+                                    return u.expr.name, vt
+                            return None, None
+                        def _const_bytes(nn):
+                            if isinstance(nn, c_ast.Constant) and nn.value.rstrip('uUlL').isdigit():
+                                return int(nn.value.rstrip('uUlL'))
+                            if isinstance(nn, c_ast.UnaryOp) and nn.op == 'sizeof':
+                                st = self.ctype(nn.expr.type) if isinstance(nn.expr, c_ast.Typename) else self.expr(nn.expr).typ
+                                return elem_size(st)
+                            return None
+                        nb = _const_bytes(args[2])
+                        dn, dt = _unwrap_addr_local(args[0])
+                        if dn is not None and nb == elem_size(dt):
+                            src_e = self.expr(args[1])
+                            if src_e.typ[0] in ('arr', 'slice'):
+                                src_e = self.decay(src_e)
+                            if src_e.typ[0] in ('poff', 'poff2'):
+                                src_c = self._cast_poff(src_e, ('ptr', dt, True))
+                                rd_e = self._closure_read(src_c, unaligned=True)
+                                return E(f'{rename(dn)} = {rd_e.code}', ('void',), 'low')
+                        sn, st = _unwrap_addr_local(args[1])
+                        if sn is not None and nb == elem_size(st):
+                            dst_e = self.expr(args[0])
+                            if dst_e.typ[0] in ('arr', 'slice'):
+                                dst_e = self.decay(dst_e)
+                            if dst_e.typ[0] in ('poff', 'poff2'):
+                                dst_c = self._cast_poff(dst_e, ('ptr', st, False))
+                                return E(self._closure_write(dst_c, rename(sn), '=', unaligned=True), ('void',), 'low')
                     d, x, n_ = (self.expr(a) for a in args)
                     if d.typ[0] in ('arr', 'slice'):
                         d = self.decay(d)
@@ -1922,8 +2315,13 @@ class Printer:
             ('int', 'i16'): (2, 'epi16', ''),
             ('int', 'u32'): (4, 'epi32', ' as i32'),
             ('int', 'i32'): (4, 'epi32', ''),
+            ('float', 'f32'): (4, 'ps', ''),
         }
         if self.used_unsafe or base.typ[0] != 'arr' or base.typ[1] not in elem_info:
+            self.used_unsafe = saved_u
+            return None
+        is_ps = name.endswith('_ps')
+        if is_ps != (base.typ[1] == ('float', 'f32')):
             self.used_unsafe = saved_u
             return None
         ebytes, suffix, cast_s = elem_info[base.typ[1]]
@@ -1945,7 +2343,7 @@ class Printer:
                 return None
         self.used_unsafe = saved_u
         fn = f'_mm256_setr_{suffix}' if is_256 else f'_mm_setr_{suffix}'
-        ret = ('vec', '__m256i') if is_256 else ('vec', '__m128i')
+        ret = (('vec', '__m256') if is_256 else ('vec', '__m128')) if is_ps else (('vec', '__m256i') if is_256 else ('vec', '__m128i'))
         if '[' in base.code:
             elems = [f'_a[{base_off + k}]{cast_s}' for k in range(count)]
             return E(f'{{ let _a = &{base.at("postfix")}; {fn}({", ".join(elems)}) }}', ret, 'atom')
@@ -1953,7 +2351,7 @@ class Printer:
         return E(f'{fn}({", ".join(elems)})', ret, 'postfix')
 
     def intrinsic(self, name, args, n):
-        if name in ('_mm_load_si128', '_mm_loadu_si128', '_mm256_load_si256', '_mm256_loadu_si256') and len(args) == 1:
+        if name in ('_mm_load_si128', '_mm_loadu_si128', '_mm256_load_si256', '_mm256_loadu_si256', '_mm_loadu_ps', '_mm256_loadu_ps') and len(args) == 1:
             safe_load = self.try_safe_table_load(name, args[0])
             if safe_load is not None:
                 return safe_load
@@ -1986,9 +2384,15 @@ class Printer:
                     '_mm_storel_epi64': (('int', 'i64'), True, '_mm_cvtsi128_si64'),
                 }
                 if name in _in_loads and len(args) == 1:
+                    elem_t, unal, wrap_fn = _in_loads[name]
+                    if wrap_fn is None:
+                        ua_l = args[0]
+                        if isinstance(ua_l, c_ast.ID):
+                            re_l = self._try_expr_no_bail(ua_l)
+                            if re_l is not None and re_l.typ[0] == 'ref' and re_l.typ[1] == elem_t:
+                                return E(f'*{re_l.code}', elem_t, 'unary')
                     p = self._try_poff_arg(args[0])
                     if p is not None:
-                        elem_t, unal, wrap_fn = _in_loads[name]
                         pc = (E(p.code, ('poff', p.typ[1], elem_t, True, p.typ[4]), 'low', p.const)
                               if p.typ[0] == 'poff'
                               else E(p.code, ('poff2', p.typ[1], p.typ[2], elem_t, True, p.typ[5]), 'low', p.const))
@@ -1996,16 +2400,52 @@ class Printer:
                         if wrap_fn:
                             return E(f'{wrap_fn}({re_e.code})', ('vec', '__m128i'), 'postfix')
                         return re_e
+                    dp = self._try_expr_no_bail(args[0])
+                    if dp is not None and dp.typ[0] == 'dptr':
+                        _, bid, _, _, isb, di_var = dp.typ
+                        orig_inner = self.closure_bases[bid][1][1]
+                        use_b = isb and elem_size(orig_inner) != 1
+                        se_d, el_d, sc_d = self.closure_bases[bid]
+                        pa_d = se_d if sc_d else f'{se_d}.cast_const()'
+                        if unal and not use_b and el_d[0] == 'ptr' and el_d[2]:
+                            rt = rust_type(elem_t)
+                            op_fn = self._reg_op(('dptr_read', bid, rt, False, True),
+                                                 f'impl Fn(isize, isize) -> {rt}', f'_drdu({pa_d})',
+                                                 desc=('dptr_read', bid, elem_t, False, True))
+                            code_r = f'{op_fn}({di_var}, {dp.code})'
+                            if wrap_fn:
+                                return E(f'{wrap_fn}({code_r})', ('vec', '__m128i'), 'postfix')
+                            return E(code_r, elem_t, 'postfix')
                 if name in _in_stores and len(args) == 2:
+                    elem_t, unal, wrap_fn = _in_stores[name]
+                    if wrap_fn is None and isinstance(args[0], c_ast.ID):
+                        re_s = self._try_expr_no_bail(args[0])
+                        if re_s is not None and re_s.typ[0] == 'ref' and not re_s.typ[2] and re_s.typ[1] == elem_t:
+                            v = self.expr(args[1])
+                            return E(f'*{re_s.code} = {v.code}', ('void',), 'low')
                     p = self._try_poff_arg(args[0])
                     if p is not None:
                         v = self.expr(args[1])
-                        elem_t, unal, wrap_fn = _in_stores[name]
                         pc = (E(p.code, ('poff', p.typ[1], elem_t, False, p.typ[4]), 'low', p.const)
                               if p.typ[0] == 'poff'
                               else E(p.code, ('poff2', p.typ[1], p.typ[2], elem_t, False, p.typ[5]), 'low', p.const))
                         vc = f'{wrap_fn}({v.code})' if wrap_fn else v.code
                         return E(self._closure_write(pc, vc, '=', unaligned=unal), ('void',), 'postfix')
+                    dp = self._try_expr_no_bail(args[0])
+                    if dp is not None and dp.typ[0] == 'dptr':
+                        _, bid, _, _, isb, di_var = dp.typ
+                        orig_inner = self.closure_bases[bid][1][1]
+                        use_b = isb and elem_size(orig_inner) != 1
+                        se_d, el_d, sc_d = self.closure_bases[bid]
+                        pa_d = se_d if sc_d else f'{se_d}.cast_const()'
+                        if unal and not use_b and el_d[0] == 'ptr' and not el_d[2]:
+                            v = self.expr(args[1])
+                            vc = f'{wrap_fn}({v.code})' if wrap_fn else v.code
+                            rt = rust_type(elem_t)
+                            op_fn = self._reg_op(('dptr_write', '=', bid, rt, False, True),
+                                                 f'impl Fn(isize, isize, {rt})', f'_dwru({pa_d})',
+                                                 desc=('dptr_write', '=', bid, elem_t, False, True))
+                            return E(f'{op_fn}({di_var}, {dp.code}, {vc})', ('void',), 'postfix')
                 if name == '_mm_loadh_pi':
                     a = self.cast(self.expr(args[0]), ('vec', '__m128'))
                     p = self.expr(args[1])
@@ -2103,6 +2543,23 @@ class Printer:
                             if pt != ('ptr', elem_t, is_c):
                                 pe = f'{pe} as {rust_type(pt)}' if name in RUST_REF else f'{pe} as {"*const _" if pt[2] else "*mut _"}'
                             cargs.append(f'&core::ptr::read_unaligned({pe})' if name in RUST_REF else pe)
+                            continue
+                        if e.typ[0] == 'poffn':
+                            _, bases, _, _, isb, sa_var = e.typ
+                            pn = f'p{idx_i}'
+                            key_parts.append(('poffn', bases, isb, rust_type(pt)))
+                            if sa_var is not None:
+                                sn = f'si{idx_i}'
+                                fn_types.extend(['(u8, isize)', 'usize'])
+                                cparams.extend([pn, sn])
+                                bargs.extend([e.code, sa_var])
+                                ptr_e = self._poffn_ptr_expr(bases, f'{pn}.0', f'{pn}.1', isb, pt, sa_si_var=sn)
+                            else:
+                                fn_types.append('(u8, isize)')
+                                cparams.append(pn)
+                                bargs.append(e.code)
+                                ptr_e = self._poffn_ptr_expr(bases, f'{pn}.0', f'{pn}.1', isb, pt)
+                            cargs.append(f'&core::ptr::read_unaligned({ptr_e})' if name in RUST_REF else ptr_e)
                             continue
                         if e.typ[0] == 'poff2':
                             _, b0, b1, _, _, isb = e.typ
@@ -2879,6 +3336,12 @@ class Printer:
                     return
                 raise _ClosureBail(f'uninit local ptr {n.name}')
             e = self.expr(n.init)
+            if e.typ[0] == 'ref' and e.typ[1] == t[1] and e.typ[2] and not assigns(self.fn_body, n.name):
+                self.mutable_vars.discard(n.name)
+                self.const_vars.add(n.name)
+                self.line(f'let {name}: {rust_type(e.typ)} = {e.code};')
+                self.scopes[-1][n.name] = e.typ
+                return
             if e.typ[0] == 'slice' and t[1] == e.typ[1] and t[2] == e.typ[2] and not assigns(self.fn_body, n.name):
                 t = e.typ
                 self.mutable_vars.discard(n.name)
@@ -2911,6 +3374,11 @@ class Printer:
                 return
             if e.typ[0] == 'sptr':
                 self.line(f'let {"" if const else "mut "}{name}: isize = {e.code};')
+                self.scopes[-1][n.name] = e.typ
+                return
+            if e.typ[0] == 'poffn':
+                e = self._cast_poff(e, t)
+                self.line(f'let {"" if const else "mut "}{name}: (u8, isize) = {e.code};')
                 self.scopes[-1][n.name] = e.typ
                 return
             if e.typ[0] == 'poff2':
@@ -3014,6 +3482,12 @@ class Printer:
             lv = n.lvalue
             if isinstance(lv, c_ast.UnaryOp) and lv.op == '*':
                 p = self.expr(lv.expr)
+                if p.typ[0] == 'ref' and not p.typ[2]:
+                    et = p.typ[1]
+                    rhs = self.expr(n.rvalue)
+                    r = self.cast(self.as_int(rhs) if et[0] == 'int' else rhs, et)
+                    self.line(f'*{p.code} {n.op} {r.code};')
+                    return
                 if p.typ[0] in ('poff', 'poff2', 'dptr'):
                     et = p.typ[2] if p.typ[0] in ('poff', 'dptr') else p.typ[3]
                     rhs = self.expr(n.rvalue)
@@ -3067,7 +3541,7 @@ class Printer:
         lhs = self.expr(n.lvalue)
         rhs = self.expr(n.rvalue)
         op = n.op
-        if lhs.typ[0] in ('ptr', 'poff', 'poff2', 'dptr', 'sptr', 'sptr_arr', 'ptab') and op in ('+=', '-='):
+        if lhs.typ[0] in ('ptr', 'poff', 'poff2', 'poffn', 'dptr', 'sptr', 'sptr_arr', 'ptab') and op in ('+=', '-='):
             p = self.ptr_offset(lhs, self.as_int(rhs), op == '-=')
             self.line(f'{lhs.code} = {p.code};')
             return
@@ -3481,6 +3955,21 @@ class Printer:
                             base_e = self._poff_ptr_expr(bid, '0', isb)
                             pe = f'(*{base_e}).{fname}[{sn}].offset({on})'
                             cargs.append(pe if pt == ('ptr', elem_t, is_c) else f'{pe} as {"*const _" if pt[2] else "*mut _"}')
+                        elif e.typ[0] == 'poffn':
+                            _, bases, _, _, isb, sa_var = e.typ
+                            pn = f'p{idx_i}'
+                            key_parts.append(('poffn', bases, isb, rust_type(pt)))
+                            if sa_var is not None:
+                                sn = f'si{idx_i}'
+                                fn_types.extend(['(u8, isize)', 'usize'])
+                                cparams.extend([pn, sn])
+                                bargs.extend([e.code, sa_var])
+                                cargs.append(self._poffn_ptr_expr(bases, f'{pn}.0', f'{pn}.1', isb, pt, infer_ok=True, sa_si_var=sn))
+                            else:
+                                fn_types.append('(u8, isize)')
+                                cparams.append(pn)
+                                bargs.append(e.code)
+                                cargs.append(self._poffn_ptr_expr(bases, f'{pn}.0', f'{pn}.1', isb, pt, infer_ok=True))
                         elif e.typ[0] == 'poff2':
                             _, b0, b1, _, _, isb = e.typ
                             pn = f'p{idx_i}'
@@ -3508,8 +3997,42 @@ class Printer:
                         bargs.append(rend)
                         cargs.append(vn)
                 ret_s = '' if ret_type[0] == 'void' else f' -> {rust_type(ret_type)}'
+                rt_clos = f'|{", ".join(cparams)}| unsafe {{ {core_name}({", ".join(cargs)}) }}'
                 rt_desc = None
-                if not has_poff_arr and all(kp[0] in ('poff', 'val', 'ref_local') for kp in key_parts[2:]):
+                if has_poff_arr:
+                    kps_rt = key_parts[2:]
+                    if (len(kps_rt) == 3 and kps_rt[0][0] == 'poff' and not kps_rt[0][2]
+                            and kps_rt[1][0] == 'val'
+                            and kps_rt[2][0] == 'poff_arr' and not kps_rt[2][2] and kps_rt[2][3] == 'arr_rw'
+                            and param_specs[0]['type'][2]):
+                        b0, b2 = kps_rt[0][1], kps_rt[2][1]
+                        se0, _, sc0 = self.closure_bases[b0]
+                        se2, _, sc2 = self.closure_bases[b2]
+                        if not sc2:
+                            p0 = se0 if sc0 else f'{se0}.cast_const()'
+                            rt_clos = f'_c1a1_rm({p0}, {se2}, {core_name})'
+                    elif (len(kps_rt) == 4 and kps_rt[0][0] == 'poff' and not kps_rt[0][2]
+                            and kps_rt[1][0] == 'val'
+                            and kps_rt[2][0] == 'poff_arr' and not kps_rt[2][2] and kps_rt[2][3] == 'arr_rw'
+                            and kps_rt[3][0] == 'val'
+                            and param_specs[0]['type'][2]):
+                        b0, b2 = kps_rt[0][1], kps_rt[2][1]
+                        se0, _, sc0 = self.closure_bases[b0]
+                        se2, _, sc2 = self.closure_bases[b2]
+                        if not sc2:
+                            p0 = se0 if sc0 else f'{se0}.cast_const()'
+                            rt_clos = f'_c1a1_rm_a1({p0}, {se2}, {core_name})'
+                    elif (len(kps_rt) == 4 and kps_rt[0][0] == 'poff' and not kps_rt[0][2]
+                            and kps_rt[1][0] == 'poff_arr' and not kps_rt[1][2] and kps_rt[1][3] == 'arr_rw'
+                            and kps_rt[2][0] == 'val' and kps_rt[3][0] == 'val'
+                            and param_specs[0]['type'][2]):
+                        b0, b1 = kps_rt[0][1], kps_rt[1][1]
+                        se0, _, sc0 = self.closure_bases[b0]
+                        se1, _, sc1 = self.closure_bases[b1]
+                        if not sc1:
+                            p0 = se0 if sc0 else f'{se0}.cast_const()'
+                            rt_clos = f'_c1rm_a2({p0}, {se1}, {core_name})'
+                elif all(kp[0] in ('poff', 'val', 'ref_local') for kp in key_parts[2:]):
                     rt_kps = []
                     for kp, spec in zip(key_parts[2:], param_specs):
                         if kp[0] == 'ref_local':
@@ -3519,7 +4042,7 @@ class Printer:
                             rt_kps.append(kp)
                     rt_desc = ('call_simple', core_name, ret_type, rt_kps, [sp['type'] for sp in param_specs], None)
                 op = self._reg_op(tuple(key_parts), f'impl Fn({", ".join(fn_types)}){ret_s}',
-                                  f'|{", ".join(cparams)}| unsafe {{ {core_name}({", ".join(cargs)}) }}',
+                                  rt_clos,
                                   desc=rt_desc)
                 return (op, bargs, ret_type, False, spills)
             self.used_unsafe = True
@@ -3545,41 +4068,123 @@ class Printer:
         saved_bases = dict(self.closure_bases)
         saved_setup = list(self.closure_shim_setup)
         saved_derived = dict(self.closure_derived_map)
+        def _try_safe_arr_base(node):
+            """Look up a non-hoisted local/global array or slice without decaying it in closure_mode."""
+            while isinstance(node, c_ast.Cast):
+                node = node.expr
+            if isinstance(node, c_ast.ID):
+                nm = node.name
+                if nm not in self.closure_hoisted_arrs:
+                    for sc in reversed(self.scopes):
+                        if nm in sc:
+                            t_a = sc[nm]
+                            if t_a[0] in ('arr', 'slice'):
+                                code_a = f'{rename(nm)}.0' if nm in self.aligned_locals else rename(nm)
+                                return (code_a, t_a[1])
+                            return None
+                    if nm in self.globals and self.globals[nm][0] == 'arr':
+                        code_a = f'{rename(nm)}.0' if nm in self.aligned_globals else rename(nm)
+                        return (code_a, self.globals[nm][1])
+            return None
+
         try:
             ptr_arg_map = {}  # helper_param_rn -> (c_bid, c_off_code, c_elem, c_is_bytes, h_elem)
             val_arg_codes = []
             poff_ref_spills = []  # (tmp_name, rd_code, wr_code_fn)
+            ref_params_map = info.get('ref_params', {})
+            def _flat_elem(t):
+                while t and t[0] == 'arr':
+                    t = t[1]
+                return t
+
             for arg_idx, (a, (pn, pt)) in enumerate(zip(args, params)):
                 rn = rename(pn)
+                if pn in ref_params_map:
+                    rt_p = ref_params_map[pn]
+                    ua = a
+                    while isinstance(ua, c_ast.Cast):
+                        ua = ua.expr
+                    pl = self.place_from_addr(ua)
+                    if pl is not None and pl.typ == rt_p[1]:
+                        val_arg_codes.append(f'{"&" if rt_p[2] else "&mut "}{pl.code}')
+                        continue
+                    ae_r = self._try_expr_no_bail(ua)
+                    if ae_r is not None and ae_r.typ[0] == 'ref' and ae_r.typ[1] == rt_p[1] and (rt_p[2] or not ae_r.typ[2]):
+                        val_arg_codes.append(f'&*{ae_r.code}' if (rt_p[2] and not ae_r.typ[2]) else ae_r.code)
+                        continue
+                    ae = self._try_poff_arg(ua)
+                    if ae is not None and ae.typ[0] == 'poff' and ae.typ[2] == rt_p[1]:
+                        if rt_p[2]:
+                            val_arg_codes.append(f'&({self._closure_read(ae, unaligned=False).code})')
+                            continue
+                        tmp_nm = f'_prw_{arg_idx}'
+                        init_code = self._closure_read(ae, unaligned=False).code
+                        wr_s = self._closure_write(ae, tmp_nm, '=', unaligned=False)
+                        poff_ref_spills.append((tmp_nm, init_code, wr_s))
+                        val_arg_codes.append(f'&mut {tmp_nm}')
+                        continue
+                    raise _ClosureBail('body_twin non-place ref_param')
                 if pt[0] == 'ptr':
+                    # Inside the callee `*_body`, array-pointee parameters (`*mut [T; N]`) are
+                    # flattened to their scalar element type (`*mut T`) in `closure_bases`, so
+                    # the callee's non-byte closure offsets are already in flattened-element units.
+                    h_flat = _flat_elem(pt[1])
                     ae_p = self._try_poff_arg(a)
                     if ae_p is not None and '{' not in ae_p.code:
                         if ae_p.typ[0] == 'poff':
                             _, c_bid, c_elem, _, c_is_bytes = ae_p.typ
-                            ptr_arg_map[rn] = ('poff', c_bid, ae_p.code, c_elem, c_is_bytes, pt[1])
+                            ptr_arg_map[rn] = ('poff', c_bid, ae_p.code, c_elem, c_is_bytes, h_flat)
                             continue
                         elif ae_p.typ[0] == 'poff2':
                             _, cb0, cb1, c_elem, _, c_is_bytes = ae_p.typ
-                            ptr_arg_map[rn] = ('poff2', cb0, cb1, ae_p.code, c_elem, c_is_bytes, pt[1])
+                            ptr_arg_map[rn] = ('poff2', cb0, cb1, ae_p.code, c_elem, c_is_bytes, h_flat)
+                            continue
+                    ae_sp = self._try_expr_no_bail(a)
+                    if ae_sp is not None:
+                        if ae_sp.typ[0] == 'poffn':
+                            _, cbases, c_elem, _, c_is_bytes, c_sav = ae_sp.typ
+                            ptr_arg_map[rn] = ('poffn', cbases, ae_sp.code, c_elem, c_is_bytes, c_sav, h_flat)
+                            continue
+                        if ae_sp.typ[0] == 'sptr_arr' and '{' not in ae_sp.code:
+                            _, c_bid, c_fn, c_elem, _, c_is_bytes, c_siv = ae_sp.typ
+                            ptr_arg_map[rn] = ('sptr_arr', c_bid, c_fn, ae_sp.code, c_elem, c_is_bytes, c_siv, h_flat)
+                            continue
+                        if ae_sp.typ[0] == 'sptr' and '{' not in ae_sp.code:
+                            _, c_bid, c_fn, c_elem, c_ic, c_is_bytes = ae_sp.typ
+                            ptr_arg_map[rn] = ('sptr', c_bid, c_fn, ae_sp.code, c_elem, c_ic, c_is_bytes, h_flat)
                             continue
                     ua = a
                     while isinstance(ua, c_ast.Cast):
                         ua = ua.expr
                     if isinstance(ua, c_ast.UnaryOp) and ua.op == '&' and isinstance(ua.expr, c_ast.ArrayRef):
+                        sa = _try_safe_arr_base(ua.expr.name)
+                        if sa is not None:
+                            oa_s = self.cast(self.as_int(self.expr(ua.expr.subscript)), ('int', 'isize'))
+                            ptr_arg_map[rn] = ('safe_arr', sa[0], sa[1], oa_s.code, h_flat)
+                            continue
                         ba_s = self._try_expr_no_bail(ua.expr.name)
                         if ba_s is not None and ba_s.typ[0] in ('arr', 'slice') and '{' not in ba_s.code:
                             oa_s = self.cast(self.as_int(self.expr(ua.expr.subscript)), ('int', 'isize'))
-                            ptr_arg_map[rn] = ('safe_arr', ba_s.code, ba_s.typ[1], oa_s.code, pt[1])
+                            ptr_arg_map[rn] = ('safe_arr', ba_s.code, ba_s.typ[1], oa_s.code, h_flat)
                             continue
                     if isinstance(ua, c_ast.BinaryOp) and ua.op == '+':
+                        sa = _try_safe_arr_base(ua.left)
+                        if sa is not None:
+                            oa_s = self.cast(self.as_int(self.expr(ua.right)), ('int', 'isize'))
+                            ptr_arg_map[rn] = ('safe_arr', sa[0], sa[1], oa_s.code, h_flat)
+                            continue
                         ba_s = self._try_expr_no_bail(ua.left)
                         if ba_s is not None and ba_s.typ[0] in ('arr', 'slice') and '{' not in ba_s.code:
                             oa_s = self.cast(self.as_int(self.expr(ua.right)), ('int', 'isize'))
-                            ptr_arg_map[rn] = ('safe_arr', ba_s.code, ba_s.typ[1], oa_s.code, pt[1])
+                            ptr_arg_map[rn] = ('safe_arr', ba_s.code, ba_s.typ[1], oa_s.code, h_flat)
                             continue
+                    sa = _try_safe_arr_base(ua)
+                    if sa is not None:
+                        ptr_arg_map[rn] = ('safe_arr', sa[0], sa[1], '0_isize', h_flat)
+                        continue
                     ae = self._try_expr_no_bail(ua)
                     if ae is not None and ae.typ[0] in ('arr', 'slice') and '{' not in ae.code:
-                        ptr_arg_map[rn] = ('safe_arr', ae.code, ae.typ[1], '0_isize', pt[1])
+                        ptr_arg_map[rn] = ('safe_arr', ae.code, ae.typ[1], '0_isize', h_flat)
                         continue
                     # Single-value closure lowering is ONLY sound for true scalar local variables (`&local`),
                     # NEVER for array elements (`&arr[k]`) which callees may index at offsets > 0.
@@ -3587,7 +4192,7 @@ class Printer:
                         pl_v = self.place_from_addr(ua)
                         if pl_v is not None and '{' not in pl_v.code:
                             assert '[' not in pl_v.code, f'refusing safe_val lowering on indexed place {pl_v.code}'
-                            ptr_arg_map[rn] = ('safe_val', pl_v.code, pl_v.typ, pt[1])
+                            ptr_arg_map[rn] = ('safe_val', pl_v.code, pl_v.typ, h_flat)
                             continue
                     raise _ClosureBail('body_twin non-poff arg')
                 elif pt[0] == 'ref':
@@ -3655,6 +4260,26 @@ class Printer:
             def _map_offset(h_bid, h_is_bytes, o_var):
                 """Return (c_bid, c_is_bytes_needed, caller_off_expr_using_o_var)."""
                 if h_bid not in ptr_arg_map:
+                    # Derived base (e.g. CONVERT_TO_SHORTPTR of a helper param)
+                    if h_bid in info.get('derived_bases', {}):
+                        dkind, src_rn = info['derived_bases'][h_bid]
+                        ent_s = ptr_arg_map.get(src_rn)
+                        if not ent_s or ent_s[0] != 'poff' or ent_s[2] != '0_isize':
+                            raise _ClosureBail(f'body_twin derived base {h_bid}')
+                        c_src_bid = ent_s[1]
+                        dkey = (dkind, c_src_bid)
+                        if dkey not in self.closure_derived_map:
+                            se_s, _, _ = self.closure_bases[c_src_bid]
+                            dbid = f'_b_{len(self.closure_bases)}'
+                            if dkind == 'shortptr':
+                                self.closure_shim_setup.append(f'let {dbid} = ({se_s}.addr() << 1) as *mut u16;')
+                                self.closure_bases[dbid] = (dbid, ('int', 'u16'), False)
+                            else:
+                                self.closure_shim_setup.append(f'let {dbid} = ({se_s}.addr() >> 1) as *mut u8;')
+                                self.closure_bases[dbid] = (dbid, ('int', 'u8'), False)
+                            self.closure_derived_map[dkey] = dbid
+                        c_dbid = self.closure_derived_map[dkey]
+                        return c_dbid, h_is_bytes, o_var
                     # Static global `_g_*` base
                     if h_bid in info['static_bases']:
                         self.closure_bases.setdefault(h_bid, info['static_bases'][h_bid])
@@ -3667,8 +4292,8 @@ class Printer:
                     raise _ClosureBail('body_twin poff2 in non-rw op')
                 _, c_bid, c_off, c_elem, c_is_bytes, h_elem = ent
                 c_base_elem = self.closure_bases[c_bid][1]
-                h_sz = 1 if h_is_bytes else elem_size(h_elem)
-                c_sz = 1 if c_is_bytes else elem_size(c_base_elem)
+                h_sz = 1 if h_is_bytes else elem_size(_flat_elem(h_elem))
+                c_sz = 1 if c_is_bytes else elem_size(_flat_elem(c_base_elem))
                 if h_sz is None or c_sz is None:
                     raise _ClosureBail('body_twin unknown elem_size')
                 if h_sz == c_sz:
@@ -3692,9 +4317,9 @@ class Printer:
                 if not ent or ent[0] != 'poff2':
                     return None
                 _, cb0, cb1, c_code, c_elem, c_is_bytes, h_elem = ent
-                h_sz = 1 if h_is_bytes else elem_size(h_elem)
-                s0 = 1 if c_is_bytes else elem_size(self.closure_bases[cb0][1])
-                s1 = 1 if c_is_bytes else elem_size(self.closure_bases[cb1][1])
+                h_sz = 1 if h_is_bytes else elem_size(_flat_elem(h_elem))
+                s0 = 1 if c_is_bytes else elem_size(_flat_elem(self.closure_bases[cb0][1]))
+                s1 = 1 if c_is_bytes else elem_size(_flat_elem(self.closure_bases[cb1][1]))
                 if h_sz is None or s0 is None or s1 is None or s0 != s1:
                     raise _ClosureBail('body_twin poff2 elem mismatch')
                 if h_sz == s0:
@@ -3703,6 +4328,8 @@ class Printer:
                 return cb0, cb1, True, c_code, o_b
 
             fwd_clos_args = []
+            safe_arr_reads = set()
+            safe_arr_writes = set()
             for desc in info['ops_descs']:
                 kind = desc[0]
                 if kind == 'read':
@@ -3710,7 +4337,10 @@ class Printer:
                     ent_h = ptr_arg_map.get(h_bid)
                     if ent_h is not None and ent_h[0] == 'safe_arr':
                         _, arr_c, c_elem, off_c, h_elem = ent_h
+                        if arr_c in safe_arr_writes:
+                            raise _ClosureBail(f'aliased read/write safe_arr {arr_c}')
                         if not h_isb and elem_t == c_elem and elem_size(h_elem) == elem_size(c_elem):
+                            safe_arr_reads.add(arr_c)
                             idx_e = 'o as usize' if off_c == '0_isize' else f'(({off_c}) + o) as usize'
                             fwd_clos_args.append(f'|o: isize| {arr_c}[{idx_e}]')
                             continue
@@ -3718,10 +4348,76 @@ class Printer:
                     if ent_h is not None and ent_h[0] == 'safe_val':
                         _, val_c, c_elem, h_elem = ent_h
                         assert '[' not in val_c, f'refusing offset-0 safe_val closure on indexed expression {val_c}'
+                        if val_c in safe_arr_writes:
+                            raise _ClosureBail(f'aliased read/write safe_val {val_c}')
                         if not h_isb and elem_t == c_elem and elem_size(h_elem) == elem_size(c_elem):
+                            safe_arr_reads.add(val_c)
                             fwd_clos_args.append(f'|o: isize| {{ debug_assert_eq!(o, 0); {val_c} }}')
                             continue
                         raise _ClosureBail(f'body_twin safe_val mismatch {val_c}')
+                    if ent_h is not None and ent_h[0] == 'poffn':
+                        _, cbases, c_code, c_elem, c_isb, c_sav, h_elem = ent_h
+                        if c_sav is not None or c_isb != h_isb or elem_size(h_elem) != elem_size(c_elem):
+                            raise _ClosureBail('body_twin poffn read mismatch')
+                        rt = rust_type(elem_t)
+                        k_rn = ('readn', cbases, rt, c_isb, unaligned)
+                        if unaligned and not c_isb and len(cbases) == 3 and all(isinstance(b, str) for b in cbases):
+                            els = [self.closure_bases[b][1] for b in cbases]
+                            if len(set(els)) == 1:
+                                ps_c = [e if c else f'{e}.cast_const()' for e, _, c in (self.closure_bases[b] for b in cbases)]
+                                cl_n = f'_rdu_sel3([{", ".join(ps_c)}])'
+                            else:
+                                pe_n = self._poffn_ptr_expr(cbases, 's', 'o', c_isb, ('ptr', elem_t, True))
+                                cl_n = f'|(s, o)| unsafe {{ core::ptr::read_unaligned({pe_n}) }}'
+                        else:
+                            pe_n = self._poffn_ptr_expr(cbases, 's', 'o', c_isb, ('ptr', elem_t, True))
+                            cl_n = f'|(s, o)| unsafe {{ core::ptr::read_unaligned({pe_n}) }}' if unaligned else f'|(s, o)| unsafe {{ *({pe_n}) }}'
+                        c_op = self._reg_op(k_rn, f'impl Fn((u8, isize)) -> {rt}', cl_n)
+                        fwd_clos_args.append(f'|o| {{ let _p = {c_code}; {c_op}((_p.0, _p.1 + o)) }}')
+                        continue
+                    if ent_h is not None and ent_h[0] == 'sptr_arr':
+                        _, c_bid, c_fn, c_off, c_elem, c_isb, c_siv, h_elem = ent_h
+                        if c_isb != h_isb or elem_size(h_elem) != elem_size(c_elem):
+                            raise _ClosureBail('body_twin sptr_arr read mismatch')
+                        rt = rust_type(elem_t)
+                        k_sa = ('sptr_arr_read', c_bid, c_fn, rt, c_isb, unaligned)
+                        b_se, b_el, _ = self.closure_bases[c_bid]
+                        is_arr_field = (b_el[0] == 'struct' and ftype_parse(self.structs[b_el[1]][c_fn])[0] == 'arr')
+                        if not c_isb and is_arr_field:
+                            if unaligned:
+                                cl_s = f'_rdu_tab(&raw const (*{b_se}).{c_fn})'
+                            elif elem_t == c_elem:
+                                cl_s = f'_rd_tab(&raw const (*{b_se}).{c_fn})'
+                            else:
+                                pe_s = f'(*{self._poff_ptr_expr(c_bid, "0", c_isb)}).{c_fn}[si].offset(o) as *const {rt}'
+                                cl_s = f'|si, o| unsafe {{ *({pe_s}) }}'
+                        else:
+                            pe_s = f'(*{self._poff_ptr_expr(c_bid, "0", c_isb)}).{c_fn}[si].offset(o)'
+                            if elem_t != c_elem:
+                                pe_s = f'{pe_s} as *const {rt}'
+                            cl_s = f'|si, o| unsafe {{ core::ptr::read_unaligned({pe_s}) }}' if unaligned else f'|si, o| unsafe {{ *({pe_s}) }}'
+                        c_op = self._reg_op(k_sa, f'impl Fn(usize, isize) -> {rt}', cl_s)
+                        oe = 'o' if c_off == '0_isize' else f'({c_off}) + o'
+                        fwd_clos_args.append(f'|o| {c_op}({c_siv}, {oe})')
+                        continue
+                    if ent_h is not None and ent_h[0] == 'sptr':
+                        _, c_bid, c_fn, c_off, c_elem, c_ic, c_isb, h_elem = ent_h
+                        if c_isb != h_isb or elem_size(h_elem) != elem_size(c_elem):
+                            raise _ClosureBail('body_twin sptr read mismatch')
+                        rt = rust_type(elem_t)
+                        se_s = self.closure_bases[c_bid][0]
+                        fp_c = f'(*{se_s}).{c_fn}'
+                        if not c_ic:
+                            fp_c = f'{fp_c}.cast_const()'
+                        if not c_isb and not unaligned and elem_t == c_elem:
+                            cl_sp = f'_rd({fp_c})'
+                        elif not c_isb and unaligned:
+                            cl_sp = f'_rdu({fp_c})'
+                        else:
+                            raise _ClosureBail('body_twin sptr byte read')
+                        c_op = self._reg_op(('fpread_ref', c_bid, c_fn, rt, unaligned), f'impl Fn(isize) -> {rt}', cl_sp)
+                        fwd_clos_args.append(f'&{c_op}' if c_off == '0_isize' else f'|o| {c_op}(({c_off}) + o)')
+                        continue
                     p2 = _map_poff2_rw(h_bid, h_isb)
                     if p2 is not None:
                         cb0, cb1, c_isb, c_code, o_e = p2
@@ -3757,6 +4453,90 @@ class Printer:
                     fwd_clos_args.append(f'&{c_op}' if off_e == 'o' else f'|o| {c_op}({off_e})')
                 elif kind == 'write':
                     _, op_str, h_bid, elem_t, h_isb, unaligned = desc
+                    ent_h = ptr_arg_map.get(h_bid)
+                    if ent_h is not None and ent_h[0] == 'safe_arr' and info.get('mut_writes'):
+                        _, arr_c, c_elem, off_c, h_elem = ent_h
+                        if arr_c in safe_arr_reads or arr_c in safe_arr_writes:
+                            raise _ClosureBail(f'aliased write safe_arr {arr_c}')
+                        if not h_isb and elem_t == c_elem and elem_size(h_elem) == elem_size(c_elem):
+                            safe_arr_writes.add(arr_c)
+                            idx_e = 'o as usize' if off_c == '0_isize' else f'(({off_c}) + o) as usize'
+                            fwd_clos_args.append(f'|o: isize, v| {arr_c}[{idx_e}] {op_str} v')
+                            continue
+                        raise _ClosureBail(f'array decay of {arr_c}')
+                    if ent_h is not None and ent_h[0] == 'safe_val' and info.get('mut_writes'):
+                        _, val_c, c_elem, h_elem = ent_h
+                        assert '[' not in val_c, f'refusing offset-0 safe_val write on indexed expression {val_c}'
+                        if val_c in safe_arr_reads or val_c in safe_arr_writes:
+                            raise _ClosureBail(f'aliased write safe_val {val_c}')
+                        if not h_isb and elem_t == c_elem and elem_size(h_elem) == elem_size(c_elem):
+                            safe_arr_writes.add(val_c)
+                            fwd_clos_args.append(f'|o: isize, v| {{ debug_assert_eq!(o, 0); {val_c} {op_str} v; }}')
+                            continue
+                        raise _ClosureBail(f'body_twin safe_val write mismatch {val_c}')
+                    if ent_h is not None and ent_h[0] == 'poffn':
+                        _, cbases, c_code, c_elem, c_isb, c_sav, h_elem = ent_h
+                        if c_sav is not None or c_isb != h_isb or elem_size(h_elem) != elem_size(c_elem):
+                            raise _ClosureBail('body_twin poffn read mismatch')
+                        rt = rust_type(elem_t)
+                        k_rn = ('readn', cbases, rt, c_isb, unaligned)
+                        if unaligned and not c_isb and len(cbases) == 3 and all(isinstance(b, str) for b in cbases):
+                            els = [self.closure_bases[b][1] for b in cbases]
+                            if len(set(els)) == 1:
+                                ps_c = [e if c else f'{e}.cast_const()' for e, _, c in (self.closure_bases[b] for b in cbases)]
+                                cl_n = f'_rdu_sel3([{", ".join(ps_c)}])'
+                            else:
+                                pe_n = self._poffn_ptr_expr(cbases, 's', 'o', c_isb, ('ptr', elem_t, True))
+                                cl_n = f'|(s, o)| unsafe {{ core::ptr::read_unaligned({pe_n}) }}'
+                        else:
+                            pe_n = self._poffn_ptr_expr(cbases, 's', 'o', c_isb, ('ptr', elem_t, True))
+                            cl_n = f'|(s, o)| unsafe {{ core::ptr::read_unaligned({pe_n}) }}' if unaligned else f'|(s, o)| unsafe {{ *({pe_n}) }}'
+                        c_op = self._reg_op(k_rn, f'impl Fn((u8, isize)) -> {rt}', cl_n)
+                        fwd_clos_args.append(f'|o| {{ let _p = {c_code}; {c_op}((_p.0, _p.1 + o)) }}')
+                        continue
+                    if ent_h is not None and ent_h[0] == 'sptr_arr':
+                        _, c_bid, c_fn, c_off, c_elem, c_isb, c_siv, h_elem = ent_h
+                        if c_isb != h_isb or elem_size(h_elem) != elem_size(c_elem):
+                            raise _ClosureBail('body_twin sptr_arr read mismatch')
+                        rt = rust_type(elem_t)
+                        k_sa = ('sptr_arr_read', c_bid, c_fn, rt, c_isb, unaligned)
+                        b_se, b_el, _ = self.closure_bases[c_bid]
+                        is_arr_field = (b_el[0] == 'struct' and ftype_parse(self.structs[b_el[1]][c_fn])[0] == 'arr')
+                        if not c_isb and is_arr_field:
+                            if unaligned:
+                                cl_s = f'_rdu_tab(&raw const (*{b_se}).{c_fn})'
+                            elif elem_t == c_elem:
+                                cl_s = f'_rd_tab(&raw const (*{b_se}).{c_fn})'
+                            else:
+                                pe_s = f'(*{self._poff_ptr_expr(c_bid, "0", c_isb)}).{c_fn}[si].offset(o) as *const {rt}'
+                                cl_s = f'|si, o| unsafe {{ *({pe_s}) }}'
+                        else:
+                            pe_s = f'(*{self._poff_ptr_expr(c_bid, "0", c_isb)}).{c_fn}[si].offset(o)'
+                            if elem_t != c_elem:
+                                pe_s = f'{pe_s} as *const {rt}'
+                            cl_s = f'|si, o| unsafe {{ core::ptr::read_unaligned({pe_s}) }}' if unaligned else f'|si, o| unsafe {{ *({pe_s}) }}'
+                        c_op = self._reg_op(k_sa, f'impl Fn(usize, isize) -> {rt}', cl_s)
+                        oe = 'o' if c_off == '0_isize' else f'({c_off}) + o'
+                        fwd_clos_args.append(f'|o| {c_op}({c_siv}, {oe})')
+                        continue
+                    if ent_h is not None and ent_h[0] == 'sptr':
+                        _, c_bid, c_fn, c_off, c_elem, c_ic, c_isb, h_elem = ent_h
+                        if c_isb != h_isb or elem_size(h_elem) != elem_size(c_elem):
+                            raise _ClosureBail('body_twin sptr read mismatch')
+                        rt = rust_type(elem_t)
+                        se_s = self.closure_bases[c_bid][0]
+                        fp_c = f'(*{se_s}).{c_fn}'
+                        if not c_ic:
+                            fp_c = f'{fp_c}.cast_const()'
+                        if not c_isb and not unaligned and elem_t == c_elem:
+                            cl_sp = f'_rd({fp_c})'
+                        elif not c_isb and unaligned:
+                            cl_sp = f'_rdu({fp_c})'
+                        else:
+                            raise _ClosureBail('body_twin sptr byte read')
+                        c_op = self._reg_op(('fpread_ref', c_bid, c_fn, rt, unaligned), f'impl Fn(isize) -> {rt}', cl_sp)
+                        fwd_clos_args.append(f'&{c_op}' if c_off == '0_isize' else f'|o| {c_op}(({c_off}) + o)')
+                        continue
                     p2 = _map_poff2_rw(h_bid, h_isb)
                     if p2 is not None:
                         cb0, cb1, c_isb, c_code, o_e = p2
@@ -3818,6 +4598,32 @@ class Printer:
                         if kp[0] == 'poff':
                             _, h_bid, h_isb, pt_s = kp
                             on = f'o{idx_i}'
+                            ent_in = ptr_arg_map.get(h_bid)
+                            if ent_in is not None and ent_in[0] == 'poffn' and ent_in[5] is None and not h_isb and not ent_in[4]:
+                                _, cbases, c_code, _, _, _, _ = ent_in
+                                pn = f'p{idx_i}'
+                                new_kps.append(('poffn', cbases, False, pt_s))
+                                fn_ts.append('(u8, isize)')
+                                cparams.append(pn)
+                                fwd_params.append(on)
+                                fwd_call_args.append(f'{{ let _p = {c_code}; (_p.0, _p.1 + {on}) }}')
+                                exact_pass = False
+                                pe = self._poffn_ptr_expr(cbases, f'{pn}.0', f'{pn}.1', False, pt)
+                                cargs.append(f'&core::ptr::read_unaligned({pe})' if iname in RUST_REF else pe)
+                                continue
+                            if ent_in is not None and ent_in[0] == 'sptr_arr' and not h_isb and not ent_in[5]:
+                                _, c_bid, c_fn, c_off, _, _, c_siv, _ = ent_in
+                                sn = f'si{idx_i}'
+                                new_kps.append(('sptr_arr', c_bid, c_fn, False, pt_s))
+                                fn_ts.extend(['usize', 'isize'])
+                                cparams.extend([sn, on])
+                                fwd_params.append(on)
+                                oe = on if c_off == '0_isize' else f'({c_off}) + {on}'
+                                fwd_call_args.extend([c_siv, oe])
+                                exact_pass = False
+                                pe = f'(*{self._poff_ptr_expr(c_bid, "0", False)}).{c_fn}[{sn}].offset({on})'
+                                cargs.append(f'&core::ptr::read_unaligned({pe})' if iname in RUST_REF else pe)
+                                continue
                             c_bid, c_isb, off_e = _map_offset(h_bid, h_isb, on)
                             new_kps.append(('poff', c_bid, c_isb, pt_s))
                             fn_ts.append('isize')
@@ -3866,6 +4672,28 @@ class Printer:
                         fwd_clos_args.append(f'|(s, o)| {op0}(if s {{ {off_e1} }} else {{ {off_e0} }})')
                     else:
                         fwd_clos_args.append(f'|(s, o)| if s {{ {op1}({off_e1}) }} else {{ {op0}({off_e0}) }}')
+                elif kind == 'write2':
+                    _, op_str, hb0, hb1, elem_t, h_isb, unaligned = desc
+                    c_bid0, c_isb0, off_e0 = _map_offset(hb0, h_isb, 'o')
+                    c_bid1, c_isb1, off_e1 = _map_offset(hb1, h_isb, 'o')
+                    rt = rust_type(elem_t)
+                    def _reg_wr(cb, cisb):
+                        k_w = ('write', op_str, cb, rt, cisb, unaligned)
+                        if unaligned and op_str == '=':
+                            pe_w = self._poff_ptr_expr(cb, 'o', cisb, ('ptr', elem_t, False), infer_ok=True)
+                            cl_w = f'|o, v| unsafe {{ core::ptr::write_unaligned({pe_w}, v) }}'
+                        else:
+                            pe_w = self._poff_ptr_expr(cb, 'o', cisb, ('ptr', elem_t, False), infer_ok=False)
+                            dr_w = f'*({pe_w})' if ' as ' in pe_w else f'*{pe_w}'
+                            cl_w = f'|o, v| unsafe {{ {dr_w} {op_str} v }}'
+                        return self._reg_op(k_w, f'impl Fn(isize, {rt})', cl_w,
+                                            desc=('write', op_str, cb, elem_t, cisb, unaligned))
+                    op0 = _reg_wr(c_bid0, c_isb0)
+                    op1 = _reg_wr(c_bid1, c_isb1)
+                    if op0 == op1:
+                        fwd_clos_args.append(f'|(s, o), v| {op0}(if s {{ {off_e1} }} else {{ {off_e0} }}, v)')
+                    else:
+                        fwd_clos_args.append(f'|(s, o), v| if s {{ {op1}({off_e1}, v) }} else {{ {op0}({off_e0}, v) }}')
                 elif kind == 'call_simple':
                     _, sub_name, sub_ret, arg_kps, param_ts, fnptr_ty = desc
                     new_kps = [sub_name, fnptr_ty is not None]
@@ -3881,6 +4709,35 @@ class Printer:
                             h_bid = kp[1]
                             h_isb = kp[2] if kp[0] == 'poff' else False
                             on = f'o{idx_i}'
+                            ent_cs = ptr_arg_map.get(h_bid)
+                            if ent_cs is not None and ent_cs[0] == 'safe_arr' and not h_isb:
+                                _, arr_c, c_elem, off_c, h_elem = ent_cs
+                                if pt[2] and arr_c in safe_arr_writes:
+                                    raise _ClosureBail(f'aliased call_simple safe_arr {arr_c}')
+                                if not pt[2] and (arr_c in safe_arr_reads or arr_c in safe_arr_writes):
+                                    raise _ClosureBail(f'aliased mut call_simple safe_arr {arr_c}')
+                                if pt[2]:
+                                    safe_arr_reads.add(arr_c)
+                                else:
+                                    safe_arr_writes.add(arr_c)
+                                sl_ty = f'&[{rust_type(c_elem)}]' if pt[2] else f'&mut [{rust_type(c_elem)}]'
+                                ptr_meth = 'as_ptr' if pt[2] else 'as_mut_ptr'
+                                amp = '&' if pt[2] else '&mut '
+                                an = f'a{idx_i}'
+                                same_e = (pt[1] == c_elem)
+                                new_kps.append(('arr_off', sl_ty, rust_type(pt), ptr_meth, same_e))
+                                fn_ts.extend([sl_ty, 'isize'])
+                                cparams.extend([an, on])
+                                exact_pass = False
+                                if kp[0] == 'poff0':
+                                    fwd_call_args.extend([f'{amp}{arr_c}[..]', off_c])
+                                else:
+                                    fwd_params.append(on)
+                                    oe_s = on if off_c == '0_isize' else f'({off_c}) + {on}'
+                                    fwd_call_args.extend([f'{amp}{arr_c}[..]', oe_s])
+                                pe = f'{an}.{ptr_meth}().offset({on})'
+                                cargs.append(pe if same_e else f'{pe} as {"*const _" if pt[2] else "*mut _"}')
+                                continue
                             if kp[0] == 'poff0':
                                 c_bid, c_isb, off_e = _map_offset(h_bid, False, '0')
                                 exact_pass = False
@@ -4004,7 +4861,7 @@ class Printer:
         self.line(e.code + ';')
 
     def s_Return(self, n):
-        if n.expr is None:
+        if n.expr is None or (self.closure_mode and getattr(self, 'closure_ret_ptr_param', None) is not None):
             self.line('return;')
             return
         e = self.expr(n.expr)
@@ -4851,29 +5708,51 @@ class Printer:
             if isinstance(expr, c_ast.BinaryOp) and expr.op in ('+', '-'):
                 r = rhs_root(expr.left)
                 return r if r is not None else rhs_root(expr.right)
+            if isinstance(expr, c_ast.TernaryOp):
+                r1 = rhs_root(expr.iftrue)
+                r2 = rhs_root(expr.iffalse)
+                if r1 is not None and r2 is not None:
+                    return ('ternary', r1, r2)
+                return None
             if isinstance(expr, c_ast.ID):
                 return expr.name
             return None
 
-        assigns_by = {q: [] for q in (uninit_ptrs | set(init_ptrs.keys())) if decl_counts.get(q, 0) == 1}
+        def _flatten_roots(r):
+            if r is None:
+                return []
+            if isinstance(r, tuple) and r[0] == 'ternary':
+                return _flatten_roots(r[1]) + _flatten_roots(r[2])
+            return [r]
+
+        assigns_by = {q: [] for q in (uninit_ptrs | set(init_ptrs.keys()) | ptr_param_names) if decl_counts.get(q, 0) <= 1}
+        for q in ptr_param_names:
+            if q in assigns_by:
+                assigns_by[q].append(q)
         for q, init_n in init_ptrs.items():
             if q in assigns_by:
-                r = rhs_root(init_n)
-                if r and r != q and r != 'NULL':
-                    assigns_by[q].append(r)
+                for r in _flatten_roots(rhs_root(init_n)):
+                    if r and r != q and r != 'NULL':
+                        assigns_by[q].append(r)
         for node in walk(fd.body):
             if isinstance(node, c_ast.Assignment) and node.op == '=' and isinstance(node.lvalue, c_ast.ID) and node.lvalue.name in assigns_by:
-                r = rhs_root(node.rvalue)
-                if r and r != node.lvalue.name and r != 'NULL':
-                    assigns_by[node.lvalue.name].append(r)
+                for r in _flatten_roots(rhs_root(node.rvalue)):
+                    if r and r != node.lvalue.name and r != 'NULL':
+                        assigns_by[node.lvalue.name].append(r)
         local_ptr_init = {}
         for node in walk(fd.body):
             if isinstance(node, c_ast.Decl) and node.name and isinstance(node.type, c_ast.PtrDecl) and node.init is not None:
-                rr = rhs_root(node.init)
+                rr = _flatten_roots(rhs_root(node.init))
                 if rr:
                     local_ptr_init[node.name] = rr
         for q, roots in assigns_by.items():
-            assigns_by[q] = [local_ptr_init.get(r, r) if isinstance(r, str) else r for r in roots]
+            expanded = []
+            for r in roots:
+                if isinstance(r, str) and r in local_ptr_init:
+                    expanded.extend(local_ptr_init[r])
+                else:
+                    expanded.append(r)
+            assigns_by[q] = expanded
 
         mapping = {}
         need_hoist = set()
@@ -4895,6 +5774,13 @@ class Printer:
                     uniq.append(bid)
             if not ok:
                 continue
+            if q in ptr_param_names:
+                if len(uniq) >= 3:
+                    for r in roots:
+                        if isinstance(r, str) and r in local_arr_names:
+                            need_hoist.add(r)
+                    mapping[q] = ('multi', tuple(uniq))
+                continue
             if q in init_ptrs and len(uniq) != 2:
                 continue
             for r in roots:
@@ -4913,8 +5799,33 @@ class Printer:
         (taking zero raw pointers, using safe `isize` offsets and `impl Fn` closures) plus a
         compact `unsafe` shim keeping the exact signature and 1 `unsafe` region.
         Returns `(body_fn_lines, shim_body_lines, new_emitted_comments, twin_info_or_None)` or None."""
+        ret_ptr_param = None
         if ret[0] == 'ptr':
-            return None
+            # Allow lifting pointer-returning helpers (e.g. `memset_zero_avx_ref`) when every `return`
+            # statement simply returns a pointer parameter verbatim (optionally cast): `_body` returns `()`,
+            # and the shim returns `p as <ret>`.
+            rets = [nd for nd in walk(fd.body) if isinstance(nd, c_ast.Return)]
+            pnames_ptr = {p for p, t in params if t[0] == 'ptr'}
+            if rets:
+                cand = None
+                ok_rp = True
+                for rn_nd in rets:
+                    ex = rn_nd.expr
+                    while isinstance(ex, c_ast.Cast):
+                        ex = ex.expr
+                    if isinstance(ex, c_ast.ID) and ex.name in pnames_ptr and not assigned_param(fd.body, ex.name):
+                        if cand is None:
+                            cand = ex.name
+                        elif cand != ex.name:
+                            ok_rp = False
+                            break
+                    else:
+                        ok_rp = False
+                        break
+                if ok_rp and cand is not None:
+                    ret_ptr_param = cand
+            if ret_ptr_param is None:
+                return None
         if orig_unsafe_lines < 4 and not force_body_twin:
             return None
 
@@ -4950,7 +5861,10 @@ class Printer:
             self.closure_derived_map = {}
             self.closure_sel_helpers = {}
             self.closure_hoisted_memalign = {}
-            self.fn_ret = ret
+            self.closure_outer_const_params = {}
+            self.closure_outer_ro_structs = set()
+            self.fn_ret = ('void',) if ret_ptr_param is not None else ret
+            self.closure_ret_ptr_param = ret_ptr_param
             self.fn_body = fd.body
             self.by_val_deref_params = set(by_val_deref or ())
 
@@ -5052,7 +5966,27 @@ class Printer:
                 else:
                     unaligned_hoist.append((rn, atype, azero, ptr_expr))
                 self.closure_bases[f'_p_{rn}'] = (f'_p_{rn}', elem_t, False)
-            if len(unaligned_hoist) >= 2:
+            if len(unaligned_hoist) >= 3:
+                # Factor repeated identical zero-initializers (e.g. `_mm256_setzero_si256()`) into `let _z = ...;`
+                # so 3-4 stack buffer declarations pack onto a single rustfmt line.
+                m_elems = [re.match(r'^\[(.+);\s*(.+)\]$', az) for _, _, az, _ in unaligned_hoist]
+                if all(m_elems) and len({m.group(1) for m in m_elems}) == 1 and len(m_elems[0].group(1)) >= 12:
+                    zval = m_elems[0].group(1)
+                    lhs = ', '.join(f'mut {rn}' for rn, _, _, _ in unaligned_hoist)
+                    rhs = ', '.join(f'[_z; {m.group(2)}]' for m in m_elems)
+                    l1 = f'let ({lhs}) = ({rhs});'
+                    if len(l1) <= 92:
+                        self.closure_shim_setup.append(f'let _z = {zval};')
+                        self.closure_shim_setup.append(l1)
+                    else:
+                        for rn, atype, azero, _ in unaligned_hoist:
+                            self.closure_shim_setup.append(f'let mut {rn} = {azero};')
+                else:
+                    for rn, atype, azero, _ in unaligned_hoist:
+                        self.closure_shim_setup.append(f'let mut {rn} = {azero};')
+                for rn, _, _, pe in unaligned_hoist:
+                    self.closure_shim_setup.append(f'let _p_{rn} = {pe};')
+            elif len(unaligned_hoist) == 2:
                 lhs = ', '.join(f'mut {rn}' for rn, _, _, _ in unaligned_hoist)
                 rhs = ', '.join(azero for _, _, azero, _ in unaligned_hoist)
                 plhs = ', '.join(f'_p_{rn}' for rn, _, _, _ in unaligned_hoist)
@@ -5064,7 +5998,7 @@ class Printer:
                 else:
                     for rn, atype, azero, _ in unaligned_hoist:
                         self.closure_shim_setup.append(f'let mut {rn} = {azero};')
-                if len(l2) <= 86:
+                if len(l2) <= 74:
                     self.closure_shim_setup.append(l2)
                 else:
                     for rn, _, _, pe in unaligned_hoist:
@@ -5076,24 +6010,120 @@ class Printer:
 
             init_scope = {}
             val_params = []
+            ro_struct_params = set()
+            offset0_ref_params = {}  # p -> ('ref', inner_t, is_const)
+            # Promote read-only `*const Struct` params (never assigned/offset/null-checked) to `&Struct`
+            # (`&*p` in the shim) so scalar field reads need zero closures while pointer fields still work via `sptr`.
+            for p, t in params:
+                if t[0] == 'ptr' and t[1][0] == 'struct' and t[2] and not assigned_param(fd.body, p):
+                    safe_ro = True
+                    for nd in walk(fd.body):
+                        if isinstance(nd, c_ast.BinaryOp) and nd.op in ('+', '-', '==', '!=') and (
+                                (isinstance(nd.left, c_ast.ID) and nd.left.name == p)
+                                or (isinstance(nd.right, c_ast.ID) and nd.right.name == p)):
+                            safe_ro = False
+                            break
+                        if isinstance(nd, c_ast.UnaryOp) and nd.op in ('!', '*', '&') and isinstance(nd.expr, c_ast.ID) and nd.expr.name == p:
+                            safe_ro = False
+                            break
+                        if isinstance(nd, c_ast.ArrayRef) and isinstance(nd.name, c_ast.ID) and nd.name.name == p:
+                            safe_ro = False
+                            break
+                        if isinstance(nd, c_ast.Cast) and isinstance(nd.expr, c_ast.ID) and nd.expr.name == p:
+                            safe_ro = False
+                            break
+                    if safe_ro:
+                        ro_struct_params.add(p)
+            # Promote offset-0-only `*const`/`*mut` vector params on non-export helpers to `&T`/`&mut T`
+            # (zero closures, zero aliasing issues on `&T`, and strictly <= 2 `&mut` vector params on known disjoint helpers).
+            # ONLY aligned loads/stores or plain `*p` may qualify; unaligned `loadu`/`storeu` MUST keep
+            # unaligned pointer access so callers with unaligned buffers (e.g. `ac_buf_q3` at 24 mod 32) never UB.
+            if force_body_twin:
+                _vec_load_fns = {
+                    '__m128i': {'_mm_load_si128'},
+                    '__m256i': {'_mm256_load_si256'},
+                    '__m128': {'_mm_load_ps'},
+                    '__m256': {'_mm256_load_ps'},
+                }
+                _vec_store_fns = {
+                    '__m128i': {'_mm_store_si128'},
+                    '__m256i': {'_mm256_store_si256'},
+                    '__m128': {'_mm_store_ps'},
+                    '__m256': {'_mm256_store_ps'},
+                }
+                parent_map = {}
+                for nd in walk(fd.body):
+                    for _, ch in nd.children():
+                        parent_map[id(ch)] = nd
+                mut_ref_cnt = 0
+                for p, t in params:
+                    if t[0] == 'ptr' and t[1][0] == 'vec' and not assigned_param(fd.body, p):
+                        vt_nm = t[1][1]
+                        ok_fns = _vec_load_fns.get(vt_nm, set()) | (set() if t[2] else _vec_store_fns.get(vt_nm, set()))
+                        uses = [nd for nd in walk(fd.body) if isinstance(nd, c_ast.ID) and nd.name == p]
+                        if not uses:
+                            continue
+                        ok_o0 = True
+                        written_o0 = False
+                        for u in uses:
+                            par = parent_map.get(id(u))
+                            if isinstance(par, c_ast.UnaryOp) and par.op == '*':
+                                gpar = parent_map.get(id(par))
+                                if isinstance(gpar, c_ast.Assignment) and gpar.lvalue is par:
+                                    written_o0 = True
+                                continue
+                            if isinstance(par, c_ast.ExprList):
+                                gpar = parent_map.get(id(par))
+                                if (isinstance(gpar, c_ast.FuncCall) and isinstance(gpar.name, c_ast.ID)
+                                        and gpar.name.name in ok_fns and par.exprs and par.exprs[0] is u):
+                                    if gpar.name.name in _vec_store_fns.get(vt_nm, set()):
+                                        written_o0 = True
+                                    continue
+                            ok_o0 = False
+                            break
+                        if ok_o0:
+                            is_ro_o0 = t[2] or not written_o0
+                            if not is_ro_o0:
+                                if mut_ref_cnt >= 2 or (pub_body and not name.startswith('av1_nn_propagate_')):
+                                    continue
+                                mut_ref_cnt += 1
+                            offset0_ref_params[p] = ('ref', t[1], is_ro_o0)
             self.mutable_vars = set()
             self.const_vars = set()
             for p, t in params:
                 rn = rename(p)
-                if t[0] == 'ptr':
+                if p in ro_struct_params:
+                    self.closure_bases[rn] = (rn, t[1], True)
+                    ref_t = ('ref', t[1], True)
+                    val_params.append((p, ref_t))
+                    init_scope[p] = ref_t
+                    self.const_vars.add(p)
+                elif p in offset0_ref_params:
+                    ref_t = offset0_ref_params[p]
+                    val_params.append((p, ref_t))
+                    init_scope[p] = ref_t
+                    self.const_vars.add(p)
+                elif t[0] == 'ptr':
                     flat_t = t[1]
                     while flat_t[0] == 'arr':
                         flat_t = flat_t[1]
                     base_expr = f'{rn}.cast::<{rust_type(flat_t)}>()' if flat_t != t[1] else rn
                     self.closure_bases[rn] = (base_expr, flat_t, t[2])
-                    poff_t = ('poff', rn, t[1], t[2], False)
-                    init_scope[p] = poff_t
-                    if assigned_param(fd.body, p):
-                        self.line(f'let mut {rn}: isize = 0;')
+                    mspec = uninit_map.get(p)
+                    if mspec is not None and mspec[0] == 'multi':
+                        poff_t = ('poffn', mspec[1], t[1], t[2], False, None)
+                        init_scope[p] = poff_t
+                        self.line(f'let mut {rn}: (u8, isize) = (0, 0);')
                         self.mutable_vars.add(p)
                     else:
-                        self.closure_zero_poffs.add(p)
-                        self.const_vars.add(p)
+                        poff_t = ('poff', rn, t[1], t[2], False)
+                        init_scope[p] = poff_t
+                        if assigned_param(fd.body, p):
+                            self.line(f'let mut {rn}: isize = 0;')
+                            self.mutable_vars.add(p)
+                        else:
+                            self.closure_zero_poffs.add(p)
+                            self.const_vars.add(p)
                 else:
                     val_params.append((p, t))
                     init_scope[p] = t
@@ -5107,7 +6137,7 @@ class Printer:
                 dkey = ('shortptr', rn)
                 if dkey not in self.closure_derived_map and rn in self.closure_bases:
                     dbid = f'_b_{len(self.closure_bases)}'
-                    self.closure_shim_setup.append(f'let {dbid}: *mut u16 = (({rn} as usize) << 1) as *mut u16;')
+                    self.closure_shim_setup.append(f'let {dbid}: *mut u16 = ({rn}.addr() << 1) as *mut u16;')
                     self.closure_bases[dbid] = (dbid, ('int', 'u16'), False)
                     self.closure_derived_map[dkey] = dbid
             resolved_uninit = {}
@@ -5120,6 +6150,11 @@ class Printer:
                     b1 = self.closure_derived_map.get(spec[2], spec[2]) if isinstance(spec[2], tuple) else spec[2]
                     resolved_uninit[q] = ('pair', b0, b1)
             self.closure_uninit_ptrs = resolved_uninit
+            self.closure_outer_const_params = (
+                {p: t for p, t in params if t[0] in ('int', 'float', 'bool') and not assigned_param(fd.body, p)}
+                if (not force_body_twin or bool(ro_struct_params)) else {}
+            )
+            self.closure_outer_ro_structs = set(ro_struct_params) if (not force_body_twin or bool(ro_struct_params)) else set()
             self.scopes = [init_scope]
 
             ok = False
@@ -5135,13 +6170,15 @@ class Printer:
                 shim_setup = list(self.closure_shim_setup)
                 bases_snap = dict(self.closure_bases)
                 static_bases_snap = {k: v for k, v in self.closure_bases.items() if k.startswith('_g_')}
+                derived_snap = {dbid: dk for dk, dbid in self.closure_derived_map.items()}
+                n_sel_helpers = len(self.closure_sel_helpers)
             except _ClosureBail:
                 ok = False
                 escaped_now = set(self.closure_escaped_arrs)
-                body_lines, new_emitted, ops, null_checks, shim_setup, bases_snap, static_bases_snap = [], saved_emitted, [], {}, [], {}, {}
+                body_lines, new_emitted, ops, null_checks, shim_setup, bases_snap, static_bases_snap, derived_snap, n_sel_helpers = [], saved_emitted, [], {}, [], {}, {}, {}, 0
             except Exception:
                 ok = False
-                body_lines, new_emitted, ops, null_checks, shim_setup, bases_snap, static_bases_snap = [], saved_emitted, [], {}, [], {}, {}
+                body_lines, new_emitted, ops, null_checks, shim_setup, bases_snap, static_bases_snap, derived_snap, n_sel_helpers = [], saved_emitted, [], {}, [], {}, {}, {}, 0
 
             # Restore printer state
             self.closure_mode = False
@@ -5157,6 +6194,8 @@ class Printer:
             self.closure_uninit_ptrs = {}
             self.closure_sel_helpers = {}
             self.closure_hoisted_memalign = {}
+            self.closure_outer_const_params = {}
+            self.closure_outer_ro_structs = set()
             self.out = saved_out
             self.emitted_comments = saved_emitted
             self.indent = saved_indent
@@ -5172,8 +6211,28 @@ class Printer:
             if ok:
                 body_name = f'{name}_body'
                 twin_info = None
-                if (force_body_twin and not shim_setup and not null_checks and ops
+                param_rns = {rename(p) for p, t in params if t[0] == 'ptr'}
+                only_derived_setup = (
+                    len(shim_setup) == len(derived_snap) + n_sel_helpers
+                    and all(dk[0] in ('shortptr', 'byteptr') and dk[1] in param_rns for dk in derived_snap.values())
+                )
+                if (force_body_twin and only_derived_setup and not null_checks and ops
+                        and not ro_struct_params
                         and all(d is not None for _, _, _, d in ops)):
+                    # Allow `FnMut` for write closures on non-public leaf twins whose write ops are never forwarded into closures.
+                    can_mut_writes = (not pub_body and name not in self.public and not self.cfg.get('public_all')
+                        and not any(
+                            re.search(rf'(?:&|\|[^|]*\|\s*[^;]*)\b{re.escape(onm)}\b', bl)
+                            for onm, _, _, d in ops if d and d[0] == 'write'
+                            for bl in body_lines if not bl.lstrip().startswith('//')
+                        ))
+                    if can_mut_writes:
+                        ops = [
+                            (onm, fn_ty.replace('impl Fn(', 'impl FnMut(', 1), clos, d)
+                            if (d and d[0] == 'write' and fn_ty.startswith('impl Fn('))
+                            else (onm, fn_ty, clos, d)
+                            for onm, fn_ty, clos, d in ops
+                        ]
                     twin_info = {
                         'body_name': body_name,
                         'params': params,
@@ -5181,6 +6240,9 @@ class Printer:
                         'ops_descs': [d for _, _, _, d in ops],
                         'ret': ret,
                         'static_bases': static_bases_snap,
+                        'derived_bases': derived_snap,
+                        'ref_params': offset0_ref_params,
+                        'mut_writes': can_mut_writes,
                     }
 
                 # Merge closures sharing the same op template across different same-type pointer bases
@@ -5308,7 +6370,7 @@ class Printer:
                                 elif unal:
                                     m_clos = f'_wru_bn({arr_m})' if use_b else f'_wru_n({arr_m})'
                                 else:
-                                    m_clos = f'_wra_bn({arr_m})' if use_b else f'_wra_n({arr_m})'
+                                    m_clos = f'_wra_bn({arr_m})' if use_b else f'|i: usize, o, v| unsafe {{ core::ptr::write({arr_s}.offset(o) as *mut _, v) }}'
                             else:
                                 pe = _arr_ptr('o', isb, ('ptr', elem_t, False), infer_ok=False)
                                 deref = f'*({pe})' if ' as ' in pe else f'*{pe}'
@@ -5350,6 +6412,30 @@ class Printer:
                             m_ty = f'impl Fn({", ".join(m_fn_ts)}){ret_s}'
                             callee_m = 'f.unwrap()' if fnptr_ty is not None else cname
                             m_clos = f'|{", ".join(m_cparams)}| unsafe {{ {callee_m}({", ".join(m_cargs)}) }}'
+                            if (kind == 'call_simple' and fnptr_ty is None and ret_t[0] == 'void'
+                                    and not arr_const and len(arg_kps) in (4, 5)
+                                    and arg_kps[0][0] == 'poff0' and arg_kps[1][0] == 'poff0'
+                                    and arg_kps[0][1] == arg_kps[1][1]
+                                    and all(kp[0] == 'val' for kp in arg_kps[2:])
+                                    and not param_ts[1][2]
+                                    and cname not in self.exports
+                                    and cname not in self.cfg.get('extern_c', [])
+                                    and not re.match(self.cfg.get('extern_c_regex', '$^'), cname)):
+                                arr_m = f'[{", ".join(bases_snap[b][0] for b in bids)}]'
+                                if param_ts[0][2]:
+                                    m_clos = f'_cn_a{len(arg_kps) - 2}({arr_m}, {cname})'
+                                else:
+                                    m_clos = f'_cnm_a{len(arg_kps) - 2}({arr_m}, {cname})'
+                            if (kind == 'call_simple' and fnptr_ty is None and ret_t[0] == 'void'
+                                    and not arr_const and len(arg_kps) == 3
+                                    and arg_kps[0][0] == 'poff' and not arg_kps[0][2]
+                                    and arg_kps[1][0] == 'val' and arg_kps[2][0] == 'val'
+                                    and not param_ts[0][2]
+                                    and cname not in self.exports
+                                    and cname not in self.cfg.get('extern_c', [])
+                                    and not re.match(self.cfg.get('extern_c_regex', '$^'), cname)):
+                                arr_m = f'[{", ".join(bases_snap[b][0] for b in bids)}]'
+                                m_clos = f'_cn_o1a2({arr_m}, {cname})'
                             if (kind == 'call_simple' and fnptr_ty is not None and ret_t[0] == 'void'
                                     and not arr_const and len(arg_kps) in (2, 3)
                                     and arg_kps[0][0] == 'poff' and not arg_kps[0][2]
@@ -5404,13 +6490,14 @@ class Printer:
                         m_kw = 'mut ' if (t[0] not in ('ref', 'slice') and assigned_param(fd.body, p)) else ''
                         pats.append(f'{m_kw}{rn}')
                         tys.append(rust_type(t))
-                        vexprs.append(rn)
+                        vexprs.append(f'&*{rn}' if (p in ro_struct_params or (p in offset0_ref_params and offset0_ref_params[p][2])) else (f'&mut *{rn}' if p in offset0_ref_params else rn))
                     raw_items.append((f'({", ".join(pats)})', f'({", ".join(tys)})', f'({", ".join(vexprs)})', False))
                 else:
                     for p, t in val_params:
                         rn = rename(p)
                         m_kw = 'mut ' if (t[0] not in ('ref', 'slice') and assigned_param(fd.body, p)) else ''
-                        raw_items.append((f'{m_kw}{rn}', rust_type(t), rn, False))
+                        sarg_v = f'&*{rn}' if (p in ro_struct_params or (p in offset0_ref_params and offset0_ref_params[p][2])) else (f'&mut *{rn}' if p in offset0_ref_params else rn)
+                        raw_items.append((f'{m_kw}{rn}', rust_type(t), sarg_v, False))
                 for bid, nm in null_checks.items():
                     raw_items.append((nm, 'bool', f'{bid}.is_null()', False))
                 # Compact single-pointer read/write closures into `ptr_ops` factory calls.
@@ -5433,36 +6520,440 @@ class Printer:
                         return f'_rda_b({pa})' if use_b else f'_rda({pa})'
                     if k == 'write':
                         _, op_s, bid, elem_t, isb, unal = desc
-                        if op_s != '=' or bid not in bases_snap:
+                        if bid not in bases_snap:
                             return clos
                         se, oelem, sc = bases_snap[bid]
                         assert oelem[0] != 'arr', f'array pointee in _compact_op_clos write {bid} ({oelem})'
                         if sc:
                             return clos
                         use_b = isb and elem_size(oelem) != 1
+                        if op_s == '+=':
+                            if not unal and not use_b and elem_t == oelem:
+                                return f'_wr_add({se})'
+                            return clos
+                        if op_s != '=':
+                            return clos
                         if not unal and not use_b and elem_t == oelem:
                             return f'_wr({se})'
                         if unal:
                             return f'_wru_b({se})' if use_b else f'_wru({se})'
                         return f'_wra_b({se})' if use_b else f'_wra({se})'
+                    if k == 'intrin':
+                        _, iname, iret, arg_kps, param_ts = desc
+                        if (iname == '_mm_loadh_pd' and len(arg_kps) == 2
+                                and arg_kps[0] == ('val', '__m128d') and arg_kps[1][0] == 'poff' and arg_kps[1][2]):
+                            bid = arg_kps[1][1]
+                            if bid in bases_snap:
+                                se, _, sc = bases_snap[bid]
+                                pa = se if sc else f'{se}.cast_const()'
+                                return f'_ldh_pd({pa})'
+                        return clos
                     if k == 'call_simple':
                         _, cname, ret_t, arg_kps, param_ts, fnptr_ty = desc
-                        _tr_map = {
-                            'transpose_16bit_4x4': '_tr4x4',
-                            'transpose_16bit_8x8': '_tr8x8',
-                            'transpose_16bit_4x8': '_tr4x8',
-                            'transpose_16bit_8x4': '_tr8x4',
-                        }
-                        if (fnptr_ty is None and cname in _tr_map and ret_t[0] == 'void'
-                                and len(arg_kps) == 2 and arg_kps[0][0] == 'poff' and arg_kps[1][0] == 'poff'
-                                and not arg_kps[0][2] and not arg_kps[1][2]):
-                            b0, b1 = arg_kps[0][1], arg_kps[1][1]
-                            if b0 in bases_snap and b1 in bases_snap:
-                                se0, oe0, sc0 = bases_snap[b0]
-                                se1, oe1, sc1 = bases_snap[b1]
-                                if not sc1 and oe0 == ('vec', '__m128i') and oe1 == ('vec', '__m128i'):
+                        is_extern_fn = (fnptr_ty is None and (
+                            cname in self.exports
+                            or cname in self.cfg.get('extern_c', [])
+                            or bool(re.match(self.cfg.get('extern_c_regex', '$^'), cname))
+                        ))
+                        if is_extern_fn or cname == 'av1_decode_xq':
+                            if (len(arg_kps) == 3 and arg_kps[0][0] == 'poff' and not arg_kps[0][2]
+                                    and arg_kps[1][0] == 'arr_off' and arg_kps[1][3] == 'as_mut_ptr'
+                                    and arg_kps[2][0] in ('ref_local', 'ref_val') and arg_kps[2][1].startswith('&') and not arg_kps[2][1].startswith('&mut') and arg_kps[2][3]
+                                    and param_ts[0][2] and not param_ts[1][2] and param_ts[2][2]):
+                                b0 = arg_kps[0][1]
+                                if b0 in bases_snap:
+                                    se0, _, sc0 = bases_snap[b0]
                                     p0 = se0 if sc0 else f'{se0}.cast_const()'
-                                    return f'{_tr_map[cname]}({p0}, {se1})'
+                                    return f'_c1s1r({p0}, {cname})'
+                        is_non_extern_fn = (fnptr_ty is None and not is_extern_fn
+                                            and cname != 'av1_decode_xq'
+                                            and not cname.endswith('_c')
+                                            and (cname in getattr(self, 'local_rust_fns', ())
+                                                 or not cname.startswith(('av1_lowbd_', 'aom_', 'cfl_'))))
+                        if is_non_extern_fn:
+                            if (len(arg_kps) == 4 and arg_kps[0][0] == 'poff' and not arg_kps[0][2]
+                                    and arg_kps[1][0] == 'val'
+                                    and arg_kps[2][0] == 'poff' and arg_kps[2][2]
+                                    and arg_kps[3][0] == 'val'
+                                    and param_ts[0][2] and not param_ts[2][2]):
+                                b0, b2 = arg_kps[0][1], arg_kps[2][1]
+                                if b0 in bases_snap and b2 in bases_snap:
+                                    se0, _, sc0 = bases_snap[b0]
+                                    se2, _, sc2 = bases_snap[b2]
+                                    if not sc2:
+                                        p0 = se0 if sc0 else f'{se0}.cast_const()'
+                                        return f'_c1a1p1b_a1({p0}, {se2}, {cname})'
+                            if (len(arg_kps) == 10 and ret_t[0] == 'void'
+                                    and arg_kps[0][0] == 'poff0' and arg_kps[1][0] == 'val' and arg_kps[2][0] == 'val' and arg_kps[3][0] == 'val'
+                                    and arg_kps[4][0] == 'ref_val' and arg_kps[5][0] == 'poff0'
+                                    and all(kp[0] == 'val' for kp in arg_kps[6:])
+                                    and not param_ts[0][2] and param_ts[4][2] and not param_ts[5][2]):
+                                b0, b5 = arg_kps[0][1], arg_kps[5][1]
+                                lc_b = next((rn_s for rn_s in ro_struct_params if rn_s in bases_snap), None)
+                                if b0 in bases_snap and b5 in bases_snap and lc_b is not None:
+                                    se0, el0, _ = bases_snap[b0]
+                                    se5, el5, _ = bases_snap[b5]
+                                    if el0[0] == 'ptr' and el0[2] and el5[0] == 'ptr' and not el5[2]:
+                                        return f'_c_cnn10({se0}, {rename(lc_b)}, {se5}, {cname})'
+                            if (len(arg_kps) == 8 and ret_t[0] == 'void'
+                                    and arg_kps[0][0] == 'poff0' and arg_kps[1][0] == 'val'
+                                    and arg_kps[2][0] == 'ref_val' and arg_kps[3][0] == 'poff0'
+                                    and all(kp[0] == 'val' for kp in arg_kps[4:])
+                                    and not param_ts[0][2] and param_ts[2][2] and not param_ts[3][2]):
+                                b0, b3 = arg_kps[0][1], arg_kps[3][1]
+                                lc_b = next((rn_s for rn_s in ro_struct_params if rn_s in bases_snap), None)
+                                if b0 in bases_snap and b3 in bases_snap and lc_b is not None:
+                                    se0, el0, _ = bases_snap[b0]
+                                    se3, el3, _ = bases_snap[b3]
+                                    if el0[0] == 'ptr' and el0[2] and el3[0] == 'ptr' and not el3[2]:
+                                        return f'_c_cnn8({se0}, {rename(lc_b)}, {se3}, {cname})'
+                            if (len(arg_kps) in (5, 6) and arg_kps[0][0] == 'poff0' and arg_kps[1][0] == 'poff0'
+                                    and all(kp[0] == 'val' for kp in arg_kps[2:])
+                                    and param_ts[0][2] and not param_ts[1][2]):
+                                b0, b1 = arg_kps[0][1], arg_kps[1][1]
+                                if b0 in bases_snap and b1 in bases_snap:
+                                    se0, _, sc0 = bases_snap[b0]
+                                    se1, _, sc1 = bases_snap[b1]
+                                    if not sc1:
+                                        p0 = se0 if sc0 else f'{se0}.cast_const()'
+                                        return f'_c0p2_a{len(arg_kps) - 2}({p0}, {se1}, {cname})'
+                            if (len(arg_kps) == 2 and arg_kps[0][0] == 'arr_off' and arg_kps[0][3] == 'as_mut_ptr'
+                                    and arg_kps[1][0] == 'arr_off' and arg_kps[1][3] == 'as_mut_ptr'
+                                    and not param_ts[0][2] and not param_ts[1][2]):
+                                return f'_c_ss({cname})'
+                            if (len(arg_kps) == 6 and arg_kps[0][0] == 'val'
+                                    and arg_kps[1][0] == 'arr_off' and arg_kps[1][3] == 'as_mut_ptr'
+                                    and arg_kps[2][0] == 'val'
+                                    and arg_kps[3][0] == 'poff' and not arg_kps[3][2]
+                                    and arg_kps[4][0] == 'val' and arg_kps[5][0] == 'val'
+                                    and not param_ts[1][2] and param_ts[3][2]):
+                                b3 = arg_kps[3][1]
+                                if b3 in bases_snap:
+                                    se3, _, sc3 = bases_snap[b3]
+                                    p3 = se3 if sc3 else f'{se3}.cast_const()'
+                                    return f'_c_drz1({p3}, {cname})'
+                            if (len(arg_kps) == 6 and arg_kps[0][0] == 'arr_off' and arg_kps[0][3] == 'as_ptr'
+                                    and arg_kps[1][0] == 'val'
+                                    and arg_kps[2][0] == 'poff' and not arg_kps[2][2]
+                                    and arg_kps[3][0] == 'val' and arg_kps[4][0] == 'val' and arg_kps[5][0] == 'val'
+                                    and param_ts[0][2] and not param_ts[2][2]):
+                                b2 = arg_kps[2][1]
+                                if b2 in bases_snap:
+                                    se2, _, sc2 = bases_snap[b2]
+                                    if not sc2:
+                                        return f'_c_tr({se2}, {cname})'
+                            if (len(arg_kps) == 9 and arg_kps[0][0] == 'val'
+                                    and arg_kps[1][0] == 'poff0' and arg_kps[2][0] == 'val'
+                                    and arg_kps[3][0] == 'poff0' and arg_kps[4][0] == 'poff0'
+                                    and all(kp[0] == 'val' for kp in arg_kps[5:])
+                                    and not param_ts[1][2] and param_ts[3][2] and param_ts[4][2]):
+                                b1, b3, b4 = arg_kps[1][1], arg_kps[3][1], arg_kps[4][1]
+                                if b1 in bases_snap and b3 in bases_snap and b4 in bases_snap:
+                                    se1, _, sc1 = bases_snap[b1]
+                                    se3, _, sc3 = bases_snap[b3]
+                                    se4, _, sc4 = bases_snap[b4]
+                                    if not sc1:
+                                        p3 = se3 if sc3 else f'{se3}.cast_const()'
+                                        p4 = se4 if sc4 else f'{se4}.cast_const()'
+                                        return f'_c_drz2a({se1}, {p3}, {p4}, {cname})'
+                            if (len(arg_kps) == 10 and arg_kps[0][0] == 'val' and arg_kps[1][0] == 'val'
+                                    and arg_kps[2][0] == 'poff0' and arg_kps[3][0] == 'val'
+                                    and arg_kps[4][0] == 'poff0' and arg_kps[5][0] == 'poff0'
+                                    and all(kp[0] == 'val' for kp in arg_kps[6:])
+                                    and not param_ts[2][2] and param_ts[4][2] and param_ts[5][2]):
+                                b2, b4, b5 = arg_kps[2][1], arg_kps[4][1], arg_kps[5][1]
+                                if b2 in bases_snap and b4 in bases_snap and b5 in bases_snap:
+                                    se2, _, sc2 = bases_snap[b2]
+                                    se4, _, sc4 = bases_snap[b4]
+                                    se5, _, sc5 = bases_snap[b5]
+                                    if not sc2:
+                                        p4 = se4 if sc4 else f'{se4}.cast_const()'
+                                        p5 = se5 if sc5 else f'{se5}.cast_const()'
+                                        return f'_c_drz2b({se2}, {p4}, {p5}, {cname})'
+                            if (len(arg_kps) == 4 and arg_kps[0][0] == 'poff0'
+                                    and arg_kps[1][0] == 'val' and arg_kps[2][0] == 'poff0'
+                                    and arg_kps[3][0] == 'val'
+                                    and param_ts[0][2] and not param_ts[2][2]):
+                                b0, b2 = arg_kps[0][1], arg_kps[2][1]
+                                if b0 in bases_snap and b2 in bases_snap:
+                                    se0, _, sc0 = bases_snap[b0]
+                                    se2, _, sc2 = bases_snap[b2]
+                                    if not sc2:
+                                        p0 = se0 if sc0 else f'{se0}.cast_const()'
+                                        return f'_c0p2({p0}, {se2}, {cname})'
+                            if (len(arg_kps) == 4 and arg_kps[0][0] == 'val' and arg_kps[1][0] == 'val'
+                                    and arg_kps[2][0] == 'poff' and not arg_kps[2][2]
+                                    and arg_kps[3][0] == 'arr_off' and arg_kps[3][3] == 'as_mut_ptr'
+                                    and not param_ts[2][2] and not param_ts[3][2]):
+                                b2 = arg_kps[2][1]
+                                if b2 in bases_snap:
+                                    se2, _, sc2 = bases_snap[b2]
+                                    if not sc2:
+                                        return f'_c_a2p1s({se2}, {cname})'
+                            if (len(arg_kps) == 8
+                                    and arg_kps[0][0] == 'arr_off' and arg_kps[0][3] == 'as_mut_ptr'
+                                    and arg_kps[1][0] == 'arr_off' and arg_kps[1][3] == 'as_mut_ptr'
+                                    and arg_kps[2][0] == 'ref_local' and arg_kps[2][1].startswith('&') and not arg_kps[2][1].startswith('&mut') and arg_kps[2][3]
+                                    and arg_kps[3][0] == 'arr_off' and arg_kps[3][3] == 'as_ptr'
+                                    and arg_kps[4][0] == 'val' and arg_kps[5][0] == 'val'
+                                    and arg_kps[6][0] == 'poff' and not arg_kps[6][2]
+                                    and arg_kps[7][0] == 'poff' and not arg_kps[7][2]
+                                    and not param_ts[0][2] and not param_ts[1][2] and param_ts[2][2] and param_ts[3][2]
+                                    and not param_ts[6][2] and not param_ts[7][2]):
+                                b6, b7 = arg_kps[6][1], arg_kps[7][1]
+                                if b6 in bases_snap and b7 in bases_snap:
+                                    se6, _, sc6 = bases_snap[b6]
+                                    se7, _, sc7 = bases_snap[b7]
+                                    if not sc6 and not sc7:
+                                        return f'_c_qphase2({se6}, {se7}, {cname})'
+                            if (len(arg_kps) == 4 and arg_kps[0][0] == 'val' and arg_kps[1][0] == 'val'
+                                    and arg_kps[2][0] == 'poff' and not arg_kps[2][2]
+                                    and arg_kps[3][0] == 'poff' and not arg_kps[3][2]
+                                    and not param_ts[2][2] and not param_ts[3][2]):
+                                b2, b3 = arg_kps[2][1], arg_kps[3][1]
+                                if b2 in bases_snap and b3 in bases_snap:
+                                    se2, _, sc2 = bases_snap[b2]
+                                    se3, _, sc3 = bases_snap[b3]
+                                    if not sc2 and not sc3:
+                                        return f'_c_a2p2({se2}, {se3}, {cname})'
+                            if (len(arg_kps) == 5 and arg_kps[0][0] == 'poff' and not arg_kps[0][2]
+                                    and arg_kps[1][0] == 'poff' and not arg_kps[1][2]
+                                    and arg_kps[0][1] == arg_kps[1][1]
+                                    and arg_kps[2][0] == 'val'
+                                    and arg_kps[3][0] == 'poff' and not arg_kps[3][2]
+                                    and arg_kps[4][0] == 'val'
+                                    and not param_ts[0][2] and not param_ts[1][2] and not param_ts[3][2]):
+                                b0, b3 = arg_kps[0][1], arg_kps[3][1]
+                                if b0 in bases_snap and b3 in bases_snap:
+                                    se0, _, sc0 = bases_snap[b0]
+                                    se3, _, sc3 = bases_snap[b3]
+                                    if not sc0 and not sc3:
+                                        return f'_c2p1a2({se0}, {se3}, {cname})'
+                            if (len(arg_kps) == 2 and arg_kps[0][0] == 'poff' and arg_kps[1][0] == 'poff'
+                                    and not arg_kps[0][2] and not arg_kps[1][2]):
+                                b0, b1 = arg_kps[0][1], arg_kps[1][1]
+                                if b0 in bases_snap and b1 in bases_snap:
+                                    se0, _, sc0 = bases_snap[b0]
+                                    se1, _, sc1 = bases_snap[b1]
+                                    if param_ts[0][2] and not param_ts[1][2] and not sc1:
+                                        p0 = se0 if sc0 else f'{se0}.cast_const()'
+                                        return f'_c2({p0}, {se1}, {cname})'
+                            if (len(arg_kps) == 3 and arg_kps[0][0] == 'poff' and arg_kps[1][0] == 'poff'
+                                    and arg_kps[2][0] == 'val' and not arg_kps[0][2] and not arg_kps[1][2]):
+                                b0, b1 = arg_kps[0][1], arg_kps[1][1]
+                                if b0 in bases_snap and b1 in bases_snap:
+                                    se0, _, sc0 = bases_snap[b0]
+                                    se1, _, sc1 = bases_snap[b1]
+                                    if param_ts[0][2] and not param_ts[1][2] and not sc1:
+                                        p0 = se0 if sc0 else f'{se0}.cast_const()'
+                                        return f'_c2ca({p0}, {se1}, {cname})'
+                            if (len(arg_kps) in (5, 6) and arg_kps[0][0] == 'poff0' and arg_kps[1][0] == 'poff0'
+                                    and all(kp[0] == 'val' for kp in arg_kps[2:])
+                                    and param_ts[0][2] and not param_ts[1][2]):
+                                b0, b1 = arg_kps[0][1], arg_kps[1][1]
+                                if b0 in bases_snap and b1 in bases_snap:
+                                    se0, _, sc0 = bases_snap[b0]
+                                    se1, _, sc1 = bases_snap[b1]
+                                    if not sc1:
+                                        p0 = se0 if sc0 else f'{se0}.cast_const()'
+                                        return f'_c0p2_a{len(arg_kps) - 2}({p0}, {se1}, {cname})'
+                            if (len(arg_kps) == 2 and arg_kps[0][0] == 'arr_off' and arg_kps[0][3] == 'as_mut_ptr'
+                                    and arg_kps[1][0] == 'arr_off' and arg_kps[1][3] == 'as_mut_ptr'
+                                    and not param_ts[0][2] and not param_ts[1][2]):
+                                return f'_c_ss({cname})'
+                            if (len(arg_kps) == 6 and arg_kps[0][0] == 'val'
+                                    and arg_kps[1][0] == 'arr_off' and arg_kps[1][3] == 'as_mut_ptr'
+                                    and arg_kps[2][0] == 'val'
+                                    and arg_kps[3][0] == 'poff' and not arg_kps[3][2]
+                                    and arg_kps[4][0] == 'val' and arg_kps[5][0] == 'val'
+                                    and not param_ts[1][2] and param_ts[3][2]):
+                                b3 = arg_kps[3][1]
+                                if b3 in bases_snap:
+                                    se3, _, sc3 = bases_snap[b3]
+                                    p3 = se3 if sc3 else f'{se3}.cast_const()'
+                                    return f'_c_drz1({p3}, {cname})'
+                            if (len(arg_kps) == 6 and arg_kps[0][0] == 'arr_off' and arg_kps[0][3] == 'as_ptr'
+                                    and arg_kps[1][0] == 'val'
+                                    and arg_kps[2][0] == 'poff' and not arg_kps[2][2]
+                                    and arg_kps[3][0] == 'val' and arg_kps[4][0] == 'val' and arg_kps[5][0] == 'val'
+                                    and param_ts[0][2] and not param_ts[2][2]):
+                                b2 = arg_kps[2][1]
+                                if b2 in bases_snap:
+                                    se2, _, sc2 = bases_snap[b2]
+                                    if not sc2:
+                                        return f'_c_tr({se2}, {cname})'
+                            if (len(arg_kps) == 9 and arg_kps[0][0] == 'val'
+                                    and arg_kps[1][0] == 'poff0' and arg_kps[2][0] == 'val'
+                                    and arg_kps[3][0] == 'poff0' and arg_kps[4][0] == 'poff0'
+                                    and all(kp[0] == 'val' for kp in arg_kps[5:])
+                                    and not param_ts[1][2] and param_ts[3][2] and param_ts[4][2]):
+                                b1, b3, b4 = arg_kps[1][1], arg_kps[3][1], arg_kps[4][1]
+                                if b1 in bases_snap and b3 in bases_snap and b4 in bases_snap:
+                                    se1, _, sc1 = bases_snap[b1]
+                                    se3, _, sc3 = bases_snap[b3]
+                                    se4, _, sc4 = bases_snap[b4]
+                                    if not sc1:
+                                        p3 = se3 if sc3 else f'{se3}.cast_const()'
+                                        p4 = se4 if sc4 else f'{se4}.cast_const()'
+                                        return f'_c_drz2a({se1}, {p3}, {p4}, {cname})'
+                            if (len(arg_kps) == 10 and arg_kps[0][0] == 'val' and arg_kps[1][0] == 'val'
+                                    and arg_kps[2][0] == 'poff0' and arg_kps[3][0] == 'val'
+                                    and arg_kps[4][0] == 'poff0' and arg_kps[5][0] == 'poff0'
+                                    and all(kp[0] == 'val' for kp in arg_kps[6:])
+                                    and not param_ts[2][2] and param_ts[4][2] and param_ts[5][2]):
+                                b2, b4, b5 = arg_kps[2][1], arg_kps[4][1], arg_kps[5][1]
+                                if b2 in bases_snap and b4 in bases_snap and b5 in bases_snap:
+                                    se2, _, sc2 = bases_snap[b2]
+                                    se4, _, sc4 = bases_snap[b4]
+                                    se5, _, sc5 = bases_snap[b5]
+                                    if not sc2:
+                                        p4 = se4 if sc4 else f'{se4}.cast_const()'
+                                        p5 = se5 if sc5 else f'{se5}.cast_const()'
+                                        return f'_c_drz2b({se2}, {p4}, {p5}, {cname})'
+                            if (len(arg_kps) == 3 and arg_kps[0][0] == 'poff' and not arg_kps[0][2]
+                                    and arg_kps[1][0] == 'val' and arg_kps[2][0] == 'val'
+                                    and not param_ts[0][2]):
+                                b0 = arg_kps[0][1]
+                                if b0 in bases_snap:
+                                    se0, _, sc0 = bases_snap[b0]
+                                    if not sc0:
+                                        return f'_c1a2({se0}, {cname})'
+                            if (len(arg_kps) == 3 and arg_kps[0][0] == 'poff' and arg_kps[1][0] == 'poff'
+                                    and arg_kps[2][0] == 'poff' and not arg_kps[0][2] and not arg_kps[1][2] and not arg_kps[2][2]
+                                    and param_ts[0][2] and param_ts[1][2] and not param_ts[2][2]):
+                                b0, b1, b2 = arg_kps[0][1], arg_kps[1][1], arg_kps[2][1]
+                                if b0 in bases_snap and b1 in bases_snap and b2 in bases_snap:
+                                    se0, _, sc0 = bases_snap[b0]
+                                    se1, _, sc1 = bases_snap[b1]
+                                    se2, _, sc2 = bases_snap[b2]
+                                    if not sc2:
+                                        p0 = se0 if sc0 else f'{se0}.cast_const()'
+                                        p1 = se1 if sc1 else f'{se1}.cast_const()'
+                                        return f'_c3({p0}, {p1}, {se2}, {cname})'
+                            if (len(arg_kps) == 4 and arg_kps[0][0] == 'poff' and not arg_kps[0][2]
+                                    and arg_kps[1][0] == 'val' and arg_kps[2][0] == 'poff0'
+                                    and arg_kps[3][0] == 'val'
+                                    and param_ts[0][2] and not param_ts[2][2]):
+                                b0, b2 = arg_kps[0][1], arg_kps[2][1]
+                                if b0 in bases_snap and b2 in bases_snap:
+                                    se0, _, sc0 = bases_snap[b0]
+                                    se2, _, sc2 = bases_snap[b2]
+                                    if not sc2:
+                                        p0 = se0 if sc0 else f'{se0}.cast_const()'
+                                        return f'_c1p2({p0}, {se2}, {cname})'
+                            if (len(arg_kps) == 5 and arg_kps[0][0] == 'poff' and not arg_kps[0][2]
+                                    and arg_kps[1][0] == 'poff' and not arg_kps[1][2]
+                                    and arg_kps[2][0] == 'val' and arg_kps[3][0] == 'val' and arg_kps[4][0] == 'val'
+                                    and not param_ts[0][2] and not param_ts[1][2]):
+                                b0, b1 = arg_kps[0][1], arg_kps[1][1]
+                                if b0 in bases_snap and b1 in bases_snap:
+                                    se0, _, sc0 = bases_snap[b0]
+                                    se1, _, sc1 = bases_snap[b1]
+                                    if not sc0 and not sc1:
+                                        return f'_c2a3({se0}, {se1}, {cname})'
+                            if (len(arg_kps) in (5, 6) and arg_kps[0][0] == 'poff0' and arg_kps[1][0] == 'poff0'
+                                    and all(kp[0] == 'val' for kp in arg_kps[2:])
+                                    and param_ts[0][2] and not param_ts[1][2]):
+                                b0, b1 = arg_kps[0][1], arg_kps[1][1]
+                                if b0 in bases_snap and b1 in bases_snap:
+                                    se0, _, sc0 = bases_snap[b0]
+                                    se1, _, sc1 = bases_snap[b1]
+                                    if not sc1:
+                                        p0 = se0 if sc0 else f'{se0}.cast_const()'
+                                        return f'_c0p2_a{len(arg_kps) - 2}({p0}, {se1}, {cname})'
+                            if (len(arg_kps) == 2 and arg_kps[0][0] == 'arr_off' and arg_kps[0][3] == 'as_mut_ptr'
+                                    and arg_kps[1][0] == 'arr_off' and arg_kps[1][3] == 'as_mut_ptr'
+                                    and not param_ts[0][2] and not param_ts[1][2]):
+                                return f'_c_ss({cname})'
+                            if (len(arg_kps) == 6 and arg_kps[0][0] == 'val'
+                                    and arg_kps[1][0] == 'arr_off' and arg_kps[1][3] == 'as_mut_ptr'
+                                    and arg_kps[2][0] == 'val'
+                                    and arg_kps[3][0] == 'poff' and not arg_kps[3][2]
+                                    and arg_kps[4][0] == 'val' and arg_kps[5][0] == 'val'
+                                    and not param_ts[1][2] and param_ts[3][2]):
+                                b3 = arg_kps[3][1]
+                                if b3 in bases_snap:
+                                    se3, _, sc3 = bases_snap[b3]
+                                    p3 = se3 if sc3 else f'{se3}.cast_const()'
+                                    return f'_c_drz1({p3}, {cname})'
+                            if (len(arg_kps) == 6 and arg_kps[0][0] == 'arr_off' and arg_kps[0][3] == 'as_ptr'
+                                    and arg_kps[1][0] == 'val'
+                                    and arg_kps[2][0] == 'poff' and not arg_kps[2][2]
+                                    and arg_kps[3][0] == 'val' and arg_kps[4][0] == 'val' and arg_kps[5][0] == 'val'
+                                    and param_ts[0][2] and not param_ts[2][2]):
+                                b2 = arg_kps[2][1]
+                                if b2 in bases_snap:
+                                    se2, _, sc2 = bases_snap[b2]
+                                    if not sc2:
+                                        return f'_c_tr({se2}, {cname})'
+                            if (len(arg_kps) == 9 and arg_kps[0][0] == 'val'
+                                    and arg_kps[1][0] == 'poff0' and arg_kps[2][0] == 'val'
+                                    and arg_kps[3][0] == 'poff0' and arg_kps[4][0] == 'poff0'
+                                    and all(kp[0] == 'val' for kp in arg_kps[5:])
+                                    and not param_ts[1][2] and param_ts[3][2] and param_ts[4][2]):
+                                b1, b3, b4 = arg_kps[1][1], arg_kps[3][1], arg_kps[4][1]
+                                if b1 in bases_snap and b3 in bases_snap and b4 in bases_snap:
+                                    se1, _, sc1 = bases_snap[b1]
+                                    se3, _, sc3 = bases_snap[b3]
+                                    se4, _, sc4 = bases_snap[b4]
+                                    if not sc1:
+                                        p3 = se3 if sc3 else f'{se3}.cast_const()'
+                                        p4 = se4 if sc4 else f'{se4}.cast_const()'
+                                        return f'_c_drz2a({se1}, {p3}, {p4}, {cname})'
+                            if (len(arg_kps) == 10 and arg_kps[0][0] == 'val' and arg_kps[1][0] == 'val'
+                                    and arg_kps[2][0] == 'poff0' and arg_kps[3][0] == 'val'
+                                    and arg_kps[4][0] == 'poff0' and arg_kps[5][0] == 'poff0'
+                                    and all(kp[0] == 'val' for kp in arg_kps[6:])
+                                    and not param_ts[2][2] and param_ts[4][2] and param_ts[5][2]):
+                                b2, b4, b5 = arg_kps[2][1], arg_kps[4][1], arg_kps[5][1]
+                                if b2 in bases_snap and b4 in bases_snap and b5 in bases_snap:
+                                    se2, _, sc2 = bases_snap[b2]
+                                    se4, _, sc4 = bases_snap[b4]
+                                    se5, _, sc5 = bases_snap[b5]
+                                    if not sc2:
+                                        p4 = se4 if sc4 else f'{se4}.cast_const()'
+                                        p5 = se5 if sc5 else f'{se5}.cast_const()'
+                                        return f'_c_drz2b({se2}, {p4}, {p5}, {cname})'
+                            if (len(arg_kps) == 3 and arg_kps[0][0] == 'poff' and not arg_kps[0][2]
+                                    and arg_kps[1][0] == 'arr_off' and arg_kps[1][3] == 'as_mut_ptr'
+                                    and arg_kps[2][0] == 'val'
+                                    and not param_ts[0][2] and not param_ts[1][2]):
+                                b0 = arg_kps[0][1]
+                                if b0 in bases_snap:
+                                    se0, _, sc0 = bases_snap[b0]
+                                    if not sc0:
+                                        return f'_c1s1a({se0}, {cname})'
+                            if (len(arg_kps) == 2 and arg_kps[0][0] == 'arr_off' and arg_kps[0][3] == 'as_ptr'
+                                    and arg_kps[1][0] == 'poff' and not arg_kps[1][2]
+                                    and param_ts[0][2] and not param_ts[1][2]):
+                                b1 = arg_kps[1][1]
+                                if b1 in bases_snap:
+                                    se1, _, sc1 = bases_snap[b1]
+                                    if not sc1:
+                                        return f'_cs1p({se1}, {cname})'
+                            if (len(arg_kps) == 1 and arg_kps[0][0] == 'poff' and not arg_kps[0][2]
+                                    and param_ts[0][2]):
+                                b0 = arg_kps[0][1]
+                                if b0 in bases_snap:
+                                    se0, _, sc0 = bases_snap[b0]
+                                    p0 = se0 if sc0 else f'{se0}.cast_const()'
+                                    return f'_c1_r({p0}, {cname})'
+                            if (len(arg_kps) == 2 and arg_kps[0][0] == 'val'
+                                    and arg_kps[1][0] == 'poff' and not arg_kps[1][2]
+                                    and not param_ts[1][2]):
+                                b1 = arg_kps[1][1]
+                                if b1 in bases_snap:
+                                    se1, _, sc1 = bases_snap[b1]
+                                    if not sc1:
+                                        return f'_c1v({se1}, {cname})'
+                            if (len(arg_kps) == 4 and arg_kps[0][0] == 'poff' and arg_kps[0][2]
+                                    and all(kp[0] == 'val' for kp in arg_kps[1:])
+                                    and param_ts[0][2]):
+                                b0 = arg_kps[0][1]
+                                if b0 in bases_snap:
+                                    se0, _, sc0 = bases_snap[b0]
+                                    p0 = se0 if sc0 else f'{se0}.cast_const()'
+                                    return f'_c1b_a3({p0}, {cname})'
                         if fnptr_ty is not None and ret_t[0] == 'void':
                             if (len(arg_kps) in (2, 3) and arg_kps[0][0] == 'poff' and arg_kps[1][0] == 'poff'
                                     and arg_kps[0][1] == arg_kps[1][1] and not arg_kps[0][2] and not arg_kps[1][2]
@@ -5491,7 +6982,8 @@ class Printer:
                     return clos
 
                 for op_nm, fn_ty, clos, desc in ops:
-                    raw_items.append((op_nm, fn_ty, _compact_op_clos(clos, desc), True))
+                    op_pat = f'mut {op_nm}' if fn_ty.startswith('impl FnMut(') else op_nm
+                    raw_items.append((op_pat, fn_ty, _compact_op_clos(clos, desc), True))
 
                 # For non-twin bodies whose call wraps onto multiple lines, flatten value params and
                 # greedily pack short non-closure args into <= 56-char flat tuples (rustfmt's
@@ -5505,7 +6997,8 @@ class Printer:
                     for p, t in val_params:
                         rn = rename(p)
                         m_kw = 'mut ' if (t[0] not in ('ref', 'slice') and assigned_param(fd.body, p)) else ''
-                        flat_items.append((f'{m_kw}{rn}', rust_type(t), rn, False))
+                        sarg_v = f'&*{rn}' if (p in ro_struct_params or (p in offset0_ref_params and offset0_ref_params[p][2])) else (f'&mut *{rn}' if p in offset0_ref_params else rn)
+                        flat_items.append((f'{m_kw}{rn}', rust_type(t), sarg_v, False))
                     for bid, nm in null_checks.items():
                         flat_items.append((nm, 'bool', f'{bid}.is_null()', False))
                     for op_nm, fn_ty, clos, desc in ops:
@@ -5565,7 +7058,7 @@ class Printer:
                         return 1
                     inner = c.split('{', 1)[1] if '{' in c else c
                     if '(' in inner and len(inner) > 72 and inner.count(',') >= 2:
-                        return 2 + inner.count(',')
+                        return (4 if inner.count(',') >= 6 else 2) + inner.count(',')
                     return 2
 
                 call_s = f'{body_name}({", ".join(sargs)})'
@@ -5579,7 +7072,8 @@ class Printer:
                 if not use_shim and twin_info is None:
                     return None
 
-                r = '' if ret[0] == 'void' else f' -> {rust_type(ret)}'
+                body_ret = ('void',) if ret_ptr_param is not None else ret
+                r = '' if body_ret[0] == 'void' else f' -> {rust_type(body_ret)}'
                 bvis = 'pub(crate) ' if pub_body else ''
                 gen_s = f'<{", ".join(generics)}>' if generics else ''
                 body_fn = [
@@ -5598,7 +7092,7 @@ class Printer:
                             while j < len(grp):
                                 lhs = ', '.join(x[0] for x in grp[i:j + 1])
                                 rhs = ', '.join(x[1] for x in grp[i:j + 1])
-                                if len(f'let ({lhs}) = ({rhs});') <= 86:
+                                if len(f'let ({lhs}) = ({rhs});') <= 74:
                                     j += 1
                                 else:
                                     break
@@ -5609,9 +7103,17 @@ class Printer:
                             else:
                                 packed_setup.append(f'let {grp[i][0]} = {grp[i][1]};')
                             i = j
+                    # Drop any `_sK` selector helpers that ended up unused after `_w_sel`/`_wru_sel`/`_rdu_sel3` compaction.
+                    all_sargs_txt = ' '.join(sargs)
+                    used_setup = []
+                    for sl in shim_setup:
+                        m_sel = re.match(r'^let (_s\d+) = ', sl)
+                        if m_sel and not re.search(rf'\b{m_sel.group(1)}\b', all_sargs_txt):
+                            continue
+                        used_setup.append(sl)
                     cur_grp = []
                     cur_kind = None
-                    for sl in shim_setup:
+                    for sl in used_setup:
                         m_bd = re.match(r'^let (_b_\d+): \*mut u(?:8|16) = (.+);$', sl)
                         m_mut = re.match(r'^let (mut [A-Za-z0-9_]+) = (\[.+; \d+\]);$', sl)
                         m_ptr = re.match(r'^let (_p_[A-Za-z0-9_]+) = ([A-Za-z0-9_]+\.as_mut_ptr\(\));$', sl)
@@ -5645,6 +7147,9 @@ class Printer:
                             shim_lines.append(f'    let _ret = {call_s};')
                             shim_lines.append(f'    aom_free({memalign_free_rn} as *mut core::ffi::c_void);')
                             shim_lines.append('    return _ret;')
+                    elif ret_ptr_param is not None:
+                        shim_lines.append(f'    {call_s};')
+                        shim_lines.append(f'    return {rename(ret_ptr_param)} as {rust_type(ret)};')
                     elif ret[0] == 'void':
                         shim_lines.append(f'    {call_s};')
                     else:
@@ -5901,6 +7406,7 @@ class Printer:
         if (not is_pub and not is_export and not is_extern_c
                 and name not in self.cfg.get('shared', {})
                 and name not in self.addr_taken_fns
+                and not name.startswith('iidentity_row_')
                 and self.private_call_sites.get(name)):
             mixed_specs = self.analyze_vec_core(fd, params, allow_mixed=True)
             if mixed_specs is not None:
@@ -6122,6 +7628,7 @@ class Printer:
             self.used_unsafe = False
             self.allow_outline = False
             self.fn_ret = ret
+            self.closure_ret_ptr_param = None
             self.fn_body = fd.body
             self.scopes = [{p: t for p, t in params}]
             self.mutable_vars = set(init_mut)
@@ -6145,6 +7652,7 @@ class Printer:
             self.used_unsafe = False
             self.allow_outline = True
             self.fn_ret = ret
+            self.closure_ret_ptr_param = None
             self.fn_body = fd.body
             self.scopes = [{p: t for p, t in params}]
             self.mutable_vars = set(init_mut)
@@ -6180,6 +7688,9 @@ class Printer:
             _pub_mods_n = {
                 'av1_txfm_sse2.h': 'crate::simd::av1__common__x86__av1_txfm_sse2',
                 'intrapred_x86.h': 'crate::simd::aom_dsp__x86__intrapred_x86',
+                'intrapred_utils.h': 'crate::simd::aom_dsp__x86__intrapred_utils',
+                'quantize_x86.h': 'crate::simd::aom_dsp__x86__quantize_x86',
+                'ml_sse3.c': 'crate::simd::av1__encoder__x86__ml_sse3',
                 'av1_fwd_txfm_sse2.h': 'crate::simd::av1__encoder__x86__av1_fwd_txfm_sse2',
                 'av1_fwd_txfm_avx2.h': 'crate::simd::av1__encoder__x86__av1_fwd_txfm2d_avx2',
             }
@@ -6683,6 +8194,238 @@ ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 
 
+_MACRO_FIXED_WORDS = frozenset({
+    'let', 'mut', 'return', 'if', 'else', 'unsafe', 'as', 'const', 'ref', 'true', 'false',
+    'for', 'in', 'while', 'loop', 'break', 'continue', 'match', 'fn', 'pub', 'impl', 'move',
+    'where', 'self', 'Self', 'crate', 'super', 'raw', 'extern', 'static', 'struct', 'enum',
+    'type', 'use', 'mod', 'trait', 'core', 'ptr', 'mem', 'ffi', 'c_void', 'Some', 'None',
+    'i8', 'u8', 'i16', 'u16', 'i32', 'u32', 'i64', 'u64', 'isize', 'usize', 'f32', 'f64', 'bool',
+    '__m128i', '__m256i', '__m128', '__m256', '__m128d', '__m256d',
+})
+_MACRO_TOK_RE = re.compile(r'::|->|[A-Za-z_]\w*|\d+(?:_[A-Za-z]\w*)?|\s+|.')
+
+
+_MACRO_KERNEL_RE = re.compile(r'_(?:c|neon|mmx|sse|sse2|sse3|ssse3|sse4_1|sse4_2|avx|avx2)$')
+
+
+def _compact_wrapper_macros(lines, cfg, shared):
+    """Group repetitive same-shape `unsafe fn` wrappers/shims in `lines` into `macro_rules!`,
+    mirroring upstream C wrapper macros (`CFL_*`, `VARIANCE_*`, `INTRA_PRED_*`, etc.) and the
+    hand-written NEON modules (`cfl_neon.rs`, `variance_neon.rs`, `intrapred_neon.rs`)."""
+    hdr_re = re.compile(
+        r'^(?P<vis>(?:pub(?:\([^)]*\))?\s+)?)unsafe\s+(?P<abi>(?:extern\s+"[^"]+"\s+)?)'
+        r'fn\s+(?P<name>[A-Za-z_]\w*)\((?P<params>[^)]*)\)(?P<ret>[^{]*)\{$'
+    )
+    rtcd_set = set(cfg.get('rtcd', []))
+    for cp in (Path(__file__).resolve().parent / 'configs').glob('*.json'):
+        try:
+            rtcd_set.update(json.loads(cp.read_text()).get('rtcd', []))
+        except Exception:
+            pass
+    def _is_dispatch_kernel(tk):
+        return tk in rtcd_set or (tk.endswith('_c') and tk.startswith(('aom_', 'av1_', 'cfl_')))
+
+    fn_spans = []
+    idx = 0
+    n = len(lines)
+    while idx < n:
+        m = hdr_re.match(lines[idx])
+        if not m:
+            idx += 1
+            continue
+        name = m.group('name')
+        s_idx = idx
+        while s_idx > 0 and lines[s_idx - 1].startswith('#['):
+            s_idx -= 1
+        depth = 0
+        e_idx = idx
+        seen = False
+        while e_idx < n:
+            for ch in lines[e_idx]:
+                if ch == '{':
+                    depth += 1
+                    seen = True
+                elif ch == '}':
+                    depth -= 1
+            e_idx += 1
+            if seen and depth == 0:
+                break
+        body_raw = lines[idx + 1:e_idx - 1]
+        # Skip shared items, empty bodies, very large bodies, or bodies with nested items/macros/strings/dispatched-kernel refs.
+        code_lines = [l for l in body_raw if l.strip() and not l.strip().startswith('//')]
+        if (name not in shared and 1 <= len(code_lines) <= 40
+                and not any(re.search(r'\b(static|fn|struct|macro_rules)\b|"', l) for l in code_lines)
+                and not any(_is_dispatch_kernel(tk) for l in code_lines for tk in re.findall(r'\b[A-Za-z_]\w*\b', l))):
+            attrs = tuple(lines[s_idx:idx])
+            vis, abi, params_s, ret_s = m.group('vis'), m.group('abi'), m.group('params'), m.group('ret')
+            # Normalize `mut ` and extract parameter names & types so `*const u8`/`*const u16` families can share a macro.
+            p_parts = [p.strip() for p in params_s.split(',') if p.strip()]
+            p_norm = []
+            p_tys = []
+            param_names = set()
+            for pp in p_parts:
+                pm = re.match(r'^(mut\s+)?([A-Za-z_]\w*)\s*:\s*(.+)$', pp)
+                if pm:
+                    has_mut, pnm, pty = bool(pm.group(1)), pm.group(2), pm.group(3).strip()
+                    param_names.add(pnm)
+                    p_norm.append((pnm, has_mut))
+                    p_tys.append(pty)
+                else:
+                    p_norm = None
+                    break
+            if p_norm is None:
+                idx = e_idx
+                continue
+            ret_ty = ret_s.strip()
+            has_ret = ret_ty.startswith('->')
+            ret_t = ret_ty[2:].strip() if has_ret else ''
+            body_text = '\n'.join(code_lines)
+            toks = _MACRO_TOK_RE.findall(body_text)
+            # Build structural skeleton key and record abstractable token positions.
+            skel = []
+            slots = []  # (tok_idx, kind: 'ident'|'lit', raw_tok)
+            prev_non_ws = ''
+            for ti, tk in enumerate(toks):
+                if tk.isspace():
+                    skel.append(' ')
+                    continue
+                nxt_non_ws = ''
+                for tj in range(ti + 1, len(toks)):
+                    if not toks[tj].isspace():
+                        nxt_non_ws = toks[tj]
+                        break
+                is_after_dot_or_path = prev_non_ws in ('.', '::')
+                if (not is_after_dot_or_path and nxt_non_ws not in ('!', '::')
+                        and re.fullmatch(r'[A-Za-z_]\w*', tk)
+                        and tk not in _MACRO_FIXED_WORDS and tk not in param_names
+                        and not _is_dispatch_kernel(tk)):
+                    skel.append('<ID>')
+                    slots.append((ti, 'ident', tk))
+                elif not is_after_dot_or_path and re.fullmatch(r'\d+(?:_[A-Za-z]\w*)?', tk):
+                    skel.append('<LIT>')
+                    slots.append((ti, 'lit', tk))
+                else:
+                    skel.append(tk)
+                prev_non_ws = tk
+            key = (attrs, vis, abi, tuple(pnm for pnm, _ in p_norm), has_ret, ''.join(skel))
+            fn_spans.append({
+                's': s_idx, 'e': e_idx, 'name': name, 'attrs': attrs,
+                'vis': vis, 'abi': abi, 'p_norm': p_norm, 'p_tys': p_tys,
+                'has_ret': has_ret, 'ret_t': ret_t,
+                'toks': toks, 'slots': slots, 'key': key,
+            })
+        idx = e_idx
+
+    groups = {}
+    for fi, info in enumerate(fn_spans):
+        groups.setdefault(info['key'], []).append(fi)
+
+    stem = re.sub(r'\W+', '_', Path(cfg.get('output', 'm')).stem)
+    feat = cfg.get('feature', 'sse2')
+    replacements = {}  # fn_spans_idx -> list of replacement lines
+    mac_id = 0
+    for key, g_idxs in groups.items():
+        if len(g_idxs) < 2:
+            continue
+        members = [fn_spans[gi] for gi in g_idxs]
+        # Identify varying parameter/return types across members.
+        m0 = members[0]
+        ty_params = []  # [(param_name, [vals_per_member])]
+        ty_sig_map = {}
+        def _reg_ty(col_vals):
+            if len(set(col_vals)) == 1:
+                return col_vals[0]
+            if col_vals in ty_sig_map:
+                return ty_sig_map[col_vals]
+            tnm = f'$t{len(ty_params)}'
+            ty_sig_map[col_vals] = tnm
+            ty_params.append((tnm, col_vals))
+            return tnm
+        tmpl_params = []
+        for pi, (pnm, _) in enumerate(m0['p_norm']):
+            any_mut = any(m['p_norm'][pi][1] for m in members)
+            ty_s = _reg_ty(tuple(m['p_tys'][pi] for m in members))
+            tmpl_params.append(f'{"mut " if any_mut else ""}{pnm}: {ty_s}')
+        tmpl_params_s = ', '.join(tmpl_params)
+        tmpl_ret_s = f' -> {_reg_ty(tuple(m["ret_t"] for m in members))} ' if m0['has_ret'] else ' '
+
+        # Identify slot positions that actually differ across members.
+        n_slots = len(m0['slots'])
+        varying_cols = []  # [(slot_pos, kind)]
+        for sp in range(n_slots):
+            vals = [m['slots'][sp][2] for m in members]
+            if len(set(vals)) > 1:
+                kind = m0['slots'][sp][1]
+                # Ensure all members share the same kind and no ident is a reserved keyword.
+                if any(m['slots'][sp][1] != kind for m in members):
+                    varying_cols = None
+                    break
+                varying_cols.append((sp, kind))
+        if varying_cols is None:
+            continue
+        # Deduplicate varying columns that always carry identical values across every member.
+        dedup_cols = []  # [(param_name, frag_spec, [slot_positions])]
+        col_sig_map = {}
+        for sp, kind in varying_cols:
+            col_vals = tuple(m['slots'][sp][2] for m in members)
+            if col_vals in col_sig_map:
+                dedup_cols[col_sig_map[col_vals]][2].append(sp)
+            else:
+                pnm = f'$a{len(dedup_cols)}'
+                frag = 'ident' if kind == 'ident' else 'literal'
+                col_sig_map[col_vals] = len(dedup_cols)
+                dedup_cols.append((pnm, frag, [sp]))
+
+        # Build the macro template from member 0's token stream, substituting varying slots.
+        tok_map = {}
+        for pnm, _, sps in dedup_cols:
+            for sp in sps:
+                tok_map[m0['slots'][sp][0]] = pnm
+        tmpl_toks = [tok_map.get(ti, tk) for ti, tk in enumerate(m0['toks'])]
+        tmpl_body = ''.join(tmpl_toks)
+
+        mac_name = f'_w_{stem}_{mac_id}'
+        mac_id += 1
+        mac_params = ', '.join(
+            ['$name:ident']
+            + [f'{tnm}:ty' for tnm, _ in ty_params]
+            + [f'{pnm}:{frag}' for pnm, frag, _ in dedup_cols]
+        )
+        mac_def = [
+            f'macro_rules! {mac_name} {{',
+            f'    ({mac_params}) => {{',
+        ]
+        for attr in m0['attrs']:
+            mac_def.append(f'        {attr}')
+        mac_def.append(f'        {m0["vis"]}unsafe {m0["abi"]}fn $name({tmpl_params_s}){tmpl_ret_s}{{')
+        mac_def.append(
+            f'            // SAFETY: Caller guarantees x86-64 `{feat}` is available and pointer arguments are valid for the region and alignment accessed by `$name`.'
+        )
+        for bl in tmpl_body.split('\n'):
+            mac_def.append(f'            {bl.strip()}')
+        mac_def.extend([
+            '        }',
+            '    };',
+            '}',
+        ])
+
+        for mi, gi in enumerate(g_idxs):
+            mem = fn_spans[gi]
+            call_args = (
+                [mem['name']]
+                + [vals[mi] for _, vals in ty_params]
+                + [mem['slots'][sps[0]][2] for _, _, sps in dedup_cols]
+            )
+            inv = f'{mac_name}!({", ".join(call_args)});'
+            replacements[gi] = (mac_def + [inv]) if mi == 0 else [inv]
+
+    if not replacements:
+        return
+    for gi in sorted(replacements, reverse=True):
+        s_idx, e_idx = fn_spans[gi]['s'], fn_spans[gi]['e']
+        lines[s_idx:e_idx] = replacements[gi]
+
+
 def translate(config_path, work=None):
     """Translate one config; returns the Rust text (also written to WORK/output)."""
     DEFINES.clear()
@@ -6734,6 +8477,9 @@ def translate(config_path, work=None):
         if os.environ.get('C2R_VERBOSE'):
             print(f'note: preprocessor line {d[0]}: {d[1]}', file=sys.stderr)
     # First pass: typedefs, prototypes, signatures.
+    p.local_rust_fns = set()
+    _extern_c_set = set(cfg.get('extern_c', []))
+    _extern_c_re = re.compile(cfg.get('extern_c_regex', '$^'))
     for ext in ast.ext:
         if isinstance(ext, c_ast.Typedef):
             t = ext.type
@@ -6745,6 +8491,10 @@ def translate(config_path, work=None):
         decl = ext.decl if isinstance(ext, c_ast.FuncDef) else ext
         if isinstance(decl, c_ast.Decl) and isinstance(decl.type, c_ast.FuncDecl):
             p.funcs[decl.name] = p.functype(decl.type, decl.name)
+            if (isinstance(ext, c_ast.FuncDef) and ext.coord is not None and ext.coord.file == src_path.name
+                    and decl.name not in p.exports and decl.name not in _extern_c_set
+                    and not _extern_c_re.match(decl.name)):
+                p.local_rust_fns.add(decl.name)
         elif isinstance(decl, c_ast.Decl) and 'extern' in decl.storage:
             p.globals[decl.name] = p.ctype(decl.type)
     # Compute private (`static`, non-public, non-exported, never taken as fnptr) functions
@@ -7016,6 +8766,7 @@ def translate(config_path, work=None):
                 changed = True
     if object_consts:
         p.out[:0] = [f'const {n}: i32 = {v};' for n, v, _ in object_consts] + ['']
+    _compact_wrapper_macros(p.out, cfg, shared)
     if failed:
         raise SystemExit(f'{config_path.name}: {len(failed)} functions not translated: {failed}')
     text = '\n'.join(p.out).rstrip() + '\n'

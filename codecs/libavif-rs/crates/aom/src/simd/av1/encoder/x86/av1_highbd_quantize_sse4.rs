@@ -73,15 +73,14 @@ fn quantize_coeff_phase1_core(
 #[inline]
 #[target_feature(enable = "sse4.1")]
 fn quantize_coeff_phase2_body(
-    (shift, scale): (i32, i32),
+    (sign, shift, scale): (&__m128i, i32, i32),
     _op0: impl Fn(isize) -> __m128i,
     _op1: impl Fn(isize) -> __m128i,
-    _op2: impl Fn(isize, __m128i),
-    _op3: impl Fn(isize, __m128i),
+    mut _op2: impl FnMut(isize, __m128i),
+    mut _op3: impl FnMut(isize, __m128i),
     _op4: impl Fn(isize) -> __m128i,
-    _op5: impl Fn(isize) -> __m128i,
-    _op6: impl Fn(isize, __m128i),
-    _op7: impl Fn(isize, __m128i),
+    mut _op5: impl FnMut(isize, __m128i),
+    mut _op6: impl FnMut(isize, __m128i),
 ) {
     let mut mask0L: __m128i = _mm_set_epi32(-1, -1, 0, 0);
     let mut mask0H: __m128i = _mm_set_epi32(0, 0, -1, -1);
@@ -106,12 +105,12 @@ fn quantize_coeff_phase2_body(
     _op3(1_isize, _mm_and_si128(_op4(1_isize), mask0L));
     _op2(0_isize, _mm_or_si128(_op0(0_isize), _op0(1_isize)));
     _op3(0_isize, _mm_or_si128(_op4(0_isize), _op4(1_isize)));
-    _op2(0_isize, _mm_sign_epi32(_op0(0_isize), _op5(0_isize)));
-    _op3(0_isize, _mm_sign_epi32(_op4(0_isize), _op5(0_isize)));
+    _op2(0_isize, _mm_sign_epi32(_op0(0_isize), *sign));
+    _op3(0_isize, _mm_sign_epi32(_op4(0_isize), *sign));
     _op2(0_isize, _mm_andnot_si128(_op0(2_isize), _op0(0_isize)));
     _op3(0_isize, _mm_andnot_si128(_op0(2_isize), _op4(0_isize)));
-    _op6(0_isize, _op0(0_isize));
-    _op7(0_isize, _op4(0_isize));
+    _op5(0_isize, _op0(0_isize));
+    _op6(0_isize, _op4(0_isize));
 }
 
 #[inline]
@@ -128,13 +127,12 @@ unsafe fn quantize_coeff_phase2(
 ) {
     // SAFETY: Caller guarantees x86-64 `sse4.1` is available and pointer arguments (`qcoeff`, `dquan`, `sign`, `param`, `qAddr`, `dqAddr`) are valid for the region and alignment accessed by `quantize_coeff_phase2`.
     quantize_coeff_phase2_body(
-        (shift, scale),
+        (&*sign, shift, scale),
         _rd(qcoeff.cast_const()),
         _rd(param),
         _wr(qcoeff),
         _wr(dquan),
         _rd(dquan.cast_const()),
-        _rd(sign),
         _wru_b(qAddr),
         _wru_b(dqAddr),
     );
@@ -385,17 +383,6 @@ pub unsafe extern "C-unwind" fn av1_highbd_quantize_fp_sse4_1(
         (_rd_n([round_ptr, quant_ptr, dequant_ptr]), log_scale),
         (_rdm_n([qcoeff_ptr, dqcoeff_ptr]), _wbytes(qcoeff_ptr)),
         (_wbytes(dqcoeff_ptr), _rdu_b(iscan), _wr(eob_ptr)),
-        |a0, o0, a1, o1, a2, a3, o3, a4, a5, o6, o7| unsafe {
-            quantize_coeff_phase2(
-                a0.as_mut_ptr().offset(o0),
-                a1.as_mut_ptr().offset(o1),
-                a2 as *const _,
-                a3.as_ptr().offset(o3),
-                a4,
-                a5,
-                qcoeff_ptr.offset(o6),
-                dqcoeff_ptr.offset(o7),
-            )
-        },
+        _c_qphase2(qcoeff_ptr, dqcoeff_ptr, quantize_coeff_phase2),
     );
 }

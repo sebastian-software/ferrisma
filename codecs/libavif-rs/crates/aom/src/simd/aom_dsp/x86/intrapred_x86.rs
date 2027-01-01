@@ -50,12 +50,17 @@ pub(crate) fn dc_sum_16_sse2_body(_op0: impl Fn(isize) -> __m128i) -> __m128i {
     return _mm_add_epi16(x, high);
 }
 
-#[inline]
-#[target_feature(enable = "sse2")]
-pub unsafe fn dc_sum_16_sse2(ref_: *const u8) -> __m128i {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`ref_`) are valid for the region and alignment accessed by `dc_sum_16_sse2`.
-    return dc_sum_16_sse2_body(_rda(ref_));
+macro_rules! _w_intrapred_x86_h_0 {
+    ($name:ident, $a0:ident) => {
+        #[inline]
+        #[target_feature(enable = "sse2")]
+        pub unsafe fn $name(ref_: *const u8) -> __m128i {
+            // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            return $a0(_rda(ref_));
+        }
+    };
 }
+_w_intrapred_x86_h_0!(dc_sum_16_sse2, dc_sum_16_sse2_body);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -70,11 +75,6 @@ pub(crate) fn dc_sum_32_sse2_body(_op0: impl Fn(isize) -> __m128i) -> __m128i {
     return _mm_add_epi16(x0, high);
 }
 
-#[inline]
-#[target_feature(enable = "sse2")]
-pub unsafe fn dc_sum_32_sse2(ref_: *const u8) -> __m128i {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`ref_`) are valid for the region and alignment accessed by `dc_sum_32_sse2`.
-    return dc_sum_32_sse2_body(_rda(ref_));
-}
+_w_intrapred_x86_h_0!(dc_sum_32_sse2, dc_sum_32_sse2_body);
 
 // AOM_AOM_DSP_X86_INTRAPRED_X86_H_

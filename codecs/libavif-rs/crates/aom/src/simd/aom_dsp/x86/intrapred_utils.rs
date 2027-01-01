@@ -139,7 +139,10 @@ pub unsafe fn transpose4x16_sse2(x: *mut __m128i, d: *mut __m128i) {
 
 #[inline]
 #[target_feature(enable = "sse2")]
-fn transpose16x16_sse2_body(_op0: impl Fn(isize) -> __m128i, _op1: impl Fn(isize, __m128i)) {
+pub(crate) fn transpose16x16_sse2_body(
+    _op0: impl Fn(isize) -> __m128i,
+    _op1: impl Fn(isize, __m128i),
+) {
     let mut w0: __m128i;
     let mut w1: __m128i;
     let mut w2: __m128i;
@@ -236,7 +239,7 @@ pub unsafe fn transpose16x16_sse2(x: *mut __m128i, d: *mut __m128i) {
 
 #[inline]
 #[target_feature(enable = "sse2")]
-fn transpose_TX_16X16_body(
+pub(crate) fn transpose_TX_16X16_body(
     (pitchSrc, pitchDst): (isize, isize),
     _op0: impl Fn(isize) -> __m128i,
     _op1: impl Fn(&mut [__m128i], isize, &mut [__m128i], isize),
@@ -260,16 +263,14 @@ pub unsafe fn transpose_TX_16X16(src: *const u8, pitchSrc: isize, dst: *mut u8, 
     transpose_TX_16X16_body(
         (pitchSrc, pitchDst),
         _rdu(src),
-        |a0, o0, a1, o1| unsafe {
-            transpose16x16_sse2(a0.as_mut_ptr().offset(o0), a1.as_mut_ptr().offset(o1))
-        },
+        _c_ss(transpose16x16_sse2),
         _wru(dst),
     );
 }
 
 #[inline]
 #[target_feature(enable = "sse2")]
-fn transpose_body(
+pub(crate) fn transpose_body(
     (pitchSrc, pitchDst, width, height): (isize, isize, i32, i32),
     _op0: impl Fn(isize) -> __m128i,
     _op1: impl Fn(&mut [__m128i], isize, &mut [__m128i], isize),
@@ -301,9 +302,7 @@ pub unsafe fn transpose(
     transpose_body(
         (pitchSrc, pitchDst, width, height),
         _rdu(src),
-        |a0, o0, a1, o1| unsafe {
-            transpose16x16_sse2(a0.as_mut_ptr().offset(o0), a1.as_mut_ptr().offset(o1))
-        },
+        _c_ss(transpose16x16_sse2),
         _wru(dst),
     );
 }

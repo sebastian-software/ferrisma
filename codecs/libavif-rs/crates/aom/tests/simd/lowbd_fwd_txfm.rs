@@ -50,6 +50,15 @@ fn av1_fwd_txfm2d_match_test(tx_size: usize, target_func: LowbdFwdTxfmFunc) -> u
         let input_stride: i32 = 64;
         let mut rnd = ACMRandom::with_seed(ACMRandom::deterministic_seed());
         for cnt in 0..500 {
+            // Fill the SIMD output buffer with deterministic non-zero sentinel values so
+            // unwritten coefficients or under-sized 64x16 tail-zeroing cannot pass on zeros.
+            // Zero `ref_output` past the active `min(32, cols) * min(32, rows)` region
+            // because the scalar C reference only writes active coefficients.
+            let sentinel = 0x5a5a_5a5au32.wrapping_add(cnt as u32) as i32;
+            let active = (32.min(cols) * 32.min(rows)) as usize;
+            output.0.fill(sentinel);
+            ref_output.0[..active].fill(sentinel);
+            ref_output.0[active..].fill(0);
             if cnt == 0 {
                 for c in 0..cols {
                     for r in 0..rows {

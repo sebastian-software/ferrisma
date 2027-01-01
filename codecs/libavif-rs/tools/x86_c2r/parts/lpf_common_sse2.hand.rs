@@ -51,11 +51,7 @@ pub unsafe fn highbd_transpose4x8_8x4_low_sse2(x0: *const __m128i, x1: *const __
                                                d2: *mut __m128i, d3: *mut __m128i) {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and input/output pointers
     // reference valid, aligned `__m128i` values.
-    let [r0, r1, r2, r3] = highbd_transpose4x8_8x4_low_sse2_val(*x0, *x1, *x2, *x3);
-    *d0 = r0;
-    *d1 = r1;
-    *d2 = r2;
-    *d3 = r3;
+    [*d0, *d1, *d2, *d3] = highbd_transpose4x8_8x4_low_sse2_val(*x0, *x1, *x2, *x3);
 }
 
 #[inline]
@@ -87,11 +83,7 @@ pub unsafe fn highbd_transpose4x8_8x4_high_sse2(x0: *const __m128i, x1: *const _
                                                 d6: *mut __m128i, d7: *mut __m128i) {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and input/output pointers
     // reference valid, aligned `__m128i` values.
-    let [r4, r5, r6, r7] = highbd_transpose4x8_8x4_high_sse2_val(*x0, *x1, *x2, *x3);
-    *d4 = r4;
-    *d5 = r5;
-    *d6 = r6;
-    *d7 = r7;
+    [*d4, *d5, *d6, *d7] = highbd_transpose4x8_8x4_high_sse2_val(*x0, *x1, *x2, *x3);
 }
 
 #[inline]
@@ -100,23 +92,6 @@ pub(crate) fn highbd_transpose4x8_8x4_sse2_val(x: [__m128i; 4]) -> [__m128i; 8] 
     let [r0, r1, r2, r3] = highbd_transpose4x8_8x4_low_sse2_val(x[0], x[1], x[2], x[3]);
     let [r4, r5, r6, r7] = highbd_transpose4x8_8x4_high_sse2_val(x[0], x[1], x[2], x[3]);
     [r0, r1, r2, r3, r4, r5, r6, r7]
-}
-
-// here in and out pointers (x and d) should be different! we don't store their
-// values inside
-#[inline]
-#[target_feature(enable = "sse2")]
-#[allow(clippy::too_many_arguments)]
-pub unsafe fn highbd_transpose4x8_8x4_sse2(x0: *const __m128i, x1: *const __m128i,
-                                           x2: *const __m128i, x3: *const __m128i,
-                                           d0: *mut __m128i, d1: *mut __m128i,
-                                           d2: *mut __m128i, d3: *mut __m128i,
-                                           d4: *mut __m128i, d5: *mut __m128i,
-                                           d6: *mut __m128i, d7: *mut __m128i) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and input/output pointers
-    // reference valid, aligned `__m128i` values.
-    highbd_transpose4x8_8x4_low_sse2(x0, x1, x2, x3, d0, d1, d2, d3);
-    highbd_transpose4x8_8x4_high_sse2(x0, x1, x2, x3, d4, d5, d6, d7);
 }
 
 #[inline]
@@ -149,11 +124,7 @@ pub unsafe fn highbd_transpose8x8_low_sse2(x0: *const __m128i, x1: *const __m128
                                            d2: *mut __m128i, d3: *mut __m128i) {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and input/output pointers
     // reference valid, aligned `__m128i` values.
-    let [r0, r1, r2, r3] = highbd_transpose8x8_low_sse2_val([*x0, *x1, *x2, *x3, *x4, *x5, *x6, *x7]);
-    *d0 = r0;
-    *d1 = r1;
-    *d2 = r2;
-    *d3 = r3;
+    [*d0, *d1, *d2, *d3] = highbd_transpose8x8_low_sse2_val([*x0, *x1, *x2, *x3, *x4, *x5, *x6, *x7]);
 }
 
 #[inline]
@@ -186,11 +157,7 @@ pub unsafe fn highbd_transpose8x8_high_sse2(x0: *const __m128i, x1: *const __m12
                                             d6: *mut __m128i, d7: *mut __m128i) {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and input/output pointers
     // reference valid, aligned `__m128i` values.
-    let [r4, r5, r6, r7] = highbd_transpose8x8_high_sse2_val([*x0, *x1, *x2, *x3, *x4, *x5, *x6, *x7]);
-    *d4 = r4;
-    *d5 = r5;
-    *d6 = r6;
-    *d7 = r7;
+    [*d4, *d5, *d6, *d7] = highbd_transpose8x8_high_sse2_val([*x0, *x1, *x2, *x3, *x4, *x5, *x6, *x7]);
 }
 
 #[inline]
