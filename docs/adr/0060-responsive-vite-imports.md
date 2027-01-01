@@ -71,8 +71,9 @@ The Node suite exercises invalid worker replies, local file boundaries, duplicat
 asset references, dev imports and a production build with a deployment prefix.
 With a cache-enabled binary, an EXIF-rotated JPEG produces upright dimensions,
 and adding a width reuses the previous WebP and JPEG variants. See the
-[Node instructions](../../bindings/node/README.md) for reproduction. This is
-local integration evidence. It does not certify platform distribution.
+[Node instructions](../../bindings/node/README.md) for reproduction. The
+`responsive` job of [CI](../../.github/workflows/ci.yml) runs the suite against
+a worker built on Linux x86-64. It does not certify platform distribution.
 
 The queue tests hold individual worker replies to check both limits, delayed
 master reads, FIFO admission and recovery after read, worker and emission
@@ -93,3 +94,4 @@ per-image accounting.
 - 2026-12-27 — Initial decision for the experimental local adapter and plugin.
 - 2026-12-28 — Use AVIF by default in both ESM entry points and test real AVIF headers in a production build. WebP or JPEG fallbacks require explicit selection.
 - 2026-12-28 — Keep imports serial by default and add opt-in, budgeted concurrency for independent masters (#752).
+- 2027-01-01 — CI runs the Node suite against the real worker on Linux x86-64 (#858). Before, it ran only locally.
