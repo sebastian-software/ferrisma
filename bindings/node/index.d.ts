@@ -56,9 +56,44 @@ export interface TranscodeOutput {
   peakManagedBytes: number;
 }
 
+/** The engine's error kinds, under the names the `ferrisma` command prints. */
+export type ErrorKind =
+  | "invalid-options"
+  | "input-limit-exceeded"
+  | "feature-disabled"
+  | "malformed-input"
+  | "unsupported-input"
+  | "unsupported-color"
+  | "resource-exhausted"
+  | "output-limit-exceeded"
+  | "cancelled"
+  | "encode-failed"
+  | "io"
+  | "internal"
+  /** A kind of a newer engine that this binding has no name for. */
+  | "unknown";
+
+export interface BatchItemError {
+  /** The `code` of the error that `transcode` or `runRecipe` rejects with for this input. */
+  code: "InvalidArg" | "GenericFailure";
+  kind: ErrorKind;
+  /** The message of that same error. It is meant for people and can change. */
+  message: string;
+}
+
+/** Takes the place of the output of an input that failed. */
+export interface FailedBatchItem {
+  error: BatchItemError;
+}
+
+/** Either the output or the error of one input. Check `error` before you use the output. */
+export type BatchItem<Output> = (Output & { error?: undefined }) | FailedBatchItem;
+
 export interface BatchResult {
-  items: TranscodeOutput[];
+  /** One entry per input, in input order. */
+  items: Array<BatchItem<TranscodeOutput>>;
   wallMs: number;
+  /** Number of `items` with an `error`. */
   failed: number;
   peakManagedBytes: number;
   threads: number;
@@ -101,8 +136,11 @@ export interface RecipeResult {
 }
 
 export interface RecipeBatchResult {
-  items: RecipeResult[];
+  /** One entry per input, in input order. */
+  items: Array<BatchItem<RecipeResult>>;
   wallMs: number;
+  /** Number of `items` with an `error`. */
+  failed: number;
   totalThreads: number;
   parallel: number;
 }
@@ -110,6 +148,10 @@ export interface RecipeBatchResult {
 export function capabilities(): Capabilities;
 export function inspect(input: Buffer, format?: string): ImageMetadata;
 export function transcode(input: Buffer, options: TransformOptions): Promise<TranscodeOutput>;
+/**
+ * Resolves even if inputs fail, so check `failed` or each item's `error`.
+ * Rejects if the options are wrong for every input.
+ */
 export function transcodeBatch(
   inputs: Buffer[],
   options: TransformOptions,
@@ -120,6 +162,10 @@ export function runRecipe(
   recipe: RecipeOptions,
   threads?: number,
 ): Promise<RecipeResult>;
+/**
+ * Resolves even if inputs fail, so check `failed` or each item's `error`.
+ * Rejects if the options are wrong for every input.
+ */
 export function runRecipeBatch(
   inputs: Buffer[],
   recipe: RecipeOptions,

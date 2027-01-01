@@ -50,7 +50,7 @@
     "check-packages": "node scripts/sync-npm-packages.cjs --check",
     "test": "node --test test/smoke.test.cjs",
     "test:responsive": "node --test test/responsive.test.mjs test/vite-scheduling.test.mjs",
-    "test:responsive-types": "tsc --strict --target es2022 --module nodenext --types node --skipLibCheck --noEmit test/responsive-types.mts test/vite-scheduling-types.mts"
+    "test:responsive-types": "tsc --strict --target es2022 --module nodenext --types node --skipLibCheck --noEmit test/responsive-types.mts test/vite-scheduling-types.mts test/batch-types.mts"
   },
   "optionalDependencies": {
     "@ferrisma/darwin-arm64": "0.3.0-preview.0",

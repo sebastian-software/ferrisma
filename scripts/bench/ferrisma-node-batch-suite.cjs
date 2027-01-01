@@ -173,6 +173,16 @@ function fanoutRecipe(cfg) {
   };
 }
 
+// A batch resolves even if inputs fail. A run without all outputs is no
+// measurement, so stop and name the files.
+function requireAllOutputs(res, entries) {
+  if (res.failed === 0) return;
+  const failures = res.items.flatMap((item, i) =>
+    item.error ? [`${entries[i].name}: ${item.error.kind}: ${item.error.message}`] : [],
+  );
+  throw new Error(`${res.failed} of ${entries.length} inputs failed\n${failures.join("\n")}`);
+}
+
 async function runPass(cfg, entries, writeOutputs) {
   if (writeOutputs && cfg.outputDir) {
     fs.mkdirSync(cfg.outputDir, { recursive: true });
@@ -199,6 +209,7 @@ async function runPass(cfg, entries, writeOutputs) {
       cfg.threads,
       cfg.fanoutParallel,
     );
+    requireAllOutputs(res, entries);
     const variantTags = ["16x9", "4x3"];
     for (let i = 0; i < entries.length; i += 1) {
       const item = res.items[i];
@@ -220,6 +231,7 @@ async function runPass(cfg, entries, writeOutputs) {
     }
   } else {
     const res = await ferrisma.transcodeBatch(buffers, singleOptions(cfg), cfg.threads);
+    requireAllOutputs(res, entries);
     peakManagedBytes = res.peakManagedBytes;
     for (let i = 0; i < entries.length; i += 1) {
       const item = res.items[i];
